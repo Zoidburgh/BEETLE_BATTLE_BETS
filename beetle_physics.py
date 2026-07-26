@@ -16774,6 +16774,12 @@ def beetle_collision(b1, b2, params, precomputed_collision=None):
                 collision_z = (b1.z + b2.z) * 0.5
             contact_count = max(_pen_cnt, 1)
             pair_tip_factor = TIP_FACTOR.get(_bt2.horn_type, 1.0) if has_horn_tips else 0.0
+            # TIP BONUS extended to the BALL path too (2026-07-26, after the
+            # beetle-combat test felt better): at 0 no contact anywhere gets
+            # tip-graded force. NOTE: ball launch strength was tuned WITH tip
+            # physics live — if scoops/volleys feel weak now, retune Scoop
+            # Lift / ball feel sliders rather than reviving the tip bonus
+            pair_tip_factor *= params.get("TIP_BONUS", 1.0)
             leg_contact_scale = 1.0  # ball impulse branch never uses it
         else:
             # GPU-ACCELERATED, FUSED (perf_plan.md #4): both occupied scans +
@@ -29774,7 +29780,7 @@ try:
             if new_horn_lift != physics_params["HORN_LIFT_STRENGTH"]:
                 physics_params["HORN_LIFT_STRENGTH"] = new_horn_lift
 
-            new_horn_tip = window.GUI.slider_float("Horn Tip Strength", physics_params["HORN_TIP_STRENGTH"], 0.5, 5.0)
+            new_horn_tip = window.GUI.slider_float("Tipover Torque", physics_params["HORN_TIP_STRENGTH"], 0.5, 5.0)  # renamed from "Horn Tip Strength" 2026-07-26: it's tilt-over torque on horn hits, unrelated to the (now-zeroed) tip-vs-shaft bonus
             if new_horn_tip != physics_params["HORN_TIP_STRENGTH"]:
                 physics_params["HORN_TIP_STRENGTH"] = new_horn_tip
 
