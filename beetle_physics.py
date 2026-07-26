@@ -16799,6 +16799,13 @@ def beetle_collision(b1, b2, params, precomputed_collision=None):
                 pair_tip_factor = TIP_FACTOR.get(b1.horn_type, 1.0)
             if _cpk[6] > 0.5:
                 pair_tip_factor = max(pair_tip_factor, TIP_FACTOR.get(b2.horn_type, 1.0))
+            # TIP BONUS experiment (2026-07-26): global scale on the whole
+            # tip-vs-shaft system for BEETLE combat. At 0, tip contacts grade
+            # exactly like shaft everywhere downstream (leverage blend, spin
+            # bias, engagement floor, mini-separation) — "points don't hit
+            # harder". 1.0 = old full 2.5x tip system. BALL path (16776)
+            # deliberately NOT scaled — scoop/flick tuning rides it.
+            pair_tip_factor *= params.get("TIP_BONUS", 1.0)
             if _cpk[7] < 0.5 and contact_count > collision_stats['max_contact_no_hook']:
                 collision_stats['max_contact_no_hook'] = contact_count
 
@@ -20517,6 +20524,7 @@ physics_params = {
     "AIR_TURN_SMOOTH": 6.0,  # 2026-07-20: yaw smoothing for AIRBORNE recipients (own dial). Received yaw torque + away-bias scale with closing speed below this — slow mid-air grazes barely turn you, real hits spin full. Grounded yaw untouched. 0 = off/old
     "AIR_HYST": 0.2,  # 2026-07-20 audit fix: hysteresis band on the airborne flag — leave ground above AIR_GRACE_LIFT*(1+this), land below *(1-this). Stops a skimming beetle flipping friction/nudge/match/turn/recoil/traction every substep. 0 = old knife-edge
     "TIP_SMOOTH": 0.8,  # 2026-07-20 audit fix: per-substep retention of the tip/shaft leverage blend EMA (tip vs shaft = 2.5x force swing that strobed as contact slid along the horn). 0 = old instant flip; 0.8 ~ 0.08s settle. Same forces, no flicker
+    "TIP_BONUS": 0.0,  # 2026-07-26 experiment: global scale on the beetle-combat tip-vs-shaft bonus. 1.0 = old full system (tips up to 2.5x shaft force), 0 = no bonus, tips grade like shaft everywhere (consistent-physics test). Ball path unaffected
     "KNOCKBACK_GRACE": 0.5,  # Seconds of raised cap floor after a real hit (impulse > 6 u/s)
     "AIR_NUDGE_CAP": 8.25,  # Per-hit vertical impulse cap on AIRBORNE horn-contact recipients (natural mid-air nudges; 0 = old no-vertical behavior). User tune 2026-07-20: 5 -> 8.25 (aerial chain sprint)
     "AIR_GRACE_LIFT": 1.0,  # At/below this lift: full drive + board silk applies (small hops unchanged)
@@ -30103,6 +30111,8 @@ try:
         physics_params["AIR_HYST"] = window.GUI.slider_float("Air Hysteresis", physics_params.get("AIR_HYST", 0.2), 0.0, 0.5)
         # Tip-vs-shaft force blend settle time (0 = old instant 2.5x flip)
         physics_params["TIP_SMOOTH"] = window.GUI.slider_float("Tip Smooth", physics_params.get("TIP_SMOOTH", 0.8), 0.0, 0.95)
+        # Tip-vs-shaft bonus scale: 0 = no tip bonus (experiment), 1 = old 2.5x
+        physics_params["TIP_BONUS"] = window.GUI.slider_float("Tip Bonus", physics_params.get("TIP_BONUS", 0.0), 0.0, 1.0)
 
         window.GUI.text("")
         if window.GUI.button("SAVE TUNING TO FILE"):
