@@ -424,12 +424,16 @@ if CANARY_MODE:
         print(f"[Canary] Implies --local4 (bot AI: {BOT_AI_MODE})")
     print(f"[Canary] Hands-off run: {CANARY_SECONDS:.0f}s of play, then save perf log + exit")
 
-# --bot-types a,b,c,d: horn types for slots 0-3 in --local4/--canary
+# --bot-types a,b,c,d: horn types for slots 0-3 in --local4/--canary, AND
+# (2026-07-26) for network --bots slots 1-3. Entries may be 'random';
+# `--bot-types random` alone = every bot rolls a fresh type each match.
 # (rhino, stag, hercules, scorpion, atlas, bombardier, spider, giraffe)
 BOT_TYPES = []
 for _bti, _btarg in enumerate(sys.argv):
     if _btarg == '--bot-types' and _bti + 1 < len(sys.argv):
         BOT_TYPES = [t.strip().lower() for t in sys.argv[_bti + 1].split(',')][:4]
+# Random-bot-types mode: from the flag, or toggled in-game (BOT TYPES button)
+bot_types_random = BOT_TYPES == ['random'] or 'random' in BOT_TYPES
 
 # --spherefloor: start with the mesh floor off (sphere floor), same as the
 # FLAT FLOOR GUI toggle — for A/B perf testing of the floor mesh path
@@ -2732,6 +2736,44 @@ def apply_online_match_size():
         rebuild_beetle(_slot, 12, 5)  # Default rhino geometry (matches reset_match)
 
 
+# === BOT TYPE VARIETY (2026-07-26, network --bots path) ===================
+# reset_match reverts bot slots to rhino every reset, and --bot-types was
+# wired only into --local4. These helpers make bot types stick in the online
+# solo-bot flow: _roll_bot_types picks per-slot types (from BOT_TYPES, with
+# 'random' entries or random mode rolling fresh), _apply_bot_types re-applies
+# them and is called at the END of reset_match so every reset path (start
+# button, restart button, auto-rematch, arena switches) keeps them.
+_bot_type_choices = {}  # slot -> horn_type for network bot slots
+
+def _roll_bot_types():
+    """Pick types for network bot slots (1..active-1). Solo-bot online only."""
+    global _bot_type_choices
+    _bot_type_choices = {}
+    if not (network_manager and getattr(network_manager, 'bot_peers', None)
+            and not network_manager.has_real_guests()):
+        return
+    _names = list(HORN_TYPE_IDS.keys())
+    for _s in range(1, active_player_count):
+        _t = BOT_TYPES[_s] if _s < len(BOT_TYPES) else None
+        if _t == 'random' or (bot_types_random and _t in (None, '')):
+            _t = random.choice(_names)
+        if _t in HORN_TYPE_IDS:
+            _bot_type_choices[_s] = _t
+    if _bot_type_choices:
+        print(f"[Bots] Types this match: " + ", ".join(
+            f"slot{_s}={_t}" for _s, _t in sorted(_bot_type_choices.items())))
+
+def _apply_bot_types():
+    """Re-apply chosen bot types after a reset (same pattern as the --local4
+    --bot-types block: rebuild + apply_horn_defaults)."""
+    for _s, _t in _bot_type_choices.items():
+        if _s < len(beetles):
+            rebuild_beetle(_s, 12, 5, horn_type=_t)
+            beetles[_s].horn_type = _t
+            beetles[_s].horn_type_id = HORN_TYPE_IDS.get(_t, 0)
+            apply_horn_defaults(beetles[_s], _t)
+
+
 def reset_match():
     """Reset beetles to starting positions for new match"""
     global match_winner, blue_celebrating, red_celebrating, victory_pulse_timer, victory_confetti_timer, previous_stinger_curvature, previous_tail_rotation, blue_horn_type, red_horn_type
@@ -2987,6 +3029,10 @@ def reset_match():
     beetles[0].horn_type_id = HORN_TYPE_IDS.get(blue_horn_type, 0)
     beetles[1].horn_type = red_horn_type
     beetles[1].horn_type_id = HORN_TYPE_IDS.get(red_horn_type, 0)
+
+    # Re-apply network bot types (the loop above reverted bot slots to rhino;
+    # no-op when _bot_type_choices is empty — offline / local4 / real guests)
+    _apply_bot_types()
 
     # Camera always tracks from edge side (beetles in foreground)
 
@@ -26893,8 +26939,17 @@ try:
     # banner stays up (proper online rematch flow is a follow-up step)
     if win_banner_slot is not None and win_banner_timer > 0:
         win_banner_timer -= 1.0 / 60.0
-        if win_banner_timer <= 0 and game_state != GAME_STATE_ONLINE_PLAY:
-            print("[Game] Auto-rematch after lives-mode win (offline)")
+        # Auto-rematch: offline as before, PLUS online solo-bot matches
+        # (2026-07-26 — host-authoritative with no real guests, so a local
+        # reset is safe; real-guest online still leaves the banner up)
+        _solo_bot_rematch = (game_state == GAME_STATE_ONLINE_PLAY and network_manager
+                             and getattr(network_manager, 'bot_peers', None)
+                             and not network_manager.has_real_guests())
+        if win_banner_timer <= 0 and (game_state != GAME_STATE_ONLINE_PLAY or _solo_bot_rematch):
+            print("[Game] Auto-rematch after lives-mode win"
+                  + (" (solo bot match, rerolling bots)" if _solo_bot_rematch else " (offline)"))
+            if _solo_bot_rematch:
+                _roll_bot_types()
             reset_match()
 
     # Update bounce timers
@@ -27849,6 +27904,18 @@ try:
         if window.GUI.button(bt_text):
             show_beetle_tuning = not show_beetle_tuning
 
+        # Solo bot match controls (2026-07-26): one-click restart + bot type
+        # variety, only when hosting bots with no real guests
+        if (game_state == GAME_STATE_ONLINE_PLAY and network_manager
+                and getattr(network_manager, 'bot_peers', None)
+                and not network_manager.has_real_guests()):
+            if window.GUI.button("RESTART BOT MATCH"):
+                _roll_bot_types()
+                reset_match()
+            _btr_text = "BOT TYPES: RANDOM" if bot_types_random else "BOT TYPES: FIXED"
+            if window.GUI.button(_btr_text):
+                bot_types_random = not bot_types_random
+
     # === NETWORK / ONLINE PLAY SECTION ===
     if NETWORK_AVAILABLE and not gui_panel_off:
         window.GUI.text("")
@@ -27965,6 +28032,7 @@ try:
                     # Restore normal arena
                     simulation.init_beetle_arena()
                     build_floor_height_cache()
+                    _roll_bot_types()  # pick bot types BEFORE reset (its tail applies them)
                     reset_match()
                     print(f"[Game] Host sent START, waiting for guest sync... Delay: 8 frames")
 
