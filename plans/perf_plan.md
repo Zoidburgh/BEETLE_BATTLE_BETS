@@ -34,6 +34,11 @@ plans/collision_sync_perf_plan.md, GPU_CPU_OPT_PLAN.md, plans/multi_ball_plan.md
    async; without it stamp cost lands on the next sync = misattributed into
    ball_batch_check). Perfsync runs are diagnostic-only — strip for A/B.
 6. User feel-test gates every perf change that touches physics ordering/staleness.
+7. (2026-12-09) New `present` bucket times window.show() swapchain/GPU wait —
+   it is OUTSIDE frame_total (kept comparable to older logs): true frame period
+   = frame_total + present. If present grows as CPU buckets shrink, the wall is
+   GPU-side (see render-perf memory). Renderer breakdown is now a 120-frame
+   rolling average (was last-frame snapshot) via get_render_timing_stats().
 
 ## DO-NOT-RETRY list (measured losers)
 
@@ -47,6 +52,10 @@ plans/collision_sync_perf_plan.md, GPU_CPU_OPT_PLAN.md, plans/multi_ball_plan.md
   pipeline with a 77×77×40 box scan per pair — 22.5ms, WORSE. Never replace a
   clever algorithm with a big scan; batch OVERHEAD only.
 - **Dropping the secondary point light** (2026-07-08): within noise on Arc 130V.
+- **Lowering resolution (--res 900)** (2026-12-09): present 3.46→3.25ms,
+  scene_render 8.64→8.52 — within noise. GPU cost is upload/submit/swapchain
+  FIXED overhead, not raster-bound. Resolution is a dead lever on this iGPU;
+  stay at 1080p.
 - **Removing bots**: physics-only ~3ms, fixed render tax unchanged — no FPS move.
 - **Shrinking MAX_VOXELS (16000)**: headroom is real — 4P peak ~8813 battle
   voxels + up to 8000 background share the buffer; overflow silently drops.
@@ -123,7 +132,7 @@ Ranked by expected ms/render-frame ÷ risk. "Pure" = zero behavior change.
 |---|---|---|---|
 | 10 | `--res 900` at launch (already exists, bp:169-193) — cuts raster share of scene_draw only | variable | sharpness |
 | 11 | Narrow extract_voxels Y-scan (1,100)→(1,~60) — 1.52M cells/frame today (renderer.py:1026) | ~0.5-0.9ms | clips anything above cutoff (high throws / tall stacks) — needs height audit first |
-| 12 | Dirty-region extract (stop rescanning the whole grid to pull back what beetle_render just stamped) | big, unquantified | large project; only if Tier 1+2 aren't enough |
+| 12 | Dirty-region extract (stop rescanning the whole grid to pull back what beetle_render just stamped) | ~1.5ms (extract 2.3→~0.7) | PLANNED 2026-12-09 — full phased plan + safety rails in plans/dirty_region_plan.md |
 
 Note: runtime render-scale slider is NOT cheap in GGUI (window size = framebuffer
 size, swapchain recreate) — launch-time --res presets are the lever.
@@ -152,3 +161,5 @@ Tier 3 #12 or the (do-not-retry) GPU story.
 | 2026-07-24 | #3 lowest_point batch + #4 cluster fuse + #5 panel toggle + #6 ball small tile (stacked; logs 113356/114050) | **Cumulative day total: frame 37.86→24.26ms (26→~41 FPS pace), physics 19.3→8.5, iters 2.4→1.6, ball_batch_check 4.42→0.78, floor_collision 3.78→1.70, beetle_collision 7.01→4.36, frame max 51→31.5.** floor_collision beat the substep-scaling expectation (2.33 proportional → 1.70 measured = real #3 gain); scene variance caveat applies to ball numbers. | **WIN (stacked)** |
 | 2026-07-24 | #2 shadow mesh merged into floor+dome call (fixed-size degenerate-padded index block; renderer.py) | shadow_draw 1.36→0.21ms, floor_mesh_draw 1.55→1.22, scene_draw 4.79→3.07 (last-frame breakdowns; log 20260724_110620). Frame avg 31.2→32.0 BUT polluted by a 176ms gui hitch + 5× debris vs prior run — mechanism-level win is unambiguous, frame-level ≈ −1ms after noise. User to confirm shadows look right (ice ring, hole, sphere floor). | **WIN (mechanism confirmed)** |
 | 2026-07-24 | #1 ndrange(MAX_COLLISION_PAIRS,…) → ndrange(pair_count,…) in check_collision_pairs_kernel (bp:5555; guard `p < pair_count` dropped as redundant). | frame 37.86→31.21ms (26→30 FPS), physics 19.3→14.2, iters 2.4→2.0, batch_check per-launch 2.09→1.46ms, ball_batch_check 4.42→2.67 (log 20260724_101843 vs 20260724_095535). Caveat: single run, lighter ball combat than baseline (ball_ball_hits 245 vs 2189) — per-launch 2.09→1.46 is the robust signal. | **WIN (provisional, 1 run)** |
+| 2026-12-09 | NEW BASELINE (post-instrumentation: present bucket + averaged renderer stats). 4P online-host, no balls, 1080p, log 20261209_124200. | **48 FPS; frame_total 16.08 + present 3.46 ≈ 19.5ms, fully accounted.** Physics only 3.35 (light scene, iters 1.2). RENDER-BOUND: scene_render 8.64 (extract 2.29, scene_draw 3.83, canvas.scene ~2.3 unattributed) + present 3.46. GPU-side ≈ 5.8ms fixed. | BASELINE |
+| 2026-12-09 | #10 --res 900 vs 1080p (logs 124751 vs 124200; heavier combat in 900p run — compare buckets not FPS) | present 3.46→3.25, scene_render 8.64→8.52, extract/particles/floor flat — within noise. GPU cost is fixed upload/submit overhead, NOT raster-bound. | **REJECTED → do-not-retry** |

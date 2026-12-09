@@ -575,6 +575,7 @@ class PerformanceMonitor:
             'background',       # Background animation + extraction
             'scene_render',     # renderer.render() call
             'gui',              # GUI overlay
+            'present',          # window.show() swapchain present (GPU wait) — OUTSIDE frame_total; true frame period = frame_total + present
         ]
 
         # Rolling history for each category (in milliseconds)
@@ -794,6 +795,7 @@ def save_perf_log():
     w("")
     for line in perf_monitor.get_detailed_breakdown():
         w(line)
+    w("  NOTE: present (window.show swapchain/GPU wait) is OUTSIDE frame_total — true frame period = frame_total + present")
 
     w("")
     w("--- Physics Breakdown (avg over last 120 frames) ---")
@@ -868,18 +870,22 @@ def save_perf_log():
     w(f"  cleanup_freq_silk: every {simulation.CLEANUP_FREQUENCY_SILK} frames")
 
     rt = renderer.get_render_timing()
+    rts = renderer.get_render_timing_stats()
     if rt:
         w("")
-        w("--- Renderer Breakdown (last frame) ---")
-        w(f"  extract_all: {rt.get('extract_all', 0):.2f}ms")
-        w(f"  lighting_setup: {rt.get('lighting_setup', 0):.2f}ms")
-        w(f"  scene_draw: {rt.get('scene_draw', 0):.2f}ms")
-        w(f"    particles_draw: {rt.get('particles_draw', 0):.2f}ms (scene.particles upload+draw)")
-        w(f"    floor_mesh_draw: {rt.get('floor_mesh_draw', 0):.2f}ms (floor mesh upload+draw)")
-        w(f"    shadow_draw: {rt.get('shadow_draw', 0):.2f}ms")
+        w("--- Renderer Breakdown (avg over last 120 render frames) ---")
+        def _rt(key, indent, note=""):
+            avg, last, mx = rts.get(key, (0.0, 0.0, 0.0))
+            w(f"{indent}{key}: {avg:.2f}ms (last: {last:.2f}, max: {mx:.2f}){note}")
+        _rt('extract_all', "  ")
+        _rt('lighting_setup', "  ")
+        _rt('scene_draw', "  ")
+        _rt('particles_draw', "    ", " (scene.particles upload+draw)")
+        _rt('floor_mesh_draw', "    ", " (floor mesh upload+draw)")
+        _rt('shadow_draw', "    ")
         w(f"    sky_dome: {'ON (rides floor mesh call)' if rt.get('sky_dome_on', 0) else 'off'}")
-        w(f"  voxel_count: {rt.get('voxel_count', 0)}")
-        w(f"  floor_quads: {rt.get('floor_quads', 0)}")
+        w(f"  voxel_count: {rt.get('voxel_count', 0)} (last frame)")
+        w(f"  floor_quads: {rt.get('floor_quads', 0)} (last frame)")
 
     if game_state == GAME_STATE_ONLINE_PLAY or network_stats['total_render_frames'] > 0:
         w("")
@@ -20545,7 +20551,7 @@ physics_params = {
     "IMPULSE_MULTIPLIER": IMPULSE_MULTIPLIER,
     "RESTITUTION": RESTITUTION,
     "MOMENT_OF_INERTIA_FACTOR": MOMENT_OF_INERTIA_FACTOR,
-    "GRAVITY": 90.0,  # Adjustable gravity (60→72→90 user tune 2026-07-16, snappier falls)
+    "GRAVITY": 112.0,  # Adjustable gravity (60→72→90→112 user tune 2026-12-09, heavier feel)
     "SEPARATION_FORCE": 0.7,  # Gradual position separation on collision
     "FORWARD_SPEED": 12.5,  # Forward top speed (base before momentum bonus)
     "BACKWARD_SPEED": 7.0,  # Backward top speed (slower)
@@ -30270,7 +30276,11 @@ try:
     perf_monitor.stop('frame_total')
     perf_monitor.end_frame(physics_iterations=physics_iterations_this_frame)
 
+    # Present timed OUTSIDE frame_total (keeps frame_total comparable to pre-2026-12
+    # logs); accrues into the NEXT frame's history row — averages unaffected.
+    perf_monitor.start('present')
     safe_window_show(window)
+    perf_monitor.stop('present')
 
 except Exception as e:
     # Save crash log to file

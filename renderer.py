@@ -1979,15 +1979,31 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
         'voxel_count': count,
         'floor_quads': floor_count,
     }
+    # Rolling history for the ms keys (single frames lie — perf_plan.md protocol)
+    for _k in _RENDER_TIMING_MS_KEYS:
+        _render_timing_history[_k].append(_render_timing[_k])
 
     # NOTE: Don't render scene to canvas here - let caller add more elements first
 
 # Module-level timing storage
 _render_timing = {}
+_RENDER_TIMING_MS_KEYS = ('extract_all', 'lighting_setup', 'scene_draw',
+                          'particles_draw', 'floor_mesh_draw', 'shadow_draw')
+from collections import deque as _deque
+_render_timing_history = {_k: _deque(maxlen=120) for _k in _RENDER_TIMING_MS_KEYS}
 
 def get_render_timing():
     """Get the last frame's render timing breakdown"""
     return _render_timing
+
+def get_render_timing_stats():
+    """Rolling avg/last/max (ms) over the last 120 render() calls, per ms key.
+    Returns {key: (avg, last, max)}; empty dict until the first render."""
+    stats = {}
+    for _k, h in _render_timing_history.items():
+        if h:
+            stats[_k] = (sum(h) / len(h), h[-1], max(h))
+    return stats
 
 def handle_camera_controls(camera, window, dt):
     """Handle free-flying FPS camera controls"""
