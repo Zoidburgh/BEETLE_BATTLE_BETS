@@ -1033,6 +1033,301 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
                 _emit_merged_quad(run_start, i_end, j, k, half_grid, top_y, up, vt0, vt1)
 
 
+# ============================================================================
+# DIRTY-REGION EXTRACT (plans/dirty_region_plan.md, 2026-12-09)
+# Replaces the per-frame 1.52M-cell full-grid scan with:
+#   - a STATIC INDEX: list of grid cells that held a static voxel at arena
+#     build; per-frame we re-read voxel_type at those cells LIVE (grid stays
+#     the source of truth — a destroyed/changed cell just emits differently;
+#     only ADDED static voxels need invalidate_static_extract())
+#   - DYNAMIC WINDOWS: per-entity AABB boxes (beetles/balls/digits/...) set
+#     each frame by the caller; we scan only those cells for dynamic vtypes
+# Modes: 'on' (new path), 'off' (--fullextract, old full scan), 'audit'
+# (--extractaudit: run BOTH, compare order-independent checksums, report
+# uncovered cells; renders the OLD path so visuals stay reference).
+# ============================================================================
+
+dirty_extract_mode = 'on'  # 'on' | 'off' | 'audit' — set via set_dirty_extract_mode()
+
+def set_dirty_extract_mode(mode):
+    global dirty_extract_mode
+    dirty_extract_mode = mode
+
+MAX_STATIC_INDEX = 8000
+static_index_cells = ti.Vector.field(3, dtype=ti.i32, shape=MAX_STATIC_INDEX)
+num_static_index = ti.field(dtype=ti.i32, shape=())
+static_index_valid = False  # Python-side; rebuilt lazily in render()
+static_index_overflow = False
+_static_index_count = 0
+_audit_frame_no = 0
+_audit_mismatch_count = 0
+
+def invalidate_static_extract():
+    """Call after ANY code path that ADDS static (non-floor, non-entity)
+    voxels to the grid — arena build/switch is the main one. Removals and
+    in-place type/color changes do NOT need this (cells re-read live)."""
+    global static_index_valid
+    static_index_valid = False
+
+# Dynamic window boxes (grid-index space, inclusive min / exclusive max).
+# One field + one from_numpy per frame (a from_numpy is a ~0.1ms sync each —
+# perf_plan.md cost model). Row layout: min_i,min_j,min_k,max_i,max_j,max_k,
+# prefix (flat-cell start index of this box).
+MAX_DYN_BOXES = 24
+dyn_box_data = ti.field(dtype=ti.i32, shape=(MAX_DYN_BOXES, 7))
+_dyn_box_count = 0
+_dyn_box_total_cells = 0
+_dyn_box_overflow_warned = False
+
+def set_dynamic_boxes(boxes):
+    """boxes: list of (min_i, min_j, min_k, max_i, max_j, max_k) in GRID index
+    space, max exclusive — one per active dynamic entity. Clamped to the
+    full-scan region here. MORE than MAX_DYN_BOXES forces the full-scan path
+    (correctness over speed) rather than silently dropping coverage."""
+    global _dyn_box_count, _dyn_box_total_cells, _dyn_box_overflow_warned
+    if len(boxes) > MAX_DYN_BOXES:
+        if not _dyn_box_overflow_warned:
+            _dyn_box_overflow_warned = True
+            print(f"[Extract] WARNING: {len(boxes)} dynamic boxes > {MAX_DYN_BOXES} — falling back to full scan")
+        _dyn_box_count = 0
+        _dyn_box_total_cells = 0
+        return
+    n = len(boxes)
+    data = np.zeros((MAX_DYN_BOXES, 7), dtype=np.int32)
+    total = 0
+    for b in range(n):
+        x0, y0, z0, x1, y1, z1 = boxes[b]
+        # Clamp to the same region the full scan covers: (2,126),(1,100),(2,126)
+        x0 = max(2, min(126, x0)); x1 = max(2, min(126, x1))
+        y0 = max(1, min(100, y0)); y1 = max(1, min(100, y1))
+        z0 = max(2, min(126, z0)); z1 = max(2, min(126, z1))
+        data[b] = (x0, y0, z0, x1, y1, z1, total)
+        total += max(0, x1 - x0) * max(0, y1 - y0) * max(0, z1 - z0)
+    _dyn_box_count = n
+    _dyn_box_total_cells = total
+    if n > 0:
+        dyn_box_data.from_numpy(data)
+
+@ti.func
+def _is_floor_vtype(vtype: ti.i32) -> ti.i32:
+    return 1 if (vtype == 2 or vtype == 21) else 0  # CONCRETE / SLIPPERY
+
+@ti.func
+def _is_dynamic_vtype(vtype: ti.i32) -> ti.i32:
+    """Voxel types that MOVE across frames — covered by dynamic windows,
+    never by the static index. Classification from the Phase-0 stamper audit
+    (plans/dirty_region_plan.md); a new moving stamper MUST be added here
+    AND given a window box in beetle_physics._build_extract_boxes()."""
+    dyn = 0
+    if simulation.beetle_owner(vtype) >= 0:
+        dyn = 1  # beetle body/horn/leg voxels, all 4 slots (voxel_owner table)
+    elif vtype == 16 or vtype == 17 or (71 <= vtype <= 74):
+        dyn = 1  # balls 1-3 body/stripe
+    elif 35 <= vtype <= 39:
+        dyn = 1  # ladybug shell/spots/head/legs/wings (referee + decor)
+    elif vtype == 23 or vtype == 24:
+        dyn = 1  # score digits (billboard+bounce every frame) + referee beam
+    elif 45 <= vtype <= 49:
+        dyn = 1  # UFO hull/dome/lights/beam/rim
+    elif vtype == 15:
+        dyn = 1  # STINGER_TIP_BLACK — legacy beetle id, guard
+    return dyn
+
+@ti.kernel
+def build_static_index(voxel_field: ti.template()) -> ti.i32:
+    """Full scan collecting the CELLS of all static non-floor voxels.
+    Runs only on invalidation (arena build) — not per frame."""
+    num_static_index[None] = 0
+    for i, j, k in ti.ndrange((2, 126), (1, 100), (2, 126)):
+        vtype = voxel_field[i, j, k]
+        if vtype != 0 and vtype != 4:  # EMPTY / DEBRIS
+            if _is_floor_vtype(vtype) == 0 and _is_dynamic_vtype(vtype) == 0:
+                idx = ti.atomic_add(num_static_index[None], 1)
+                if idx < MAX_STATIC_INDEX:
+                    static_index_cells[idx] = ti.math.ivec3(i, j, k)
+    return num_static_index[None]
+
+# Audit coverage stamp: which cells the NEW path visited this frame
+audit_cover = ti.field(dtype=ti.i32, shape=(128, 128, 128))
+MAX_AUDIT_REPORT = 16
+audit_report = ti.Vector.field(4, dtype=ti.i32, shape=MAX_AUDIT_REPORT)  # i,j,k,vtype
+num_audit_report = ti.field(dtype=ti.i32, shape=())
+
+@ti.kernel
+def emit_static_index(voxel_field: ti.template(), n_grid: ti.i32,
+                      audit_frame: ti.i32):
+    """Per-frame static pass: re-read indexed cells LIVE and emit what's
+    actually there now. Deleted/changed cells self-correct; colors always
+    live (ice, pickers)."""
+    count = ti.min(num_static_index[None], MAX_STATIC_INDEX)
+    for n in range(count):
+        cell = static_index_cells[n]
+        i, j, k = cell[0], cell[1], cell[2]
+        if audit_frame >= 0:
+            audit_cover[i, j, k] = audit_frame
+        vtype = voxel_field[i, j, k]
+        if vtype != 0 and vtype != 4:
+            if _is_floor_vtype(vtype) == 0 and _is_dynamic_vtype(vtype) == 0:
+                world_x = float(i) - n_grid / 2.0
+                world_y = float(j)
+                world_z = float(k) - n_grid / 2.0
+                color = get_voxel_color(vtype, world_x, world_z)
+                _emit_nonfloor_voxel(vtype, world_x, world_y, world_z, color)
+
+@ti.kernel
+def emit_dynamic_windows(voxel_field: ti.template(), n_grid: ti.i32,
+                         box_count: ti.i32, total_cells: ti.i32,
+                         audit_frame: ti.i32):
+    """Per-frame dynamic pass: scan only the window boxes. Flat loop over the
+    exact cell total (no padded ndrange waste); overlapping boxes dedup by
+    first-box-wins so a cell never emits twice."""
+    for t in range(total_cells):
+        # Locate which box this flat index falls in (<= MAX_DYN_BOXES scans;
+        # row 6 = prefix/flat start, next row's prefix or total ends it)
+        b = 0
+        for bb in range(box_count):
+            if t >= dyn_box_data[bb, 6]:
+                b = bb
+        local = t - dyn_box_data[b, 6]
+        sy = dyn_box_data[b, 4] - dyn_box_data[b, 1]
+        sz = dyn_box_data[b, 5] - dyn_box_data[b, 2]
+        i = dyn_box_data[b, 0] + local // (sy * sz)
+        rem = local % (sy * sz)
+        j = dyn_box_data[b, 1] + rem // sz
+        k = dyn_box_data[b, 2] + rem % sz
+        # First-box-wins dedup: skip if an EARLIER box also contains this cell
+        owned = 1
+        for bb in range(b):
+            if (i >= dyn_box_data[bb, 0] and i < dyn_box_data[bb, 3]
+                    and j >= dyn_box_data[bb, 1] and j < dyn_box_data[bb, 4]
+                    and k >= dyn_box_data[bb, 2] and k < dyn_box_data[bb, 5]):
+                owned = 0
+        if owned == 1:
+            if audit_frame >= 0:
+                audit_cover[i, j, k] = audit_frame
+            vtype = voxel_field[i, j, k]
+            if vtype != 0 and vtype != 4 and _is_dynamic_vtype(vtype) == 1:
+                world_x = float(i) - n_grid / 2.0
+                world_y = float(j)
+                world_z = float(k) - n_grid / 2.0
+                color = get_voxel_color(vtype, world_x, world_z)
+                _emit_nonfloor_voxel(vtype, world_x, world_y, world_z, color)
+
+checksum_out = ti.field(dtype=ti.f64, shape=3)  # pos-sum, color-sum, radius-sum
+
+@ti.kernel
+def extract_checksum():
+    """Order-independent summary of the current render buffer [0, num_voxels)
+    into checksum_out (f64 atomics — the two paths emit in different orders,
+    f64 keeps the rounding wobble far below any real mismatch)."""
+    checksum_out[0] = 0.0
+    checksum_out[1] = 0.0
+    checksum_out[2] = 0.0
+    count = ti.min(num_voxels[None], MAX_VOXELS)
+    for n in range(count):
+        p = voxel_positions[n]
+        c = voxel_colors[n]
+        ti.atomic_add(checksum_out[0], ti.cast(p[0] + p[1] + p[2], ti.f64))
+        ti.atomic_add(checksum_out[1], ti.cast(c[0] + c[1] + c[2], ti.f64))
+        ti.atomic_add(checksum_out[2], ti.cast(voxel_radii[n], ti.f64))
+
+@ti.kernel
+def audit_find_uncovered(voxel_field: ti.template(), audit_frame: ti.i32):
+    """On checksum mismatch: full scan for non-floor voxels the new path never
+    VISITED this frame (cell outside every window + not in static index) —
+    names the blind spot instead of just flagging it."""
+    num_audit_report[None] = 0
+    for i, j, k in ti.ndrange((2, 126), (1, 100), (2, 126)):
+        vtype = voxel_field[i, j, k]
+        if vtype != 0 and vtype != 4 and _is_floor_vtype(vtype) == 0:
+            if audit_cover[i, j, k] != audit_frame:
+                idx = ti.atomic_add(num_audit_report[None], 1)
+                if idx < MAX_AUDIT_REPORT:
+                    audit_report[idx] = ti.math.ivec4(i, j, k, vtype)
+
+
+@ti.func
+def _emit_nonfloor_voxel(vtype: ti.i32, world_x: ti.f32, world_y: ti.f32,
+                         world_z: ti.f32, color: ti.math.vec3):
+    """Emit one non-floor voxel into the render particle buffer.
+
+    THE single copy of the emit logic (sub-voxel smoothing, rotation
+    residual, squash & stretch, per-type radius) — shared by the full-scan
+    extract, the static-index pass, and the dynamic-window pass
+    (plans/dirty_region_plan.md) so the paths cannot diverge per-voxel."""
+    idx = ti.atomic_add(num_voxels[None], 1)
+    if idx < MAX_VOXELS:
+        # Sub-voxel smoothing: beetle/ball voxels carry their
+        # owner's fractional render offset + rotation residual
+        off = ti.math.vec3(0.0, 0.0, 0.0)
+        frac_owner = simulation.beetle_owner(vtype)
+        if vtype == 16 or vtype == 17:  # Ball 1 body/stripe
+            frac_owner = 4
+        elif vtype == 71 or vtype == 72:  # Ball 2 (MB2)
+            frac_owner = 6
+        elif vtype == 73 or vtype == 74:  # Ball 3 (MB2)
+            frac_owner = 7
+        elif 35 <= vtype <= 39:  # Ladybug shell/spots/head/legs/wings
+            # One shared slot: in practice only the flying referee
+            # exists (last-drawn ladybug wins if more are spawned)
+            frac_owner = 5
+        pos = ti.math.vec3(world_x, world_y, world_z)
+        if frac_owner >= 0:
+            off = owner_frac_offset[frac_owner]
+            rr = owner_rot_residual[frac_owner]
+            if rr[0] != 0.0 or rr[1] != 0.0 or rr[2] != 0.0:
+                pv = owner_rot_pivot[frac_owner]
+                p = pos - pv
+                # Yaw (Y axis) — same convention as the place kernels
+                cy = ti.cos(rr[0])
+                sy = ti.sin(rr[0])
+                p = ti.math.vec3(p[0] * cy - p[2] * sy, p[1],
+                                 p[0] * sy + p[2] * cy)
+                # Pitch (Z axis) + roll (X axis) — ball spin; residuals
+                # are tiny so axis-order error is negligible
+                cp = ti.cos(rr[1])
+                sp = ti.sin(rr[1])
+                p = ti.math.vec3(p[0] * cp - p[1] * sp,
+                                 p[0] * sp + p[1] * cp, p[2])
+                cr = ti.cos(rr[2])
+                sr = ti.sin(rr[2])
+                p = ti.math.vec3(p[0], p[1] * cr - p[2] * sr,
+                                 p[1] * sr + p[2] * cr)
+                pos = p + pv
+            # Squash & stretch: scale around the contact point in
+            # a YAW-ROTATED frame (2026-07-18): sq[0] compresses
+            # along the impact axis given by owner_squash_yaw
+            # (0 = world-aligned, identical to the old vertical
+            # bounce math), sq[1] vertical about squash_pivot_y,
+            # sq[2] tangential. Deformation stays impact-aligned
+            # while the ball's spin rotates through it — which is
+            # what a real compressed ball does
+            sq = owner_squash[frac_owner]
+            if sq[0] != 1.0 or sq[1] != 1.0 or sq[2] != 1.0:
+                pv2 = owner_rot_pivot[frac_owner]
+                spy = owner_squash_pivot_y[frac_owner]
+                syaw = owner_squash_yaw[frac_owner]
+                cqy = ti.cos(syaw)
+                sqy = ti.sin(syaw)
+                qx = pos[0] - pv2[0]
+                qy = pos[1] - spy
+                qz = pos[2] - pv2[2]
+                rqx = qx * cqy + qz * sqy
+                rqz = -qx * sqy + qz * cqy
+                rqx *= sq[0]
+                qy *= sq[1]
+                rqz *= sq[2]
+                pos = ti.math.vec3(pv2[0] + rqx * cqy - rqz * sqy,
+                                   spy + qy,
+                                   pv2[2] + rqx * sqy + rqz * cqy)
+        voxel_positions[idx] = pos + off
+        voxel_colors[idx] = color
+        if vtype == 23 or vtype == 24:  # SCORE_DIGIT_BLUE or SCORE_DIGIT_RED
+            voxel_radii[idx] = VOXEL_RADIUS * 0.72
+        else:
+            voxel_radii[idx] = VOXEL_RADIUS
+
+
 @ti.kernel
 def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: ti.i32, skip_floor: ti.i32):
     """Extract arena/beetle voxels into render buffer (split from megakernel for faster compilation)."""
@@ -1480,78 +1775,9 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                         voxel_colors[idx] = color
                         voxel_radii[idx] = VOXEL_RADIUS
             else:
-                # Non-floor voxels → particle buffer (spheres)
-                idx = ti.atomic_add(num_voxels[None], 1)
-                if idx < MAX_VOXELS:
-                    # Sub-voxel smoothing: beetle/ball voxels carry their
-                    # owner's fractional render offset + rotation residual
-                    off = ti.math.vec3(0.0, 0.0, 0.0)
-                    frac_owner = simulation.beetle_owner(vtype)
-                    if vtype == 16 or vtype == 17:  # Ball 1 body/stripe
-                        frac_owner = 4
-                    elif vtype == 71 or vtype == 72:  # Ball 2 (MB2)
-                        frac_owner = 6
-                    elif vtype == 73 or vtype == 74:  # Ball 3 (MB2)
-                        frac_owner = 7
-                    elif 35 <= vtype <= 39:  # Ladybug shell/spots/head/legs/wings
-                        # One shared slot: in practice only the flying referee
-                        # exists (last-drawn ladybug wins if more are spawned)
-                        frac_owner = 5
-                    pos = ti.math.vec3(world_x, world_y, world_z)
-                    if frac_owner >= 0:
-                        off = owner_frac_offset[frac_owner]
-                        rr = owner_rot_residual[frac_owner]
-                        if rr[0] != 0.0 or rr[1] != 0.0 or rr[2] != 0.0:
-                            pv = owner_rot_pivot[frac_owner]
-                            p = pos - pv
-                            # Yaw (Y axis) — same convention as the place kernels
-                            cy = ti.cos(rr[0])
-                            sy = ti.sin(rr[0])
-                            p = ti.math.vec3(p[0] * cy - p[2] * sy, p[1],
-                                             p[0] * sy + p[2] * cy)
-                            # Pitch (Z axis) + roll (X axis) — ball spin; residuals
-                            # are tiny so axis-order error is negligible
-                            cp = ti.cos(rr[1])
-                            sp = ti.sin(rr[1])
-                            p = ti.math.vec3(p[0] * cp - p[1] * sp,
-                                             p[0] * sp + p[1] * cp, p[2])
-                            cr = ti.cos(rr[2])
-                            sr = ti.sin(rr[2])
-                            p = ti.math.vec3(p[0], p[1] * cr - p[2] * sr,
-                                             p[1] * sr + p[2] * cr)
-                            pos = p + pv
-                        # Squash & stretch: scale around the contact point in
-                        # a YAW-ROTATED frame (2026-07-18): sq[0] compresses
-                        # along the impact axis given by owner_squash_yaw
-                        # (0 = world-aligned, identical to the old vertical
-                        # bounce math), sq[1] vertical about squash_pivot_y,
-                        # sq[2] tangential. Deformation stays impact-aligned
-                        # while the ball's spin rotates through it — which is
-                        # what a real compressed ball does
-                        sq = owner_squash[frac_owner]
-                        if sq[0] != 1.0 or sq[1] != 1.0 or sq[2] != 1.0:
-                            pv2 = owner_rot_pivot[frac_owner]
-                            spy = owner_squash_pivot_y[frac_owner]
-                            syaw = owner_squash_yaw[frac_owner]
-                            cqy = ti.cos(syaw)
-                            sqy = ti.sin(syaw)
-                            qx = pos[0] - pv2[0]
-                            qy = pos[1] - spy
-                            qz = pos[2] - pv2[2]
-                            rqx = qx * cqy + qz * sqy
-                            rqz = -qx * sqy + qz * cqy
-                            rqx *= sq[0]
-                            qy *= sq[1]
-                            rqz *= sq[2]
-                            pos = ti.math.vec3(pv2[0] + rqx * cqy - rqz * sqy,
-                                               spy + qy,
-                                               pv2[2] + rqx * sqy + rqz * cqy)
-                    voxel_positions[idx] = pos + off
-                    voxel_colors[idx] = color
-                    if vtype == 23 or vtype == 24:  # SCORE_DIGIT_BLUE or SCORE_DIGIT_RED
-                        voxel_radii[idx] = VOXEL_RADIUS * 0.72
-                    else:
-                        voxel_radii[idx] = VOXEL_RADIUS
+                # Non-floor voxels → particle buffer (spheres); emit logic
+                # shared with the dirty-region extract paths (ONE copy)
+                _emit_nonfloor_voxel(vtype, world_x, world_y, world_z, color)
 
 # Rotation-residual smoothing: beetles/ball are STAMPED into the grid at a
 # QUANTIZED rotation; the leftover angle (continuous render rotation minus
@@ -1839,6 +2065,8 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     # Extract voxels (arena/beetles) and particles (debris/spray/silk/projectiles/bg)
     # Split into 2 kernels for faster compilation (~60s each vs ~120s monolithic)
     global floor_cache_valid, cached_floor_count
+    global static_index_valid, static_index_overflow, _static_index_count
+    global _audit_frame_no, _audit_mismatch_count
     num_voxels[None] = 0  # Reset counter
     use_mesh = 1 if mesh_floor_enabled else 0
     skip_floor = 0
@@ -1847,7 +2075,73 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
         skip_floor = 1
     else:
         num_floor_quads[None] = 0  # Reset floor mesh counter (rebuilding)
-    extract_voxels(voxel_field, n_grid, use_mesh, skip_floor)
+
+    # Dirty-region path (plans/dirty_region_plan.md): static index + dynamic
+    # windows instead of the 1.52M-cell full scan. Only when the floor mesh is
+    # cached (floor-rebuild frames — ice/hole/board-break — need the full
+    # kernel anyway) and the caller has supplied window boxes this frame.
+    new_path = (dirty_extract_mode != 'off' and skip_floor == 1
+                and not static_index_overflow and _dyn_box_count > 0)
+    if new_path and not static_index_valid:
+        _static_index_count = build_static_index(voxel_field)
+        static_index_valid = True
+        if _static_index_count > MAX_STATIC_INDEX:
+            static_index_overflow = True
+            new_path = False
+            print(f"[Extract] WARNING: static index overflow ({_static_index_count} > {MAX_STATIC_INDEX}) — dirty-region extract disabled, using full scan")
+    if new_path:
+        if dirty_extract_mode == 'audit':
+            _audit_frame_no += 1
+            if _static_index_count > 0:
+                emit_static_index(voxel_field, n_grid, _audit_frame_no)
+            if _dyn_box_total_cells > 0:
+                emit_dynamic_windows(voxel_field, n_grid, _dyn_box_count,
+                                     _dyn_box_total_cells, _audit_frame_no)
+            extract_checksum()
+            new_count = num_voxels[None]
+            new_cs = [checksum_out[0], checksum_out[1], checksum_out[2]]
+            # Reference pass (old full scan) — ALSO what gets rendered in
+            # audit mode, so visuals stay reference while the machine compares
+            num_voxels[None] = 0
+            extract_voxels(voxel_field, n_grid, use_mesh, skip_floor)
+            extract_checksum()
+            old_count = num_voxels[None]
+            old_cs = [checksum_out[0], checksum_out[1], checksum_out[2]]
+            if (new_count != old_count
+                    or any(abs(a - b) > 0.01 for a, b in zip(new_cs, old_cs))):
+                _audit_mismatch_count += 1
+                if _audit_mismatch_count <= 20:
+                    _lines = [f"[ExtractAudit] MISMATCH #{_audit_mismatch_count} frame {_audit_frame_no}: "
+                              f"count new={new_count} old={old_count}, "
+                              f"possum new={new_cs[0]:.3f} old={old_cs[0]:.3f}, "
+                              f"colsum new={new_cs[1]:.3f} old={old_cs[1]:.3f}"]
+                    audit_find_uncovered(voxel_field, _audit_frame_no)
+                    n_rep = min(num_audit_report[None], MAX_AUDIT_REPORT)
+                    rep = audit_report.to_numpy()
+                    for r in range(n_rep):
+                        i, j, k, vt = rep[r]
+                        _lines.append(f"[ExtractAudit]   uncovered cell ({i},{j},{k}) vtype={vt} "
+                                      f"world=({i - 64},{j},{k - 64})")
+                    if n_rep == 0:
+                        _lines.append("[ExtractAudit]   (no uncovered cells — mismatch is emit-side: "
+                                      "double-emit or classification drift, not a window gap)")
+                    if _audit_mismatch_count == 20:
+                        _lines.append("[ExtractAudit] 20 mismatches — suppressing further reports this run")
+                    for _ln in _lines:
+                        print(_ln)
+                    try:  # console output is lost on double-click launches — keep a file copy
+                        with open("extract_audit.log", "a") as _f:
+                            _f.write("\n".join(_lines) + "\n")
+                    except OSError:
+                        pass
+        else:
+            if _static_index_count > 0:
+                emit_static_index(voxel_field, n_grid, -1)
+            if _dyn_box_total_cells > 0:
+                emit_dynamic_windows(voxel_field, n_grid, _dyn_box_count,
+                                     _dyn_box_total_cells, -1)
+    else:
+        extract_voxels(voxel_field, n_grid, use_mesh, skip_floor)
     extract_particles()
     _t_merge0 = time.perf_counter()
     if use_mesh and not skip_floor:

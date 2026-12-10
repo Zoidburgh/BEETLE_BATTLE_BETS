@@ -1,6 +1,67 @@
 # Dirty-Region Extract Plan (perf_plan.md candidate #12)
 
-Status: PLANNED 2026-12-09, not started.
+Status: **IMPLEMENTED 2026-12-09** (same day as planned) — Phases 0-3 all landed
+in one pass; kernels JIT-verified headless (_extract_smoke_test.py). Awaiting
+user audit tour + perf A/B. Default ON; `--fullextract` reverts; `--extractaudit`
+machine-verifies.
+
+## Phase 0 audit results (2026-12-09, two-agent sweep — full tables in the
+## session, key conclusions here)
+
+- **simulation.py (110 writes): ALL floor-type or arena-build.** Live writers
+  are only the 12 arena floor kernels (CONCRETE y=33 slab), bowl ring
+  (SLIPPERY), goal-pit clears. STEEL/GOAL writers = dead code (cathedral/
+  fortress/colosseum/golden-gate sculptures, no callers). **Zero live static
+  non-floor voxels in normal play** — static index is empty insurance.
+- **beetle_physics.py (68 writes incl. the nested-bracket one at
+  clear_dirty_voxels).** Live DYNAMIC stampers: per-slot beetle kernels
+  (vtypes via voxel_owner table), render_ball_fast (16/17, 71-74),
+  place_ladybug_kernel (35-39), place_ufo_kernel + beam (45-49),
+  render_score_digit (23/24, billboarded+bounce-scaled every frame),
+  render_referee_beam (borrows 23/24, freeform spiral after goals).
+  STATIC: title/loading text (40-44) — title states use full path anyway.
+  DEAD: place_beetle_rotated, assembly grid stampers, place_shadow_kernel
+  (shadows = mesh discs), clear_shadow_layer. beetle_controls.py /
+  beetle_rotation.py are standalone prototypes, not imported.
+- Digit clear boxes (copied as window boxes): blue x88-103 y43-84 z56-71,
+  red x24-39 (same y/z). Beetle worst extent: giraffe +25 fwd / -14 rear /
+  +24 up (clear_beetles_bounded uses margin 26/23).
+
+## As-implemented design notes (deltas from the original sketch)
+
+1. **Static CACHE became a static INDEX of cells**: it stores only (i,j,k) of
+   static-class cells at build time; every frame re-READS voxel_type + color
+   live at those cells. Deletions/type-changes/color-changes (ice, pickers,
+   flashes) self-correct with zero invalidation; only ADDITIONS need
+   invalidate_static_extract() (wired: update_pending_arena_switch tail +
+   the two netplay arena-restore sites).
+2. **Beetle windows are EXACT, not estimated**: the live stamp kernel updates
+   beetle_stamp_bounds[slot] (atomic min/max beside the dirty-voxel record,
+   reset in kernel prologue) — the window IS the stamped AABB +1. No giraffe
+   worst-casing, no tilt math.
+3. Ball/digit/UFO/ladybug boxes are Python-computed (ball r+4; digits = the
+   fixed clear boxes; UFO one tall box floor→saucer covering the beam;
+   ladybug ±22 h / -14+24 v — first audit tour caught the referee's 30°
+   flight tilt rotating antennae to +20/legs to -10 vs the original
+   -8..+15 box; vtype 37/38 mismatches on ~92% of frames, fixed same day).
+4. **Referee goal beam → full-scan fallback** (returns [] boxes while
+   referee_beam_active): freeform spiral, rare, ~seconds — not worth a window.
+   Same fallback: title/menu states, >24 boxes, static-index overflow.
+5. Floor parity: new path only runs when skip_floor==1, where the full kernel
+   also emits zero floor particles (edge-sphere emission only happens on
+   floor-rebuild frames, which always take the full path). Ice/hole/board
+   break → floor cache invalid → full path every frame (no benefit there,
+   by design).
+6. Windowed kernel: one flat loop over exact total cells (no padded ndrange),
+   box located by prefix, first-box-wins dedup on overlaps. One consolidated
+   from_numpy per frame for boxes; one to_numpy for beetle bounds.
+7. Audit mode renders the OLD path's buffer (reference visuals) while
+   comparing counts + f64 order-independent checksums every frame; on
+   mismatch prints and runs audit_find_uncovered → exact (i,j,k,vtype) of
+   any cell the new path failed to visit (audit_cover stamp field).
+
+## Original plan below (kept for rationale)
+
 Goal: stop rescanning the whole voxel grid every render frame to pull back what
 the stamp kernels just wrote. extract_all averages ~2.3ms (12-09 baseline);
 target ≤0.8ms → ~1.5ms off a ~19.5ms frame. This is the biggest CPU render

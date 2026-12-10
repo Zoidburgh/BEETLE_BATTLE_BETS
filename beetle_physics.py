@@ -442,6 +442,16 @@ if SPHERE_FLOOR_MODE:
     renderer.mesh_floor_enabled = False
     print("[PerfTest] Sphere floor mode (mesh floor disabled)")
 
+# Dirty-region extract flags (plans/dirty_region_plan.md):
+# --fullextract = kill-switch back to the old full-grid scan;
+# --extractaudit = run BOTH paths every frame, machine-compare, render old
+if '--fullextract' in sys.argv:
+    renderer.set_dirty_extract_mode('off')
+    print("[Extract] Full-scan extract mode (--fullextract)")
+elif '--extractaudit' in sys.argv:
+    renderer.set_dirty_extract_mode('audit')
+    print("[Extract] AUDIT mode: dirty-region + full scan every frame, mismatches print below")
+
 # --bots N: host-side network bots (see 4_player_steam.md A1). With no real
 # guest connected, hosting + START runs a solo bot match on one machine.
 NET_BOTS_REQUESTED = '--bots' in sys.argv
@@ -750,6 +760,70 @@ collision_stats = {
 # reuse the result instead of launching their own check_collision_kernel.
 pair_collision_last = {}
 
+def _build_extract_boxes():
+    """Dirty-region extract (plans/dirty_region_plan.md): one grid-space AABB
+    (max-EXCLUSIVE) per dynamic stamper active this frame. Returning [] forces
+    the full-scan extract — the correct fallback — outside gameplay and while
+    the referee goal beam spirals (freeform path, rare, not worth a window).
+    MUST stay in sync with renderer._is_dynamic_vtype: every vtype classified
+    dynamic needs a box here while its stamper runs."""
+    if game_state not in (GAME_STATE_LOCAL_PLAY, GAME_STATE_ONLINE_PLAY):
+        return []
+    if referee_beam_active:
+        return []
+    boxes = []
+    # Beetles: EXACT stamped AABB from the stamp kernel's atomics (+1 margin;
+    # +2 on max = +1 margin and inclusive->exclusive)
+    bounds = beetle_stamp_bounds.to_numpy()
+    for _slot in range(active_player_count):
+        if not beetles[_slot].active:
+            continue
+        _bb = bounds[_slot]
+        if _bb[3] < _bb[0]:
+            continue  # kernel ran but stamped nothing (sentinel bounds)
+        boxes.append((int(_bb[0]) - 1, int(_bb[1]) - 1, int(_bb[2]) - 1,
+                      int(_bb[3]) + 2, int(_bb[4]) + 2, int(_bb[5]) + 2))
+    # Balls: center +- (radius + stripe/offset margin)
+    for _bx in balls:
+        if _bx.active and getattr(_bx, 'visible', True):
+            _br = int(_bx.radius) + 4
+            _bi = int(_bx.x) + 64
+            _bj = int(_bx.y + RENDER_Y_OFFSET)
+            _bk = int(_bx.z) + 64
+            boxes.append((_bi - _br, _bj - _br, _bk - _br,
+                          _bi + _br + 1, _bj + _br + 1, _bk + _br + 1))
+    # Score digits: fixed fat regions (mirror clear_score_digits boxes —
+    # cover billboard rotation + up-to-3x bounce scale)
+    boxes.append((88, 43, 56, 104, 85, 72))
+    boxes.append((24, 43, 56, 40, 85, 72))
+    # UFO saucer + beam: one tall box, floor to above saucer (beam is
+    # vertical under the render position; clears don't need coverage)
+    if ufo_mode:
+        _ui = int(ufo_render_x) + 64
+        _uk = int(ufo_render_z) + 64
+        _uj = int(UFO_ALTITUDE + RENDER_Y_OFFSET)
+        boxes.append((_ui - 17, 30, _uk - 17, _ui + 18, _uj + 9, _uk + 18))
+    # Ladybugs: referee (default on) + dev-spawned ones
+    _lbs = []
+    if referee_ladybug is not None and referee_enabled:
+        _lbs.append(referee_ladybug)
+    if test_ladybug is not None:
+        _lbs.append(test_ladybug)
+    _lbs.extend(active_ladybugs)
+    for _lb in _lbs:
+        _li = int(_lb.x) + 64
+        _lj = int(_lb.y + RENDER_Y_OFFSET)
+        _lk = int(_lb.z) + 64
+        # Horizontal +-22: antenna local_x reaches 18 under any yaw + head
+        # turn/wobble. Vertical -14..+24: the referee flies with body_tilt
+        # ~30deg(+-18) which rotates antennae to ~+20 ABOVE center and legs
+        # ~-10 below (audit 2026-12-09 caught exactly this: vtype 37/38
+        # uncovered at center+16..+21 and center-10 — don't re-tighten
+        # without an --extractaudit tour)
+        boxes.append((_li - 22, _lj - 14, _lk - 22, _li + 23, _lj + 25, _lk + 23))
+    return boxes
+
+
 def save_perf_log():
     """Write perf_log.txt plus a timestamped archive copy under perf_logs/.
 
@@ -886,6 +960,10 @@ def save_perf_log():
         w(f"    sky_dome: {'ON (rides floor mesh call)' if rt.get('sky_dome_on', 0) else 'off'}")
         w(f"  voxel_count: {rt.get('voxel_count', 0)} (last frame)")
         w(f"  floor_quads: {rt.get('floor_quads', 0)} (last frame)")
+        w(f"  extract_mode: {renderer.dirty_extract_mode} (static_index {renderer._static_index_count} cells, "
+          f"dyn_boxes {renderer._dyn_box_count} = {renderer._dyn_box_total_cells} cells vs full-scan 1522704)")
+        if renderer.dirty_extract_mode == 'audit':
+            w(f"  extract_audit: {renderer._audit_mismatch_count} mismatches over {renderer._audit_frame_no} audited frames")
 
     if game_state == GAME_STATE_ONLINE_PLAY or network_stats['total_render_frames'] > 0:
         w("")
@@ -7377,6 +7455,12 @@ HOURGLASS_SLOPE_GPU = (HOURGLASS_TIP_GPU - HOURGLASS_WAIST_GPU) / HOURGLASS_LENG
 # Max voxels per beetle: body(600) + legs(180) + tips(40) = 820
 # Two beetles: 1640, use 2000 for safety
 MAX_DIRTY_VOXELS = 5000  # Increased to handle 2 beetles at max size (back_body_height=8, with horns/tail/legs)
+
+# Dirty-region extract (plans/dirty_region_plan.md): exact AABB of what each
+# slot's stamp kernel wrote THIS frame — min x,y,z / max x,y,z (max INCLUSIVE).
+# Reset in the stamp kernel's prologue, updated by the same atomics that feed
+# the dirty-voxel list, read back once per frame to build the extract windows.
+beetle_stamp_bounds = ti.field(ti.i32, shape=(4, 6))
 dirty_voxel_x = ti.field(ti.i32, shape=MAX_DIRTY_VOXELS)
 dirty_voxel_y = ti.field(ti.i32, shape=MAX_DIRTY_VOXELS)
 dirty_voxel_z = ti.field(ti.i32, shape=MAX_DIRTY_VOXELS)
@@ -8776,6 +8860,14 @@ def make_place_beetle_kernel(slot):
         center_z = int(world_z + simulation.n_grid / 2.0)
         base_y = int(world_y + RENDER_Y_OFFSET)  # Apply Y offset for rendering below floor
 
+        # Reset this slot's stamp AABB (dirty-region extract windows)
+        beetle_stamp_bounds[slot, 0] = 10000
+        beetle_stamp_bounds[slot, 1] = 10000
+        beetle_stamp_bounds[slot, 2] = 10000
+        beetle_stamp_bounds[slot, 3] = -10000
+        beetle_stamp_bounds[slot, 4] = -10000
+        beetle_stamp_bounds[slot, 5] = -10000
+
         # Rotation matrices for yaw, pitch, roll
         cos_yaw = ti.cos(rotation)
         sin_yaw = ti.sin(rotation)
@@ -9109,6 +9201,12 @@ def make_place_beetle_kernel(slot):
                         voxel_color = _stripe_id
 
                     simulation.voxel_type[grid_x, grid_y, grid_z] = voxel_color
+                    ti.atomic_min(beetle_stamp_bounds[slot, 0], grid_x)
+                    ti.atomic_min(beetle_stamp_bounds[slot, 1], grid_y)
+                    ti.atomic_min(beetle_stamp_bounds[slot, 2], grid_z)
+                    ti.atomic_max(beetle_stamp_bounds[slot, 3], grid_x)
+                    ti.atomic_max(beetle_stamp_bounds[slot, 4], grid_y)
+                    ti.atomic_max(beetle_stamp_bounds[slot, 5], grid_z)
                     # Track this voxel for efficient clearing later
                     idx = ti.atomic_add(dirty_voxel_count[None], 1)
                     if idx < MAX_DIRTY_VOXELS:
@@ -9257,6 +9355,12 @@ def make_place_beetle_kernel(slot):
                     existing_leg = simulation.voxel_type[grid_x, grid_y, grid_z]
                     if existing_leg != simulation.CONCRETE and existing_leg != simulation.SHADOW and existing_leg != simulation.SLIPPERY and existing_leg != simulation.GOAL:
                         simulation.voxel_type[grid_x, grid_y, grid_z] = leg_color
+                        ti.atomic_min(beetle_stamp_bounds[slot, 0], grid_x)
+                        ti.atomic_min(beetle_stamp_bounds[slot, 1], grid_y)
+                        ti.atomic_min(beetle_stamp_bounds[slot, 2], grid_z)
+                        ti.atomic_max(beetle_stamp_bounds[slot, 3], grid_x)
+                        ti.atomic_max(beetle_stamp_bounds[slot, 4], grid_y)
+                        ti.atomic_max(beetle_stamp_bounds[slot, 5], grid_z)
                         # Track this voxel for efficient clearing later
                         idx = ti.atomic_add(dirty_voxel_count[None], 1)
                         if idx < MAX_DIRTY_VOXELS:
@@ -9309,6 +9413,12 @@ def make_place_beetle_kernel(slot):
                     existing_tip = simulation.voxel_type[grid_x, grid_y, grid_z]
                     if existing_tip != simulation.CONCRETE and existing_tip != simulation.SHADOW and existing_tip != simulation.SLIPPERY and existing_tip != simulation.GOAL:
                         simulation.voxel_type[grid_x, grid_y, grid_z] = leg_tip_color
+                        ti.atomic_min(beetle_stamp_bounds[slot, 0], grid_x)
+                        ti.atomic_min(beetle_stamp_bounds[slot, 1], grid_y)
+                        ti.atomic_min(beetle_stamp_bounds[slot, 2], grid_z)
+                        ti.atomic_max(beetle_stamp_bounds[slot, 3], grid_x)
+                        ti.atomic_max(beetle_stamp_bounds[slot, 4], grid_y)
+                        ti.atomic_max(beetle_stamp_bounds[slot, 5], grid_z)
                         # Track this voxel for efficient clearing later
                         idx = ti.atomic_add(dirty_voxel_count[None], 1)
                         if idx < MAX_DIRTY_VOXELS:
@@ -13173,6 +13283,7 @@ def update_pending_arena_switch(dt):
             simulation.render_bowl_perimeter()
             simulation.clear_goal_pit_floor()
         build_floor_height_cache()
+        renderer.invalidate_static_extract()  # arena rebuild = static voxels may have been added
     else:
         # Still waiting
         pending_arena_switch = (mode_name, delay_remaining)
@@ -15225,14 +15336,58 @@ def clear_ladybug_bounded(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32):
                    vtype == simulation.LADYBUG_WINGS:
                     simulation.voxel_type[i, j, k] = simulation.EMPTY
 
+# Exact stamped AABB per ladybug render slot (0=referee, 1=test, 2+=circle
+# cheerleaders) — same trick as beetle_stamp_bounds: reset in the stamp
+# kernel's prologue, atomic min/max beside each voxel write, then next
+# frame's clear scans ONLY this box instead of a margin-28 (57³ ≈ 185k cell)
+# sweep twice per ladybug (was ~370k cells/frame for the referee alone).
+MAX_LADYBUG_SLOTS = 8
+ladybug_stamp_bounds = ti.field(ti.i32, shape=(MAX_LADYBUG_SLOTS, 6))
+ladybug_stamp_bounds.from_numpy(np.array(
+    [[10000, 10000, 10000, -10000, -10000, -10000]] * MAX_LADYBUG_SLOTS,
+    dtype=np.int32))
+
+@ti.kernel
+def clear_ladybug_exact(bounds_slot: ti.i32):
+    """Clear last frame's ladybug voxels using the EXACT stamped AABB
+    (inclusive bounds; sentinel min>max = nothing stamped = no-op)."""
+    x0 = ladybug_stamp_bounds[bounds_slot, 0]
+    y0 = ladybug_stamp_bounds[bounds_slot, 1]
+    z0 = ladybug_stamp_bounds[bounds_slot, 2]
+    x1 = ladybug_stamp_bounds[bounds_slot, 3]
+    y1 = ladybug_stamp_bounds[bounds_slot, 4]
+    z1 = ladybug_stamp_bounds[bounds_slot, 5]
+    sy = ti.max(0, y1 - y0 + 1)
+    sz = ti.max(0, z1 - z0 + 1)
+    vol = ti.max(0, x1 - x0 + 1) * sy * sz  # 0 on sentinel (nothing stamped)
+    for t in range(vol):  # top-level loop = parallelized
+        i = x0 + t // (sy * sz)
+        rem = t % (sy * sz)
+        j = y0 + rem // sz
+        k = z0 + rem % sz
+        vtype = simulation.voxel_type[i, j, k]
+        if vtype == simulation.LADYBUG_SHELL or vtype == simulation.LADYBUG_SPOTS or \
+           vtype == simulation.LADYBUG_HEAD or vtype == simulation.LADYBUG_LEGS or \
+           vtype == simulation.LADYBUG_WINGS:
+            simulation.voxel_type[i, j, k] = simulation.EMPTY
+
 @ti.kernel
 def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
                          rotation: ti.f32, body_tilt: ti.f32, body_roll: ti.f32,
-                         kick_phase: ti.f32, wing_phase: ti.f32, head_turn: ti.f32):
+                         kick_phase: ti.f32, wing_phase: ti.f32, head_turn: ti.f32,
+                         bounds_slot: ti.i32):
     """Place a ladybug at world position with rotation, tilt, roll, kick, wing flap, and head turn"""
     center_x = int(world_x + simulation.n_grid / 2.0)
     center_z = int(world_z + simulation.n_grid / 2.0)
     base_y = int(world_y + RENDER_Y_OFFSET)
+
+    # Reset this slot's stamp AABB (consumed by next frame's exact clear)
+    ladybug_stamp_bounds[bounds_slot, 0] = 10000
+    ladybug_stamp_bounds[bounds_slot, 1] = 10000
+    ladybug_stamp_bounds[bounds_slot, 2] = 10000
+    ladybug_stamp_bounds[bounds_slot, 3] = -10000
+    ladybug_stamp_bounds[bounds_slot, 4] = -10000
+    ladybug_stamp_bounds[bounds_slot, 5] = -10000
 
     cos_rot = ti.cos(rotation)
     sin_rot = ti.sin(rotation)
@@ -15296,6 +15451,12 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
             existing = simulation.voxel_type[grid_x, grid_y, grid_z]
             if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL:
                 simulation.voxel_type[grid_x, grid_y, grid_z] = vtype
+                ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 0], grid_x)
+                ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 1], grid_y)
+                ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 2], grid_z)
+                ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 3], grid_x)
+                ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 4], grid_y)
+                ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 5], grid_z)
 
     # Place wing voxels with flapping animation
     for wing_id in range(2):
@@ -15340,6 +15501,12 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
                 existing = simulation.voxel_type[grid_x, grid_y, grid_z]
                 if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL:
                     simulation.voxel_type[grid_x, grid_y, grid_z] = simulation.LADYBUG_WINGS
+                    ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 0], grid_x)
+                    ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 1], grid_y)
+                    ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 2], grid_z)
+                    ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 3], grid_x)
+                    ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 4], grid_y)
+                    ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 5], grid_z)
 
     # Place leg voxels with natural sway animation
     for leg_id in range(6):
@@ -15407,9 +15574,19 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
                 existing = simulation.voxel_type[grid_x, grid_y, grid_z]
                 if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL:
                     simulation.voxel_type[grid_x, grid_y, grid_z] = simulation.LADYBUG_LEGS
+                    ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 0], grid_x)
+                    ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 1], grid_y)
+                    ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 2], grid_z)
+                    ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 3], grid_x)
+                    ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 4], grid_y)
+                    ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 5], grid_z)
 
-def render_ladybug(ladybug, dt):
-    """Render a single ladybug and update its animation"""
+def render_ladybug(ladybug, dt, bounds_slot=0):
+    """Render a single ladybug and update its animation.
+
+    bounds_slot: this ladybug's row in ladybug_stamp_bounds (role-based:
+    0=referee, 1=test, 2+=circle cheerleaders) — the caller must clear via
+    clear_ladybug_exact(SAME slot) before calling."""
     if not ladybug.visible:
         return
 
@@ -15449,7 +15626,8 @@ def render_ladybug(ladybug, dt):
     # Place voxels
     place_ladybug_kernel(ladybug.x, ladybug.y + bob_offset, ladybug.z,
                          _lb_rot_q, ladybug.body_tilt, ladybug.body_roll,
-                         ladybug.kick_phase, ladybug.antenna_phase, head_turn)
+                         ladybug.kick_phase, ladybug.antenna_phase, head_turn,
+                         bounds_slot)
 
     # Save current position for next frame's clearing
     ladybug.prev_x = ladybug.x
@@ -21159,8 +21337,8 @@ render_referee_beam(0.0, -100.0, 0.0, 0.0, -100.0, 0.0, 0.5, 0.0, 0.0, simulatio
 render_score_digit(0, 0.0, -100.0, 0.0, simulation.SCORE_DIGIT_BLUE, 1.0, 1.0, 0.0, 0.0, 7)  # Score digit warmup
 clear_score_digits()  # Clear score digits warmup
 spawn_score_burst(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1, 0, 1)
-clear_ladybug_bounded(0.0, -100.0, 0.0)
-place_ladybug_kernel(0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+clear_ladybug_exact(7)  # sentinel bounds -> zero work, JIT-compiles the kernel
+place_ladybug_kernel(0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7)
 update_all_stuck_silk_positions(
     [_warm_silk_state[:15]] * 4,  # all four slots (see silk warmup note)
     (0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0))
@@ -26664,23 +26842,25 @@ try:
     # Clear and render ladybugs using bounded clearing (much faster than full grid scan)
     # Each ladybug clears both previous and current positions to prevent leftover voxels on movement
 
-    # Render test ladybug (if active)
+    # Ladybug clears now scan the EXACT previous-frame stamp AABB per slot
+    # (clear_ladybug_exact) instead of two margin-28 ~185k-cell sweeps each —
+    # the stamp kernel records its own bounds, same trick as beetle stamps.
+
+    # Render test ladybug (if active) — bounds slot 1
     if test_ladybug is not None:
-        clear_ladybug_bounded(test_ladybug.prev_x, test_ladybug.prev_y, test_ladybug.prev_z)
-        clear_ladybug_bounded(test_ladybug.x, test_ladybug.y, test_ladybug.z)
-        render_ladybug(test_ladybug, frame_dt)
+        clear_ladybug_exact(1)
+        render_ladybug(test_ladybug, frame_dt, 1)
 
-    # Render active ladybug cheerleaders
-    for ladybug in active_ladybugs:
-        clear_ladybug_bounded(ladybug.prev_x, ladybug.prev_y, ladybug.prev_z)
-        clear_ladybug_bounded(ladybug.x, ladybug.y, ladybug.z)
-        render_ladybug(ladybug, frame_dt)
+    # Render active ladybug cheerleaders — bounds slots 2+
+    for _lb_i, ladybug in enumerate(active_ladybugs):
+        _lb_slot = min(2 + _lb_i, MAX_LADYBUG_SLOTS - 1)  # >6 would share the last slot
+        clear_ladybug_exact(_lb_slot)
+        render_ladybug(ladybug, frame_dt, _lb_slot)
 
-    # Render flying referee ladybug
+    # Render flying referee ladybug — bounds slot 0
     if referee_ladybug is not None and referee_enabled:
-        clear_ladybug_bounded(referee_ladybug.prev_x, referee_ladybug.prev_y, referee_ladybug.prev_z)
-        clear_ladybug_bounded(referee_ladybug.x, referee_ladybug.y, referee_ladybug.z)
-        render_ladybug(referee_ladybug, frame_dt)
+        clear_ladybug_exact(0)
+        render_ladybug(referee_ladybug, frame_dt, 0)
 
     # Render UFO saucer and beam (interpolated for smooth movement)
     if ufo_mode:
@@ -27190,6 +27370,9 @@ try:
         simulation.decay_stadium_excitement(frame_dt)
     perf_monitor.stop('background')
 
+    # Dirty-region extract windows: one box per dynamic stamper this frame;
+    # [] = full-scan fallback (title/menus, referee beam, overflow)
+    renderer.set_dynamic_boxes(_build_extract_boxes())
     renderer.render(camera, canvas, scene, simulation.voxel_type, simulation.n_grid,
                     dynamic_lighting=dynamic_lighting_enabled,
                     spotlight_pos=render_spotlight_pos,
@@ -28038,6 +28221,7 @@ try:
                     # Restore normal arena
                     simulation.init_beetle_arena()
                     build_floor_height_cache()
+                    renderer.invalidate_static_extract()
                     _roll_bot_types()  # pick bot types BEFORE reset (its tail applies them)
                     reset_match()
                     print(f"[Game] Host sent START, waiting for guest sync... Delay: 8 frames")
@@ -28176,6 +28360,7 @@ try:
                 # Restore normal arena
                 simulation.init_beetle_arena()
                 build_floor_height_cache()
+                renderer.invalidate_static_extract()
                 reset_match()
                 # Tell host we're ready to sync
                 network_manager.send_sync_ready()
