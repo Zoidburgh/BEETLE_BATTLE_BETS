@@ -7,7 +7,39 @@ measured before/after, verdict. Candidates move PROPOSED → IN PROGRESS → SHI
 REJECTED (with the number that killed them).
 
 Related docs (detail lives there, verdicts live here): plans/ball_perf_plan.md,
-plans/collision_sync_perf_plan.md, GPU_CPU_OPT_PLAN.md, plans/multi_ball_plan.md.
+plans/collision_sync_perf_plan.md, GPU_CPU_OPT_PLAN.md, plans/multi_ball_plan.md,
+plans/dirty_region_plan.md, plans/floor_mesh_tier_plan.md.
+
+---
+
+## 2026-12-09/10 RENDER PERF ARC — what changed + visual-bug triage
+
+The frame went from render-bound ~48 FPS to its structural floor via several
+render-side rewrites. **If you later hit ghost voxels, missing voxels, floor
+holes, wrong shadows, or a wrong-colored sky dome, start here** — each change
+has a runtime kill-switch that bisects it in one relaunch:
+
+| Symptom | Likely culprit | Kill-switch (relaunch flag) | If flag fixes it |
+|---|---|---|---|
+| Ghost/missing voxels on beetles, balls, ladybug, UFO, score digits (trails, holes, flicker) | **Dirty-region extract** window too small / missed stamper | `--fullextract` (old full grid scan) | the entity's window box in `_build_extract_boxes()` (beetle_physics) needs widening or a new box; run `--extractaudit`, read extract_audit.log for the exact (i,j,k,vtype) |
+| Floor triangles flicker/disappear/holes after arena switch or ice/hole/board-break | **Floor mesh tier** stale SMALL copy | `--bigfloor` (force 4000-quad buffer) | a floor-mutation path isn't invalidating the cache; SMALL copy re-syncs on rebuild→cached so suspect a NEW floor writer |
+| Shadow discs wrong size / missing / on wrong floor layer | shadow builder targeting wrong tier | `--bigfloor` | `build_shadow_discs` tier args in render() |
+| Sky dome wrong color / not updating with brightness/biome | dome bake tier | `--bigfloor` | `_write_dome_colors` double-write |
+| Beetle leaves voxel trail when moving fast | **beetle_stamp_bounds** window (extract) OR dirty-voxel clear | `--fullextract` first | exact-bounds atomics in the stamp kernel |
+| Ladybug (referee) leaves trail / holes | **clear_ladybug_exact** bounds too tight | n/a (grid-side, not extract) | widen `ladybug_stamp_bounds` margins / the referee-tilt box already widened once (vtype 37/38) |
+
+Key architectural facts this arc established (don't relearn the hard way):
+- **Grid stays the source of truth** everywhere — extract only changed WHICH
+  cells are read, never computes positions. A rendered voxel always came from
+  a grid read, so render can't disagree with physics about a drawn voxel.
+- **Dirty-region is render-only + local**: zero physics/netcode impact, no
+  PROTOCOL_VERSION bump, safe vs an older build (each PC renders its own way).
+- GPU floor ~6ms (present + canvas.scene submit) is resolution-independent —
+  `--res` is dead, do-not-retry. That's the real FPS ceiling now.
+- Ball-mode physics is near its floor (perfsync-measured) — see do-not-retry.
+- Shipped kill-switches summary: `--fullextract`, `--extractaudit`,
+  `--bigfloor`. Instrumentation: `present` perf bucket, averaged renderer
+  breakdown, `extract_mode`/`floor_mesh_tier` perf-log lines.
 
 ---
 
@@ -62,6 +94,15 @@ plans/collision_sync_perf_plan.md, GPU_CPU_OPT_PLAN.md, plans/multi_ball_plan.md
 - **MB-PERF analytic-detection-replaces-kernels** as a perf play: ball_physics
   did not move (15.7→15.5); kept for architecture only. Also FAILED 3× on
   correctness: grid detects, analytics measure.
+- **Ball stamp-gating** (2026-12-10, the long-gated --perfsync run FINALLY done,
+  log 20261210_101839, 3-ball 4P BALLS-ACTIVE state): honest split is
+  batch_check 1.79ms > midtick_stamps 0.93ms — REVERSING the perfsync-OFF
+  reading that made stamps look like the 2.4ms hog (that was GPU cost smearing
+  into batch_check's readback). Stamps are already 65% skipped (6792/10380
+  parked/quantized/exploded) → near their floor, gating lever is chasing a
+  fraction of 0.93ms. batch_check is genuine ball-vs-beetle DETECTION (don't
+  analytic-shortcut it). **Ball-mode physics declared near-floor; no cheap
+  win. Don't re-chase without a new idea.**
 
 ## Historical attempt log (pre-doc, summarized)
 
@@ -124,7 +165,7 @@ Ranked by expected ms/render-frame ÷ risk. "Pure" = zero behavior change.
 | 6 | Ball-row small-tile kernel `check_collision_pairs_kernel_ball`: 25×25 tile CENTERED ON THE BALL (contacts can only exist in ball-occupied columns → detection-identical, not approximate). BALL_PAIR_TILE=25 covers Ball Radius slider max 10 (+margin); MUST stay > 2*max_radius+2 if the slider cap ever rises | ~0.3-0.6ms | Pure (tile ≥ ball footprint by construction) | IMPLEMENTED 2026-07-24, awaiting A/B |
 | 7 | Stage owner_* per-slot field writes through numpy (bp beetle_render/ball_render; ~16-21 × 26µs) | ~0.1-0.2ms net | Pure | REJECTED 2026-07-24: ~0.4ms of writes replaced by ~0.3ms of from_numpy syncs — a wash, not worth the churn |
 | 8 | MAX_FLOOR_QUADS 4000→~3300 (observed 3038; overflow guard warns, holes if exceeded) | ~0.3ms | Low-mod (visual on overflow) | REJECTED 2026-07-24: floor-hole risk for 0.3ms is a bad trade |
-| 9 | Fix dead cull 77→~52 (true max interaction ~48; arena diameter 64). Hygiene — expect <0.2ms | <0.2ms | Pure if ≥48 | PROPOSED |
+| 9 | Fix dead cull 77→52 (true max interaction ~48; arena diameter 64). Hygiene — expect <0.5ms, most useful in spread-out ball mode | <0.5ms | Pure if ≥48 | **SHIPPED 2026-12-10** — watch pairs_culled > 0 in next log |
 
 ### Tier 3 — bigger levers, real trade-offs (user decision)
 
@@ -132,7 +173,8 @@ Ranked by expected ms/render-frame ÷ risk. "Pure" = zero behavior change.
 |---|---|---|---|
 | 10 | `--res 900` at launch (already exists, bp:169-193) — cuts raster share of scene_draw only | variable | sharpness |
 | 11 | Narrow extract_voxels Y-scan (1,100)→(1,~60) — 1.52M cells/frame today (renderer.py:1026) | ~0.5-0.9ms | clips anything above cutoff (high throws / tall stacks) — needs height audit first |
-| 12 | Dirty-region extract (stop rescanning the whole grid to pull back what beetle_render just stamped) | ~1.5ms (extract 2.3→~0.7) | PLANNED 2026-12-09 — full phased plan + safety rails in plans/dirty_region_plan.md |
+| 12 | Dirty-region extract (stop rescanning the whole grid to pull back what beetle_render just stamped) | ~1.5ms (extract 2.3→~0.7) | **SHIPPED 2026-12-09, WIN** (extract 2.29→1.03) — plans/dirty_region_plan.md |
+| 13 | Floor mesh tier: small (1700-quad) vertex/index buffer set picked at floor-cache bake, BIG fallback on overflow (kills #8's hole risk). Shadows/dome track active tier. | ~0.9ms (floor_mesh_draw 1.8→0.9 typical arenas) | PLANNED 2026-12-10 — plans/floor_mesh_tier_plan.md |
 
 Note: runtime render-scale slider is NOT cheap in GGUI (window size = framebuffer
 size, swapchain recreate) — launch-time --res presets are the lever.
@@ -163,5 +205,7 @@ Tier 3 #12 or the (do-not-retry) GPU story.
 | 2026-07-24 | #1 ndrange(MAX_COLLISION_PAIRS,…) → ndrange(pair_count,…) in check_collision_pairs_kernel (bp:5555; guard `p < pair_count` dropped as redundant). | frame 37.86→31.21ms (26→30 FPS), physics 19.3→14.2, iters 2.4→2.0, batch_check per-launch 2.09→1.46ms, ball_batch_check 4.42→2.67 (log 20260724_101843 vs 20260724_095535). Caveat: single run, lighter ball combat than baseline (ball_ball_hits 245 vs 2189) — per-launch 2.09→1.46 is the robust signal. | **WIN (provisional, 1 run)** |
 | 2026-12-09 | NEW BASELINE (post-instrumentation: present bucket + averaged renderer stats). 4P online-host, no balls, 1080p, log 20261209_124200. | **48 FPS; frame_total 16.08 + present 3.46 ≈ 19.5ms, fully accounted.** Physics only 3.35 (light scene, iters 1.2). RENDER-BOUND: scene_render 8.64 (extract 2.29, scene_draw 3.83, canvas.scene ~2.3 unattributed) + present 3.46. GPU-side ≈ 5.8ms fixed. | BASELINE |
 | 2026-12-09 | #10 --res 900 vs 1080p (logs 124751 vs 124200; heavier combat in 900p run — compare buckets not FPS) | present 3.46→3.25, scene_render 8.64→8.52, extract/particles/floor flat — within noise. GPU cost is fixed upload/submit overhead, NOT raster-bound. | **REJECTED → do-not-retry** |
+| 2026-12-10 | #9 pair cull 77→52 (never fired at 77 — arena is 64 across; max real interaction ~48-50) | pairs_culled 0 → 825/session (3-ball 4P). physics 12.98→11.93ms vs prior ball-mode log but WITHIN run-to-run variance — honest verdict: pure hygiene win, sub-0.5ms, now actually firing. | **SHIPPED (small win)** |
+| 2026-12-10 | #13 floor mesh tier IMPLEMENTED (plans/floor_mesh_tier_plan.md): SMALL 1700-quad field set drawn when the baked arena fits; BIG stays the only build target; shadows template to active tier, dome bakes double-write; self-healing dirty-recopy on rebuild→cached transitions; --bigfloor kill-switch; headless parity asserts pass. | Expected floor_mesh_draw ~1.8→~0.9ms on standard arenas (upload 600→267KB + idx 106→47KB). Awaiting visual tour (shadows/dome/hazards/arenas) + --bigfloor A/B. | IN PROGRESS — awaiting user test |
 | 2026-12-10 | Ladybug exact-bounds clears: clear_ladybug_bounded (2× margin-28 ≈ 370k cells/frame per ladybug) → clear_ladybug_exact over the stamp kernel's own recorded AABB (~15-20k cells, 1×). Same bounds-atomics trick as beetle stamps; slots: referee 0, test 1, circle 2+. clear_ladybug_bounded now legacy/uncalled. | Est. ~0.5-1ms off beetle_render (2.98ms with referee on vs ~1.9 in referee-off logs). Awaiting A/B + eyeball (referee should look identical, no trails). | IN PROGRESS — awaiting user test |
 | 2026-12-09 | #12 dirty-region extract IMPLEMENTED (static index + exact per-entity windows; plans/dirty_region_plan.md has audit + design). Default ON, --fullextract kill-switch, --extractaudit parity harness. Headless JIT smoke test passed. | **extract_all 2.29→1.03ms, scene_render 8.64→7.30, 48→50 FPS** (4-bot scene, 120k window cells vs 1.52M full scan). First audit tour caught ONE gap — referee ladybug 30° flight tilt vs box height, vtype 37/38 on 92% of frames — box widened, SECOND AUDIT TOUR CLEAN (0 mismatches). Fuller tour (balls/UFO/arena switches) accrues in normal play via extract_audit.log. | **WIN (audit-clean)** |

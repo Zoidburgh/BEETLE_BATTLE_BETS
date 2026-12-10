@@ -452,6 +452,12 @@ elif '--extractaudit' in sys.argv:
     renderer.set_dirty_extract_mode('audit')
     print("[Extract] AUDIT mode: dirty-region + full scan every frame, mismatches print below")
 
+# --bigfloor: force the BIG (4000-quad) floor mesh buffer — kill-switch and
+# A/B instrument for the small-tier upload cut (plans/floor_mesh_tier_plan.md)
+if '--bigfloor' in sys.argv:
+    renderer.set_force_big_floor(True)
+    print("[Extract] Forcing BIG floor mesh tier (--bigfloor)")
+
 # --bots N: host-side network bots (see 4_player_steam.md A1). With no real
 # guest connected, hosting + START runs a solo bot match on one machine.
 NET_BOTS_REQUESTED = '--bots' in sys.argv
@@ -725,7 +731,7 @@ _physics_timing_history = {key: deque(maxlen=120) for key in _physics_timing}
 # debugging horn clipping. Cumulative since launch unless noted.
 collision_stats = {
     'pairs_checked': 0,        # beetle_collision() calls
-    'pairs_culled': 0,         # pair checks skipped by the >77 voxel distance cull
+    'pairs_culled': 0,         # pair checks skipped by the >52 voxel distance cull
     'voxel_collisions': 0,     # calls where the voxel-overlap kernel fired
     'predictive_pushes': 0,    # horn-tip predictive separation events
     'shaft_pushes': 0,         # shaft-cylinder separation events
@@ -887,7 +893,7 @@ def save_perf_log():
     pf = max(1, physics_frame)
     w(f"  physics_frames: {physics_frame}")
     w(f"  pairs_checked: {collision_stats['pairs_checked']} ({collision_stats['pairs_checked'] / pf:.2f}/frame)")
-    w(f"  pairs_culled: {collision_stats['pairs_culled']} (skipped by >77 voxel distance cull)")
+    w(f"  pairs_culled: {collision_stats['pairs_culled']} (skipped by >52 voxel distance cull)")
     w(f"  voxel_collisions: {collision_stats['voxel_collisions']} ({collision_stats['voxel_collisions'] / pf * 100:.1f}% of frames)")
     w(f"  predictive_tip_pushes: {collision_stats['predictive_pushes']}")
     w(f"  shaft_cylinder_pushes: {collision_stats['shaft_pushes']}")
@@ -962,6 +968,10 @@ def save_perf_log():
         w(f"  floor_quads: {rt.get('floor_quads', 0)} (last frame)")
         w(f"  extract_mode: {renderer.dirty_extract_mode} (static_index {renderer._static_index_count} cells, "
           f"dyn_boxes {renderer._dyn_box_count} = {renderer._dyn_box_total_cells} cells vs full-scan 1522704)")
+        w(f"  floor_mesh_tier: {'SMALL' if renderer.floor_tier_small else 'BIG'} "
+          f"({rt.get('floor_quads', 0)} quads; small cap {renderer.SMALL_FLOOR_QUADS}, "
+          f"upload {renderer.SMALL_TOTAL_MESH_VERTS if renderer.floor_tier_small else renderer.TOTAL_MESH_VERTS} verts x3 fields"
+          f"{'; FORCED BIG by --bigfloor' if renderer.force_big_floor else ''})")
         if renderer.dirty_extract_mode == 'audit':
             w(f"  extract_audit: {renderer._audit_mismatch_count} mismatches over {renderer._audit_frame_no} audited frames")
 
@@ -21278,7 +21288,15 @@ clear_shadow_layer(int(RENDER_Y_OFFSET), 0)
 # Warm up shadow disc mesh kernel (compiles lazily on first frame with beetles otherwise)
 renderer.num_shadow_discs[None] = 1
 renderer.shadow_disc_params[0] = [0.0, 0.0, 5.0]
-renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 1)
+# Warm BOTH tier variants (template instantiation per field set) + the
+# small-tier copy kernel — floor_mesh_tier_plan.md
+renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 1,
+                            renderer.floor_vertices, renderer.floor_normals,
+                            renderer.floor_colors, renderer.SHADOW_VERT_BASE)
+renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 1,
+                            renderer.floor_small_vertices, renderer.floor_small_normals,
+                            renderer.floor_small_colors, renderer.SHADOW_VERT_BASE_SMALL)
+renderer.copy_floor_block_to_small(0)
 renderer.num_shadow_discs[None] = 0
 # Warm up beetle assembly animation kernels (first beetle death otherwise).
 # All 4 slots: bots die too (slots 2/3 compile fine with empty geometry)
@@ -25943,13 +25961,17 @@ try:
                     if (beetles[i].active and beetles[j].active and
                         not beetles[i].is_falling and not beetles[j].is_falling and
                         not hovering[i] and not hovering[j]):
-                        # Distance cull: beyond 77 voxels no contact is possible
-                        # (the kernel's own too_far is 76; 77 covers rounding).
+                        # Distance cull: beyond 52 voxels no contact is possible
+                        # (max reach = two max-length horns tip-to-tip ~50:
+                        # giraffe +25 forward each; 2026-07-24 audit put true
+                        # max interaction ~48 — perf_plan.md #9. Was 77, which
+                        # exceeded the 64-voxel arena = never fired). The
+                        # kernel's own too_far=76 stays as the in-kernel guard.
                         # Predictive push decay is the only far-range side
                         # effect of beetle_collision(), replicated here.
                         _pair_dx = beetles[i].x - beetles[j].x
                         _pair_dz = beetles[i].z - beetles[j].z
-                        if _pair_dx * _pair_dx + _pair_dz * _pair_dz > 5929.0:  # 77^2
+                        if _pair_dx * _pair_dx + _pair_dz * _pair_dz > 2704.0:  # 52^2
                             beetles[i].predictive_push_x *= 0.8
                             beetles[i].predictive_push_z *= 0.8
                             beetles[j].predictive_push_x *= 0.8

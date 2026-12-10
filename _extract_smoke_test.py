@@ -35,4 +35,26 @@ print(f"[smoke] checksum = {renderer.checksum_out[0]:.2f} {renderer.checksum_out
 renderer.audit_find_uncovered(simulation.voxel_type, 1)
 print(f"[smoke] audit reporter OK, uncovered nonfloor cells = {renderer.num_audit_report[None]} (expect 0 on bare arena)")
 
+print("[smoke] floor mesh tier kernels...")
+renderer.num_shadow_discs[None] = 1
+renderer.shadow_disc_params[0] = [0.0, 0.0, 5.0]
+renderer.build_shadow_discs(33.0, simulation.voxel_type, 128, 1,
+                            renderer.floor_vertices, renderer.floor_normals,
+                            renderer.floor_colors, renderer.SHADOW_VERT_BASE)
+renderer.build_shadow_discs(33.0, simulation.voxel_type, 128, 1,
+                            renderer.floor_small_vertices, renderer.floor_small_normals,
+                            renderer.floor_small_colors, renderer.SHADOW_VERT_BASE_SMALL)
+renderer.num_shadow_discs[None] = 0
+qc = renderer.num_floor_quads[None]
+renderer.copy_floor_block_to_small(qc)
+import numpy as _np
+_big = renderer.floor_vertices.to_numpy()[:qc * 4]
+_small = renderer.floor_small_vertices.to_numpy()[:qc * 4]
+assert _np.allclose(_big, _small), "small-tier floor copy mismatch!"
+print(f"[smoke] tier copy verified: {qc} quads identical in both tiers")
+_bd = renderer.floor_colors.to_numpy()[renderer.MAX_FLOOR_VERTS:renderer.MAX_FLOOR_VERTS + 312]
+_sd = renderer.floor_small_colors.to_numpy()[renderer.SMALL_FLOOR_VERTS:renderer.SMALL_FLOOR_VERTS + 312]
+assert _np.allclose(_bd, _sd), "dome color blocks differ between tiers!"
+print("[smoke] dome color double-write verified")
+
 print("[smoke] ALL KERNELS COMPILED AND RAN")
