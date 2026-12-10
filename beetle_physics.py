@@ -1104,24 +1104,54 @@ HORN_TYPE_IDS = {"rhino": 0, "stag": 1, "hercules": 2, "scorpion": 3, "atlas": 4
 # ============================================================================
 BEETLE_TYPE_STATS = [  # indexed by horn_type_id (NOTE: BEETLE_STATS is taken — genetics UI defs)
     # Values baked from user's beetle_tuning.json 2026-07-12 (in-game slider tune)
+    # IDENTITY KEYS (2026-12-10, plans/beetle_identity_plan.md — all 1.0/1.5
+    # defaults = old global feel): accel = drive-force mult (MOVE_FORCE);
+    # charge = forward hold-bonus cap (was hardcoded 1.50 for all); ramp_time
+    # = SPEED_RAMP_TIME mult; weight = received-response divisor (linear shove
+    # + lift drain + all 3 inertia axes via apply_weight_to_beetles)
     dict(name="rhino",      fwd=1.0,      back=1.0,      turn=1.0,  tilt=1.01, yaw=1.258, # faster yaw sweep
-         pitch_up=49.06, pitch_dn=-5.0,  yaw_max=27.26, yaw_min=-27.26),
+         pitch_up=49.06, pitch_dn=-5.0,  yaw_max=27.26, yaw_min=-27.26,
+         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
     dict(name="stag",       fwd=1.0,      back=1.0,      turn=1.0,  tilt=1.15, yaw=1.393, # snappier pincers, wide open
-         pitch_up=46.74, pitch_dn=2.0,   yaw_max=53.0,  yaw_min=-14.39),
+         pitch_up=46.74, pitch_dn=2.0,   yaw_max=53.0,  yaw_min=-14.39,
+         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
     dict(name="hercules",   fwd=1.0,      back=1.0,      turn=1.0,  tilt=1.066, yaw=1.386, # jaw speeds re-tuned in-game 2026-07-13
-         pitch_up=40.0,  pitch_dn=2.0,   yaw_max=28.0,  yaw_min=-28.0),
+         pitch_up=40.0,  pitch_dn=2.0,   yaw_max=28.0,  yaw_min=-28.0,
+         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
     dict(name="scorpion",   fwd=9.0/12.5, back=6.0/7.0,  turn=1.0,  tilt=0.92, yaw=1.0,   # slower claws; yaw unused (tail)
-         pitch_up=58.0,  pitch_dn=-18.0, yaw_max=20.0,  yaw_min=-20.0),
+         pitch_up=58.0,  pitch_dn=-18.0, yaw_max=20.0,  yaw_min=-20.0,
+         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
     dict(name="atlas",      fwd=1.0,      back=1.0,      turn=1.0,  tilt=1.187, yaw=1.258, # pitch re-tuned in-game 2026-07-19
-         pitch_up=28.55, pitch_dn=-38.23, yaw_max=20.0, yaw_min=-20.0),
+         pitch_up=28.55, pitch_dn=-38.23, yaw_max=20.0, yaw_min=-20.0,
+         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
     dict(name="bombardier", fwd=1.0,      back=1.0,      turn=1.0,  tilt=1.0,  yaw=1.0,   # no horn (ranges unused)
-         pitch_up=0.0,   pitch_dn=0.0,   yaw_max=0.0,   yaw_min=0.0),
+         pitch_up=0.0,   pitch_dn=0.0,   yaw_max=0.0,   yaw_min=0.0,
+         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
     dict(name="spider",     fwd=8.0/12.5, back=6.0/7.0,  turn=1.35, tilt=1.0,  yaw=1.0,   # slow mover, agile turner
-         pitch_up=58.0,  pitch_dn=-18.0, yaw_max=20.0,  yaw_min=-20.0),
+         pitch_up=58.0,  pitch_dn=-18.0, yaw_max=20.0,  yaw_min=-20.0,
+         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
     dict(name="giraffe",    fwd=1.0,      back=1.0,      turn=1.0,
          tilt=HORN_YAW_SPEED/HORN_TILT_SPEED, yaw=HORN_TILT_SPEED/HORN_YAW_SPEED,         # neck: pitch at yaw speed & vice versa
-         pitch_up=15.0,  pitch_dn=-56.81, yaw_max=55.0, yaw_min=-55.0),                   # deep down-reach tune; ±55° yaw
+         pitch_up=15.0,  pitch_dn=-56.81, yaw_max=55.0, yaw_min=-55.0,                    # deep down-reach tune; ±55° yaw
+         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
 ]
+
+# Pristine CODE defaults, snapshotted BEFORE beetle_tuning.json merges over the
+# table — the TYPE IDENTITY window's reset button restores ONLY these keys
+# (horn ranges deliberately excluded: those live in the BEETLE TUNING panel
+# and the user's range tune must survive an identity reset)
+IDENTITY_KEYS = ("fwd", "back", "turn", "tilt", "yaw",
+                 "accel", "charge", "ramp_time", "weight", "turn_nerf")
+BEETLE_TYPE_DEFAULTS = [dict(s) for s in BEETLE_TYPE_STATS]
+
+# Per-type caveat line shown in the TYPE IDENTITY window (GGUI can't grey
+# out sliders, so SAY which ones are inert for the selected type)
+TYPE_IDENTITY_NOTES = {
+    3: "note: yaw speed inert (tail/venom controls)",
+    5: "note: no horn - pitch/yaw speed inert (spray)",
+    6: "note: fangs fixed - pitch/yaw aim silk only",
+    7: "note: neck design - pitch & yaw speeds swapped",
+}
 
 def rebuild_horn_limit_tables():
     """Regenerate the radian lookup tables the physics loop reads from
@@ -1132,6 +1162,22 @@ def rebuild_horn_limit_tables():
 
 # Pitch limits (max, min) and yaw limits (max, min) indexed by horn_type_id
 rebuild_horn_limit_tables()
+
+def apply_weight_to_beetles():
+    """Refresh every beetle's 3-axis inertia from the global factor x its
+    per-type weight. Called once per physics frame (12 Python attr writes —
+    negligible), which makes it bug-proof against type changes, respawns and
+    live slider edits, and fixes the old Inertia-slider bug (it wrote only
+    yaw inertia, only on beetles[0..1] — audit 2026-07-20 item 5a). All
+    torque sites divide by these fields, so the whole angular channel of
+    WEIGHT flows from here; linear/lift channels are scaled at the collision
+    impulse site and the pending_lift drain."""
+    base = BEETLE_RADIUS * physics_params["MOMENT_OF_INERTIA_FACTOR"]
+    for _b in beetles:
+        _i = base * max(0.05, BEETLE_TYPE_STATS[_b.horn_type_id]["weight"])
+        _b.moment_of_inertia = _i
+        _b.pitch_inertia = _i
+        _b.roll_inertia = _i
 
 # --- Tuning persistence: beetle_tuning.json next to the game overrides the
 # --- code defaults above. SAVE TUNING button in the BEETLE TUNING panel
@@ -2445,11 +2491,18 @@ class Beetle:
         # Drain pending collision forces smoothly (20% per tick, ~15 frames to fully apply).
         # Small remainders drain at a constant floor rate instead of dumping
         # whole — the old dump was a one-frame pop at the end of every impulse
+        # PER-TYPE WEIGHT (2026-12-10): delivered lift divides by weight at
+        # this single drain point, covering every pending_lift source (horn
+        # lift, ram pop, yaw grind, shaft scoop) with one consistent scale.
+        # The pitch/roll/yaw drains below are deliberately NOT weighted —
+        # their += sites already divide by the weight-scaled inertia fields
+        # (apply_weight_to_beetles), so weighting here would double-dip.
+        _wt = 1.0 if self.horn_type == "ball" else max(0.05, BEETLE_TYPE_STATS[self.horn_type_id]["weight"])
         if self.pending_lift > 0.0:
             drain = self.pending_lift * 0.2
             if drain < 0.05:
                 drain = min(self.pending_lift, 0.05)
-            self.vy += drain
+            self.vy += drain / _wt
             self.pending_lift -= drain
         # STANCE BRACING (2026-07-19, slider STANCE BRACE): a planted
         # beetle's WEIGHT resists contact torque — pressing down on the
@@ -2480,7 +2533,9 @@ class Beetle:
             _chg = min(1.0, _spd / max(1.0, physics_params.get("FORWARD_SPEED", 7.0)))
             _b0 = physics_params.get("STANCE_BRACE", 0.0)
             _b1 = physics_params.get("STANCE_BRACE_CHARGE", 0.0)
-            _brace = (_b0 + (_b1 - _b0) * _chg) * dt * _prox
+            # Weight plants: a heavy type braces proportionally harder
+            # (inert while STANCE_BRACE is 0, the current user default)
+            _brace = (_b0 + (_b1 - _b0) * _chg) * dt * _prox * _wt
         if abs(self.pending_pitch) > 0.0:
             drain = self.pending_pitch * 0.2
             if abs(drain) < 0.02:
@@ -19097,6 +19152,27 @@ def beetle_collision(b1, b2, params, precomputed_collision=None):
                         _b1_scale = _lr
                     else:
                         _b2_scale = _lr
+                # PER-TYPE WEIGHT (2026-12-10, plans/beetle_identity_plan.md):
+                # each side's RECEIVED response divides by its OWN weight —
+                # the LIFT_RECOIL/BALL_BEETLE_RECOIL pattern, extended. One
+                # divisor feeds every channel through these scales (linear
+                # shove, air-nudge vy, knockback ceiling, ram pop), so heavy
+                # reads as heavy in all of them at once, never selectively.
+                # Attacker side untouched: hitting a heavy feels like a wall,
+                # the heavy's own hits land unchanged. Ball is weight 1.0
+                # (its mass feel is BALL_MASS_RATIO's job)
+                _wt1 = 1.0 if b1.horn_type == "ball" else max(0.05, BEETLE_TYPE_STATS[b1.horn_type_id]["weight"])
+                _wt2 = 1.0 if b2.horn_type == "ball" else max(0.05, BEETLE_TYPE_STATS[b2.horn_type_id]["weight"])
+                # TWO-SIDED (2026-12-10, WEIGHT PUNCH slider): the attacker's
+                # weight also multiplies what the victim receives — full mass
+                # ratio at 1 (equal weights cancel exactly: heavy mirrors
+                # fight like normal matches instead of mushing; heavies
+                # launch lights honestly). 0 = one-sided resist-only. Note
+                # heavy beetles also punt the BALL harder (ball side itself
+                # stays weight 1.0) — visually consistent, flag if disliked
+                _wpk = params.get("WEIGHT_PUNCH", 1.0)
+                _b1_scale *= (_wt2 ** _wpk) / _wt1
+                _b2_scale *= (_wt1 ** _wpk) / _wt2
                 # Horn-contact vertical is PER SIDE: only airborne recipients
                 # take it (see AIR NUDGE above); grounded stays lift-owned
                 _iy1 = impulse_y
@@ -19169,7 +19245,12 @@ def beetle_collision(b1, b2, params, precomputed_collision=None):
                 else:
                     _v1n = b1.vx * normal_x + b1.vz * normal_z
                     _v2n = b2.vx * normal_x + b2.vz * normal_z
-                    _avgn = 0.5 * (_v1n + _v2n)
+                    # WEIGHT-AWARE matching target: converge toward the
+                    # weighted average, so slow bulldozing respects weight
+                    # the same way impulse pops do (a light beetle moves
+                    # toward the heavy one's speed more than vice versa;
+                    # equal weights = the old 0.5 average exactly)
+                    _avgn = (_wt1 * _v1n + _wt2 * _v2n) / (_wt1 + _wt2)
                     # PUSH MATCH RATE (2026-07-19): full per-substep matching
                     # yanked the victim to average speed in ONE tick, so
                     # raising the smooth threshold also made pushing more
@@ -19201,7 +19282,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None):
                     b1.vy += _iy1 * _b1_scale
                     b2.vy -= _iy2 * _b2_scale
                 else:
-                    _avv = 0.5 * (b1.vy + b2.vy)
+                    # Weighted average, same rationale as the horizontal match
+                    _avv = (_wt1 * b1.vy + _wt2 * b2.vy) / (_wt1 + _wt2)
                     _vmb = (1.0 - _psv) * params.get("PUSH_MATCH_RATE", 0.35)
                     b1.vy += _iy1 * _b1_scale * _psv + (_avv - b1.vy) * _vmb
                     b2.vy -= _iy2 * _b2_scale * _psv - (_avv - b2.vy) * _vmb
@@ -20673,7 +20755,10 @@ dynamic_lighting_enabled = False  # Camera-relative lighting for cinematic effec
 # Advanced settings panel (collapsed by default for performance)
 show_advanced_settings = False
 show_settings_panel = False  # Hide settings panel until game starts
-show_beetle_tuning = False  # Standalone BEETLE TUNING window (per-type stats sliders)
+show_beetle_tuning = False  # Standalone BEETLE TUNING window (horn ranges + combat feel)
+show_type_identity = False  # Standalone TYPE IDENTITY window (per-type movement/weight/horn-speed sliders)
+type_identity_note = ""     # Last save/load/reset feedback line in the identity window
+show_all_types = False      # Identity window: append compact all-types comparison rows
 hide_settings_panel = False  # perf_plan.md #5: collapsed settings panel saves ~1ms/frame of ImGui draw
 beetle_tuning_sel = 0  # Which horn_type_id the tuning window is editing
 beetle_tuning_note = ""  # Last save/load feedback line in the tuning window
@@ -20764,6 +20849,8 @@ physics_params = {
     "PUSH_MATCH_RATE": 0.35,  # 2026-07-19: how fast matched pushing converges per substep. 1.0 = instant lock (smoothest steady state, firm first-tick grab). User: 0.75 -> 0.35 (2026-07-20, softer grab; watch for return of steady-state chatter — locked velocities were WHY high rates felt smooth)
     "HEIGHT_TAX": 0.0,  # 2026-07-20: steepness of the lift height penalty 1/(1 + tax*(avg pair height - 2)). 0.35 = the old hardcoded anti-juggle brake; 0 = lifts full-strength at any height (aerial re-hits/towers viable). USER TUNE: 0 — brake OFF, aerial re-hits knock up at full force
     "LIFT_CAP": 12.0,  # 2026-07-20: per-tick horn-lift ceiling (anti-carry clamp), was hardcoded 12. Aerial contacts are brief so this cap dominates aerial lift totals — raise it to make short mid-air catches deliver real force; too high = horn-shelf carrying returns
+    "WEIGHT_PUNCH": 1.0,  # 2026-12-10 two-sided weight: attacker's weight^this multiplies the victim's received impulse (mass-ratio model). 1 = full ratio — heavy-vs-heavy cancels to a normal fight (fixes the mush), heavy hits launch lights honestly. 0 = old one-sided weight (resist only). Mass must flow ONLY through the weight stat (anti-entanglement rule, plans/customization_design.md)
+    "ACCEL_MASS_LINK": 1.0,  # 2026-12-10: drive force divides by weight^this (F/m). 1 = honest physics — heavy types wind up slowly and can't chase (THE weight-OP guard); 0 = old uncoupled accel. Top speed cap untouched: heavies reach the same top, just later. accel stat stays pure "muscle" — never derive it from mass elsewhere
     "LIFT_LEVER": 0.5,  # 2026-07-20: lever-length feed into lift — contact farther forward of the horn pivot (local x=3) moves faster, so it scores higher effective velocity AND delivers more lift (factor 1 at pivot, up to 1+1.5*this at 15+ voxels out). Fixes hercules/atlas getting zero payoff for reach. 0 = old lever-blind lift
     "AIR_MATCH_SPEED": 16.0,  # 2026-07-20: aerial vertical smoothing threshold (OWN dial, deliberately NOT shared with PUSH_SMOOTH_SPEED — retrospective lesson). Both-airborne pairs below this relative vertical speed blend vy pulses toward velocity matching (drift together, no strobe jolts); launches exceed it and stay full pops. 0 = off/old raw pulses. Convergence shares PUSH_MATCH_RATE. User tune: 16 ("i kinda like this")
     "TILT_SMOOTH_SPEED": 4.0,  # 2026-07-20: rotational smoothing threshold (own dial). Body-collision tilt scales with closing speed below this — sustained leans inject gentle tilt instead of slam-grade rocking; real impacts at/above it tumble full. 0 = off/old fixed-strength tilt. User tune: 4
@@ -22561,6 +22648,10 @@ try:
         # Comments reference blue's local-play keys (F/H rotate, T/G move,
         # R/Y/V/B horn) - red's are J/L, I/K, U/O/N/M respectively.
         _damp_cap = physics_params.get("HORN_DAMPING_CAP", 1.0)
+        # Per-type weight -> 3-axis inertia, refreshed every physics frame so
+        # type changes, respawns and live Weight/Inertia slider edits always
+        # land (12 plain attr writes — negligible)
+        apply_weight_to_beetles()
         for slot in range(active_player_count):
             beetle = beetles[slot]
             p_inputs = frame_inputs[slot]
@@ -22594,12 +22685,22 @@ try:
                     # Check if rotating without moving (skill-based faster turning)
                     is_moving = (p_inputs & INPUT_FORWARD) or (p_inputs & INPUT_BACKWARD)
                     # Speed boost turn penalty: faster you go, harder to turn
-                    # Normalize bonus so both forward (150%) and backward (80%) reach 50% turn at max
+                    # Normalize bonus so both forward and backward reach the full
+                    # penalty at their own max — forward max is the PER-TYPE
+                    # charge cap now (was hardcoded 1.50 for everyone), so a
+                    # low-charge type isn't stuck with a phantom penalty scale
                     if beetle.forward_bonus >= beetle.backward_bonus:
-                        normalized_bonus = beetle.forward_bonus / 1.50
+                        normalized_bonus = beetle.forward_bonus / max(0.01, BEETLE_TYPE_STATS[beetle.horn_type_id]["charge"])
                     else:
                         normalized_bonus = beetle.backward_bonus / 0.80
-                    turn_penalty = max(0.70, 1.0 - normalized_bonus * 0.30)  # Scales to 70% turn speed (30% penalty) at full ramp (35%→30% user tune 2026-07-17; tracks SPEED_RAMP_TIME automatically)
+                    # PER-TYPE TURN NERF (2026-12-10): how much turning fades
+                    # as the speed ramp builds — 0.30 = the old global 30%
+                    # loss at full ramp (floor derives from it: 1 - nerf).
+                    # Timing self-syncs: normalized_bonus IS the ramp
+                    # fraction, so the nerf arrives exactly as fast as the
+                    # type's own speed does (fast ramp = fast nerf)
+                    _tnf = BEETLE_TYPE_STATS[beetle.horn_type_id]["turn_nerf"]
+                    turn_penalty = max(1.0 - _tnf, 1.0 - normalized_bonus * _tnf)
                     # TURN RAMP: pure grounded pivots build +TURN_RAMP_BONUS
                     # over TURN_RAMP_TIME (reads last substep's hold — 1-frame
                     # lag, same as every other input-derived state here)
@@ -22679,9 +22780,20 @@ try:
                 # Hold-speed ramp: linear to the cap over SPEED_RAMP_TIME
                 # seconds (3.0->2.0 user tune 2026-07-16 — the ramp resets
                 # hard on release/pop-up, so 3s was rarely reachable in a
-                # real fight). Same +150%/+80% caps, just reached sooner
-                _ramp_t = physics_params.get("SPEED_RAMP_TIME", 2.0)
-                beetle.forward_bonus = min(1.50, beetle.forward_hold_time / _ramp_t * 1.50)
+                # real fight). PER-TYPE (2026-12-10): the forward cap is the
+                # type's CHARGE BONUS (1.5 = old global +150%; 0 = flat
+                # speed) and ramp seconds scale by its RAMP TIME x. Backward
+                # stays the global +80% (retreat isn't an identity axis)
+                _idst = BEETLE_TYPE_STATS[beetle.horn_type_id]
+                # ACCEL MASS LINK (2026-12-10): drive force runs F/m — the
+                # weight-OP guard. Heavy = slow wind-up, can't chase after a
+                # whiff; top-speed CAP untouched (they get there, later).
+                # Mass flows only through the weight stat (anti-entanglement:
+                # the weigh-in must never also derive accel from mass)
+                _aml = max(0.05, _idst["weight"]) ** physics_params.get("ACCEL_MASS_LINK", 1.0)
+                _ramp_t = max(0.1, physics_params.get("SPEED_RAMP_TIME", 2.0) * _idst["ramp_time"])
+                _chg_cap = _idst["charge"]
+                beetle.forward_bonus = min(_chg_cap, beetle.forward_hold_time / _ramp_t * _chg_cap)
                 beetle.backward_bonus = min(0.80, beetle.backward_hold_time / _ramp_t * 0.80)
 
                 # Height-graded drive: full for small hops, fading to the AIR_CONTROL
@@ -22716,15 +22828,20 @@ try:
                     # Move forward in facing direction
                     move_x = math.cos(beetle.rotation)
                     move_z = math.sin(beetle.rotation)
-                    # Force scales with speed bonus to reach higher cap
-                    forward_force_mult = speed_mult[slot] * (1.0 + beetle.forward_bonus) * drive_mult
+                    # Force scales with speed bonus to reach higher cap.
+                    # PER-TYPE ACCEL (2026-12-10): scales the drive FORCE
+                    # only — the fwd/back keys own the cap. Low accel =
+                    # lumbering wind-up to the same top; high = darts off
+                    # the line (friction-limited approach, so it shapes
+                    # time-to-speed, not the speed itself)
+                    forward_force_mult = speed_mult[slot] * (1.0 + beetle.forward_bonus) * drive_mult * _idst["accel"] / _aml
                     beetle.apply_force(move_x * MOVE_FORCE * forward_force_mult, move_z * MOVE_FORCE * forward_force_mult, PHYSICS_TIMESTEP)
                 if p_inputs & INPUT_BACKWARD:
                     # Move backward in facing direction
                     move_x = -math.cos(beetle.rotation)
                     move_z = -math.sin(beetle.rotation)
                     # Force scales with speed bonus to reach higher cap
-                    backward_force_mult = speed_mult[slot] * (1.0 + beetle.backward_bonus) * drive_mult
+                    backward_force_mult = speed_mult[slot] * (1.0 + beetle.backward_bonus) * drive_mult * _idst["accel"] / _aml
                     beetle.apply_force(move_x * BACKWARD_MOVE_FORCE * backward_force_mult, move_z * BACKWARD_MOVE_FORCE * backward_force_mult, PHYSICS_TIMESTEP)
 
                 # BOMBARDIER SPRAY CONTROLS (only for bombardier type)
@@ -28115,6 +28232,11 @@ try:
         if window.GUI.button(bt_text):
             show_beetle_tuning = not show_beetle_tuning
 
+        # Standalone per-type identity window toggle (movement/weight/horn speed)
+        ti_text = "TYPE IDENTITY: ON" if show_type_identity else "TYPE IDENTITY: OFF"
+        if window.GUI.button(ti_text):
+            show_type_identity = not show_type_identity
+
         # Solo bot match controls (2026-07-26): one-click restart + bot type
         # variety, only when hosting bots with no real guests
         if (game_state == GAME_STATE_ONLINE_PLAY and network_manager
@@ -30247,7 +30369,11 @@ try:
             physics_params["SPEED_RAMP_TIME"] = window.GUI.slider_float("Speed Ramp Time", physics_params["SPEED_RAMP_TIME"], 0.5, 5.0)
             physics_params["TURN_RAMP_BONUS"] = window.GUI.slider_float("Turn Ramp Bonus", physics_params["TURN_RAMP_BONUS"], 0.0, 0.8)
             physics_params["TURN_RAMP_TIME"] = window.GUI.slider_float("Turn Ramp Time", physics_params["TURN_RAMP_TIME"], 0.5, 5.0)
-            new_inertia_factor = window.GUI.slider_float("Inertia", physics_params["MOMENT_OF_INERTIA_FACTOR"], 0.1, 5.0)
+            # Inertia: writes the param only — apply_weight_to_beetles()
+            # (called every physics frame) pushes it to ALL beetles on ALL
+            # 3 axes x per-type weight. The old direct write here was the
+            # audit 5a bug: yaw-only, beetles[0..1] only
+            physics_params["MOMENT_OF_INERTIA_FACTOR"] = window.GUI.slider_float("Inertia", physics_params["MOMENT_OF_INERTIA_FACTOR"], 0.1, 5.0)
 
             window.GUI.text("--- Airborne Tumbling ---")
             physics_params["AIR_CONTROL"] = window.GUI.slider_float("Air Drive Floor", physics_params["AIR_CONTROL"], 0.0, 1.0)
@@ -30309,11 +30435,8 @@ try:
                 else:
                     spawn_circle_ladybugs()
 
-            # Update beetle inertia if factor changed
-            if abs(new_inertia_factor - physics_params["MOMENT_OF_INERTIA_FACTOR"]) > 0.001:
-                physics_params["MOMENT_OF_INERTIA_FACTOR"] = new_inertia_factor
-                beetles[0].moment_of_inertia = BEETLE_RADIUS * physics_params["MOMENT_OF_INERTIA_FACTOR"]
-                beetles[1].moment_of_inertia = BEETLE_RADIUS * physics_params["MOMENT_OF_INERTIA_FACTOR"]
+            # (Inertia propagation moved into apply_weight_to_beetles —
+            # the per-frame refresh covers all beetles, all 3 axes)
 
         # Ladybug referee toggle (bottom of menu)
         window.GUI.text("")
@@ -30337,17 +30460,9 @@ try:
         beetle_tuning_sel = window.GUI.slider_int("Type", beetle_tuning_sel, 0, len(BEETLE_TYPE_STATS) - 1)
         _bs = BEETLE_TYPE_STATS[beetle_tuning_sel]
         window.GUI.text(f">>> {_bs['name'].upper()} <<<")
-
-        window.GUI.text("--- Movement (x global base) ---")
-        _bs["fwd"] = window.GUI.slider_float("Fwd Speed x", _bs["fwd"], 0.3, 1.5)
-        _bs["back"] = window.GUI.slider_float("Back Speed x", _bs["back"], 0.3, 1.5)
-        window.GUI.text(f"  = {physics_params['FORWARD_SPEED'] * _bs['fwd']:.1f} fwd / "
-                        f"{physics_params['BACKWARD_SPEED'] * _bs['back']:.1f} back u/s")
-        _bs["turn"] = window.GUI.slider_float("Turn Speed x", _bs["turn"], 0.5, 2.0)
-
-        window.GUI.text("--- Horn Speed (x global base) ---")
-        _bs["tilt"] = window.GUI.slider_float("Pitch Speed x", _bs["tilt"], 0.3, 2.5)
-        _bs["yaw"] = window.GUI.slider_float("Yaw Speed x", _bs["yaw"], 0.3, 2.5)
+        # (Movement + horn SPEED sliders moved to the TYPE IDENTITY window
+        # 2026-12-10 — one slider per key, never two windows writing one
+        # value. This window keeps the horn RANGES + global COMBAT FEEL.)
 
         window.GUI.text("--- Horn Range (degrees) ---")
         _bs["pitch_up"] = window.GUI.slider_float("Pitch Up Max", _bs["pitch_up"], -45.0, 75.0)
@@ -30383,6 +30498,13 @@ try:
         # Lever feed: contact farther out on a long horn moves faster
         # and lifts harder (helps hercules/atlas). 0 = old lever-blind
         physics_params["LIFT_LEVER"] = window.GUI.slider_float("Lift Lever", physics_params.get("LIFT_LEVER", 0.5), 0.0, 1.0)
+        # Two-sided weight: attacker weight multiplies victim's received
+        # (mass ratio). 1 = heavy mirrors fight normal + heavies launch
+        # lights; 0 = old one-sided resist-only weight
+        physics_params["WEIGHT_PUNCH"] = window.GUI.slider_float("Weight Punch", physics_params.get("WEIGHT_PUNCH", 1.0), 0.0, 1.0)
+        # F/m: drive force divides by weight^this. 1 = heavies wind up
+        # slow + can't chase (weight-OP guard); 0 = old uncoupled accel
+        physics_params["ACCEL_MASS_LINK"] = window.GUI.slider_float("Accel Mass Link", physics_params.get("ACCEL_MASS_LINK", 1.0), 0.0, 1.0)
         # Aerial-only: below this relative vertical speed, two AIRBORNE
         # beetles drift together instead of trading strobing vertical
         # jolts. Launches punch through it. 0 = off (old raw pulses)
@@ -30408,6 +30530,64 @@ try:
             beetle_tuning_note = "reloaded from file" if load_beetle_tuning() else "no file found"
         if beetle_tuning_note:
             window.GUI.text(beetle_tuning_note)
+        window.GUI.end()
+
+    # === TYPE IDENTITY WINDOW (standalone, 2026-12-10 identity plan) ===
+    # Per-type movement/weight/horn-speed sliders. Shares beetle_tuning_sel
+    # with BEETLE TUNING, so scrubbing Type in either window switches both.
+    # POSITION: right of BEETLE TUNING (0.37-0.63) and below the LIVES HUD
+    # band — the left strip (x 0.01-0.36) belongs to the SETTINGS panel,
+    # which hid the first placement entirely
+    if show_type_identity and not gui_skip_content:
+        window.GUI.begin("TYPE IDENTITY", 0.64, 0.15, 0.24, 0.80)
+        beetle_tuning_sel = window.GUI.slider_int("Type", beetle_tuning_sel, 0, len(BEETLE_TYPE_STATS) - 1)
+        _ts = BEETLE_TYPE_STATS[beetle_tuning_sel]
+        window.GUI.text(f">>> {_ts['name'].upper()} <<<")
+        # Caveat line: which sliders are inert for this type (can't grey out)
+        window.GUI.text(TYPE_IDENTITY_NOTES.get(beetle_tuning_sel, ""))
+
+        window.GUI.text("--- Movement (x global base) ---")
+        _ts["fwd"] = window.GUI.slider_float("Fwd Speed x", _ts["fwd"], 0.1, 3.0)
+        _ts["back"] = window.GUI.slider_float("Back Speed x", _ts["back"], 0.1, 3.0)
+        _ts["accel"] = window.GUI.slider_float("Accel x", _ts["accel"], 0.1, 3.0)
+        _ts["charge"] = window.GUI.slider_float("Charge Bonus", _ts["charge"], 0.0, 3.0)
+        _ts["ramp_time"] = window.GUI.slider_float("Ramp Time x", _ts["ramp_time"], 0.1, 3.0)
+        _ts["turn"] = window.GUI.slider_float("Turn Speed x", _ts["turn"], 0.1, 3.0)
+        # Turn loss at full speed ramp: 0 = steers freely while charging,
+        # 0.30 = old global feel, 1.0 = full turn LOCK at max charge
+        _ts["turn_nerf"] = window.GUI.slider_float("Turn Nerf @ Speed", _ts["turn_nerf"], 0.0, 1.0)
+        _ti_base = physics_params["FORWARD_SPEED"] * _ts["fwd"]
+        window.GUI.text(f" = {_ti_base:.1f} u/s, {_ti_base * (1.0 + _ts['charge']):.1f} charged, "
+                        f"ramp {physics_params['SPEED_RAMP_TIME'] * _ts['ramp_time']:.1f}s")
+
+        window.GUI.text("--- Body ---")
+        _ts["weight"] = window.GUI.slider_float("Weight x", _ts["weight"], 0.1, 4.0)
+
+        window.GUI.text("--- Horn Speed (x global base) ---")
+        _ts["tilt"] = window.GUI.slider_float("Pitch Speed x", _ts["tilt"], 0.1, 3.0)
+        _ts["yaw"] = window.GUI.slider_float("Yaw Speed x", _ts["yaw"], 0.1, 3.0)
+
+        window.GUI.text("")
+        if window.GUI.button("SAVE TUNING TO FILE"):
+            type_identity_note = "saved beetle_tuning.json (all types)" if save_beetle_tuning() else "SAVE FAILED - see console"
+        if window.GUI.button("RELOAD TUNING FILE"):
+            type_identity_note = "reloaded from file" if load_beetle_tuning() else "no file found"
+        if window.GUI.button("RESET TYPE TO CODE DEFAULTS"):
+            # Identity keys only — horn RANGES (other window) survive a reset
+            for _ik in IDENTITY_KEYS:
+                _ts[_ik] = BEETLE_TYPE_DEFAULTS[beetle_tuning_sel][_ik]
+            type_identity_note = f"{_ts['name']}: identity keys -> code defaults"
+        _sa_text = "SHOW ALL TYPES: ON" if show_all_types else "SHOW ALL TYPES: OFF"
+        if window.GUI.button(_sa_text):
+            show_all_types = not show_all_types
+        if show_all_types:
+            window.GUI.text("name   fwd turn acc chg rmp wgt")
+            for _tr in BEETLE_TYPE_STATS:
+                window.GUI.text(f"{_tr['name'][:6]:<6} {_tr['fwd']:.2f} {_tr['turn']:.2f} "
+                                f"{_tr['accel']:.2f} {_tr['charge']:.2f} "
+                                f"{_tr['ramp_time']:.2f} {_tr['weight']:.2f}")
+        if type_identity_note:
+            window.GUI.text(type_identity_note)
         window.GUI.end()
 
     # === FFA-LIVES HUD (standalone, fixed size — moved out of the
