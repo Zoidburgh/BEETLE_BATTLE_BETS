@@ -3903,7 +3903,7 @@ spray_might_exist = False  # Set True on spawn, False when count confirmed 0
 VENOM_COOLDOWN = 0.4  # Seconds between venom shots
 VENOM_BURST_PARTICLES = 20  # Particles per venom burst
 VENOM_PARTICLES_PER_FRAME = 3  # Particles spawned per frame (faster drip burst)
-VENOM_SPEED = 28.0  # Venom particle velocity (slow drip, not a spray)
+VENOM_SPEED = 42.0  # Venom particle velocity (was 28 — +50% 2026-12-11; vertical aim component at spawn sites scaled to match)
 VENOM_MAX_CHARGES = 3  # Maximum venom charges
 VENOM_RECHARGE_TIME = 4.0  # Seconds to recharge 1 charge
 
@@ -4156,15 +4156,19 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
     lever_dist = math.sqrt(lever_x*lever_x + lever_z*lever_z)
     leverage_mult = 1.0 + (lever_dist / 10.0)  # Bonus for off-center hits
 
+    # Weight resists the linear channels only — torques below already divide by
+    # weight-scaled inertia, so push_force/lift_force stay undivided for torque math
+    _hw = hazard_weight(target_beetle)
+
     if is_venom:
         # === VENOM: Low push, high lift and flip ===
         # Minimal horizontal push (venom destabilizes, doesn't push)
         push_force = SPRAY_PUSH_FORCE * 0.15 * leverage_mult
-        target_beetle.vx += push_dir_x * push_force
-        target_beetle.vz += push_dir_z * push_force
+        target_beetle.vx += push_dir_x * push_force / _hw
+        target_beetle.vz += push_dir_z * push_force / _hw
 
         # Minimal vertical lift
-        target_beetle.vy += 0.05 * leverage_mult
+        target_beetle.vy += 0.05 * leverage_mult / _hw
 
         # Strong flip strength (independent of lift)
         flip_strength = 40.0 * leverage_mult
@@ -4184,8 +4188,8 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         # === BOMBARDIER SPRAY: Strong push, moderate flip ===
         # Strong horizontal push
         push_force = SPRAY_PUSH_FORCE * leverage_mult
-        target_beetle.vx += push_dir_x * push_force
-        target_beetle.vz += push_dir_z * push_force
+        target_beetle.vx += push_dir_x * push_force / _hw
+        target_beetle.vz += push_dir_z * push_force / _hw
 
         # Yaw torque (horizontal spin)
         yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * push_force * 0.15
@@ -4193,7 +4197,7 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
 
         # Vertical lift (based on spray's vertical velocity)
         lift_force = max(0.0, spray_vy * 0.3) * leverage_mult
-        target_beetle.vy += lift_force + 3.0
+        target_beetle.vy += (lift_force + 3.0) / _hw
 
         # Pitch torque (nose up/down)
         pitch_torque = lever_z * lift_force * 2.0
@@ -4210,15 +4214,10 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
     simulation.spray_lifetime[spray_idx] = 0
 
 def check_spray_ball_collision():
-    """Check if any spray particles hit the ball and apply impact."""
-    if not beetle_ball.active:
+    """Check if any spray particles hit a ball and apply impact (all balls[], not just balls[0])."""
+    active_balls = [_b for _b in balls if _b.active]
+    if not active_balls:
         return
-
-    ball_x = beetle_ball.x
-    ball_y = beetle_ball.y + RENDER_Y_OFFSET  # Convert to render space
-    ball_z = beetle_ball.z
-    ball_radius = beetle_ball.radius
-    hit_radius = ball_radius + 2.0
 
     num_spray = simulation.num_spray[None]
     if num_spray == 0:
@@ -4244,18 +4243,20 @@ def check_spray_ball_collision():
         pos = spray_pos_np[idx]
         vel = spray_vel_np[idx]
 
-        # Distance check (sphere collision)
-        dx = pos[0] - ball_x
-        dy = pos[1] - ball_y
-        dz = pos[2] - ball_z
-        dist = math.sqrt(dx*dx + dy*dy + dz*dz)
+        for _ball in active_balls:
+            # Distance check (sphere collision)
+            dx = pos[0] - _ball.x
+            dy = pos[1] - (_ball.y + RENDER_Y_OFFSET)  # Convert to render space
+            dz = pos[2] - _ball.z
+            dist = math.sqrt(dx*dx + dy*dy + dz*dz)
 
-        if dist < hit_radius:  # Hit!
-            color = spray_color_np[idx]
-            hits_to_process.append((idx, pos, vel, dist, dx, dy, dz, color))
+            if dist < _ball.radius + 2.0:  # Hit!
+                color = spray_color_np[idx]
+                hits_to_process.append((idx, pos, vel, dist, dx, dy, dz, color, _ball))
+                break  # particle is consumed by its first hit — can't push two balls
 
     # Process hits (now safe to write to GPU)
-    for idx, pos, vel, dist, dx, dy, dz, color in hits_to_process:
+    for idx, pos, vel, dist, dx, dy, dz, color, _ball in hits_to_process:
         # Get spray direction for push
         spray_speed = math.sqrt(vel[0]**2 + vel[1]**2 + vel[2]**2)
         if spray_speed > 0.1:
@@ -4268,17 +4269,17 @@ def check_spray_ball_collision():
             else:
                 push_x, push_y, push_z = 1.0, 0.0, 0.0
 
-        # Apply push to ball
+        # Apply push to the ball this particle hit
         push_force = SPRAY_PUSH_FORCE * 0.8  # Slightly less than beetle push
-        beetle_ball.vx += push_x * push_force
-        beetle_ball.vy += push_y * push_force * 0.3  # Less vertical
-        beetle_ball.vz += push_z * push_force
+        _ball.vx += push_x * push_force
+        _ball.vy += push_y * push_force * 0.3  # Less vertical
+        _ball.vz += push_z * push_force
 
         # Add spin from impact (consistent with beetle collision physics)
         spin_strength = push_force * 0.1
-        beetle_ball.angular_velocity += push_z * spin_strength  # Yaw from z-push
-        beetle_ball.pitch_velocity += push_x * spin_strength    # Pitch from x-push
-        beetle_ball.roll_velocity += push_y * spin_strength     # Roll from y-push
+        _ball.angular_velocity += push_z * spin_strength  # Yaw from z-push
+        _ball.pitch_velocity += push_x * spin_strength    # Pitch from x-push
+        _ball.roll_velocity += push_y * spin_strength     # Roll from y-push
 
         # Spawn explosion and kill spray (use spray's color)
         spawn_spray_explosion(float(pos[0]), float(pos[1]), float(pos[2]), float(color[0]), float(color[1]), float(color[2]))
@@ -4341,6 +4342,15 @@ downwash_x[1] = 0.0
 downwash_z[1] = 0.0
 downwash_dust_timer[1] = 0.0
 downwash_fade_timer[1] = 0.0
+
+def hazard_weight(entity):
+    """Mass divisor for hazard linear pushes/lifts. Torque channels already
+    divide by weight-scaled inertia; this gives the linear channels the same
+    story. Ball = 1.0 — its hazard feel is tuned via the explicit ball
+    force_mults at each hazard, not the weight system."""
+    if entity.horn_type == "ball":
+        return 1.0
+    return max(0.05, BEETLE_TYPE_STATS[entity.horn_type_id]["weight"])
 
 # Arena tornado hazard state
 tornado_mode = False              # Toggle state
@@ -14991,9 +15001,10 @@ def apply_comet_knockback(impact_x, impact_z, radius, force_mult=1.0):
                 else:
                     dir_x = math.cos(beetle.rotation)
                     dir_z = math.sin(beetle.rotation)
-                beetle.vx += dir_x * COMET_PUSH_FORCE * falloff * force_mult
-                beetle.vz += dir_z * COMET_PUSH_FORCE * falloff * force_mult
-                beetle.vy += COMET_LIFT_FORCE * falloff * force_mult
+                _hw = hazard_weight(beetle)
+                beetle.vx += dir_x * COMET_PUSH_FORCE * falloff * force_mult / _hw
+                beetle.vz += dir_z * COMET_PUSH_FORCE * falloff * force_mult / _hw
+                beetle.vy += COMET_LIFT_FORCE * falloff * force_mult / _hw
                 # Tipping torque
                 tip_mag = COMET_TIP_STRENGTH * falloff * force_mult
                 cos_r = math.cos(beetle.rotation)
@@ -23734,11 +23745,11 @@ try:
             )
             # Venom fans out in a wide spray — each particle gets a random angle offset
             for _vi in range(particles_this_frame):
-                fan_angle = (random.random() - 0.5) * 1.2  # ±35° fan spread
+                fan_angle = (random.random() - 0.5) * 0.6  # ±17° fan spread (was ±35°, narrowed 50%)
                 spawn_spray_burst(tip_x, tip_y, tip_z,
                                   venom_burst_dir[0][0], venom_burst_dir[0][1],
                                   fan_angle,
-                                  VENOM_SPEED, 0, 1, -28.0, 1.5,
+                                  VENOM_SPEED, 0, 1, -42.0, 1.5,
                                   1.0, 0.9, 0.1)  # Bright yellow
             venom_burst_remaining[0] -= particles_this_frame
             spray_might_exist = True  # CPU optimization flag
@@ -23753,11 +23764,11 @@ try:
             )
             # Venom fans out in a wide spray — each particle gets a random angle offset
             for _vi in range(particles_this_frame):
-                fan_angle = (random.random() - 0.5) * 1.2  # ±35° fan spread
+                fan_angle = (random.random() - 0.5) * 0.6  # ±17° fan spread (was ±35°, narrowed 50%)
                 spawn_spray_burst(tip_x, tip_y, tip_z,
                                   venom_burst_dir[1][0], venom_burst_dir[1][1],
                                   fan_angle,
-                                  VENOM_SPEED, 1, 1, -28.0, 1.5,
+                                  VENOM_SPEED, 1, 1, -42.0, 1.5,
                                   1.0, 0.9, 0.1)  # Bright yellow
             venom_burst_remaining[1] -= particles_this_frame
             spray_might_exist = True  # CPU optimization flag
@@ -24877,16 +24888,17 @@ try:
                         dir_z = dz_t / dist_t
                         # Ball gets 2.2x force (heavier, needs more push)
                         force_mult = 2.2 if beetle.horn_type == "ball" else 1.0
+                        _hw = hazard_weight(beetle)
                         # Outward push
-                        push_mag = TORNADO_PUSH_FORCE * falloff * PHYSICS_TIMESTEP * force_mult
+                        push_mag = TORNADO_PUSH_FORCE * falloff * PHYSICS_TIMESTEP * force_mult / _hw
                         beetle.vx += dir_x * push_mag
                         beetle.vz += dir_z * push_mag
                         # Tangential swirl (CCW around tornado center)
-                        swirl_mag = TORNADO_SPIN_FORCE * falloff * PHYSICS_TIMESTEP * force_mult
+                        swirl_mag = TORNADO_SPIN_FORCE * falloff * PHYSICS_TIMESTEP * force_mult / _hw
                         beetle.vx += -dir_z * swirl_mag
                         beetle.vz += dir_x * swirl_mag
                         # Upward lift
-                        beetle.vy += TORNADO_LIFT_FORCE * falloff * PHYSICS_TIMESTEP * force_mult
+                        beetle.vy += TORNADO_LIFT_FORCE * falloff * PHYSICS_TIMESTEP * force_mult / _hw
                         # Yaw spin (rotate the beetle itself)
                         beetle.rotation += TORNADO_YAW_STRENGTH * falloff * PHYSICS_TIMESTEP
                         # Tipping torque (same local-frame pattern as downwash)
@@ -24942,15 +24954,16 @@ try:
                     if beetle.active and not beetle.is_falling:
                         # Ball gets 3x force (heavier, needs more push)
                         force_mult = 3.0 if beetle.horn_type == "ball" else 1.0
+                        _hw = hazard_weight(beetle)
                         # Lateral push (always active during gusts)
-                        push_x = wind_dx * SANDSTORM_FORCE * sandstorm_force_intensity * PHYSICS_TIMESTEP * force_mult
-                        push_z = wind_dz * SANDSTORM_FORCE * sandstorm_force_intensity * PHYSICS_TIMESTEP * force_mult
+                        push_x = wind_dx * SANDSTORM_FORCE * sandstorm_force_intensity * PHYSICS_TIMESTEP * force_mult / _hw
+                        push_z = wind_dz * SANDSTORM_FORCE * sandstorm_force_intensity * PHYSICS_TIMESTEP * force_mult / _hw
                         beetle.vx += push_x
                         beetle.vz += push_z
 
                         # Lift — kicks in above 20% intensity, so even moderate storms lift a bit
                         gust_extra = max(0.0, sandstorm_force_intensity - 0.2) / 0.8
-                        beetle.vy += SANDSTORM_LIFT * gust_extra * PHYSICS_TIMESTEP * force_mult
+                        beetle.vy += SANDSTORM_LIFT * gust_extra * PHYSICS_TIMESTEP * force_mult / _hw
 
                         # Tipping torque — wind pushes beetle over in wind direction (local frame)
                         tip_mag = SANDSTORM_TIP * gust_extra * PHYSICS_TIMESTEP
@@ -25091,10 +25104,11 @@ try:
                             dir_z = math.sin(beetle.rotation)
 
                         # Continuous horizontal push (same pattern as sandstorm wind)
-                        beetle.vx += dir_x * UFO_PUSH_FORCE * PHYSICS_TIMESTEP
-                        beetle.vz += dir_z * UFO_PUSH_FORCE * PHYSICS_TIMESTEP
+                        _hw = hazard_weight(beetle)
+                        beetle.vx += dir_x * UFO_PUSH_FORCE * PHYSICS_TIMESTEP / _hw
+                        beetle.vz += dir_z * UFO_PUSH_FORCE * PHYSICS_TIMESTEP / _hw
                         # Upward lift
-                        beetle.vy += UFO_LIFT_FORCE * PHYSICS_TIMESTEP
+                        beetle.vy += UFO_LIFT_FORCE * PHYSICS_TIMESTEP / _hw
 
                         # Tipping torque (local frame)
                         tip_mag = UFO_TIP_STRENGTH * PHYSICS_TIMESTEP
@@ -25345,9 +25359,10 @@ try:
                                         rand_a = comet_rng.uniform(0, 6.2832)
                                         dir_x, dir_z = math.cos(rand_a), math.sin(rand_a)
                                     mult = COMET_DIRECT_HIT_MULT
-                                    beetle.vx += dir_x * COMET_PUSH_FORCE * mult
-                                    beetle.vz += dir_z * COMET_PUSH_FORCE * mult
-                                    beetle.vy += COMET_LIFT_FORCE * mult
+                                    _hw = hazard_weight(beetle)
+                                    beetle.vx += dir_x * COMET_PUSH_FORCE * mult / _hw
+                                    beetle.vz += dir_z * COMET_PUSH_FORCE * mult / _hw
+                                    beetle.vy += COMET_LIFT_FORCE * mult / _hw
                                     # Vertical lever-arm torque — comet hits from above so
                                     # the HEIGHT above beetle center is what creates the tip.
                                     # Push is horizontal, lever is vertical = strong cross-product torque.
@@ -25447,8 +25462,9 @@ try:
                     if beetle.active and not beetle.is_falling and time_left > 0:
                         # Decay force linearly over duration
                         decay = time_left / COMET_SHOVE_DURATION
-                        beetle.vx += dir_x * force * decay * PHYSICS_TIMESTEP
-                        beetle.vz += dir_z * force * decay * PHYSICS_TIMESTEP
+                        _hw = hazard_weight(beetle)  # shove list holds beetles AND the ball (UFO adds it)
+                        beetle.vx += dir_x * force * decay * PHYSICS_TIMESTEP / _hw
+                        beetle.vz += dir_z * force * decay * PHYSICS_TIMESTEP / _hw
                         # Tipping torque in beetle's local frame
                         cos_r = math.cos(beetle.rotation)
                         sin_r = math.sin(beetle.rotation)
