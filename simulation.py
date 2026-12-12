@@ -198,6 +198,7 @@ debris_active_count = ti.field(dtype=ti.i32, shape=())  # Actual live particle c
 debris_radius = ti.field(dtype=ti.f32, shape=MAX_DEBRIS)  # Per-particle radius (0 = use default DEBRIS_RADIUS)
 debris_glow = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1 = keep full color to death (weapon hit explosions skip the dust grey-fade)
 debris_vortex = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1 = orbit the tornado axis (centripetal pull, no gravity) instead of ballistic flight
+bomb_pulse = ti.field(dtype=ti.f32, shape=())  # 0-1 red danger pulse on the bomb hazard shell (CPU-driven from fuse fraction)
 
 # Spray particle system (bombardier beetle acid spray)
 MAX_SPRAY = 500  # Pre-allocated pool for spray particles
@@ -519,7 +520,13 @@ BALL3 = 73
 BALL3_STRIPE = 74
 BALL_BODY_IDS = (BALL, BALL2, BALL3)
 
-MAX_VOXEL_TYPE = 74  # Highest voxel type id in use (71-74 = balls 2/3)
+# Bomb hazard (2026-12-12): ball-physics bomb — own ids so the renderer gives
+# it its own color + owner slot 8 sub-voxel smoothing. Stripe = body+1 pattern.
+# NOT in BALL_BODY_IDS (that tuple means "game balls" — scoring/respawn).
+BOMB = 75
+BOMB_STRIPE = 76
+
+MAX_VOXEL_TYPE = 76  # Highest voxel type id in use (75-76 = bomb hazard)
 
 # Body-part codes for the voxel_part[] lookup
 PART_NONE = 0
@@ -562,19 +569,20 @@ voxel_part[STINGER_TIP_BLACK] = PART_STINGER  # Shared part, no owner
 
 @ti.func
 def is_ball_color(c: ti.i32) -> ti.i32:
-    """1 if c is any ball's BODY voxel id (16/71/73), else 0."""
+    """1 if c is any ball's BODY voxel id (16/71/73) or the bomb's (75), else 0."""
     result = 0
-    if c == BALL or c == BALL2 or c == BALL3:
+    if c == BALL or c == BALL2 or c == BALL3 or c == BOMB:
         result = 1
     return result
 
 
 @ti.func
 def is_ball_voxel(vt: ti.i32) -> ti.i32:
-    """1 if vt is any ball voxel, body or stripe (stripe = body+1)."""
+    """1 if vt is any ball voxel, body or stripe (stripe = body+1). Bomb counts
+    as a ball here so ALL grid-based beetle-vs-ball detection works on it."""
     result = 0
     if (vt == BALL or vt == BALL + 1 or vt == BALL2 or vt == BALL2 + 1
-            or vt == BALL3 or vt == BALL3 + 1):
+            or vt == BALL3 or vt == BALL3 + 1 or vt == BOMB or vt == BOMB + 1):
         result = 1
     return result
 

@@ -30,7 +30,7 @@ voxel_radii = ti.field(dtype=ti.f32, shape=MAX_VOXELS)  # Per-vertex radius for 
 # fractional position that integer voxel-grid placement discards. Applied to
 # rendered particle positions ONLY, so beetle/ball motion glides at sub-voxel
 # resolution instead of stepping voxel-to-voxel. Grid/collision never see it.
-owner_frac_offset = ti.Vector.field(3, dtype=ti.f32, shape=8)  # 0-3 beetles, 4 ball, 5 ladybug (referee)
+owner_frac_offset = ti.Vector.field(3, dtype=ti.f32, shape=9)  # 0-3 beetles, 4 ball, 5 ladybug (referee), 6-7 balls 2-3, 8 bomb
 
 # Floor mesh fields (flat quads + bevel skirts — single merged mesh for one draw call)
 # Capacity kept tight: scene.mesh() uploads the FULL vertex buffer every frame
@@ -474,6 +474,16 @@ def get_voxel_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.
     # Dung ball stripe - use customizable ball stripe color
     elif voxel_type == 17 or voxel_type == 72 or voxel_type == 74:  # BALL*_STRIPE
         color = simulation.ball_stripe_color[None]
+
+    # Bomb hazard: deep-violet shell (complements the purple portal) + gold
+    # stripe; bomb_pulse (0-1, fuse-driven heartbeat) blends toward hot red —
+    # shell fully, stripe partially, so the pulse reads at any distance
+    elif voxel_type == 75:  # BOMB
+        _bp = simulation.bomb_pulse[None]
+        color = ti.math.vec3(0.16, 0.12, 0.26) * (1.0 - _bp) + ti.math.vec3(1.0, 0.12, 0.05) * _bp
+    elif voxel_type == 76:  # BOMB_STRIPE
+        _bps = simulation.bomb_pulse[None] * 0.6
+        color = ti.math.vec3(0.95, 0.75, 0.20) * (1.0 - _bps) + ti.math.vec3(1.0, 0.25, 0.10) * _bps
 
     # Stag beetle hook interior - use body color (inner curve of pincers)
     elif voxel_type == 18:  # STAG_HOOK_INTERIOR_BLUE
@@ -1200,8 +1210,8 @@ def _is_dynamic_vtype(vtype: ti.i32) -> ti.i32:
     dyn = 0
     if simulation.beetle_owner(vtype) >= 0:
         dyn = 1  # beetle body/horn/leg voxels, all 4 slots (voxel_owner table)
-    elif vtype == 16 or vtype == 17 or (71 <= vtype <= 74):
-        dyn = 1  # balls 1-3 body/stripe
+    elif vtype == 16 or vtype == 17 or (71 <= vtype <= 76):
+        dyn = 1  # balls 1-3 body/stripe + bomb hazard body/stripe (75/76)
     elif 35 <= vtype <= 39:
         dyn = 1  # ladybug shell/spots/head/legs/wings (referee + decor)
     elif vtype == 23 or vtype == 24:
@@ -1346,6 +1356,8 @@ def _emit_nonfloor_voxel(vtype: ti.i32, world_x: ti.f32, world_y: ti.f32,
             frac_owner = 6
         elif vtype == 73 or vtype == 74:  # Ball 3 (MB2)
             frac_owner = 7
+        elif vtype == 75 or vtype == 76:  # Bomb hazard
+            frac_owner = 8
         elif 35 <= vtype <= 39:  # Ladybug shell/spots/head/legs/wings
             # One shared slot: in practice only the flying referee
             # exists (last-drawn ladybug wins if more are spawned)
@@ -1864,17 +1876,17 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
 # extract. Slow turns glide as a rigid body between stamp steps instead of
 # re-snapping every voxel to the lattice each frame (rotation shimmer).
 # [yaw, pitch, roll] residuals — beetles use yaw only; ball uses all three
-owner_rot_residual = ti.Vector.field(3, dtype=ti.f32, shape=8)  # 0-3 beetles, 4 ball1, 5 ladybug, 6-7 balls 2-3 (MB2)
-owner_rot_pivot = ti.Vector.field(3, dtype=ti.f32, shape=8)
+owner_rot_residual = ti.Vector.field(3, dtype=ti.f32, shape=9)  # 0-3 beetles, 4 ball1, 5 ladybug, 6-7 balls 2-3 (MB2), 8 bomb
+owner_rot_pivot = ti.Vector.field(3, dtype=ti.f32, shape=9)
 
 # Squash & stretch (ball bounce): applied in the FLOAT extract stage around
 # the owner's contact point, so the deformation is sub-voxel smooth — the
 # stamped grid stays a perfect sphere. [sx, sy, sz] scale, 1 = none
-owner_squash = ti.Vector.field(3, dtype=ti.f32, shape=8)
-owner_squash_pivot_y = ti.field(dtype=ti.f32, shape=8)
+owner_squash = ti.Vector.field(3, dtype=ti.f32, shape=9)
+owner_squash_pivot_y = ti.field(dtype=ti.f32, shape=9)
 # Impact-axis yaw for the squash frame (0 = world-aligned/vertical bounce)
-owner_squash_yaw = ti.field(dtype=ti.f32, shape=8)
-for _sq_i in range(8):
+owner_squash_yaw = ti.field(dtype=ti.f32, shape=9)
+for _sq_i in range(9):
     owner_squash[_sq_i] = [1.0, 1.0, 1.0]
 
 # Beetle respawn-assembly flight particles: FLOAT positions so the voxel rain
