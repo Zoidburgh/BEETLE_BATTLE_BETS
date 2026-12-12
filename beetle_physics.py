@@ -25628,10 +25628,10 @@ try:
                                     # Vertical lever-arm torque — comet hits from above so
                                     # the HEIGHT above beetle center is what creates the tip.
                                     # Push is horizontal, lever is vertical = strong cross-product torque.
-                                    # Clamped to [2, 4.5]: unclamped lever ran 1-8+
+                                    # Clamped to [2.5, 4.5]: unclamped lever ran 1-8+
                                     # (horn-tip grazes hit 8x harder than body hits
                                     # — the jerky-vs-soft inconsistency)
-                                    lever_y = min(max(hy - (RENDER_Y_OFFSET + beetle.y), 2.0), 4.5)
+                                    lever_y = min(max(hy - (RENDER_Y_OFFSET + beetle.y), 2.5), 4.5)
                                     tip_mag = COMET_TIP_STRENGTH * mult * lever_y
                                     # Convert push direction to beetle's local frame for pitch/roll
                                     cos_r = math.cos(beetle.rotation)
@@ -25642,9 +25642,15 @@ try:
                                     beetle.pitch_velocity += local_push_z * tip_mag / max(beetle.pitch_inertia, 0.1)
                                     # Yaw spin from off-center hits: lever x push
                                     # cross product (was an arbitrary direction mix
-                                    # that spun the same way regardless of hit point)
+                                    # that spun the same way regardless of hit point).
+                                    # Lever capped at 4: horn tips are 12-15 voxels
+                                    # out and were spinning 4-5x harder than body hits
                                     _lx = hx - beetle.x
                                     _lz = hz - beetle.z
+                                    _ll = math.sqrt(_lx * _lx + _lz * _lz)
+                                    if _ll > 4.0:
+                                        _lx *= 4.0 / _ll
+                                        _lz *= 4.0 / _ll
                                     yaw_torque = (_lx * dir_z - _lz * dir_x) * COMET_TIP_STRENGTH * mult * 0.01
                                     beetle.angular_velocity += yaw_torque / max(beetle.moment_of_inertia, 0.1)
                                     # Sustained shove — keeps pushing like sandstorm for a short time
