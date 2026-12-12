@@ -3904,6 +3904,8 @@ VENOM_COOLDOWN = 0.4  # Seconds between venom shots
 VENOM_BURST_PARTICLES = 20  # Particles per venom burst
 VENOM_PARTICLES_PER_FRAME = 3  # Particles spawned per frame (faster drip burst)
 VENOM_SPEED = 42.0  # Venom particle velocity (was 28 — +50% 2026-12-11; vertical aim component at spawn sites scaled to match)
+VENOM_FAN_HALF = 0.2    # Cone half-angle (rad, ≈11.5°) — the fan fills exactly this
+VENOM_FAN_JITTER = 0.15 # Residual randomness so the fan reads organic, not laser-etched
 VENOM_MAX_CHARGES = 3  # Maximum venom charges
 VENOM_RECHARGE_TIME = 4.0  # Seconds to recharge 1 charge
 
@@ -13445,13 +13447,17 @@ def spawn_spray_burst(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
                       num_particles: ti.i32,
                       aim_y: ti.f32,
                       lifetime: ti.f32,
-                      color_r: ti.f32, color_g: ti.f32, color_b: ti.f32):
+                      color_r: ti.f32, color_g: ti.f32, color_b: ti.f32,
+                      jitter: ti.f32):
     """Spawn spray particles in cone from origin point
 
     Args:
         aim_y: Vertical velocity component based on aim angle (positive = up, negative = down)
         lifetime: Base lifetime for particles (actual = lifetime + random * 0.3)
         color_r, color_g, color_b: Base RGB color for particles
+        jitter: 0-1 scale on ALL per-particle randomness (angle/speed/offset/vertical).
+                1.0 = legacy bombardier scatter; small values keep a deterministic
+                caller-supplied angle_offset pattern (venom fan) crisp.
     """
     for i in range(num_particles):
         idx = ti.atomic_add(simulation.num_spray[None], 1)
@@ -13464,24 +13470,24 @@ def spawn_spray_burst(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
             rotated_x = dir_x * cos_a - dir_z * sin_a
             rotated_z = dir_x * sin_a + dir_z * cos_a
 
-            # Add small random spread (±5°)
-            spread = (ti.random() - 0.5) * 0.17  # ~10° total spread
+            # Add small random spread (±5° at jitter 1.0)
+            spread = (ti.random() - 0.5) * 0.17 * jitter
             cos_s = ti.cos(spread)
             sin_s = ti.sin(spread)
             final_x = rotated_x * cos_s - rotated_z * sin_s
             final_z = rotated_x * sin_s + rotated_z * cos_s
 
-            particle_speed = speed * (0.9 + ti.random() * 0.2)
+            particle_speed = speed * (1.0 + (ti.random() - 0.5) * 0.2 * jitter)
 
             # Slight random offset at spawn point for natural spray pattern
-            spawn_offset_x = (ti.random() - 0.5) * 2.0
-            spawn_offset_z = (ti.random() - 0.5) * 2.0
+            spawn_offset_x = (ti.random() - 0.5) * 2.0 * jitter
+            spawn_offset_z = (ti.random() - 0.5) * 2.0 * jitter
 
             simulation.spray_pos[idx] = ti.math.vec3(origin_x + spawn_offset_x,
-                                                      origin_y + ti.random() * 1.0,
+                                                      origin_y + ti.random() * 1.0 * jitter,
                                                       origin_z + spawn_offset_z)
             simulation.spray_vel[idx] = ti.math.vec3(final_x * particle_speed,
-                                                      15.0 + aim_y + ti.random() * 5.0,  # Upward arc + 2deg base offset + aim adjustment
+                                                      15.0 + aim_y + ti.random() * 5.0 * jitter,  # Upward arc + 2deg base offset + aim adjustment
                                                       final_z * particle_speed)
             # Apply color with slight variation
             color_var = 0.9 + ti.random() * 0.2
@@ -21408,10 +21414,10 @@ update_loading(5)
 
 # PHASE 6: Spray/venom kernels
 _t6a = time.perf_counter()
-spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 50.0, 0, 1, 0.0, 0.6, 0.2, 1.0, 0.3)
+spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 50.0, 0, 1, 0.0, 0.6, 0.2, 1.0, 0.3, 1.0)
 print(f"[Timing]   6a spawn_spray_burst(1): {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
-spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 28.0, 0, 3, -28.0, 1.5, 1.0, 0.9, 0.1)
+spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 28.0, 0, 3, -28.0, 1.5, 1.0, 0.9, 0.1, 0.15)
 print(f"[Timing]   6b spawn_spray_burst(2): {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
 update_spray_particles(0.016)
@@ -23658,7 +23664,8 @@ try:
                               spray_burst_dir[0][0], spray_burst_dir[0][1],
                               spray_burst_angle[0],
                               SPRAY_SPEED, 0, particles_this_frame, spray_aim_y[0], 0.6,
-                              0.2, 1.0, 0.3)  # Green
+                              0.2, 1.0, 0.3,  # Green
+                              1.0)  # full legacy scatter
             spray_burst_remaining[0] -= particles_this_frame
             spray_might_exist = True  # CPU optimization flag
 
@@ -23670,7 +23677,8 @@ try:
                               spray_burst_dir[1][0], spray_burst_dir[1][1],
                               spray_burst_angle[1],
                               SPRAY_SPEED, 1, particles_this_frame, spray_aim_y[1], 0.6,
-                              0.2, 1.0, 0.3)  # Green
+                              0.2, 1.0, 0.3,  # Green
+                              1.0)  # full legacy scatter
             spray_burst_remaining[1] -= particles_this_frame
             spray_might_exist = True  # CPU optimization flag
 
@@ -23743,14 +23751,26 @@ try:
                 window.blue_body_length_value,
                 window.blue_back_body_height_value
             )
-            # Venom fans out in a wide spray — each particle gets a random angle offset
+            # Deterministic fan: evenly-spaced angles blooming center-out
+            # (0, +1, -1, +2, -2 ... steps) so the cone fills as tight ordered
+            # streams with small equal gaps instead of random scatter
+            _fired = VENOM_BURST_PARTICLES - venom_burst_remaining[0]
+            # 10 angle slots across the cone; each slot fires as a VERTICAL PAIR
+            # (top+bottom layer at the same angle) so every visible stream is a
+            # clean 2-voxel-thick column — composed, not woven
+            _fan_step = VENOM_FAN_HALF / (VENOM_BURST_PARTICLES // 4)
             for _vi in range(particles_this_frame):
-                fan_angle = (random.random() - 0.5) * 0.6  # ±17° fan spread (was ±35°, narrowed 50%)
-                spawn_spray_burst(tip_x, tip_y, tip_z,
+                _si = _fired + _vi   # shot index within this burst (0..19)
+                _ai = _si // 2       # angle slot (0..9), blooming center-out
+                _k = (_ai + 1) // 2
+                fan_angle = (_k if _ai % 2 == 1 else -_k) * _fan_step
+                _layer = 0.5 if _si % 2 == 1 else -0.5
+                spawn_spray_burst(tip_x, tip_y + _layer, tip_z,
                                   venom_burst_dir[0][0], venom_burst_dir[0][1],
                                   fan_angle,
-                                  VENOM_SPEED, 0, 1, -42.0, 1.5,
-                                  1.0, 0.9, 0.1)  # Bright yellow
+                                  VENOM_SPEED, 0, 1, -28.5, 1.5,  # aim_y: ~18deg below horizontal (was -42 = ~33deg)
+                                  1.0, 0.9, 0.1,  # Bright yellow
+                                  VENOM_FAN_JITTER)
             venom_burst_remaining[0] -= particles_this_frame
             spray_might_exist = True  # CPU optimization flag
 
@@ -23762,14 +23782,22 @@ try:
                 window.red_body_length_value,
                 window.red_back_body_height_value
             )
-            # Venom fans out in a wide spray — each particle gets a random angle offset
+            # Deterministic fan: evenly-spaced angles blooming center-out (see blue)
+            _fired = VENOM_BURST_PARTICLES - venom_burst_remaining[1]
+            # Vertical-pair fan, see blue
+            _fan_step = VENOM_FAN_HALF / (VENOM_BURST_PARTICLES // 4)
             for _vi in range(particles_this_frame):
-                fan_angle = (random.random() - 0.5) * 0.6  # ±17° fan spread (was ±35°, narrowed 50%)
-                spawn_spray_burst(tip_x, tip_y, tip_z,
+                _si = _fired + _vi   # shot index within this burst (0..19)
+                _ai = _si // 2       # angle slot (0..9), blooming center-out
+                _k = (_ai + 1) // 2
+                fan_angle = (_k if _ai % 2 == 1 else -_k) * _fan_step
+                _layer = 0.5 if _si % 2 == 1 else -0.5
+                spawn_spray_burst(tip_x, tip_y + _layer, tip_z,
                                   venom_burst_dir[1][0], venom_burst_dir[1][1],
                                   fan_angle,
-                                  VENOM_SPEED, 1, 1, -42.0, 1.5,
-                                  1.0, 0.9, 0.1)  # Bright yellow
+                                  VENOM_SPEED, 1, 1, -28.5, 1.5,  # aim_y: ~18deg below horizontal (was -42 = ~33deg)
+                                  1.0, 0.9, 0.1,  # Bright yellow
+                                  VENOM_FAN_JITTER)
             venom_burst_remaining[1] -= particles_this_frame
             spray_might_exist = True  # CPU optimization flag
 
