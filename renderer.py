@@ -1923,7 +1923,12 @@ def extract_particles():
                 t = lifetime / 0.4
                 alpha = ti.max(t * t, 0.0)
                 fade_target = base_color * 0.3 + ti.math.vec3(0.7, 0.7, 0.7)
-                voxel_colors[write_idx] = base_color * alpha + fade_target * (1.0 - alpha)
+                if simulation.debris_glow[idx] == 1:
+                    # Weapon-hit explosion: keep full color to death (the grey
+                    # dust-fade was washing the neon out), dissolve by shrink only
+                    voxel_colors[write_idx] = base_color
+                else:
+                    voxel_colors[write_idx] = base_color * alpha + fade_target * (1.0 - alpha)
                 voxel_radii[write_idx] = base_radius * (0.3 + 0.7 * t)
             else:
                 voxel_colors[write_idx] = base_color

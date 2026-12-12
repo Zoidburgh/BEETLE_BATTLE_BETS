@@ -196,6 +196,8 @@ debris_lifetime = ti.field(dtype=ti.f32, shape=MAX_DEBRIS)  # Time alive (second
 debris_active = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1=alive, 0=dead (for free list pattern)
 debris_active_count = ti.field(dtype=ti.i32, shape=())  # Actual live particle count (for high water mark reset)
 debris_radius = ti.field(dtype=ti.f32, shape=MAX_DEBRIS)  # Per-particle radius (0 = use default DEBRIS_RADIUS)
+debris_glow = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1 = keep full color to death (weapon hit explosions skip the dust grey-fade)
+debris_vortex = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1 = orbit the tornado axis (centripetal pull, no gravity) instead of ballistic flight
 
 # Spray particle system (bombardier beetle acid spray)
 MAX_SPRAY = 500  # Pre-allocated pool for spray particles

@@ -2182,11 +2182,13 @@ DOWNWASH_FADE_TIME = 0.4          # Post-landing push fade
 
 # Arena tornado hazard
 TORNADO_RADIUS = 16.0             # Push/tip effect radius (covers horn reach)
-TORNADO_PUSH_FORCE = 100.0        # Outward push on beetles
-TORNADO_LIFT_FORCE = 180.0        # Upward pop on beetles
+TORNADO_PULL_FORCE = 140.0        # Inward suction (was 100 OUTWARD push — tornado now captures; strongest at rim)
+TORNADO_LIFT_FORCE = 290.0        # Upward carry (was 180, then 240; strongest at core — ride up, get released high)
+TORNADO_EJECT_HEIGHT = 14.0       # Physics-y above which the ride ends: forces flip to outward fling
+TORNADO_EJECT_FORCE = 350.0       # Outward spit-out push at the top (combines with swirl = spiral toss)
 TORNADO_TIP_STRENGTH = 5000.0     # Torque to tip beetles
-TORNADO_SPIN_FORCE = 120.0        # Tangential swirl push on beetles
-TORNADO_YAW_STRENGTH = 12.0       # Yaw spin (rotation) applied to beetles
+TORNADO_SPIN_FORCE = 85.0         # Tangential swirl push on beetles (was 120 — suction tightened orbits, old value spun too fast)
+TORNADO_YAW_STRENGTH = 8.0        # Yaw spin (rotation) applied to beetles (was 12)
 TORNADO_SPIN_SPEED = 8.0          # Visual particle spin (rad/s)
 TORNADO_MOVE_SPEED = 0.18         # Lissajous path base speed multiplier
 TORNADO_BOUNDS = 36.0             # Full yin-yang coverage (outer 38 minus visual width)
@@ -2195,10 +2197,10 @@ TORNADO_DUST_COUNT = 35           # Particles per spawn burst
 TORNADO_HEIGHT = 35.0             # Visual funnel height (voxels above arena)
 
 # Arena sandstorm hazard
-SANDSTORM_FORCE = 200.0           # Lateral push strength (must overpower 0.88 friction to feel meaningful)
-SANDSTORM_LIFT = 55.0             # Upward pop during gusts (linear scaling, kicks in above 20% intensity)
-SANDSTORM_TIP = 2000.0            # Tipping torque at strong gusts (tornado is 5000, this is gentler)
-SANDSTORM_YAW = 1.5               # Slight yaw wobble from wind buffeting
+SANDSTORM_FORCE = 150.0           # Lateral push strength (200 -> 130 -> 100 -> 125 -> 150, 2026-12-12)
+SANDSTORM_LIFT = 55.0             # Upward pop during gusts (55 -> 33 -> 40 -> 46 -> 55; kicks in above 20% intensity)
+SANDSTORM_TIP = 1440.0            # Tipping torque at strong gusts (2000 -> 800 -> 1000 -> 1200 -> 1440; tornado is 5000)
+SANDSTORM_YAW = 0.6               # Subtle yaw wobble from wind buffeting (was 1.5 before 2026-12-12 removal, re-added softer)
 SANDSTORM_DUST_INTERVAL = 0.025   # ~40Hz spawn rate
 SANDSTORM_DUST_MAX = 7            # Max particles per spawn at peak
 SANDSTORM_PARTICLE_SPEED = 40.0   # Horizontal streak speed
@@ -2209,12 +2211,12 @@ UFO_ALTITUDE = 27.0              # Height above arena (world Y)
 UFO_ORBIT_SPEED = 0.12           # Path base speed
 UFO_ORBIT_BOUNDS = 30.0          # Orbit radius
 UFO_BEAM_RADIUS = 6.0            # Effect radius on ground for physics falloff
-UFO_PUSH_FORCE = 6000.0          # Per-tick horizontal push (sandstorm is 200, laser is 30x stronger)
-UFO_LIFT_FORCE = 800.0           # Per-tick upward pop
-UFO_TIP_STRENGTH = 20000.0       # Per-tick tipping torque
+UFO_PUSH_FORCE = 3000.0          # Per-tick horizontal push (was 6000 — halved 2026-12-12)
+UFO_LIFT_FORCE = 400.0           # Per-tick upward pop (was 800)
+UFO_TIP_STRENGTH = 10000.0       # Per-tick tipping torque (was 20000)
 UFO_SHOVE_DURATION = 0.7         # Sustained push after beam contact
-UFO_SHOVE_FORCE = 2000.0         # Per-frame push during shove
-UFO_SHOVE_TIP = 25000.0          # Per-frame tipping during shove
+UFO_SHOVE_FORCE = 1000.0         # Per-frame push during shove (was 2000)
+UFO_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 12500 — lingering tip kept the beetle turning after the visual hit ended; the instant beam tip stays)
 UFO_CRUISE_DURATION = 1.5
 UFO_TELEGRAPH_DURATION = 1.0
 UFO_FIRE_DURATION = 1.0
@@ -2253,13 +2255,13 @@ COMET_ANGLE_MIN_DEG = 5.0          # Min angle from vertical per comet
 COMET_ANGLE_MAX_DEG = 20.0         # Max angle from vertical per comet
 COMET_IMPACT_RADIUS = 8.0          # Floor explosion knockback radius
 COMET_HIT_RADIUS = 8.0             # XZ radius for ball hit during fall (beetles use voxel collision)
-COMET_PUSH_FORCE = 3000.0          # Sideways blast impulse (one-shot, no PHYSICS_TIMESTEP)
+COMET_PUSH_FORCE = 3750.0          # Sideways blast impulse (was 3000, +25% 2026-12-12; one-shot, no PHYSICS_TIMESTEP)
 COMET_LIFT_FORCE = 60.0            # Small upward pop (mostly sideways)
-COMET_TIP_STRENGTH = 10000.0       # Tipping torque impulse — sends you tumbling
+COMET_TIP_STRENGTH = 7000.0        # Tipping torque impulse (was 10000 — still too jerky after lever clamp)
 COMET_DIRECT_HIT_MULT = 1.5        # Multiplier for direct beetle hits vs floor splash
 COMET_SHOVE_DURATION = 0.4         # Seconds of sustained push after impact
 COMET_SHOVE_FORCE = 600.0          # Per-frame push force during shove (like sandstorm style)
-COMET_SHOVE_TIP = 8000.0           # Per-frame tipping during shove
+COMET_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 8000 — lingering tip kept beetles turning after the visual hit; instant tip stays, same fix as UFO 2026-12-12)
 COMET_PARTICLE_INTERVAL = 0.02     # Spawn rate for telegraph/trail particles
 COMET_WANDER_RANGE = 16.0          # How far strip center can wander
 
@@ -3809,6 +3811,9 @@ SPRAY_COOLDOWN = 0.4  # Seconds between spray bursts
 SPRAY_BURST_PARTICLES = 30  # Total particles per burst (2/frame * 15 frames = 0.25 sec)
 SPRAY_PARTICLES_PER_FRAME = 2  # Particles spawned per frame
 SPRAY_SPEED = 80.0  # Spray particle velocity
+SPRAY_FAN_HALF = 0.04  # Fixed twin-stream offset (~2.3 deg)
+SPRAY_FAN_JITTER = 0.4  # Horizontal scatter on top of the twin streams (1.0 = old full-random look)
+SPRAY_VERT_JITTER = 1.3  # Vertical body (spawn height + vy variance); 1.0 = old legacy amount
 SPRAY_PUSH_FORCE = 25.0  # Force applied to beetle when hit by spray
 
 # Bombardier charge system
@@ -3905,6 +3910,7 @@ VENOM_BURST_PARTICLES = 20  # Particles per venom burst
 VENOM_PARTICLES_PER_FRAME = 3  # Particles spawned per frame (faster drip burst)
 VENOM_SPEED = 42.0  # Venom particle velocity (was 28 — +50% 2026-12-11; vertical aim component at spawn sites scaled to match)
 VENOM_FAN_HALF = 0.2    # Cone half-angle (rad, ≈11.5°) — the fan fills exactly this
+VENOM_FLIP_STRENGTH = 180.0  # Topple-away-from-shot torque per particle hit (÷ victim inertia)
 VENOM_FAN_JITTER = 0.15 # Residual randomness so the fan reads organic, not laser-etched
 VENOM_MAX_CHARGES = 3  # Maximum venom charges
 VENOM_RECHARGE_TIME = 4.0  # Seconds to recharge 1 charge
@@ -4015,6 +4021,45 @@ def get_spinneret_position(beetle, spider_aim, body_length):
 
     return spin_x, spin_y, spin_z
 
+def scorpion_tail_params(shaft_len=12, prong_len=5):
+    """SINGLE SOURCE for the parametric scorpion tail (2026-12-12).
+    Geometry (generate_scorpion_stinger), venom spawn origin
+    (get_scorpion_tail_tip_position), tail collision segments
+    (_scorpion_tail_segments) and the tip-glow coloring thresholds all derive
+    from these numbers — never retune one of them alone.
+
+    Shaft slider = tail length: each tick splices ONE unit into the straight
+    zones (alternating a 45-deg rise step and a peak-plateau step), so the
+    crafted bulb/needle/tip just translate — exactly one voxel layer per tick,
+    no curve re-rasterization. Prong slider = stinger needle length, one flat
+    unit per tick ahead of the single-voxel tip.
+    Defaults (12, 5) reproduce the original hand-crafted tail EXACTLY."""
+    e = max(8, min(15, int(round(shaft_len)))) - 12   # tail units vs default
+    p = max(3, min(6, int(round(prong_len)))) - 5     # needle units vs default
+    if e >= 0:
+        rise_extra = (e + 1) // 2      # grow: rise step first, then plateau
+        plateau_extra = e // 2
+    else:
+        rise_extra = -((-e) // 2)      # shrink: plateau first, then rise
+        plateau_extra = -((-e + 1) // 2)
+    needle_len = 4 + p
+    tip_dx = 19 + e + p                # tip offset from attachment, table coords
+    tip_dy = 3 + rise_extra
+    return rise_extra, plateau_extra, needle_len, tip_dx, tip_dy
+
+def scorpion_tail_tip_offsets(shaft_len=12, prong_len=5):
+    """(forward, up) reach of the stinger tip from the tail pivot at rest —
+    feeds the venom spawn point and the tail collision segments. Calibrated so
+    the default tail maps its table tip (19,3) to the hand-tuned (15.0, 11.0)
+    exactly; any other size transforms the TRUE tip voxel by that same rigid
+    fit (the +15deg build bake plus the static body-pose residual), so venom
+    always leaves the real tip."""
+    _, _, _, tip_dx, tip_dy = scorpion_tail_params(shaft_len, prong_len)
+    K_COS, K_SIN, K_SCALE = 0.88875, 0.45840, 0.96706
+    fwd = K_SCALE * (tip_dx * K_COS - tip_dy * K_SIN)
+    up = K_SCALE * (tip_dx * K_SIN + tip_dy * K_COS)
+    return fwd, up
+
 def get_scorpion_tail_tip_position(beetle, body_length, back_body_height):
     """Get world position of scorpion's tail stinger tip (venom origin)
 
@@ -4022,9 +4067,10 @@ def get_scorpion_tail_tip_position(beetle, body_length, back_body_height):
     The stinger tip ends up pointing forward when the tail is raised.
     Accounts for beetle pitch, roll, and yaw rotations.
     """
-    # Tail geometry constants
-    tip_height_at_rest = 11.0  # Height of tip from pivot (tuned to match visual)
-    effective_forward = 15.0  # Horizontal reach of tip from pivot (tuned to match visual)
+    # Tip reach derives from the live tail size (single source: scorpion_tail_params);
+    # equals the old hand-tuned (15.0, 11.0) at default sliders
+    effective_forward, tip_height_at_rest = scorpion_tail_tip_offsets(
+        beetle.horn_shaft_len, beetle.horn_prong_len)
 
     # Tail pivot in body-local coords (rear of abdomen, at top)
     pivot_local_x = -body_length + 1.0
@@ -4163,7 +4209,7 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
     _hw = hazard_weight(target_beetle)
 
     if is_venom:
-        # === VENOM: Low push, high lift and flip ===
+        # === VENOM: Low push, high topple AWAY FROM THE SHOT ===
         # Minimal horizontal push (venom destabilizes, doesn't push)
         push_force = SPRAY_PUSH_FORCE * 0.15 * leverage_mult
         target_beetle.vx += push_dir_x * push_force / _hw
@@ -4172,19 +4218,22 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         # Minimal vertical lift
         target_beetle.vy += 0.05 * leverage_mult / _hw
 
-        # Strong flip strength (independent of lift)
-        flip_strength = 40.0 * leverage_mult
+        # Topple away from the venom's travel direction, rotated into the
+        # victim's body frame (same proven idiom as the hazard tip torques —
+        # the old version flipped on the world-frame hit offset instead, so
+        # center hits did nothing and the tip direction ignored the shooter).
+        # High hits on the body topple harder than shin hits.
+        height_mult = max(0.4, min(1.6, 1.0 + lever_y * 0.15))
+        tip_mag = VENOM_FLIP_STRENGTH * leverage_mult * height_mult
+        cos_r = math.cos(target_beetle.rotation)
+        sin_r = math.sin(target_beetle.rotation)
+        local_x = push_dir_x * cos_r + push_dir_z * sin_r
+        local_z = -push_dir_x * sin_r + push_dir_z * cos_r
+        target_beetle.roll_velocity += local_x * tip_mag / max(target_beetle.roll_inertia, 0.1)
+        target_beetle.pitch_velocity += local_z * tip_mag / max(target_beetle.pitch_inertia, 0.1)
 
-        # Strong pitch torque (flip forward/backward)
-        pitch_torque = lever_z * flip_strength
-        target_beetle.pitch_velocity += pitch_torque / target_beetle.pitch_inertia
-
-        # Strong roll torque (flip side to side)
-        roll_torque = lever_x * flip_strength
-        target_beetle.roll_velocity += roll_torque / target_beetle.roll_inertia
-
-        # Moderate yaw spin
-        yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * flip_strength * 0.02
+        # Moderate yaw spin for off-center hits (unchanged flavor)
+        yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * leverage_mult * 0.8
         target_beetle.angular_velocity += yaw_torque / target_beetle.moment_of_inertia
     else:
         # === BOMBARDIER SPRAY: Strong push, moderate flip ===
@@ -7231,6 +7280,17 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
     horn_type_id_map = {"rhino": 0, "stag": 1, "hercules": 2, "scorpion": 3, "atlas": 4, "bombardier": 5, "spider": 6}
     horn_type_id = horn_type_id_map.get(horn_type, 0)
 
+    # Scorpion tail glow thresholds track the parametric tail size: shift the
+    # hand-tuned cutoffs by the bulb's displacement (shaft units, rotated by the
+    # +15deg tail bake). Prong extends the needle PAST the bulb, so it needs no
+    # shift. Both are 0.0 at default sliders.
+    _sc_tail_dx, _sc_tail_dy = 0.0, 0.0
+    if horn_type_id == 3:
+        _sc_rise, _sc_plat, _, _, _ = scorpion_tail_params(horn_shaft_len, horn_prong_len)
+        _sc_e = _sc_rise + _sc_plat
+        _sc_tail_dx = _sc_e * 0.9659 - _sc_rise * 0.2588
+        _sc_tail_dy = _sc_e * 0.2588 + _sc_rise * 0.9659
+
     for i, (dx, dy, dz) in enumerate(body_voxels):
         # Stripe detection: top centerline of body (not horn, not scorpion, not spider)
         is_stripe = 0
@@ -7269,7 +7329,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
                 if dx >= 7:  # Outer part of claws get tip color
                     is_horn_tip = 1
             else:  # Tail/stinger - must be elevated (dy >= 6) to exclude face voxels
-                if dx >= -2 and dy >= 6:
+                if dx >= -2 + _sc_tail_dx and dy >= 6 + _sc_tail_dy:
                     is_horn_tip = 1
         elif horn_type_id == 4:  # Atlas
             if dx >= 11:
@@ -7294,7 +7354,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
                 if dx >= 8:  # Very tips of claws
                     is_very_tip = 1
             else:  # Stinger - must be elevated (dy >= 8) to exclude face voxels
-                if dx >= 0 and dy >= 8:  # Venom bulb and stinger tip only
+                if dx >= _sc_tail_dx and dy >= 8 + _sc_tail_dy:  # Venom bulb and stinger tip only
                     is_very_tip = 1
         # Note: Bombardier antennae/mandibles use horn_tip (not very_tip) for horn prong color
         very_tip_flags.append(is_very_tip)
@@ -8092,14 +8152,22 @@ def generate_hercules_horns(top_horn_len, bottom_horn_len, front_body_height, ba
 
 def generate_scorpion_stinger(shaft_len=12, prong_len=5, body_length=12, back_body_height=5, stinger_curvature=0.0, tail_rotation_angle=0.0):
     """
-    Generate scorpion tail/stinger - FIXED DESIGN (sliders ignored)
+    Generate scorpion tail/stinger — parametric splice of the hand-crafted design.
 
-    Hand-crafted tail with clean aesthetics and guaranteed sharp tip for venom attack.
+    shaft_len (slider 8-15) = tail length: each tick above/below 12 splices one
+    unit into the straight zones (alternating 45-deg rise step / peak plateau
+    step) — exactly one voxel layer per tick; the crafted bulb/needle/tip just
+    translate, so no curve re-rasterization, no aliasing.
+    prong_len (slider 3-6) = stinger needle length, one flat unit per tick,
+    tip stays a guaranteed single voxel.
+    Defaults (12, 5) reproduce the original fixed design EXACTLY. All derived
+    numbers come from scorpion_tail_params (single source shared with the venom
+    spawn point, tail collision segments and tip-glow thresholds).
 
     Args:
         body_length: Body length for parametric attachment
         back_body_height: Rear body height for parametric attachment
-        (shaft_len, prong_len, stinger_curvature ignored - fixed design)
+        (stinger_curvature ignored)
 
     Returns:
         List of (dx, dy, dz) voxel positions for stinger
@@ -8113,40 +8181,40 @@ def generate_scorpion_stinger(shaft_len=12, prong_len=5, body_length=12, back_bo
     start_y = back_body_height
     start_z = 0
 
-    # ===== FIXED TAIL DESIGN =====
-    # Hand-crafted segment by segment for clean aesthetics
+    # ===== PARAMETRIC TAIL (splice of the hand-crafted design) =====
     # Format: (x_offset, y_offset, width, height) from start position
-    # Width is Z spread (-w to +w), Height is Y spread
-
-    # Tail segments: curves up and forward, bulb, then stinger tapers to point
-    # Each tuple: (x, y, z_width, y_height)
     # z_width: 0=1 voxel, 1=3 wide, 2=5 wide
     # y_height: 0=1 tall, 1=2-3 tall, 2=4-5 tall, -1=single point
-    tail_shape = [
-        # Base - thick, rising from body (smooth Y increments)
-        (0, 0, 1, 1),    # Attachment
-        (1, 1, 1, 1),    # Rise
-        (2, 2, 1, 1),    # Rise
-        (3, 3, 1, 1),    # Rise
-        (4, 4, 1, 1),    # Rise
-        (5, 5, 1, 1),    # Rise
-        (6, 6, 1, 1),    # Approaching peak
-        (7, 7, 1, 1),    # Peak
-        (8, 7, 1, 1),    # Peak plateau
-        (9, 7, 1, 1),    # Peak plateau
-        (10, 6, 1, 1),   # Starting descent
-        (11, 6, 1, 1),   # Descent
-        # VENOM BULB (telson) - wider, rounder section
-        (12, 5, 2, 2),   # Bulb start - 5 wide, tall
-        (13, 5, 2, 2),   # Bulb middle - widest part
-        (14, 5, 2, 2),   # Bulb middle
-        (15, 5, 1, 1),   # Bulb narrowing back to 3 wide
-        # Stinger (aculeus) - tapers from bulb to sharp point
-        (16, 4, 1, 1),   # Stinger base (3 wide)
-        (17, 4, 0, 1),   # Narrowing (1 wide, 2 tall)
-        (18, 3, 0, 0),   # Near tip (1 wide, 1 tall)
-        (19, 3, 0, -1),  # TIP - single voxel
-    ]
+    rise_extra, plateau_extra, needle_len, _tip_dx, _tip_dy = scorpion_tail_params(shaft_len, prong_len)
+
+    # Rise — 45-degree staircase from the attachment to the peak
+    rise_len = 7 + rise_extra
+    tail_shape = [(i, i, 1, 1) for i in range(rise_len + 1)]
+    _x = rise_len
+    # Peak plateau
+    for _ in range(2 + plateau_extra):
+        _x += 1
+        tail_shape.append((_x, rise_len, 1, 1))
+    # Descent (fixed two steps)
+    for _ in range(2):
+        _x += 1
+        tail_shape.append((_x, rise_len - 1, 1, 1))
+    # VENOM BULB (telson) - tall rounded section (3 wide, 5 tall + narrowing);
+    # z capped at 1 so the bulb stays as slim as the shaft side-to-side
+    _by = rise_len - 2
+    for _w in (2, 2, 2, 1):
+        _x += 1
+        tail_shape.append((_x, _by, min(_w, 1), _w))
+    # Stinger (aculeus) - parametric needle tapering to a sharp single-voxel tip
+    for _i in range(1, needle_len + 1):
+        _x += 1
+        _ny = _by - 1 if _i <= (needle_len + 1) // 2 else _by - 2
+        if _i == needle_len:
+            tail_shape.append((_x, _ny, 0, -1))   # TIP - single voxel
+        elif _i == needle_len - 1:
+            tail_shape.append((_x, _ny, 0, 0))    # Near tip (1 wide, 1 tall)
+        else:
+            tail_shape.append((_x, _ny, 0, 1))    # Needle (1 wide, 3 tall)
 
     for seg in tail_shape:
         x_off, y_off, z_width, y_height = seg
@@ -8185,11 +8253,21 @@ def generate_scorpion_stinger(shaft_len=12, prong_len=5, body_length=12, back_bo
         y2 = start_y + tail_shape[i + 1][1]
         w1 = tail_shape[i][2]
         w2 = tail_shape[i + 1][2]
+        # Near the tip (either segment 1-tall or the single-point tip) fill with
+        # single voxels, not 3-tall columns — keeps the needle a clean point
+        if min(tail_shape[i][3], tail_shape[i + 1][3]) <= 0:
+            fill_dy_range = [0]
+        else:
+            fill_dy_range = [-1, 0, 1]
 
         # Interpolate between segments
         dx = x2 - x1
         dy = y2 - y1
         steps = max(abs(dx), abs(dy))
+        if fill_dy_range == [0]:
+            # thin fill has no vertical slack: walk diagonal steps as two
+            # face-adjacent moves so the tip never floats disconnected
+            steps = abs(dx) + abs(dy)
 
         if steps > 0:
             for step in range(steps + 1):
@@ -8199,7 +8277,7 @@ def generate_scorpion_stinger(shaft_len=12, prong_len=5, body_length=12, back_bo
                 iw = int(w1 + (w2 - w1) * t)
 
                 for dz in range(-iw, iw + 1):
-                    for dy_off in range(-1, 2):
+                    for dy_off in fill_dy_range:
                         pos = (ix, iy + dy_off, start_z + dz)
                         if pos not in filled_voxels:
                             final_voxels.append(pos)
@@ -9799,7 +9877,8 @@ def calculate_horn_length(shaft_len, prong_len, horn_type):
         return float(prong_len * 2)
     else:  # rhino or scorpion
         # Rhino horn: full shaft + prong
-        # Scorpion: shaft controls tail length, prong controls curvature
+        # Scorpion: shaft = tail length, prong = stinger needle length
+        # (both splice whole voxel units; reach grows with each)
         return float(shaft_len + prong_len)
 
 # ========== BALL SYSTEM (Beetle Soccer) ==========
@@ -10502,8 +10581,8 @@ def _scorpion_tail_segments(beetle):
     bulb -> stinger tip), rebuilt at the live tail_rotation_angle. Physics
     space, body-yaw only, matching the other segment helpers. The tail is the
     scorpion's active weapon and was previously UNCOVERED by any segment — a
-    ball rode up it and clipped through the raised arc. Same reach/height
-    constants (15 fwd, 11 up) as get_scorpion_tail_tip_position."""
+    ball rode up it and clipped through the raised arc. Reach/height derive
+    from the live tail size, same source as get_scorpion_tail_tip_position."""
     global _COLOR_TO_SLOT
     if _COLOR_TO_SLOT is None:
         _COLOR_TO_SLOT = {simulation.BEETLE_BLUE: 0, simulation.BEETLE_RED: 1,
@@ -10513,11 +10592,12 @@ def _scorpion_tail_segments(beetle):
     _pivy = float(_bb)          # at back-body height
     _ta = math.radians(beetle.tail_rotation_angle)
     _tc, _ts = math.cos(_ta), math.sin(_ta)
+    _fwd, _up = scorpion_tail_tip_offsets(beetle.horn_shaft_len, beetle.horn_prong_len)
     # tip + a mid-arc bulb point, both rotated by the tail angle about the pivot
-    _tipox = 15.0 * _tc - 11.0 * _ts
-    _tipoy = 15.0 * _ts + 11.0 * _tc
-    _midox = (15.0 * 0.4) * _tc - (11.0 * 0.75) * _ts
-    _midoy = (15.0 * 0.4) * _ts + (11.0 * 0.75) * _tc
+    _tipox = _fwd * _tc - _up * _ts
+    _tipoy = _fwd * _ts + _up * _tc
+    _midox = (_fwd * 0.4) * _tc - (_up * 0.75) * _ts
+    _midoy = (_fwd * 0.4) * _ts + (_up * 0.75) * _tc
     _cr, _sr = math.cos(beetle.rotation), math.sin(beetle.rotation)
     def _w(lx, ly):  # body-yaw to world (tail is centered, local z = 0)
         return (beetle.x + lx * _cr, beetle.y + ly, beetle.z + lx * _sr)
@@ -12548,12 +12628,16 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
             edge_tipping_roll_vel[None] = total_roll
 
 @ti.kernel
-def update_debris_particles(dt: ti.f32):
+def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32):
     """Update debris particle physics - position, velocity, lifetime (GPU parallel)
 
     Uses free list pattern: loops over all slots, skips inactive ones.
     Dead particles marked inactive (not compacted) for GPU parallelism.
     Caps iteration to MAX_DEBRIS_CHECK to prevent high water mark from tanking FPS.
+
+    vortex_x/z: tornado axis — debris_vortex-flagged particles get a centripetal
+    pull toward it (genuine orbit, nothing flies off the funnel) and no gravity
+    (wind-borne). Pass anything when the tornado is off; no particles are flagged.
     """
     gravity = 10.0  # Gravity acceleration (lighter for floaty dust arc)
     air_drag = 0.99  # Air resistance per frame (very gentle for smooth motion)
@@ -12575,11 +12659,26 @@ def update_debris_particles(dt: ti.f32):
         if simulation.debris_lifetime[idx] <= 0.0:
             simulation.debris_active[idx] = 0
             simulation.debris_radius[idx] = 0.0  # Reset so next occupant gets default size
+            simulation.debris_glow[idx] = 0  # Reset glow flag for next occupant
+            simulation.debris_vortex[idx] = 0  # Reset vortex flag for next occupant
             ti.atomic_sub(simulation.debris_active_count[None], 1)  # Track live count
             continue
 
-        # Update physics (gravity + air drag + position)
-        simulation.debris_vel[idx].y -= gravity * dt
+        if simulation.debris_vortex[idx] == 1:
+            # Tornado-bound: centripetal pull keeps the particle orbiting the
+            # axis (a = v_h^2 / r toward center); wind-borne, so no gravity
+            dxv = simulation.debris_pos[idx].x - vortex_x
+            dzv = simulation.debris_pos[idx].z - vortex_z
+            rv = ti.sqrt(dxv * dxv + dzv * dzv)
+            if rv > 0.5:
+                vxh = simulation.debris_vel[idx].x
+                vzh = simulation.debris_vel[idx].z
+                a_cent = (vxh * vxh + vzh * vzh) / rv
+                simulation.debris_vel[idx].x -= (dxv / rv) * a_cent * dt
+                simulation.debris_vel[idx].z -= (dzv / rv) * a_cent * dt
+        else:
+            # Update physics (gravity + air drag + position)
+            simulation.debris_vel[idx].y -= gravity * dt
 
         # Apply air drag for more natural motion (slows particles over time)
         simulation.debris_vel[idx] *= air_drag
@@ -12601,6 +12700,10 @@ def cleanup_dead_debris():
                 simulation.debris_material[write_idx] = simulation.debris_material[read_idx]
                 simulation.debris_lifetime[write_idx] = simulation.debris_lifetime[read_idx]
                 simulation.debris_radius[write_idx] = simulation.debris_radius[read_idx]
+                simulation.debris_glow[write_idx] = simulation.debris_glow[read_idx]
+                simulation.debris_glow[read_idx] = 0  # Clear vacated slot so reuse never inherits glow
+                simulation.debris_vortex[write_idx] = simulation.debris_vortex[read_idx]
+                simulation.debris_vortex[read_idx] = 0  # Clear vacated slot so reuse never inherits vortex
                 simulation.debris_active[write_idx] = 1  # Mark compacted slot as active
             write_idx += 1
 
@@ -12918,28 +13021,28 @@ def spawn_tornado_dust(pos_x: ti.f32, pos_z: ti.f32, time_val: ti.f32):
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1
             ti.atomic_add(simulation.debris_active_count[None], 1)
-            # Top-biased height: sqrt pushes more particles toward top to compensate for shorter lifetime there
-            h_frac = ti.sqrt(ti.random())
+            # Even height bands (i -> one of 35 slices, sqrt = top-biased) with a
+            # uniform-random angle: a dense full shell, not discrete arms — the
+            # coherent rotation comes from every particle genuinely ORBITING
+            # (debris_vortex flag -> centripetal pull in update_debris_particles)
+            h_frac = ti.sqrt((ti.cast(i, ti.f32) + ti.random()) / 35.0)
             spawn_y = floor_y + h_frac * height
             # Funnel wall radius: tight base (1.0), wide top (10.0)
             wall_radius = 1.0 + h_frac * h_frac * 9.0  # Quadratic flare
             shell_jitter = wall_radius * 0.1 * (ti.random() - 0.5)  # Thin crisp wall
             radius = wall_radius + shell_jitter
-            # 3 spiral arms that rotate with time — visible spin like a galaxy
-            arm = ti.cast(ti.floor(ti.random() * 3.0), ti.i32)  # Pick arm 0, 1, or 2
-            arm_base = ti.cast(arm, ti.f32) * 2.094  # 120° apart (2*pi/3)
-            # Each arm twists up the funnel + rotates with time
-            angle = arm_base + time_val * 21.0 + h_frac * 3.0 + (ti.random() - 0.5) * 0.7
+            angle = ti.random() * 6.28318
             spawn_x = pos_x + ti.cos(angle) * radius
             spawn_z = pos_z + ti.sin(angle) * radius
             simulation.debris_pos[idx] = ti.math.vec3(spawn_x, spawn_y, spawn_z)
-            # Velocity: tangential swirl + inward pull to stay on funnel + gentle updraft
-            swirl_speed = 33.0 * (0.4 + h_frac * 0.6)  # Horizontal spin
-            inward = -6.0 - h_frac * 10.0  # Pull toward center (stronger at top where radius is wider)
-            vx = -ti.sin(angle) * swirl_speed + ti.cos(angle) * inward
-            vz = ti.cos(angle) * swirl_speed + ti.sin(angle) * inward
+            # Pure tangential launch at ~10 rad/s angular velocity; the vortex
+            # centripetal pull curves it into a circle (no fly-off, no inward hack)
+            swirl_speed = ti.min(10.0 * radius, 45.0)
+            vx = -ti.sin(angle) * swirl_speed
+            vz = ti.cos(angle) * swirl_speed
             vy = 1.5 + h_frac * 3.0  # Gentle updraft
             simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
+            simulation.debris_vortex[idx] = 1  # Orbit the funnel axis
             # Dark stormy color from palette + variation
             color_idx = ti.cast(ti.random() * 3.0, ti.i32) % 3
             cr = 0.0
@@ -12955,8 +13058,9 @@ def spawn_tornado_dust(pos_x: ti.f32, pos_z: ti.f32, time_val: ti.f32):
             cg += (ti.random() - 0.5) * 0.08
             cb += (ti.random() - 0.5) * 0.08
             simulation.debris_material[idx] = ti.math.vec3(cr, cg, cb)
-            # Shorter lifetime at top (wide part) so particles die before drifting off the funnel
-            simulation.debris_lifetime[idx] = (0.35 + ti.random() * 0.25) * (1.0 - h_frac * 0.6)  # base 0.35-0.6s, top 40% of that
+            # Orbiting particles never drift off, so lives can run longer for a
+            # denser wall; mild top reduction keeps the live count in check
+            simulation.debris_lifetime[idx] = (0.35 + ti.random() * 0.25) * (1.0 - h_frac * 0.3)
 
 @ti.kernel
 def spawn_tornado_ground_dust(pos_x: ti.f32, pos_z: ti.f32, time_val: ti.f32, spawn_y: ti.f32):
@@ -12993,58 +13097,85 @@ def spawn_tornado_ground_dust(pos_x: ti.f32, pos_z: ti.f32, time_val: ti.f32, sp
 
 @ti.kernel
 def spawn_sandstorm_dust(wind_dx: ti.f32, wind_dz: ti.f32, intensity: ti.f32, time_val: ti.f32, count: ti.i32):
-    """Fast chaotic sand blasting through the arena, count pre-computed on CPU."""
-    floor_y = 33.5  # RENDER_Y_OFFSET + 0.5 (arena surface)
+    """Gust-front sandstorm, two layers (2026-12-12 rework — was uniform random spray):
 
-    for i in range(count):
+    SALTATION (~2/3 of budget): fast ground-hugging sand that only spawns while
+    a front gate is open (a ~0.6s window every 2.4s). Spawn distance compensates
+    for in-window elapsed time, so each window's particles arrive TOGETHER as a
+    coherent sand WALL sweeping through — you can see the gust that shoves you.
+    HAZE (~1/3): continuous slower, higher, larger motes for depth between walls.
+
+    Average spawn volume is ~half the old spray (walls are duty-cycled), so it
+    reads clearer AND costs less."""
+    floor_y = 33.5  # RENDER_Y_OFFSET + 0.5 (arena surface)
+    perp_x = -wind_dz
+    perp_z = wind_dx
+    # Front cycle: a wall passes every 2.4s. SHORT spawn gate (8% = ~0.19s):
+    # wall thickness comes from the gate duration, so short gate = thin wall
+    # with big readable gaps between fronts (~900 units apart at full speed)
+    front_phase = (time_val / 2.4) - ti.floor(time_val / 2.4)
+    gate_open = front_phase < 0.10
+    # Density envelope across the gate (sine): walls fade in, peak, fade out
+    # instead of appearing/cutting with hard edges
+    gate_density = ti.sin(front_phase / 0.10 * 3.14159) if gate_open else 0.0
+    salt_speed_nom = 300.0 + intensity * 180.0
+
+    # 6x loop so the brief gate still packs ~300 particles per wall; haze rate
+    # unchanged (1/18 of 6x = 1/3 of count). Walls are duty-cycled to 8%, so
+    # average spawn volume stays near the old uniform spray's.
+    for i in range(count * 6):
+        is_haze = (i % 18 == 0)
+        if not is_haze and ti.random() > gate_density:
+            continue  # saltation spawns only while a front is passing (soft edges)
+        if is_haze and ti.random() > intensity:
+            continue  # haze density follows the storm envelope (walls don't)
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1
             ti.atomic_add(simulation.debris_active_count[None], 1)
-            # Mix of close and far spawns — close ones for responsiveness,
-            # far ones so you can see the storm coming from a distance
-            perp_x = -wind_dz
-            perp_z = wind_dx
-            spawn_dist = 60.0 + ti.random() * 140.0  # 60-200 units upwind
             spread = (ti.random() - 0.5) * 85.0  # Perpendicular spread
-            spawn_x = -wind_dx * spawn_dist + perp_x * spread
-            spawn_z = -wind_dz * spawn_dist + perp_z * spread
-            # Spawn above arena surface — most low, some higher for visual depth
-            r = ti.random()
-            spawn_y = floor_y + 2.0 + r * 6.0 + r * r * 8.0
-            simulation.debris_pos[idx] = ti.math.vec3(spawn_x, spawn_y, spawn_z)
-            # Speed scales hard with intensity: visible breeze → ripping blast
-            spd = (80.0 + intensity * 270.0) + ti.random() * 60.0  # 80-410 units/s, more speed variation
-            # Wider lateral spread for chaotic stormy feel
-            dir_spread = (ti.random() - 0.5) * 0.35
-            vx = (wind_dx + perp_x * dir_spread) * spd
-            vz = (wind_dz + perp_z * dir_spread) * spd
-            # Turbulent vertical — some particles dip, some surge up
-            vy = (ti.random() - 0.3) * 8.0 + spawn_dist * 0.06 + 3.0
-            simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
-            # Sandy color — tight palette for cohesive look
-            color_idx = ti.cast(ti.random() * 4.0, ti.i32) % 4
+            spawn_dist = 0.0
+            spawn_y = 0.0
+            spd = 0.0
+            dir_spread = 0.0
+            vy = 0.0
             cr = 0.0
             cg = 0.0
             cb = 0.0
-            if color_idx == 0:
-                cr, cg, cb = 0.85, 0.72, 0.28  # Warm sand
-            elif color_idx == 1:
-                cr, cg, cb = 0.75, 0.60, 0.22  # Golden
-            elif color_idx == 2:
-                cr, cg, cb = 0.60, 0.48, 0.20  # Dusty brown
+            radius = 0.2
+            if is_haze:
+                # HAZE: slow, high, large, continuous — depth between walls
+                spawn_dist = 60.0 + ti.random() * 100.0
+                spawn_y = floor_y + 8.0 + ti.random() * 12.0
+                spd = 130.0 + intensity * 100.0 + ti.random() * 40.0
+                dir_spread = (ti.random() - 0.5) * 0.2
+                vy = (ti.random() - 0.5) * 4.0
+                cr, cg, cb = 0.62, 0.52, 0.30  # Dusty, dimmer than the walls
+                radius = 0.30 + ti.random() * 0.10
             else:
-                cr, cg, cb = 0.50, 0.38, 0.18  # Dark sand
-            # Subtle variation
+                # SALTATION WALL: fixed spawn line with a little depth — the
+                # short gate keeps the wall thin (the old phase-compensated
+                # distance had its sign backwards and SMEARED walls to uniform)
+                spawn_dist = 70.0 + ti.random() * 20.0
+                _hr = ti.random()
+                spawn_y = floor_y + 1.5 + _hr * _hr * 6.5  # Bottom-heavy CURTAIN up to ~8 high
+                spd = salt_speed_nom + ti.random() * 30.0
+                dir_spread = (ti.random() - 0.5) * 0.08  # Tight: coherent wall
+                vy = 2.0 + ti.random() * 3.0  # Low hop
+                cr, cg, cb = 0.92, 0.78, 0.32  # Bright warm sand (the visible threat)
+                radius = 0.24 + ti.random() * 0.10  # Chunkier grains than haze/dust
             cr += (ti.random() - 0.5) * 0.06
             cg += (ti.random() - 0.5) * 0.05
             cb += (ti.random() - 0.5) * 0.03
+            spawn_x = -wind_dx * spawn_dist + perp_x * spread
+            spawn_z = -wind_dz * spawn_dist + perp_z * spread
+            simulation.debris_pos[idx] = ti.math.vec3(spawn_x, spawn_y, spawn_z)
+            vx = (wind_dx + perp_x * dir_spread) * spd
+            vz = (wind_dz + perp_z * dir_spread) * spd
+            simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
             simulation.debris_material[idx] = ti.math.vec3(cr, cg, cb)
-            # Sand grain size
-            simulation.debris_radius[idx] = 0.18 + ti.random() * 0.08  # Bigger, varied streaks
-            # Lifetime scales with spawn distance — far particles live longer to make the trip,
-            # close ones die fast so screen clears quickly when gust ends.
-            # spawn_dist/spd = travel time to arena. Add margin to cross arena + blow out the other side.
+            simulation.debris_radius[idx] = radius
+            # Travel time to the arena + margin to cross it and blow out the far side
             simulation.debris_lifetime[idx] = spawn_dist / spd + 1.2 + ti.random() * 0.4
 
 @ti.kernel
@@ -13448,16 +13579,18 @@ def spawn_spray_burst(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
                       aim_y: ti.f32,
                       lifetime: ti.f32,
                       color_r: ti.f32, color_g: ti.f32, color_b: ti.f32,
-                      jitter: ti.f32):
+                      jitter: ti.f32, jitter_y: ti.f32):
     """Spawn spray particles in cone from origin point
 
     Args:
         aim_y: Vertical velocity component based on aim angle (positive = up, negative = down)
         lifetime: Base lifetime for particles (actual = lifetime + random * 0.3)
         color_r, color_g, color_b: Base RGB color for particles
-        jitter: 0-1 scale on ALL per-particle randomness (angle/speed/offset/vertical).
+        jitter: 0-1 scale on horizontal per-particle randomness (angle/speed/offset).
                 1.0 = legacy bombardier scatter; small values keep a deterministic
                 caller-supplied angle_offset pattern (venom fan) crisp.
+        jitter_y: 0-1 scale on VERTICAL randomness (spawn height + vy), separate so
+                the bombardier keeps its full vertical body while horizontally composed.
     """
     for i in range(num_particles):
         idx = ti.atomic_add(simulation.num_spray[None], 1)
@@ -13484,10 +13617,10 @@ def spawn_spray_burst(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
             spawn_offset_z = (ti.random() - 0.5) * 2.0 * jitter
 
             simulation.spray_pos[idx] = ti.math.vec3(origin_x + spawn_offset_x,
-                                                      origin_y + ti.random() * 1.0 * jitter,
+                                                      origin_y + ti.random() * 1.0 * jitter_y,
                                                       origin_z + spawn_offset_z)
             simulation.spray_vel[idx] = ti.math.vec3(final_x * particle_speed,
-                                                      15.0 + aim_y + ti.random() * 5.0 * jitter,  # Upward arc + 2deg base offset + aim adjustment
+                                                      15.0 + aim_y + ti.random() * 5.0 * jitter_y,  # Upward arc + 2deg base offset + aim adjustment
                                                       final_z * particle_speed)
             # Apply color with slight variation
             color_var = 0.9 + ti.random() * 0.2
@@ -16285,25 +16418,80 @@ def update_and_render_referee_beam(dt):
 @ti.kernel
 def spawn_spray_explosion(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
                           color_r: ti.f32, color_g: ti.f32, color_b: ti.f32):
-    """Explosion when spray hits beetle - small particles that spread out"""
-    for i in range(16):  # 16 small particles
+    """Hit explosion for spray/venom projectiles. Same 16-particle budget as before.
+
+    4 flash-core particles (near-white, ~0.1s ping) + 12 deterministic spokes.
+    Colors BRIGHTENED (old version darkened to ~50% and read as dust).
+    Venom (yellow) = tight vertical splash column (echoes its flip physics);
+    bombardier (green) = flat horizontal ring (echoes its push physics).
+    Speeds/lifetimes tuned so max travel ~8-10 voxels before fade (was ~20+)."""
+    is_venom = color_r > color_g
+    for i in range(16):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1  # Mark slot as active (free list pattern)
             ti.atomic_add(simulation.debris_active_count[None], 1)  # Track live count
-            angle = ti.random() * 6.28318
-            speed = 34.0 + ti.random() * 51.0  # 70% faster spread
-
+            vx = 0.0
+            vy = 0.0
+            vz = 0.0
+            r = 0.0
+            g = 0.0
+            b = 0.0
+            life = 0.2
+            if i < 4:
+                # Flash core: near-white hit ping, tight and very short-lived
+                angle = i * 1.5708 + ti.random() * 0.8
+                spd = 8.0 + ti.random() * 5.0
+                vx = ti.cos(angle) * spd
+                vz = ti.sin(angle) * spd
+                vy = 10.0 + ti.random() * 5.0
+                r = color_r * 0.5 + 0.5
+                g = color_g * 0.5 + 0.5
+                b = color_b * 0.5 + 0.5
+                life = 0.08 + ti.random() * 0.06
+            else:
+                # 12 deterministic spokes, 30 deg apart, +-6 deg jitter
+                k = i - 4
+                angle = k * 0.5236 + (ti.random() - 0.5) * 0.2
+                # Full-saturation projectile color — the glow flag already skips
+                # the renderer's grey-fade, and any blend toward white reads grey
+                cvar = 0.9 + ti.random() * 0.1
+                r = ti.min(1.0, color_r) * cvar
+                g = ti.min(1.0, color_g) * cvar
+                b = ti.min(1.0, color_b) * cvar
+                if is_venom and k % 3 == 2:
+                    # Venom: every 3rd spoke = lighter tint of the projectile color
+                    r = (color_r + (1.0 - color_r) * 0.45) * cvar
+                    g = (color_g + (1.0 - color_g) * 0.45) * cvar
+                    b = (color_b + (1.0 - color_b) * 0.45) * cvar
+                elif not is_venom and k % 2 == 0:
+                    # Bomb: red accents on alternating spokes (6 of 12) — azimuths
+                    # 60 deg apart cycling all elevation bands, evenly through the burst
+                    r = 1.0 * cvar
+                    g = 0.12 * cvar
+                    b = 0.08 * cvar
+                if is_venom:
+                    # Vertical splash column: tight footprint, layered pop heights
+                    spd = 6.0 + ti.random() * 4.0
+                    vx = ti.cos(angle) * spd
+                    vz = ti.sin(angle) * spd
+                    vy = 21.0 + (k % 3) * 9.0 + ti.random() * 4.0
+                    life = 0.3 + ti.random() * 0.12
+                else:
+                    # Spherical 360 burst: 12 azimuth spokes x 3 elevation bands
+                    # (-15/+25/+65 deg, interleaved so each band covers the circle)
+                    elev = -0.26 + (k % 3) * 0.7
+                    spd = 20.0 + ti.random() * 6.0
+                    cos_e = ti.cos(elev)
+                    vx = ti.cos(angle) * spd * cos_e
+                    vz = ti.sin(angle) * spd * cos_e
+                    vy = ti.sin(elev) * spd + 4.0
+                    life = 0.22 + ti.random() * 0.1
             simulation.debris_pos[idx] = ti.math.vec3(pos_x, pos_y, pos_z)
-            simulation.debris_vel[idx] = ti.math.vec3(
-                ti.cos(angle) * speed,
-                17.0 + ti.random() * 34.0,  # 70% higher pop
-                ti.sin(angle) * speed
-            )
-            # Use passed color darkened slightly for explosion
-            color_var = 0.7 + ti.random() * 0.3
-            simulation.debris_material[idx] = ti.math.vec3(color_r * color_var * 0.6, color_g * color_var * 0.6, color_b * color_var * 0.6)
-            simulation.debris_lifetime[idx] = 0.2 + ti.random() * 0.2  # 0.2-0.4s
+            simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
+            simulation.debris_material[idx] = ti.math.vec3(r, g, b)
+            simulation.debris_lifetime[idx] = life
+            simulation.debris_glow[idx] = 1  # Skip the renderer's dust grey-fade
 
 @ti.kernel
 def check_spray_voxel_collision_kernel(target_color: ti.i32, skip_owner: ti.i32):
@@ -21358,7 +21546,7 @@ simulation.num_debris[None] = 0  # Clear warmup debris from transition rings
 update_loading(2)
 
 # PHASE 3: Debris/particle kernels - render with debris to warm up renderer's debris code paths
-update_debris_particles(0.016)
+update_debris_particles(0.016, 0.0, 0.0)
 renderer.render(
     camera, canvas, scene, simulation.voxel_type, 128,
     dynamic_lighting=False,
@@ -21414,10 +21602,10 @@ update_loading(5)
 
 # PHASE 6: Spray/venom kernels
 _t6a = time.perf_counter()
-spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 50.0, 0, 1, 0.0, 0.6, 0.2, 1.0, 0.3, 1.0)
+spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 50.0, 0, 1, 0.0, 0.6, 0.2, 1.0, 0.3, 1.0, 1.0)
 print(f"[Timing]   6a spawn_spray_burst(1): {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
-spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 28.0, 0, 3, -28.0, 1.5, 1.0, 0.9, 0.1, 0.15)
+spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 28.0, 0, 3, -28.0, 1.5, 1.0, 0.9, 0.1, 0.15, 0.15)
 print(f"[Timing]   6b spawn_spray_burst(2): {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
 update_spray_particles(0.016)
@@ -23609,7 +23797,7 @@ try:
         _t_debris_start = time.perf_counter()
         # Update debris particles (physics, aging) - skip if no debris
         if simulation.num_debris[None] > 0:
-            update_debris_particles(PHYSICS_TIMESTEP)
+            update_debris_particles(PHYSICS_TIMESTEP, float(tornado_x), float(tornado_z))
 
             # Compact when approaching MAX_DEBRIS_CHECK (5000) to keep particles renderable
             # Hysteresis: trigger at 2500, don't re-trigger until below 1500
@@ -23660,12 +23848,17 @@ try:
         if spray_burst_remaining[0] > 0 and beetles[0].active and beetles[0].horn_type_id == 5:
             particles_this_frame = min(SPRAY_PARTICLES_PER_FRAME, spray_burst_remaining[0])
             rear_x, rear_y, rear_z = get_bombardier_rear_position(beetles[0])
-            spawn_spray_burst(rear_x, rear_y, rear_z,
-                              spray_burst_dir[0][0], spray_burst_dir[0][1],
-                              spray_burst_angle[0],
-                              SPRAY_SPEED, 0, particles_this_frame, spray_aim_y[0], 0.6,
-                              0.2, 1.0, 0.3,  # Green
-                              1.0)  # full legacy scatter
+            # Twin streams: mirrored pair per frame at fixed +/-SPRAY_FAN_HALF
+            _fired = SPRAY_BURST_PARTICLES - spray_burst_remaining[0]
+            for _vi in range(particles_this_frame):
+                _si = _fired + _vi
+                fan_angle = SPRAY_FAN_HALF if _si % 2 == 0 else -SPRAY_FAN_HALF
+                spawn_spray_burst(rear_x, rear_y, rear_z,
+                                  spray_burst_dir[0][0], spray_burst_dir[0][1],
+                                  spray_burst_angle[0] + fan_angle,
+                                  SPRAY_SPEED, 0, 1, spray_aim_y[0], 0.6,
+                                  0.2, 1.0, 0.3,  # Green
+                                  SPRAY_FAN_JITTER, SPRAY_VERT_JITTER)
             spray_burst_remaining[0] -= particles_this_frame
             spray_might_exist = True  # CPU optimization flag
 
@@ -23673,12 +23866,17 @@ try:
         if spray_burst_remaining[1] > 0 and beetles[1].active and beetles[1].horn_type_id == 5:
             particles_this_frame = min(SPRAY_PARTICLES_PER_FRAME, spray_burst_remaining[1])
             rear_x, rear_y, rear_z = get_bombardier_rear_position(beetles[1])
-            spawn_spray_burst(rear_x, rear_y, rear_z,
-                              spray_burst_dir[1][0], spray_burst_dir[1][1],
-                              spray_burst_angle[1],
-                              SPRAY_SPEED, 1, particles_this_frame, spray_aim_y[1], 0.6,
-                              0.2, 1.0, 0.3,  # Green
-                              1.0)  # full legacy scatter
+            # Twin streams: mirrored pair per frame at fixed +/-SPRAY_FAN_HALF
+            _fired = SPRAY_BURST_PARTICLES - spray_burst_remaining[1]
+            for _vi in range(particles_this_frame):
+                _si = _fired + _vi
+                fan_angle = SPRAY_FAN_HALF if _si % 2 == 0 else -SPRAY_FAN_HALF
+                spawn_spray_burst(rear_x, rear_y, rear_z,
+                                  spray_burst_dir[1][0], spray_burst_dir[1][1],
+                                  spray_burst_angle[1] + fan_angle,
+                                  SPRAY_SPEED, 1, 1, spray_aim_y[1], 0.6,
+                                  0.2, 1.0, 0.3,  # Green
+                                  SPRAY_FAN_JITTER, SPRAY_VERT_JITTER)
             spray_burst_remaining[1] -= particles_this_frame
             spray_might_exist = True  # CPU optimization flag
 
@@ -23770,7 +23968,7 @@ try:
                                   fan_angle,
                                   VENOM_SPEED, 0, 1, -28.5, 1.5,  # aim_y: ~18deg below horizontal (was -42 = ~33deg)
                                   1.0, 0.9, 0.1,  # Bright yellow
-                                  VENOM_FAN_JITTER)
+                                  VENOM_FAN_JITTER, VENOM_FAN_JITTER)
             venom_burst_remaining[0] -= particles_this_frame
             spray_might_exist = True  # CPU optimization flag
 
@@ -23797,7 +23995,7 @@ try:
                                   fan_angle,
                                   VENOM_SPEED, 1, 1, -28.5, 1.5,  # aim_y: ~18deg below horizontal (was -42 = ~33deg)
                                   1.0, 0.9, 0.1,  # Bright yellow
-                                  VENOM_FAN_JITTER)
+                                  VENOM_FAN_JITTER, VENOM_FAN_JITTER)
             venom_burst_remaining[1] -= particles_this_frame
             spray_might_exist = True  # CPU optimization flag
 
@@ -24867,10 +25065,10 @@ try:
         if tornado_mode:
             # Update deterministic variable-speed Lissajous path (same on host and guest)
             tornado_time += PHYSICS_TIMESTEP
-            t = tornado_time * TORNADO_MOVE_SPEED
-            # Variable speed: oscillates 0.5x-1.5x so tornado drifts then surges
-            speed_mod = 1.0 + 0.5 * math.sin(t * 0.31) * math.cos(t * 0.19)
-            tornado_phase += PHYSICS_TIMESTEP * TORNADO_MOVE_SPEED * speed_mod
+            # Constant pace (variable 0.5x-1.5x drift/surge removed 2026-12-12):
+            # stalls kept captured beetles orbiting forever instead of being
+            # released — steady movement makes the capture->lift->eject cycle reliable
+            tornado_phase += PHYSICS_TIMESTEP * TORNADO_MOVE_SPEED
             # Primary sweep: incommensurate frequencies for full arena coverage
             tx = TORNADO_BOUNDS * math.sin(tornado_phase * 1.0)
             tz = TORNADO_BOUNDS * math.cos(tornado_phase * 0.7)
@@ -24917,16 +25115,27 @@ try:
                         # Ball gets 2.2x force (heavier, needs more push)
                         force_mult = 2.2 if beetle.horn_type == "ball" else 1.0
                         _hw = hazard_weight(beetle)
-                        # Outward push
-                        push_mag = TORNADO_PUSH_FORCE * falloff * PHYSICS_TIMESTEP * force_mult / _hw
-                        beetle.vx += dir_x * push_mag
-                        beetle.vz += dir_z * push_mag
-                        # Tangential swirl (CCW around tornado center)
+                        if beetle.y > TORNADO_EJECT_HEIGHT:
+                            # TOP OF THE RIDE: spit out — outward fling, no more
+                            # lift/suction; with the swirl this is a spiral toss
+                            eject_mag = TORNADO_EJECT_FORCE * PHYSICS_TIMESTEP * force_mult / _hw
+                            beetle.vx += dir_x * eject_mag
+                            beetle.vz += dir_z * eject_mag
+                        else:
+                            # Inward suction — strongest at the rim (easy capture),
+                            # fading to zero at the core so the swirl turns capture
+                            # into a stable spiral ride instead of a slingshot
+                            pull_mag = TORNADO_PULL_FORCE * (dist_t / TORNADO_RADIUS) * PHYSICS_TIMESTEP * force_mult / _hw
+                            beetle.vx -= dir_x * pull_mag
+                            beetle.vz -= dir_z * pull_mag
+                            # Upward lift with gusts (0.5x-1.3x) so the climb
+                            # surges and sags instead of a uniform elevator
+                            _gust = 0.9 + 0.4 * math.sin(tornado_time * 2.9 + beetle.x * 0.37 + beetle.z * 0.23)
+                            beetle.vy += TORNADO_LIFT_FORCE * _gust * falloff * PHYSICS_TIMESTEP * force_mult / _hw
+                        # Tangential swirl (CCW around tornado center) — both phases
                         swirl_mag = TORNADO_SPIN_FORCE * falloff * PHYSICS_TIMESTEP * force_mult / _hw
                         beetle.vx += -dir_z * swirl_mag
                         beetle.vz += dir_x * swirl_mag
-                        # Upward lift
-                        beetle.vy += TORNADO_LIFT_FORCE * falloff * PHYSICS_TIMESTEP * force_mult / _hw
                         # Yaw spin (rotate the beetle itself)
                         beetle.rotation += TORNADO_YAW_STRENGTH * falloff * PHYSICS_TIMESTEP
                         # Tipping torque (same local-frame pattern as downwash)
@@ -24963,9 +25172,10 @@ try:
                 sandstorm_dust_timer += PHYSICS_TIMESTEP
                 if sandstorm_dust_timer >= SANDSTORM_DUST_INTERVAL:
                     sandstorm_dust_timer -= SANDSTORM_DUST_INTERVAL
-                    # Pre-compute particle count on CPU (quadratic ramp, same distribution as before)
-                    sand_count = max(1, int(SANDSTORM_DUST_MAX * sandstorm_intensity * sandstorm_intensity))
-                    spawn_sandstorm_dust(wind_dx, wind_dz, sandstorm_intensity, sandstorm_time, sand_count)
+                    # Full count whenever the storm is active: walls stay equally
+                    # dense every cycle (matches constant buffet strength); the
+                    # kernel thins the HAZE with intensity instead
+                    spawn_sandstorm_dust(wind_dx, wind_dz, sandstorm_intensity, sandstorm_time, SANDSTORM_DUST_MAX)
             else:
                 sandstorm_dust_timer = 0.0
 
@@ -24976,6 +25186,21 @@ try:
             else:
                 sandstorm_force_intensity = max(sandstorm_intensity, sandstorm_force_intensity - PHYSICS_TIMESTEP * 1.2)
 
+            # Gust pulse synced to the VISUAL sand walls (same 2.4s front clock
+            # as spawn_sandstorm_dust): ambient wind between walls, a real
+            # buffet while a wall is crossing the arena — see it AND feel it
+            _front_phase = (sandstorm_time / 2.4) % 1.0
+            # Wall spawns 70-90 upwind during phase 0-0.08 and crosses the arena
+            # at ~300-480 u/s -> it's overhead at roughly phase 0.06-0.22
+            _wp = (_front_phase - 0.06) / 0.16
+            # Pulse (0..1) is kept SEPARATE from the storm's slow intensity
+            # envelope: every wall slams at the same strength (consistency),
+            # only the ambient wind between walls breathes with the envelope
+            if 0.0 <= _wp <= 1.0:
+                _pulse = math.sin(math.pi * _wp) ** 2
+            else:
+                _pulse = 0.0
+
             # Apply forces to ALL beetles and the ball (was slots 0/1)
             if sandstorm_force_intensity > 0.0:
                 for beetle in tuple(beetles[:active_player_count]) + (beetle_ball,):
@@ -24983,18 +25208,20 @@ try:
                         # Ball gets 3x force (heavier, needs more push)
                         force_mult = 3.0 if beetle.horn_type == "ball" else 1.0
                         _hw = hazard_weight(beetle)
-                        # Lateral push (always active during gusts)
-                        push_x = wind_dx * SANDSTORM_FORCE * sandstorm_force_intensity * PHYSICS_TIMESTEP * force_mult / _hw
-                        push_z = wind_dz * SANDSTORM_FORCE * sandstorm_force_intensity * PHYSICS_TIMESTEP * force_mult / _hw
+                        # Lateral push: envelope-scaled ambient + constant-strength wall slam
+                        _wind_mix = 0.35 * sandstorm_force_intensity + 1.87 * _pulse
+                        push_x = wind_dx * SANDSTORM_FORCE * _wind_mix * PHYSICS_TIMESTEP * force_mult / _hw
+                        push_z = wind_dz * SANDSTORM_FORCE * _wind_mix * PHYSICS_TIMESTEP * force_mult / _hw
                         beetle.vx += push_x
                         beetle.vz += push_z
 
-                        # Lift — kicks in above 20% intensity, so even moderate storms lift a bit
+                        # Lift/tilt: same mix — ambient follows the envelope, wall slam constant
                         gust_extra = max(0.0, sandstorm_force_intensity - 0.2) / 0.8
-                        beetle.vy += SANDSTORM_LIFT * gust_extra * PHYSICS_TIMESTEP * force_mult / _hw
+                        _vert_mix = 0.35 * gust_extra + 1.87 * _pulse
+                        beetle.vy += SANDSTORM_LIFT * _vert_mix * PHYSICS_TIMESTEP * force_mult / _hw
 
                         # Tipping torque — wind pushes beetle over in wind direction (local frame)
-                        tip_mag = SANDSTORM_TIP * gust_extra * PHYSICS_TIMESTEP
+                        tip_mag = SANDSTORM_TIP * _vert_mix * PHYSICS_TIMESTEP
                         cos_r = math.cos(beetle.rotation)
                         sin_r = math.sin(beetle.rotation)
                         local_x = wind_dx * cos_r + wind_dz * sin_r
@@ -25002,7 +25229,7 @@ try:
                         beetle.roll_velocity += local_x * tip_mag / max(beetle.roll_inertia, 0.1)
                         beetle.pitch_velocity += local_z * tip_mag / max(beetle.pitch_inertia, 0.1)
 
-                        # Tiny yaw wiggle to sell the wind feel
+                        # Subtle yaw wiggle to sell the wind feel
                         beetle.rotation += SANDSTORM_YAW * sandstorm_force_intensity * PHYSICS_TIMESTEP * math.sin(sandstorm_time * 3.0)
 
         # === ARENA UFO LASER HAZARD ===
@@ -25374,10 +25601,6 @@ try:
                             for beetle, was_hit, hit_pos in _comet_slots:
                                 if was_hit and beetle.active and not beetle.is_falling:
                                     hx, hy, hz = float(hit_pos[0]), float(hit_pos[1]), float(hit_pos[2])
-                                    # Big explosion at exact hit voxel
-                                    spawn_comet_impact(hx, hy, hz)
-                                    spawn_spray_explosion(hx, hy, hz, 1.0, 0.6, 0.1)
-                                    spawn_spray_explosion(hx, hy + 2.0, hz, 1.0, 0.4, 0.05)
                                     # Push direction: comet's incoming horizontal direction
                                     hspd = math.sqrt(hvx * hvx + hvz * hvz)
                                     if hspd > 0.1:
@@ -25386,6 +25609,17 @@ try:
                                         # Nearly vertical — use deterministic random direction
                                         rand_a = comet_rng.uniform(0, 6.2832)
                                         dir_x, dir_z = math.cos(rand_a), math.sin(rand_a)
+                                    # Blast spawns pulled back along the approach +
+                                    # raised, so it blooms OUTSIDE the body on the
+                                    # struck side instead of buried in the voxels.
+                                    # Spray pair split +-2.5 perpendicular to the
+                                    # approach -> composite blast ~30% wider
+                                    _bx = hx - dir_x * 3.0
+                                    _bz = hz - dir_z * 3.0
+                                    _px, _pz = -dir_z * 2.5, dir_x * 2.5
+                                    spawn_comet_impact(_bx, hy + 1.0, _bz)
+                                    spawn_spray_explosion(_bx + _px, hy + 1.0, _bz + _pz, 1.0, 0.6, 0.1)
+                                    spawn_spray_explosion(_bx - _px, hy + 3.0, _bz - _pz, 1.0, 0.4, 0.05)
                                     mult = COMET_DIRECT_HIT_MULT
                                     _hw = hazard_weight(beetle)
                                     beetle.vx += dir_x * COMET_PUSH_FORCE * mult / _hw
@@ -25394,7 +25628,10 @@ try:
                                     # Vertical lever-arm torque — comet hits from above so
                                     # the HEIGHT above beetle center is what creates the tip.
                                     # Push is horizontal, lever is vertical = strong cross-product torque.
-                                    lever_y = max(hy - (RENDER_Y_OFFSET + beetle.y), 1.0)
+                                    # Clamped to [2, 4.5]: unclamped lever ran 1-8+
+                                    # (horn-tip grazes hit 8x harder than body hits
+                                    # — the jerky-vs-soft inconsistency)
+                                    lever_y = min(max(hy - (RENDER_Y_OFFSET + beetle.y), 2.0), 4.5)
                                     tip_mag = COMET_TIP_STRENGTH * mult * lever_y
                                     # Convert push direction to beetle's local frame for pitch/roll
                                     cos_r = math.cos(beetle.rotation)
@@ -25403,8 +25640,13 @@ try:
                                     local_push_z = -dir_x * sin_r + dir_z * cos_r
                                     beetle.roll_velocity += local_push_x * tip_mag / max(beetle.roll_inertia, 0.1)
                                     beetle.pitch_velocity += local_push_z * tip_mag / max(beetle.pitch_inertia, 0.1)
-                                    # Yaw spin
-                                    beetle.angular_velocity += (dir_x * 0.5 - dir_z * 0.5) * tip_mag * 0.01 / max(beetle.moment_of_inertia, 0.1)
+                                    # Yaw spin from off-center hits: lever x push
+                                    # cross product (was an arbitrary direction mix
+                                    # that spun the same way regardless of hit point)
+                                    _lx = hx - beetle.x
+                                    _lz = hz - beetle.z
+                                    yaw_torque = (_lx * dir_z - _lz * dir_x) * COMET_TIP_STRENGTH * mult * 0.01
+                                    beetle.angular_velocity += yaw_torque / max(beetle.moment_of_inertia, 0.1)
                                     # Sustained shove — keeps pushing like sandstorm for a short time
                                     comet_shove_effects.append([beetle, dir_x, dir_z, COMET_SHOVE_DURATION, COMET_SHOVE_FORCE * mult, COMET_SHOVE_TIP * mult])
                         # Ball: distance check (no beetle voxel types on ball)
@@ -25483,26 +25725,30 @@ try:
                 if comet_dust_timer >= COMET_PARTICLE_INTERVAL:
                     comet_dust_timer -= COMET_PARTICLE_INTERVAL
 
-            # Apply sustained shove effects (like sandstorm — per-frame force that overpowers friction)
-            if comet_shove_effects:
-                for shove in comet_shove_effects:
-                    beetle, dir_x, dir_z, time_left, force, tip = shove
-                    if beetle.active and not beetle.is_falling and time_left > 0:
-                        # Decay force linearly over duration
-                        decay = time_left / COMET_SHOVE_DURATION
-                        _hw = hazard_weight(beetle)  # shove list holds beetles AND the ball (UFO adds it)
-                        beetle.vx += dir_x * force * decay * PHYSICS_TIMESTEP / _hw
-                        beetle.vz += dir_z * force * decay * PHYSICS_TIMESTEP / _hw
-                        # Tipping torque in beetle's local frame
-                        cos_r = math.cos(beetle.rotation)
-                        sin_r = math.sin(beetle.rotation)
-                        local_x = dir_x * cos_r + dir_z * sin_r
-                        local_z = -dir_x * sin_r + dir_z * cos_r
-                        tip_frame = tip * decay * PHYSICS_TIMESTEP
-                        beetle.roll_velocity += local_x * tip_frame / max(beetle.roll_inertia, 0.1)
-                        beetle.pitch_velocity += local_z * tip_frame / max(beetle.pitch_inertia, 0.1)
-                    shove[3] -= PHYSICS_TIMESTEP
-                comet_shove_effects = [s for s in comet_shove_effects if s[3] > 0]
+        # === SUSTAINED SHOVE EFFECTS (comet floor blasts AND UFO laser hits) ===
+        # Moved OUT of the comet_mode block (2026-12-12): UFO appends entries
+        # too, and with comet off they were never decayed/removed — stale
+        # entries froze the 3rd-person camera at its damped lerp forever (and
+        # UFO's sustained shove never applied in UFO-only matches)
+        if comet_shove_effects:
+            for shove in comet_shove_effects:
+                beetle, dir_x, dir_z, time_left, force, tip = shove
+                if beetle.active and not beetle.is_falling and time_left > 0:
+                    # Decay force linearly over duration
+                    decay = time_left / COMET_SHOVE_DURATION
+                    _hw = hazard_weight(beetle)  # shove list holds beetles AND the ball (UFO adds it)
+                    beetle.vx += dir_x * force * decay * PHYSICS_TIMESTEP / _hw
+                    beetle.vz += dir_z * force * decay * PHYSICS_TIMESTEP / _hw
+                    # Tipping torque in beetle's local frame
+                    cos_r = math.cos(beetle.rotation)
+                    sin_r = math.sin(beetle.rotation)
+                    local_x = dir_x * cos_r + dir_z * sin_r
+                    local_z = -dir_x * sin_r + dir_z * cos_r
+                    tip_frame = tip * decay * PHYSICS_TIMESTEP
+                    beetle.roll_velocity += local_x * tip_frame / max(beetle.roll_inertia, 0.1)
+                    beetle.pitch_velocity += local_z * tip_frame / max(beetle.pitch_inertia, 0.1)
+                shove[3] -= PHYSICS_TIMESTEP
+            comet_shove_effects = [s for s in comet_shove_effects if s[3] > 0]
 
         # === BOARD BREAK HAZARD ===
         if board_break_mode and not beetle_ball.active:
