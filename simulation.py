@@ -199,6 +199,7 @@ debris_radius = ti.field(dtype=ti.f32, shape=MAX_DEBRIS)  # Per-particle radius 
 debris_glow = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1 = keep full color to death (weapon hit explosions skip the dust grey-fade)
 debris_vortex = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1 = orbit the tornado axis (centripetal pull, no gravity) instead of ballistic flight
 bomb_pulse = ti.field(dtype=ti.f32, shape=())  # 0-1 red danger pulse on the bomb hazard shell (CPU-driven from fuse fraction)
+mine_pulse = ti.field(dtype=ti.f32, shape=())  # 0-1 red blink on landmine voxels (shared by all mines, CPU-driven)
 
 # Spray particle system (bombardier beetle acid spray)
 MAX_SPRAY = 500  # Pre-allocated pool for spray particles
@@ -525,8 +526,10 @@ BALL_BODY_IDS = (BALL, BALL2, BALL3)
 # NOT in BALL_BODY_IDS (that tuple means "game balls" — scoring/respawn).
 BOMB = 75
 BOMB_STRIPE = 76
+MINE = 77           # Landmine hazard: gunmetal housing (pad + prongs)
+MINE_CORE = 78      # Landmine sensor eye: the pulsing red center voxel
 
-MAX_VOXEL_TYPE = 76  # Highest voxel type id in use (75-76 = bomb hazard)
+MAX_VOXEL_TYPE = 78  # Highest voxel type id in use (75-76 bomb, 77-78 mine)
 
 # Body-part codes for the voxel_part[] lookup
 PART_NONE = 0

@@ -802,6 +802,11 @@ def _build_extract_boxes():
     # cover billboard rotation + up-to-3x bounce scale)
     boxes.append((88, 43, 56, 104, 85, 72))
     boxes.append((24, 43, 56, 40, 85, 72))
+    # Landmines: tiny box per mine (dynamic voxel type 77 — must be inside a
+    # window or it never renders)
+    for _mb in mines:
+        boxes.append((_mb['gx'] - 3, _mb['gy'] - 2, _mb['gz'] - 3,
+                      _mb['gx'] + 4, _mb['gy'] + 4, _mb['gz'] + 4))
     # UFO saucer + beam: one tall box, floor to above saucer (beam is
     # vertical under the render position; clears don't need coverage)
     if ufo_mode:
@@ -2214,14 +2219,16 @@ UFO_BEAM_RADIUS = 6.0            # Effect radius on ground for physics falloff
 UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 4500, +50% 2026-12-15)
 UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
 UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
-UFO_ABDUCT_CHANCE = 0.5          # Per-cycle roll: laser zap vs tractor abduction (50/50)
+UFO_ABDUCT_CHANCE = 0.6          # Per-cycle roll: 60% abduction / 40% laser zap (was 50/50)
 UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
 UFO_ABDUCT_LIFT = 350.0          # Tractor upward force (per-tick, / weight — heavies resist)
 UFO_ABDUCT_BEAM_TIME = 2.4       # Max beaming before the UFO gives up (a hercules can time it out)
 UFO_ABDUCT_CARRY_TIME = 2.0      # How long the saucer carries its victim
 UFO_ABDUCT_CARRY_DIST = 26.0     # Fixed carry distance (random direction only)
 UFO_ABDUCT_CARRY_SPEED = UFO_ABDUCT_CARRY_DIST / UFO_ABDUCT_CARRY_TIME  # 13 u/s constant
-UFO_ABDUCT_HOLD_Y = 15.0         # Dangle height under the saucer (physics y)
+UFO_ABDUCT_HOLD_Y = 19.0         # Dangle height under the saucer (was 15 — beam lift carried
+                                 # you past it and the spring yanked you back DOWN, a visible
+                                 # dip; 19 holds you right under the dome where the lift peaks)
 UFO_SHOVE_DURATION = 0.7         # Sustained push after beam contact
 UFO_SHOVE_FORCE = 1500.0         # Per-frame push during shove (2000 -> 1000 -> 1500)
 UFO_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 12500 — lingering tip kept the beetle turning after the visual hit ended; the instant beam tip stays)
@@ -2248,7 +2255,7 @@ HOLE_SPEED = 0.18               # base movement speed for Lissajous path
 # Comet Rain hazard — comets rain down on a rotating strip
 COMET_STRIP_LENGTH = 90.0
 COMET_STRIP_WIDTH = 16.0
-COMET_TELEGRAPH_DURATION = 1.5
+COMET_TELEGRAPH_DURATION = 2.0  # (was 1.5 — +0.5s warning; spawns delayed to match, impacts still land at telegraph end)
 COMET_RAIN_DURATION = 1.5
 COMET_COOLDOWN_DURATION = 6.0
 COMET_CYCLE_TOTAL = 9.0            # Base cycle (telegraph + rain + cooldown)
@@ -2265,7 +2272,7 @@ COMET_IMPACT_RADIUS = 8.0          # Floor explosion knockback radius
 COMET_HIT_RADIUS = 8.0             # XZ radius for ball hit during fall (beetles use voxel collision)
 COMET_PUSH_FORCE = 3750.0          # Sideways blast impulse (was 3000, +25% 2026-12-12; one-shot, no PHYSICS_TIMESTEP)
 COMET_LIFT_FORCE = 60.0            # Small upward pop (mostly sideways)
-COMET_TIP_STRENGTH = 7000.0        # Tipping torque impulse (was 10000 — still too jerky after lever clamp)
+COMET_TIP_STRENGTH = 8750.0        # Tipping torque impulse (10000 -> 7000 jerky-fix era; +25% 2026-12-15 — tilt read shy once the push got its real punch back)
 COMET_DIRECT_HIT_MULT = 1.5        # Multiplier for direct beetle hits vs floor splash
 COMET_BEETLE_KICK = 22.0           # Sane one-shot beetle velocity + knockback window (the raw
                                    # 3750 push was speed-cap-clamped to walk speed before it
@@ -2294,6 +2301,28 @@ BOMB_PORTAL_RING_R = 6.5    # Ring radius at full strength (bomb r=4 needs clear
 BOMB_PORTAL_WARNING = 0.8   # Ring-forming telegraph before the bomb pops out
 BOMB_PORTAL_FADE = 0.5      # Ring dissolve after the bomb is away
 BOMB_LAUNCH_VY = 68.0       # Upward launch speed out of the portal (vertical-first solve)
+
+# Landmine hazard (2026-12-15): pulsing red floor voxels, true voxel-contact
+# trigger, shootable by spray/venom (NOT silk), chains with other mines + the
+# bomb's blast (the bomb itself gets LAUNCHED by mines, fuse untouched)
+MINE_MAX = 4                # Max live mines
+MINE_SPAWN_INTERVAL = 5.0   # Seconds between spawn attempts while below cap
+MINE_ARM_DELAY = 0.8        # Materialize grace: can't trigger while arming
+MINE_LIFETIME = 30.0        # Defuses with a frantic blink in the last 3s
+MINE_BLAST_RADIUS = 17.0    # (+20% 2026-12-15)
+# Mine shape, (dx, dy, dz, voxel_type): naval-mine silhouette — 3x3 gunmetal
+# pad, four raised corner PRONGS (the universal "do not touch" spikes), and a
+# pulsing red sensor EYE in the center
+MINE_SHAPE = ([(_dx, 0, _dz, 'hull') for _dx in (-1, 0, 1) for _dz in (-1, 0, 1)]
+              + [(-1, 1, -1, 'hull'), (1, 1, -1, 'hull'), (-1, 1, 1, 'hull'), (1, 1, 1, 'hull')]
+              + [(0, 1, 0, 'eye'), (0, 2, 0, 'eye')])  # Two-voxel pulsing beacon on top
+MINE_SPARK_INTERVAL = 0.45  # Nervous crackle cadence while something is close
+MINE_BLAST_PUSH = 58.0      # (+20% again 2026-12-16)
+MINE_BLAST_LIFT = 79.0
+MINE_BLAST_POP = 6.5        # pending_lift quantum (ram pop cap is 3.5 for scale)
+MINE_BLAST_TIP = 6050.0
+MINE_SHOVE_FORCE = 1150.0
+MINE_CHAIN_DELAY = 0.15     # Stagger between chain detonations
 COMET_PARTICLE_INTERVAL = 0.02     # Spawn rate for telegraph/trail particles
 COMET_WANDER_RANGE = 16.0          # How far strip center can wander
 
@@ -2965,10 +2994,9 @@ def reset_match():
     """Reset beetles to starting positions for new match"""
     global match_winner, blue_celebrating, red_celebrating, victory_pulse_timer, victory_confetti_timer, previous_stinger_curvature, previous_tail_rotation, blue_horn_type, red_horn_type
     global blue_pulse_timer, red_pulse_timer, blue_confetti_timer, red_confetti_timer
-    global silk_charge_blue, silk_charge_red, silk_might_exist
+    global silk_might_exist
     global floor_cache_ball
     global spray_might_exist
-    global venom_recharge_timer_blue, venom_recharge_timer_red
     global venom_tip_color_blue, venom_tip_color_red
     global bomb_mode, bomb_cooldown_timer, bomb_fuse_timer, bomb_portal_phase, bomb_portal_timer
     global physics_frame
@@ -3051,8 +3079,8 @@ def reset_match():
     prev_spider_aim[1] = 0.0
 
     # Reset spider silk charges
-    silk_charge_blue = SILK_MAX_CHARGE
-    silk_charge_red = SILK_MAX_CHARGE
+    for _ws in range(4):
+        silk_charge[_ws] = SILK_MAX_CHARGE
 
     # Reset spider silk particles
     simulation.num_silk[None] = 0
@@ -3101,6 +3129,11 @@ def reset_match():
     if bomb_ball.active:
         deactivate_bomb()
 
+    # Reset landmine hazard state
+    global mine_mode
+    mine_mode = False
+    clear_all_mines()
+
     # Reset tornado hazard state
     tornado_mode = False
     tornado_time = 0.0
@@ -3122,6 +3155,7 @@ def reset_match():
     ufo_abduct_state = 0
     ufo_abduct_victim = None
     ufo_abduct_timer = 0.0
+    expire_buoyant_debris()
     ufo_time = 0.0
     ufo_phase = 0.0
     ufo_x = 0.0
@@ -3185,10 +3219,9 @@ def reset_match():
     renderer.invalidate_floor_cache()
 
     # Reset venom charges for scorpion beetles
-    venom_charges[0] = VENOM_MAX_CHARGES
-    venom_charges[1] = VENOM_MAX_CHARGES
-    venom_recharge_timer_blue = 0.0
-    venom_recharge_timer_red = 0.0
+    for _ws in range(4):
+        venom_charges[_ws] = VENOM_MAX_CHARGES
+        venom_recharge_timer[_ws] = 0.0
     venom_cooldown[0] = 0.0
     venom_cooldown[1] = 0.0
     venom_burst_remaining[0] = 0
@@ -3951,15 +3984,13 @@ silk_firing[0] = False
 silk_firing[1] = False
 silk_speed[0] = 0.0
 silk_speed[1] = 0.0
-silk_spiral_phase_blue = 0.0  # For spiral pattern
-silk_spiral_phase_red = 0.0
+silk_spiral_phase = [0.0, 0.0, 0.0, 0.0]  # For spiral pattern (per slot)
 
 # Spider silk charge/regeneration system
 SILK_MAX_CHARGE = 100.0      # Maximum silk charge
 SILK_REGEN_RATE = 3.9        # Charge regenerated per second (20% faster)
 SILK_COST_PER_SPAWN = 0.2    # Charge cost per silk spawn (0.4 total per frame)
-silk_charge_blue = SILK_MAX_CHARGE
-silk_charge_red = SILK_MAX_CHARGE
+silk_charge = [SILK_MAX_CHARGE] * 4  # Per slot (was _blue/_red scalars — P3/P4 couldn't fire)
 
 # Python-side silk existence flag to avoid GPU sync when no silk
 # This prevents reading simulation.silk_on_xxx[None] every physics step
@@ -4002,8 +4033,7 @@ venom_burst_dir[0] = (0.0, 0.0)  # Blue's venom direction (x, z)
 venom_burst_dir[1] = (0.0, 0.0)   # Red's venom direction (x, z)
 venom_charges[0] = 3  # Current venom charges for blue
 venom_charges[1] = 3   # Current venom charges for red
-venom_recharge_timer_blue = 0.0  # Time until next charge
-venom_recharge_timer_red = 0.0   # Time until next charge
+venom_recharge_timer = [0.0, 0.0, 0.0, 0.0]  # Time until next charge (per slot)
 
 def get_bombardier_rear_position(beetle):
     """Get world position of bombardier's butt (spray origin)
@@ -4345,9 +4375,12 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
     simulation.spray_lifetime[spray_idx] = 0
 
 def check_spray_ball_collision():
-    """Check if any spray particles hit a ball and apply impact (all balls[] + the bomb)."""
+    """Check if any spray particles hit a ball and apply impact (all balls[] +
+    the bomb). Also detonates landmines hit by spray/venom (NOT silk — silk is
+    a separate system and never reaches this path)."""
     active_balls = [_b for _b in balls + [bomb_ball] if _b.active]
-    if not active_balls:
+    _armed_mines = [_m for _m in mines if _m['age'] >= MINE_ARM_DELAY and _m.get('chain') is None] if mine_mode else []
+    if not active_balls and not _armed_mines:
         return
 
     num_spray = simulation.num_spray[None]
@@ -4360,6 +4393,19 @@ def check_spray_ball_collision():
     spray_pos_np = simulation.spray_pos.to_numpy()[:num_spray]
     spray_vel_np = simulation.spray_vel.to_numpy()[:num_spray]
     spray_color_np = simulation.spray_color.to_numpy()[:num_spray]
+
+    # LANDMINE detonation by projectile (spray/venom): vectorized distance test
+    # per armed mine against all live spray particles
+    for _m in _armed_mines:
+        _mdx = spray_pos_np[:, 0] - _m['x']
+        _mdy = spray_pos_np[:, 1] - float(_m['gy'])
+        _mdz = spray_pos_np[:, 2] - _m['z']
+        _mhit = ((spray_active_np == 1)
+                 & (_mdx * _mdx + _mdy * _mdy + _mdz * _mdz < 3.24))  # within 1.8
+        if _mhit.any():
+            _m['chain'] = 0.0  # Detonates this substep via the chain path
+    if not active_balls:
+        return
 
     hits_to_process = []  # Collect hits, process after loop to avoid GPU writes during iteration
 
@@ -4520,6 +4566,169 @@ bomb_blast_cz = 0.0
 bomb_fuse_pts = None              # Verlet rope points, np (8,3) in RENDER space (0 = anchor)
 bomb_fuse_prev = None             # Previous positions (verlet integration)
 
+# Landmine state: each mine = dict(x, z, gx, gy, gz, age, chain) — chain is a
+# countdown to a staggered chain detonation, or None
+mine_mode = False
+mines = []
+mine_spawn_timer = 0.0
+mine_pulse_phase = 0.0
+mine_hit_flag = ti.field(ti.i32, shape=())
+
+
+@ti.kernel
+def check_mine_contact(gx: ti.i32, gy: ti.i32, gz: ti.i32):
+    """True voxel-contact trigger: scan the mine's immediate neighborhood
+    (3 wide x 4 tall x 3 deep, excluding its own cell) for ANY beetle voxel or
+    ball/bomb voxel. Launched only when a Python precheck says something is
+    close, so idle mines cost nothing."""
+    mine_hit_flag[None] = 0
+    # Scan covers the 3x3 pad + one cell beyond on every side, floor to leg
+    # height — walking legs clip the trigger zone (center-only scan demanded
+    # the BODY be directly over the mine)
+    for dx, dy, dz in ti.ndrange((-2, 3), (-1, 4), (-2, 3)):
+        x = gx + dx
+        y = gy + dy
+        z = gz + dz
+        if 0 <= x < simulation.n_grid and 0 <= y < simulation.n_grid and 0 <= z < simulation.n_grid:
+            vt = simulation.voxel_type[x, y, z]
+            if vt != simulation.MINE and vt != simulation.MINE_CORE:
+                if simulation.is_beetle_voxel(vt) == 1 or simulation.is_ball_voxel(vt) == 1:
+                    mine_hit_flag[None] = 1
+
+
+def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove):
+    """SHARED comedy-blast physics (bomb + mines): quadratic falloff, vertical
+    geometry (above = launched, under an airburst = slammed down), beetle
+    forces in the engine's language (knockback window + pending_lift), balls
+    raw, everything / hazard_weight, slide-only aftermath."""
+    for _t in hazard_targets():
+        if not _t.active or _t.is_falling:
+            continue
+        ddx = _t.x - bx
+        ddz = _t.z - bz
+        ddy = _t.y - by
+        _d = math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
+        if _d > radius:
+            continue
+        falloff = 1.0 - (_d / radius) ** 2
+        _dh = math.sqrt(ddx * ddx + ddz * ddz)
+        if _dh > 0.5:
+            dir_x, dir_z = ddx / _dh, ddz / _dh
+        else:
+            dir_x, dir_z = math.cos(_t.rotation), math.sin(_t.rotation)
+        _hw = hazard_weight(_t)
+        _push_applied = push * falloff / _hw
+        _t.vx += dir_x * _push_applied
+        _t.vz += dir_z * _push_applied
+        _vert = max(-1.0, min(1.0, ddy / max(_d, 0.5)))
+        _lift_m = 1.0 + (0.8 * _vert if _vert > 0.0 else 0.7 * _vert)
+        if _t.horn_type == "ball":
+            _t.vy += lift * falloff * _lift_m
+            if _vert < -0.3:
+                _t.vy -= 30.0 * (-_vert) * falloff
+        else:
+            _t.vy += min(lift * falloff * max(_lift_m, 0.0) / _hw, 18.0)
+            _t.pending_lift += pop * falloff * max(_lift_m, 0.0) / _hw
+            if _vert < -0.3:
+                _t.vy -= 26.0 * (-_vert) * falloff / _hw
+        if _t.horn_type != "ball":
+            tip_mag = tip * falloff
+            cos_r = math.cos(_t.rotation)
+            sin_r = math.sin(_t.rotation)
+            local_x = dir_x * cos_r + dir_z * sin_r
+            local_z = -dir_x * sin_r + dir_z * cos_r
+            _t.roll_velocity += local_x * tip_mag / max(_t.roll_inertia, 0.1)
+            _t.pitch_velocity += local_z * tip_mag / max(_t.pitch_inertia, 0.1)
+            _prev_kb = getattr(_t, 'knockback_cap_hit', 0.0) \
+                if getattr(_t, 'knockback_timer', 0.0) > 0.0 else 0.0
+            _t.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _push_applied * 0.95, _prev_kb)
+            _t.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.5)
+            _t.turn_hold_time = 0.0
+            comet_shove_effects.append([_t, dir_x, dir_z, COMET_SHOVE_DURATION,
+                                        shove * falloff, 0.0])
+
+
+def spawn_mine():
+    """Place a mine on a floor-validated spot AWAY from everyone: >=12 voxels
+    from beetles, >=8 from other mines, >=6 from balls/bomb. Stamps ONE voxel
+    one cell above the floor (sits proud -> visible over floor silk)."""
+    global bomb_landing_spots
+    if bomb_landing_spots is None:
+        bomb_landing_spots = _build_bomb_landing_spots()
+    if not bomb_landing_spots:
+        return
+    for _try in range(25):
+        _sx, _sz = random.choice(bomb_landing_spots)
+        _ok = True
+        for _s in range(active_player_count):
+            if beetles[_s].active and (beetles[_s].x - _sx) ** 2 + (beetles[_s].z - _sz) ** 2 < 144.0:
+                _ok = False
+                break
+        if _ok:
+            for _b in balls + [bomb_ball]:
+                if _b.active and (_b.x - _sx) ** 2 + (_b.z - _sz) ** 2 < 36.0:
+                    _ok = False
+                    break
+        if _ok:
+            for _om in mines:
+                if (_om['x'] - _sx) ** 2 + (_om['z'] - _sz) ** 2 < 64.0:
+                    _ok = False
+                    break
+        if not _ok:
+            continue
+        _gx = int(_sx + 64.0)
+        _gz = int(_sz + 64.0)
+        _fl = floor_height_cache[_gx, _gz]
+        if _fl < -500.0:
+            continue
+        _gy = int(_fl + RENDER_Y_OFFSET) + 1  # One voxel above the floor top
+        if 0 <= _gy < 127 and simulation.voxel_type[_gx, _gy, _gz] == 0:
+            for _mdx, _mdy, _mdz, _mty in MINE_SHAPE:
+                if simulation.voxel_type[_gx + _mdx, _gy + _mdy, _gz + _mdz] == 0:
+                    simulation.voxel_type[_gx + _mdx, _gy + _mdy, _gz + _mdz] = \
+                        simulation.MINE_CORE if _mty == 'eye' else simulation.MINE
+            mines.append({'x': float(_sx), 'z': float(_sz),
+                          'gx': _gx, 'gy': _gy, 'gz': _gz,
+                          'age': 0.0, 'chain': None, 'spark_t': 0.0})
+            # Materialize puff: small red ring pop
+            spawn_portal_ring(float(_sx), float(_gy), float(_sz), 0.0, 1.0, 0.0,
+                              0.0, 2.5, 10, 1, 1.0, 0.25, 0.15, 0.0, 0.0)
+        return
+
+
+def clear_all_mines():
+    global mines, mine_spawn_timer
+    for _m in mines:
+        clear_mine_voxel(_m)
+    mines = []
+    mine_spawn_timer = 0.0
+
+
+def clear_mine_voxel(_m):
+    for _mdx, _mdy, _mdz, _mty in MINE_SHAPE:
+        _mv = simulation.voxel_type[_m['gx'] + _mdx, _m['gy'] + _mdy, _m['gz'] + _mdz]
+        if _mv == simulation.MINE or _mv == simulation.MINE_CORE:
+            simulation.voxel_type[_m['gx'] + _mdx, _m['gy'] + _mdy, _m['gz'] + _mdz] = 0
+
+
+def detonate_mine(_m):
+    """Boom: mine-scale radial blast + visuals, chain nearby mines (staggered).
+    The bomb in range gets LAUNCHED but its fuse keeps burning normally."""
+    clear_mine_voxel(_m)
+    _my_render = float(_m['gy'])
+    spawn_bomb_blast(_m['x'], _my_render, _m['z'], MINE_BLAST_RADIUS)
+    spawn_spray_explosion(_m['x'], _my_render + 1.0, _m['z'], 1.0, 0.45, 0.1, 1.0)
+    apply_radial_blast(_m['x'], 0.5, _m['z'], MINE_BLAST_RADIUS,
+                       MINE_BLAST_PUSH, MINE_BLAST_LIFT, MINE_BLAST_POP,
+                       MINE_BLAST_TIP, MINE_SHOVE_FORCE)
+    # Chain: arm a short fuse on other live mines inside the blast radius
+    for _om in mines:
+        if _om is not _m and _om.get('chain') is None:
+            _cdx = _om['x'] - _m['x']
+            _cdz = _om['z'] - _m['z']
+            if _cdx * _cdx + _cdz * _cdz < MINE_BLAST_RADIUS ** 2:
+                _om['chain'] = MINE_CHAIN_DELAY
+
 
 def _build_bomb_landing_spots():
     """Scan the floor cache once for cells that can host the bomb: floor under
@@ -4659,67 +4868,22 @@ def explode_bomb():
     # rope voxel this also appends lands in a buffer that resets pre-render)
     if bomb_fuse_pts is not None:
         append_fuse_to_assembly(1, 26, 1.7)
-    for _t in list(beetles[:active_player_count]) + balls:
-        if not _t.active or _t.is_falling:
-            continue
-        ddx = _t.x - bx
-        ddz = _t.z - bz
-        ddy = _t.y - by
-        _d = math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
-        if _d > BOMB_BLAST_RADIUS:
-            continue
-        # Quadratic falloff: stays strong deep into the radius (linear made
-        # the outer half toothless — blast felt half its true size)
-        falloff = 1.0 - (_d / BOMB_BLAST_RADIUS) ** 2
-        _dh = math.sqrt(ddx * ddx + ddz * ddz)
-        if _dh > 0.5:
-            dir_x, dir_z = ddx / _dh, ddz / _dh
-        else:
-            # On top of the bomb: fling along facing so it always goes somewhere
-            dir_x, dir_z = math.cos(_t.rotation), math.sin(_t.rotation)
-        _hw = hazard_weight(_t)
-        _push_applied = BOMB_BLAST_PUSH * falloff / _hw
-        _t.vx += dir_x * _push_applied
-        _t.vz += dir_z * _push_applied
-        # VERTICAL GEOMETRY (-1..1): above the bomb = ride the blast (up to
-        # ~1.8x launch — standing on a bomb is a moon shot); under it = the
-        # blast flattens you DOWNWARD instead of politely lifting
-        _vert = max(-1.0, min(1.0, ddy / max(_d, 0.5)))
-        _lift_m = 1.0 + (0.8 * _vert if _vert > 0.0 else 0.7 * _vert)
-        if _t.horn_type == "ball":
-            _t.vy += BOMB_BLAST_LIFT * falloff * _lift_m  # Balls: raw vy works (their cap is 50)
-            if _vert < -0.3:
-                _t.vy -= 30.0 * (-_vert) * falloff  # Overhead blast slams the ball down
-        else:
-            # BEETLES: per-substep caps eat one-shot impulses — the directional
-            # speed cap re-clamps within a frame and raw vy clamps at 20.
-            # Speak the engine's language: open the knockback grace window like
-            # real hits do (the cap ceiling rides the hit), and deliver the
-            # launch through pending_lift (the beetle vertical channel)
-            _t.vy += min(BOMB_BLAST_LIFT * falloff * max(_lift_m, 0.0) / _hw, 18.0)
-            _t.pending_lift += BOMB_BLAST_POP * falloff * max(_lift_m, 0.0) / _hw
-            if _vert < -0.3:
-                # Overhead blast: slam DOWN into the ground (cartoon flatten)
-                _t.vy -= 26.0 * (-_vert) * falloff / _hw
-            _prev_kb = getattr(_t, 'knockback_cap_hit', 0.0) if getattr(_t, 'knockback_timer', 0.0) > 0.0 else 0.0
-            _t.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _push_applied * 0.95, _prev_kb)
-            _t.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.5)
-            _t.turn_hold_time = 0.0  # A real knock wipes the turn ramp
-        if _t.horn_type != "ball":
-            # Body-frame topple away from the blast (the hazard tip idiom)
-            tip_mag = BOMB_BLAST_TIP * falloff
-            cos_r = math.cos(_t.rotation)
-            sin_r = math.sin(_t.rotation)
-            local_x = dir_x * cos_r + dir_z * sin_r
-            local_z = -dir_x * sin_r + dir_z * cos_r
-            _t.roll_velocity += local_x * tip_mag / max(_t.roll_inertia, 0.1)
-            _t.pitch_velocity += local_z * tip_mag / max(_t.pitch_inertia, 0.1)
-            # Slide-only aftermath (shared sustained-shove pipeline)
-            comet_shove_effects.append([_t, dir_x, dir_z, COMET_SHOVE_DURATION,
-                                        BOMB_SHOVE_FORCE * falloff, 0.0])
+    # Forces via the SHARED radial-blast helper (also used by landmines)
+    apply_radial_blast(bx, by, bz, BOMB_BLAST_RADIUS,
+                       BOMB_BLAST_PUSH, BOMB_BLAST_LIFT, BOMB_BLAST_POP,
+                       BOMB_BLAST_TIP, BOMB_SHOVE_FORCE)
+    # The bomb's blast sets off mines in range (staggered chain) — and mines
+    # launch the bomb right back WITHOUT touching its fuse (user call: the
+    # bomb should fly from a mine, still burning, never skip to detonation)
+    for _om in mines:
+        if _om.get('chain') is None:
+            _cdx = _om['x'] - bx
+            _cdz = _om['z'] - bz
+            if _cdx * _cdx + _cdz * _cdz < BOMB_BLAST_RADIUS ** 2:
+                _om['chain'] = MINE_CHAIN_DELAY
     deactivate_bomb()
     bomb_cooldown_timer = BOMB_COOLDOWN
-
+    return
 # Arena tornado hazard state
 tornado_mode = False              # Toggle state
 tornado_time = 0.0                # Accumulated time for deterministic path
@@ -4768,6 +4932,7 @@ def end_ufo_abduction():
     ufo_abduct_timer = 0.0
     ufo_time = (int(ufo_time / UFO_CYCLE_TOTAL) * UFO_CYCLE_TOTAL
                 + UFO_CRUISE_DURATION + UFO_TELEGRAPH_DURATION + UFO_FIRE_DURATION)
+    expire_buoyant_debris()  # Beam's off: live rings fade out fast instead of lingering
 
 # Arena ice patches hazard state
 ice_mode = False
@@ -9666,7 +9831,7 @@ def make_place_beetle_kernel(slot):
             if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < simulation.n_grid:
                 # Don't overwrite floor (CONCRETE), shadow, slippery bowl, or goal voxels
                 existing_voxel = simulation.voxel_type[grid_x, grid_y, grid_z]
-                if existing_voxel != simulation.CONCRETE and existing_voxel != simulation.SHADOW and existing_voxel != simulation.SLIPPERY and existing_voxel != simulation.GOAL:
+                if existing_voxel != simulation.CONCRETE and existing_voxel != simulation.SHADOW and existing_voxel != simulation.SLIPPERY and existing_voxel != simulation.GOAL and existing_voxel != simulation.MINE and existing_voxel != simulation.MINE_CORE:
                     # OPTIMIZATION: Use pre-computed voxel metadata instead of calculating every frame
                     # Eliminates ~90 lines of conditional logic per voxel (600-800 voxels per beetle)
                     is_hook_interior = body_hook_flags[i]
@@ -9845,7 +10010,7 @@ def make_place_beetle_kernel(slot):
                 if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < simulation.n_grid:
                     # Don't overwrite floor (CONCRETE), shadow, slippery, or goal voxels
                     existing_leg = simulation.voxel_type[grid_x, grid_y, grid_z]
-                    if existing_leg != simulation.CONCRETE and existing_leg != simulation.SHADOW and existing_leg != simulation.SLIPPERY and existing_leg != simulation.GOAL:
+                    if existing_leg != simulation.CONCRETE and existing_leg != simulation.SHADOW and existing_leg != simulation.SLIPPERY and existing_leg != simulation.GOAL and existing_leg != simulation.MINE and existing_leg != simulation.MINE_CORE:
                         simulation.voxel_type[grid_x, grid_y, grid_z] = leg_color
                         ti.atomic_min(beetle_stamp_bounds[slot, 0], grid_x)
                         ti.atomic_min(beetle_stamp_bounds[slot, 1], grid_y)
@@ -9903,7 +10068,7 @@ def make_place_beetle_kernel(slot):
                 if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < simulation.n_grid:
                     # Don't overwrite floor (CONCRETE), shadow, slippery, or goal voxels
                     existing_tip = simulation.voxel_type[grid_x, grid_y, grid_z]
-                    if existing_tip != simulation.CONCRETE and existing_tip != simulation.SHADOW and existing_tip != simulation.SLIPPERY and existing_tip != simulation.GOAL:
+                    if existing_tip != simulation.CONCRETE and existing_tip != simulation.SHADOW and existing_tip != simulation.SLIPPERY and existing_tip != simulation.GOAL and existing_tip != simulation.MINE and existing_tip != simulation.MINE_CORE:
                         simulation.voxel_type[grid_x, grid_y, grid_z] = leg_tip_color
                         ti.atomic_min(beetle_stamp_bounds[slot, 0], grid_x)
                         ti.atomic_min(beetle_stamp_bounds[slot, 1], grid_y)
@@ -9937,7 +10102,7 @@ def clear_dirty_voxels():
     for i in ti.ndrange(dirty_voxel_count[None]):  # Parallel iteration on GPU
         vtype = simulation.voxel_type[dirty_voxel_x[i], dirty_voxel_y[i], dirty_voxel_z[i]]
         # Only clear beetle voxels (not floor/concrete/shadow/slippery/goal) - shadows cleared separately
-        if vtype >= simulation.BEETLE_BLUE and vtype != simulation.SHADOW and vtype != simulation.SLIPPERY and vtype != simulation.GOAL:
+        if vtype >= simulation.BEETLE_BLUE and vtype != simulation.SHADOW and vtype != simulation.SLIPPERY and vtype != simulation.GOAL and vtype != simulation.MINE and vtype != simulation.MINE_CORE:
             simulation.voxel_type[dirty_voxel_x[i], dirty_voxel_y[i], dirty_voxel_z[i]] = simulation.EMPTY
 
 @ti.kernel
@@ -12965,7 +13130,8 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
             edge_tipping_roll_vel[None] = total_roll
 
 @ti.kernel
-def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32):
+def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
+                            buoy_dx: ti.f32, buoy_dz: ti.f32):
     """Update debris particle physics - position, velocity, lifetime (GPU parallel)
 
     Uses free list pattern: loops over all slots, skips inactive ones.
@@ -13013,12 +13179,23 @@ def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32):
                 a_cent = (vxh * vxh + vzh * vzh) / rv
                 simulation.debris_vel[idx].x -= (dxv / rv) * a_cent * dt
                 simulation.debris_vel[idx].z -= (dzv / rv) * a_cent * dt
+        elif simulation.debris_vortex[idx] == 2:
+            # BUOYANT: no gravity, no pull — tractor-beam rings keep their slow
+            # climb (gravity ate an 11 u/s rise in ~1.1s: rings stalled low).
+            # buoy_dx/dz = the saucer's movement this substep: the whole column
+            # TRANSLATES with it (velocity inherited at spawn lagged whenever
+            # the saucer changed motion — rings rose to where it USED to be)
+            simulation.debris_pos[idx].x += buoy_dx
+            simulation.debris_pos[idx].z += buoy_dz
         else:
             # Update physics (gravity + air drag + position)
             simulation.debris_vel[idx].y -= gravity * dt
 
-        # Apply air drag for more natural motion (slows particles over time)
-        simulation.debris_vel[idx] *= air_drag
+        # Apply air drag for more natural motion (slows particles over time).
+        # Buoyant (==2) particles exempt: compounded over a 2.25s ring climb,
+        # drag alone bled 85% of the rise speed
+        if simulation.debris_vortex[idx] != 2:
+            simulation.debris_vel[idx] *= air_drag
 
         simulation.debris_pos[idx] += simulation.debris_vel[idx] * dt
 
@@ -13484,6 +13661,16 @@ def append_fuse_to_assembly(count: ti.i32, sparks: ti.i32, urgency: ti.f32):
 
 
 @ti.kernel
+def expire_buoyant_debris():
+    """Fast-fade all buoyant (vortex==2) particles — called when the tractor
+    beam ends so its rings dissolve instead of ghost-climbing for 2+ seconds."""
+    for idx in range(simulation.num_debris[None]):
+        if simulation.debris_active[idx] == 1 and simulation.debris_vortex[idx] == 2:
+            if simulation.debris_lifetime[idx] > 0.25:
+                simulation.debris_lifetime[idx] = 0.25
+
+
+@ti.kernel
 def spawn_bomb_blast(cx: ti.f32, cy: ti.f32, cz: ti.f32, blast_r: ti.f32):
     """Bomb detonation shockwave: ALL particles spawn at the center and
     radiate outward, speeds tuned so the visible wave expands to blast_r.
@@ -13612,6 +13799,16 @@ def spawn_portal_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32,
                 vy = ny * fwd - ry * pinch + 2.0
                 vz = nz * fwd - rz * pinch
                 life = 0.25 + ti.random() * 0.15
+            elif burst == 2:
+                # TRACTOR mode: long-lived DISCRETE rings born at the floor,
+                # gliding up the beam slowly (smooth AND stately — fast rise
+                # smeared the ring identity; stationary respawns strobed),
+                # pinching inward as they climb (funnel taper) with a slow spin
+                vx = nx * 11.0 + (-ux * sa + vxx * ca) * 2.5 - rx * 3.6
+                vy = ny * 11.0 + (vyy * ca) * 2.5 - ry * 3.6
+                vz = nz * 11.0 + (-uz * sa + vzz * ca) * 2.5 - rz * 3.6  # 3.6 inward: tapers to ~1 at the dome WITHOUT crossing the axis (4.2 overshot center and rings re-expanded out the far side)
+                life = 2.25 + ti.random() * 0.15  # Full climb: floor to saucer underside (~25 voxels at 11 u/s)
+                simulation.debris_vortex[idx] = 2  # Buoyant: gravity-exempt so the climb survives
             else:
                 # Shimmer: slow tangential drift so the ring reads as spinning
                 vx = (-ux * sa + vxx * ca) * 6.0
@@ -16220,7 +16417,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
 
         if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
             existing = simulation.voxel_type[grid_x, grid_y, grid_z]
-            if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL:
+            if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL and existing != simulation.MINE and existing != simulation.MINE_CORE:
                 simulation.voxel_type[grid_x, grid_y, grid_z] = vtype
                 ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 0], grid_x)
                 ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 1], grid_y)
@@ -16270,7 +16467,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
 
             if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
                 existing = simulation.voxel_type[grid_x, grid_y, grid_z]
-                if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL:
+                if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL and existing != simulation.MINE and existing != simulation.MINE_CORE:
                     simulation.voxel_type[grid_x, grid_y, grid_z] = simulation.LADYBUG_WINGS
                     ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 0], grid_x)
                     ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 1], grid_y)
@@ -16343,7 +16540,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
 
             if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
                 existing = simulation.voxel_type[grid_x, grid_y, grid_z]
-                if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL:
+                if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL and existing != simulation.MINE and existing != simulation.MINE_CORE:
                     simulation.voxel_type[grid_x, grid_y, grid_z] = simulation.LADYBUG_LEGS
                     ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 0], grid_x)
                     ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 1], grid_y)
@@ -17017,11 +17214,13 @@ def spawn_spray_explosion(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
                 r = ti.min(1.0, color_r) * cvar
                 g = ti.min(1.0, color_g) * cvar
                 b = ti.min(1.0, color_b) * cvar
-                if is_venom and k % 3 == 2:
-                    # Venom: every 3rd spoke = lighter tint of the projectile color
-                    r = (color_r + (1.0 - color_r) * 0.45) * cvar
-                    g = (color_g + (1.0 - color_g) * 0.45) * cvar
-                    b = (color_b + (1.0 - color_b) * 0.45) * cvar
+                if is_venom and k % 4 == 0:
+                    # Venom: red accents at k=0/4/8 — the splash heights cycle
+                    # k%3, so %4 puts one red in EACH pop layer (k%3 selected
+                    # only the top layer: red was always a crown, never mixed)
+                    r = 1.0 * cvar
+                    g = 0.12 * cvar
+                    b = 0.08 * cvar
                 elif not is_venom and k % 2 == 0:
                     # Bomb: red accents on alternating spokes (6 of 12) — azimuths
                     # 60 deg apart cycling all elevation bands, evenly through the burst
@@ -20570,6 +20769,7 @@ HAZARD_MODES = [
     ('COMET RAIN', 'comet'),
     ('BOARD BREAK', 'board_break'),
     ('BOMB', 'bomb'),
+    ('MINES', 'mines'),
 ]
 
 ARENA_MODES = [
@@ -21140,6 +21340,7 @@ def _overlay_get_state():
             'comet': comet_mode,
             'board_break': board_break_mode,
             'bomb': bomb_mode,
+            'mines': mine_mode,
         },
         'bg_states': frozenset(simulation.active_themes),
         # Left panel state
@@ -22107,6 +22308,8 @@ spawn_tornado_ground_dust(0.0, -100.0, 0.0, -1.0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 0, 0.62, 0.2, 1.0, 0.0, 0.0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 1, 0.62, 0.2, 1.0, 0.0, 0.0)
 spawn_bomb_blast(0.0, -100.0, 0.0, 32.0)
+expire_buoyant_debris()
+check_mine_contact(64, 2, 64)  # Warm the landmine contact kernel (read-only scan)
 spawn_sandstorm_dust(1.0, 0.0, 1.0, 0.0, 1)
 spawn_leg_dust_staggered(0.0, -100.0, 0.0, 1.0, 0.0, 10.0, 0.45, 0.40, 0.35, 0.0, 0.0, 1.0, 1, 1.0)
 spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 1.0)
@@ -22151,7 +22354,7 @@ simulation.num_debris[None] = 0  # Clear warmup debris from transition rings
 update_loading(2)
 
 # PHASE 3: Debris/particle kernels - render with debris to warm up renderer's debris code paths
-update_debris_particles(0.016, 0.0, 0.0)
+update_debris_particles(0.016, 0.0, 0.0, 0.0, 0.0)
 renderer.render(
     camera, canvas, scene, simulation.voxel_type, 128,
     dynamic_lighting=False,
@@ -23931,7 +24134,8 @@ try:
 
         # Ice circle detection (before physics so friction changes apply this frame)
         on_ice = [False] * 4
-        ball_on_ice = False
+        balls_on_ice = set()  # PER-BALL (2026-12-15): the old single flag used
+        #                       ball #1's ice status for every ball AND the bomb
         if ice_mode:
             # Two circles on independent Lissajous paths
             t = ice_time * ICE_CIRCLE_SPEED
@@ -23946,12 +24150,13 @@ try:
                 d2 = (beetle.x - ice2_x)**2 + (beetle.z - ice2_z)**2
                 if d1 < r2 or d2 < r2:
                     on_ice[_slot] = True
-            # Ball ice detection
-            if beetle_ball.active:
-                d1 = (beetle_ball.x - ice1_x)**2 + (beetle_ball.z - ice1_z)**2
-                d2 = (beetle_ball.x - ice2_x)**2 + (beetle_ball.z - ice2_z)**2
-                if d1 < r2 or d2 < r2:
-                    ball_on_ice = True
+            # Ball ice detection — each ball + the bomb checks its OWN position
+            for _ib in balls + [bomb_ball]:
+                if _ib.active:
+                    d1 = (_ib.x - ice1_x)**2 + (_ib.z - ice1_z)**2
+                    d2 = (_ib.x - ice2_x)**2 + (_ib.z - ice2_z)**2
+                    if d1 < r2 or d2 < r2:
+                        balls_on_ice.add(id(_ib))
 
         # Physics update (skip if hovering to spawn point)
         for _slot in range(active_player_count):
@@ -24071,7 +24276,8 @@ try:
                 # Apply rolling friction to ball only when on ground (allows proper arc when airborne)
                 if _mb_ball.on_ground:
                     # Silk makes ball stickier - reduce friction value (more stopping power)
-                    base_friction = ICE_BALL_FRICTION if ball_on_ice else physics_params["BALL_ROLLING_FRICTION"]
+                    _this_ball_ice = id(_mb_ball) in balls_on_ice
+                    base_friction = ICE_BALL_FRICTION if _this_ball_ice else physics_params["BALL_ROLLING_FRICTION"]
                     # silk_counts fetched once per frame before physics loop (GPU sync optimization)
                     if silk_might_exist and silk_counts is not None:
                         # Each silk ON ball adds 4% friction (stickier ball)
@@ -24096,7 +24302,7 @@ try:
                     # Rolling without slipping: angular_vel = linear_vel / radius
                     # Signs are negative because positive pitch/roll rotate opposite to movement direction
                     # (front goes DOWN when rolling forward, not up)
-                    roll_blend = 0.02 if ball_on_ice else 0.15  # Ice: almost no ground grip, ball slides freely
+                    roll_blend = 0.02 if _this_ball_ice else 0.15  # Ice: almost no ground grip, ball slides freely
                     target_pitch_vel = -_mb_ball.vx / _mb_ball.radius  # +X movement = negative pitch (front dips down)
                     target_roll_vel = -_mb_ball.vz / _mb_ball.radius   # +Z movement = negative roll (front dips down)
 
@@ -24419,10 +24625,14 @@ try:
             # Vortex center: tornado owns it when active; otherwise the last
             # bomb blast (spiral smoke). Tornado + bomb together = smoke drifts
             # toward the funnel, which reads as intentional
+            # Buoyant delta: the saucer's movement this substep (abduction
+            # rings translate with it; ufo_prev_x is set pre-move each substep)
+            _buoy_dx = (ufo_x - ufo_prev_x) if (ufo_mode and ufo_abduct_state != 0) else 0.0
+            _buoy_dz = (ufo_z - ufo_prev_z) if (ufo_mode and ufo_abduct_state != 0) else 0.0
             if tornado_mode:
-                update_debris_particles(PHYSICS_TIMESTEP, float(tornado_x), float(tornado_z))
+                update_debris_particles(PHYSICS_TIMESTEP, float(tornado_x), float(tornado_z), _buoy_dx, _buoy_dz)
             else:
-                update_debris_particles(PHYSICS_TIMESTEP, float(bomb_blast_cx), float(bomb_blast_cz))
+                update_debris_particles(PHYSICS_TIMESTEP, float(bomb_blast_cx), float(bomb_blast_cz), _buoy_dx, _buoy_dz)
 
             # Compact when approaching MAX_DEBRIS_CHECK (5000) to keep particles renderable
             # Hysteresis: trigger at 2500, don't re-trigger until below 1500
@@ -24443,200 +24653,100 @@ try:
         # === DELAYED ARENA SWITCH ===
         update_pending_arena_switch(PHYSICS_TIMESTEP)
 
-        # === SPRAY PARTICLE SYSTEM (BOMBARDIER BEETLE) ===
-        # Decrement spray cooldowns
-        spray_cooldown[0] = max(0.0, spray_cooldown[0] - PHYSICS_TIMESTEP)
-        spray_cooldown[1] = max(0.0, spray_cooldown[1] - PHYSICS_TIMESTEP)
+        # === WEAPON EMITTERS, ALL 4 SLOTS (2026-12-15: were hardcoded to
+        # slots 0/1 — P3/P4 bombardiers/scorpions/spiders charged their
+        # triggers but never actually fired) ===
+        for _ws in range(active_player_count):
+            _wb = beetles[_ws]
 
-        # Decrement butt wiggle timers
-        butt_wiggle[0] = max(0.0, butt_wiggle[0] - PHYSICS_TIMESTEP)
-        butt_wiggle[1] = max(0.0, butt_wiggle[1] - PHYSICS_TIMESTEP)
+            # --- BOMBARDIER SPRAY ---
+            spray_cooldown[_ws] = max(0.0, spray_cooldown[_ws] - PHYSICS_TIMESTEP)
+            butt_wiggle[_ws] = max(0.0, butt_wiggle[_ws] - PHYSICS_TIMESTEP)
+            # Recharge spray charges over time (1 charge every SPRAY_RECHARGE_TIME seconds)
+            if spray_charges[_ws] < SPRAY_MAX_CHARGES:
+                spray_recharge_timer[_ws] += PHYSICS_TIMESTEP
+                if spray_recharge_timer[_ws] >= SPRAY_RECHARGE_TIME:
+                    spray_charges[_ws] += 1
+                    spray_recharge_timer[_ws] = 0.0
+            else:
+                spray_recharge_timer[_ws] = 0.0  # Reset timer when full
+            if spray_burst_remaining[_ws] > 0 and _wb.active and _wb.horn_type_id == 5:
+                particles_this_frame = min(SPRAY_PARTICLES_PER_FRAME, spray_burst_remaining[_ws])
+                rear_x, rear_y, rear_z = get_bombardier_rear_position(_wb)
+                # LIVE aim: direction from CURRENT facing each frame (the frozen
+                # trigger-time direction lagged visibly behind fast turns)
+                _sfx = math.cos(_wb.rotation)
+                _sfz = math.sin(_wb.rotation)
+                spray_burst_dir[_ws] = (-_sfx, -_sfz) if spray_burst_back[_ws] else (_sfx, _sfz)
+                # Twin streams: mirrored pair per frame at fixed +/-SPRAY_FAN_HALF
+                _fired = SPRAY_BURST_PARTICLES - spray_burst_remaining[_ws]
+                for _vi in range(particles_this_frame):
+                    _si = _fired + _vi
+                    fan_angle = SPRAY_FAN_HALF if _si % 2 == 0 else -SPRAY_FAN_HALF
+                    spawn_spray_burst(rear_x, rear_y, rear_z,
+                                      spray_burst_dir[_ws][0], spray_burst_dir[_ws][1],
+                                      spray_burst_angle[_ws] + fan_angle,
+                                      SPRAY_SPEED, _ws, 1, spray_aim_y[_ws], 0.6,
+                                      0.2, 1.0, 0.3,  # Green
+                                      SPRAY_FAN_JITTER, SPRAY_VERT_JITTER)
+                spray_burst_remaining[_ws] -= particles_this_frame
+                spray_might_exist = True  # CPU optimization flag
 
-        # Recharge spray charges over time (1 charge every SPRAY_RECHARGE_TIME seconds)
-        if spray_charges[0] < SPRAY_MAX_CHARGES:
-            spray_recharge_timer[0] += PHYSICS_TIMESTEP
-            if spray_recharge_timer[0] >= SPRAY_RECHARGE_TIME:
-                spray_charges[0] += 1
-                spray_recharge_timer[0] = 0.0
-        else:
-            spray_recharge_timer[0] = 0.0  # Reset timer when full
+            # --- SPIDER SILK (continuous while firing, fires BACKWARDS from
+            # spinneret; fast shot costs half as much as the slow lob) ---
+            _silk_cost = SILK_COST_PER_SPAWN * 0.5 if silk_speed[_ws] == SILK_SPEED_FAST else SILK_COST_PER_SPAWN
+            if silk_firing[_ws] and _wb.active and _wb.horn_type_id == 6 and silk_charge[_ws] >= _silk_cost:
+                _sbl, _sbb = _slot_body_dims(_ws)
+                spin_x, spin_y, spin_z = get_spinneret_position(_wb, spider_aim[_ws], _sbl)
+                # Direction is BACKWARDS (opposite of beetle facing)
+                dir_x = -math.cos(_wb.rotation)
+                dir_z = -math.sin(_wb.rotation)
+                # Aim affects vertical velocity (negative spider_aim = up = more vertical)
+                aim_y = -spider_aim[_ws] * 15.0
+                # Spawn 2 particles per frame for overlapping stream
+                for _ in range(2):
+                    spawn_silk(spin_x, spin_y, spin_z, dir_x, dir_z,
+                               silk_speed[_ws], aim_y, _ws, silk_spiral_phase[_ws])
+                    silk_spiral_phase[_ws] += 0.4  # Tighter spiral rotation
+                    silk_charge[_ws] -= _silk_cost
+                silk_might_exist = True  # Flag for GPU sync optimization
+            # Regenerate silk charge over time (only when not firing)
+            if not silk_firing[_ws]:
+                silk_charge[_ws] = min(SILK_MAX_CHARGE, silk_charge[_ws] + SILK_REGEN_RATE * PHYSICS_TIMESTEP)
 
-        if spray_charges[1] < SPRAY_MAX_CHARGES:
-            spray_recharge_timer[1] += PHYSICS_TIMESTEP
-            if spray_recharge_timer[1] >= SPRAY_RECHARGE_TIME:
-                spray_charges[1] += 1
-                spray_recharge_timer[1] = 0.0
-        else:
-            spray_recharge_timer[1] = 0.0  # Reset timer when full
-
-        # Spawn spray burst particles for blue beetle
-        if spray_burst_remaining[0] > 0 and beetles[0].active and beetles[0].horn_type_id == 5:
-            particles_this_frame = min(SPRAY_PARTICLES_PER_FRAME, spray_burst_remaining[0])
-            rear_x, rear_y, rear_z = get_bombardier_rear_position(beetles[0])
-            # LIVE aim: direction from CURRENT facing each frame (the frozen
-            # trigger-time direction lagged visibly behind fast turns)
-            _sfx = math.cos(beetles[0].rotation)
-            _sfz = math.sin(beetles[0].rotation)
-            spray_burst_dir[0] = (-_sfx, -_sfz) if spray_burst_back[0] else (_sfx, _sfz)
-            # Twin streams: mirrored pair per frame at fixed +/-SPRAY_FAN_HALF
-            _fired = SPRAY_BURST_PARTICLES - spray_burst_remaining[0]
-            for _vi in range(particles_this_frame):
-                _si = _fired + _vi
-                fan_angle = SPRAY_FAN_HALF if _si % 2 == 0 else -SPRAY_FAN_HALF
-                spawn_spray_burst(rear_x, rear_y, rear_z,
-                                  spray_burst_dir[0][0], spray_burst_dir[0][1],
-                                  spray_burst_angle[0] + fan_angle,
-                                  SPRAY_SPEED, 0, 1, spray_aim_y[0], 0.6,
-                                  0.2, 1.0, 0.3,  # Green
-                                  SPRAY_FAN_JITTER, SPRAY_VERT_JITTER)
-            spray_burst_remaining[0] -= particles_this_frame
-            spray_might_exist = True  # CPU optimization flag
-
-        # Spawn spray burst particles for red beetle
-        if spray_burst_remaining[1] > 0 and beetles[1].active and beetles[1].horn_type_id == 5:
-            particles_this_frame = min(SPRAY_PARTICLES_PER_FRAME, spray_burst_remaining[1])
-            rear_x, rear_y, rear_z = get_bombardier_rear_position(beetles[1])
-            # LIVE aim (see blue block)
-            _sfx = math.cos(beetles[1].rotation)
-            _sfz = math.sin(beetles[1].rotation)
-            spray_burst_dir[1] = (-_sfx, -_sfz) if spray_burst_back[1] else (_sfx, _sfz)
-            # Twin streams: mirrored pair per frame at fixed +/-SPRAY_FAN_HALF
-            _fired = SPRAY_BURST_PARTICLES - spray_burst_remaining[1]
-            for _vi in range(particles_this_frame):
-                _si = _fired + _vi
-                fan_angle = SPRAY_FAN_HALF if _si % 2 == 0 else -SPRAY_FAN_HALF
-                spawn_spray_burst(rear_x, rear_y, rear_z,
-                                  spray_burst_dir[1][0], spray_burst_dir[1][1],
-                                  spray_burst_angle[1] + fan_angle,
-                                  SPRAY_SPEED, 1, 1, spray_aim_y[1], 0.6,
-                                  0.2, 1.0, 0.3,  # Green
-                                  SPRAY_FAN_JITTER, SPRAY_VERT_JITTER)
-            spray_burst_remaining[1] -= particles_this_frame
-            spray_might_exist = True  # CPU optimization flag
-
-        # === SPIDER SILK EMISSION ===
-        # Blue spider silk (continuous while firing) - fires BACKWARDS from spinneret
-        # Fast shot (Y key) costs half as much as slow lob (R key)
-        blue_silk_cost = SILK_COST_PER_SPAWN * 0.5 if silk_speed[0] == SILK_SPEED_FAST else SILK_COST_PER_SPAWN
-        if silk_firing[0] and beetles[0].active and beetles[0].horn_type_id == 6 and silk_charge_blue >= blue_silk_cost:
-            spin_x, spin_y, spin_z = get_spinneret_position(beetles[0], spider_aim[0], window.blue_body_length_value)
-            # Direction is BACKWARDS (opposite of beetle facing)
-            dir_x = -math.cos(beetles[0].rotation)
-            dir_z = -math.sin(beetles[0].rotation)
-            # Aim affects vertical velocity (negative spider_aim = up = more vertical)
-            aim_y = -spider_aim[0] * 15.0
-            # Spawn 2 particles per frame for overlapping stream
-            for _ in range(2):
-                spawn_silk(spin_x, spin_y, spin_z, dir_x, dir_z,
-                           silk_speed[0], aim_y, 0, silk_spiral_phase_blue)
-                silk_spiral_phase_blue += 0.4  # Tighter spiral rotation
-                silk_charge_blue -= blue_silk_cost
-            silk_might_exist = True  # Flag for GPU sync optimization
-
-        # Red spider silk - fires BACKWARDS
-        red_silk_cost = SILK_COST_PER_SPAWN * 0.5 if silk_speed[1] == SILK_SPEED_FAST else SILK_COST_PER_SPAWN
-        if silk_firing[1] and beetles[1].active and beetles[1].horn_type_id == 6 and silk_charge_red >= red_silk_cost:
-            spin_x, spin_y, spin_z = get_spinneret_position(beetles[1], spider_aim[1], window.red_body_length_value)
-            dir_x = -math.cos(beetles[1].rotation)
-            dir_z = -math.sin(beetles[1].rotation)
-            aim_y = -spider_aim[1] * 15.0
-            for _ in range(2):
-                spawn_silk(spin_x, spin_y, spin_z, dir_x, dir_z,
-                           silk_speed[1], aim_y, 1, silk_spiral_phase_red)
-                silk_spiral_phase_red += 0.4
-                silk_charge_red -= red_silk_cost
-            silk_might_exist = True  # Flag for GPU sync optimization
-
-        # Regenerate silk charge over time (only when not firing)
-        if not silk_firing[0]:
-            silk_charge_blue = min(SILK_MAX_CHARGE, silk_charge_blue + SILK_REGEN_RATE * PHYSICS_TIMESTEP)
-        if not silk_firing[1]:
-            silk_charge_red = min(SILK_MAX_CHARGE, silk_charge_red + SILK_REGEN_RATE * PHYSICS_TIMESTEP)
-
-        # === VENOM PARTICLE SYSTEM (SCORPION) ===
-        # Decrement venom cooldowns
-        venom_cooldown[0] = max(0.0, venom_cooldown[0] - PHYSICS_TIMESTEP)
-        venom_cooldown[1] = max(0.0, venom_cooldown[1] - PHYSICS_TIMESTEP)
-
-        # Recharge venom charges over time
-        if venom_charges[0] < VENOM_MAX_CHARGES:
-            venom_recharge_timer_blue += PHYSICS_TIMESTEP
-            if venom_recharge_timer_blue >= VENOM_RECHARGE_TIME:
-                venom_charges[0] += 1
-                venom_recharge_timer_blue = 0.0
-        else:
-            venom_recharge_timer_blue = 0.0
-
-        if venom_charges[1] < VENOM_MAX_CHARGES:
-            venom_recharge_timer_red += PHYSICS_TIMESTEP
-            if venom_recharge_timer_red >= VENOM_RECHARGE_TIME:
-                venom_charges[1] += 1
-                venom_recharge_timer_red = 0.0
-        else:
-            venom_recharge_timer_red = 0.0
-
-        # Spawn venom burst particles for blue scorpion
-        if venom_burst_remaining[0] > 0 and beetles[0].active and beetles[0].horn_type_id == 3:
-            particles_this_frame = min(VENOM_PARTICLES_PER_FRAME, venom_burst_remaining[0])
-            # LIVE aim: venom aims by body turn, so the burst tracks the turn
-            # (frozen trigger-time direction lagged behind fast rotation)
-            venom_burst_dir[0] = get_scorpion_venom_direction(beetles[0])
-            tip_x, tip_y, tip_z = get_scorpion_tail_tip_position(
-                beetles[0],
-                window.blue_body_length_value,
-                window.blue_back_body_height_value
-            )
-            # Deterministic fan: evenly-spaced angles blooming center-out
-            # (0, +1, -1, +2, -2 ... steps) so the cone fills as tight ordered
-            # streams with small equal gaps instead of random scatter
-            _fired = VENOM_BURST_PARTICLES - venom_burst_remaining[0]
-            # 10 angle slots across the cone; each slot fires as a VERTICAL PAIR
-            # (top+bottom layer at the same angle) so every visible stream is a
-            # clean 2-voxel-thick column — composed, not woven
-            _fan_step = VENOM_FAN_HALF / (VENOM_BURST_PARTICLES // 4)
-            for _vi in range(particles_this_frame):
-                _si = _fired + _vi   # shot index within this burst (0..19)
-                _ai = _si // 2       # angle slot (0..9), blooming center-out
-                _k = (_ai + 1) // 2
-                fan_angle = (_k if _ai % 2 == 1 else -_k) * _fan_step
-                _layer = 0.5 if _si % 2 == 1 else -0.5
-                spawn_spray_burst(tip_x, tip_y + _layer, tip_z,
-                                  venom_burst_dir[0][0], venom_burst_dir[0][1],
-                                  fan_angle,
-                                  VENOM_SPEED, 0, 1, -28.5, 1.5,  # aim_y: ~18deg below horizontal (was -42 = ~33deg)
-                                  1.0, 0.9, 0.1,  # Bright yellow
-                                  VENOM_FAN_JITTER, VENOM_FAN_JITTER)
-            venom_burst_remaining[0] -= particles_this_frame
-            spray_might_exist = True  # CPU optimization flag
-
-        # Spawn venom burst particles for red scorpion
-        if venom_burst_remaining[1] > 0 and beetles[1].active and beetles[1].horn_type_id == 3:
-            particles_this_frame = min(VENOM_PARTICLES_PER_FRAME, venom_burst_remaining[1])
-            # LIVE aim (see blue block)
-            venom_burst_dir[1] = get_scorpion_venom_direction(beetles[1])
-            tip_x, tip_y, tip_z = get_scorpion_tail_tip_position(
-                beetles[1],
-                window.red_body_length_value,
-                window.red_back_body_height_value
-            )
-            # Deterministic fan: evenly-spaced angles blooming center-out (see blue)
-            _fired = VENOM_BURST_PARTICLES - venom_burst_remaining[1]
-            # Vertical-pair fan, see blue
-            _fan_step = VENOM_FAN_HALF / (VENOM_BURST_PARTICLES // 4)
-            for _vi in range(particles_this_frame):
-                _si = _fired + _vi   # shot index within this burst (0..19)
-                _ai = _si // 2       # angle slot (0..9), blooming center-out
-                _k = (_ai + 1) // 2
-                fan_angle = (_k if _ai % 2 == 1 else -_k) * _fan_step
-                _layer = 0.5 if _si % 2 == 1 else -0.5
-                spawn_spray_burst(tip_x, tip_y + _layer, tip_z,
-                                  venom_burst_dir[1][0], venom_burst_dir[1][1],
-                                  fan_angle,
-                                  VENOM_SPEED, 1, 1, -28.5, 1.5,  # aim_y: ~18deg below horizontal (was -42 = ~33deg)
-                                  1.0, 0.9, 0.1,  # Bright yellow
-                                  VENOM_FAN_JITTER, VENOM_FAN_JITTER)
-            venom_burst_remaining[1] -= particles_this_frame
-            spray_might_exist = True  # CPU optimization flag
+            # --- SCORPION VENOM ---
+            venom_cooldown[_ws] = max(0.0, venom_cooldown[_ws] - PHYSICS_TIMESTEP)
+            if venom_charges[_ws] < VENOM_MAX_CHARGES:
+                venom_recharge_timer[_ws] += PHYSICS_TIMESTEP
+                if venom_recharge_timer[_ws] >= VENOM_RECHARGE_TIME:
+                    venom_charges[_ws] += 1
+                    venom_recharge_timer[_ws] = 0.0
+            else:
+                venom_recharge_timer[_ws] = 0.0
+            if venom_burst_remaining[_ws] > 0 and _wb.active and _wb.horn_type_id == 3:
+                particles_this_frame = min(VENOM_PARTICLES_PER_FRAME, venom_burst_remaining[_ws])
+                # LIVE aim: venom aims by body turn, so the burst tracks the turn
+                venom_burst_dir[_ws] = get_scorpion_venom_direction(_wb)
+                _vbl, _vbb = _slot_body_dims(_ws)
+                tip_x, tip_y, tip_z = get_scorpion_tail_tip_position(_wb, _vbl, _vbb)
+                # Deterministic fan: evenly-spaced angle slots blooming
+                # center-out, each fired as a VERTICAL PAIR (2-voxel columns)
+                _fired = VENOM_BURST_PARTICLES - venom_burst_remaining[_ws]
+                _fan_step = VENOM_FAN_HALF / (VENOM_BURST_PARTICLES // 4)
+                for _vi in range(particles_this_frame):
+                    _si = _fired + _vi   # shot index within this burst (0..19)
+                    _ai = _si // 2       # angle slot (0..9), blooming center-out
+                    _k = (_ai + 1) // 2
+                    fan_angle = (_k if _ai % 2 == 1 else -_k) * _fan_step
+                    _layer = 0.5 if _si % 2 == 1 else -0.5
+                    spawn_spray_burst(tip_x, tip_y + _layer, tip_z,
+                                      venom_burst_dir[_ws][0], venom_burst_dir[_ws][1],
+                                      fan_angle,
+                                      VENOM_SPEED, _ws, 1, -28.5, 1.5,  # aim_y: ~18deg below horizontal
+                                      1.0, 0.9, 0.1,  # Bright yellow
+                                      VENOM_FAN_JITTER, VENOM_FAN_JITTER)
+                venom_burst_remaining[_ws] -= particles_this_frame
+                spray_might_exist = True  # CPU optimization flag
 
         # Update spray particles (physics, aging)
         # CPU OPTIMIZATION: Use Python flag to skip GPU read when no spray exists
@@ -25887,24 +25997,19 @@ try:
             ufo_prev_x = ufo_x
             ufo_prev_z = ufo_z
             simulation.ufo_dome_flash[None] = 1.5 + 0.8 * abs(math.sin(ufo_abduct_timer * 8.0))
-            # Rising tractor rings, two half-cycle-offset so the column reads
-            # continuous (per FRAME, not per substep)
-            if physics_iterations_this_frame == 0:
-                # Rings inherit the saucer's velocity (zero while hovering) —
-                # spawning them static from a moving source left a horizontal
-                # staircase of stale circles (the "choppy horizontal" artifact)
-                _rvx = ufo_abduct_dir[0] * UFO_ABDUCT_CARRY_SPEED if ufo_abduct_state == 2 else 0.0
-                _rvz = ufo_abduct_dir[1] * UFO_ABDUCT_CARRY_SPEED if ufo_abduct_state == 2 else 0.0
-                ufo_ring_phase = (ufo_ring_phase + 0.055) % 1.0
-                for _rph in (ufo_ring_phase, (ufo_ring_phase + 0.5) % 1.0):
-                    _ry = _rph * (UFO_ALTITUDE - 1.5)  # All the way to the saucer underside
-                    # Rings SHRINK as they rise into the saucer: wide at the
-                    # floor (~9.5), narrowing to ~2.5 at the dome
-                    _rr = (UFO_BEAM_RADIUS + 3.5) * (1.0 - _rph) + 2.5 * _rph
-                    spawn_portal_ring(ufo_x, _ry + RENDER_Y_OFFSET, ufo_z, 0.0, 1.0, 0.0,
-                                      ufo_abduct_timer * 2.5 + _rph * 6.28,
-                                      _rr, 16, 0,
-                                      0.3, 1.0, 0.5, _rvx, _rvz)
+            # Tractor rings: ONE discrete ring born at the floor every 0.5s,
+            # physically gliding up the beam (mode 2) — slow, coherent circles
+            # that read as controlled abduction, not a particle stream.
+            # They inherit the saucer's carry velocity so the column travels
+            ufo_ring_phase += PHYSICS_TIMESTEP
+            if physics_iterations_this_frame == 0 and ufo_ring_phase >= 0.5:
+                ufo_ring_phase -= 0.5
+                # No velocity inherit: mode-2 rings are TRANSLATED with the
+                # saucer every substep (update_debris buoy delta) — inheriting
+                # as well would double-move them
+                spawn_portal_ring(ufo_x, 2.0 + RENDER_Y_OFFSET, ufo_z, 0.0, 1.0, 0.0,
+                                  ufo_abduct_timer * 1.3, UFO_BEAM_RADIUS + 3.5, 16, 2,
+                                  0.3, 1.0, 0.5, 0.0, 0.0)
             if ufo_abduct_state == 1:
                 # TRACTOR: saucer hovers; everything in the column gets pulled
                 # toward the axis and upward (/ weight — heavies resist).
@@ -25977,9 +26082,18 @@ try:
                     # (forces, never position snaps; gravity mostly countered)
                     _g_eff = physics_params["GRAVITY"] * (physics_params["BALL_GRAVITY_MULTIPLIER"]
                                                           if _v.horn_type == "ball" else 1.0)
-                    _v.vx += ((ufo_x - _v.x) * 17.0 - _v.vx * 6.5) * PHYSICS_TIMESTEP
-                    _v.vz += ((ufo_z - _v.z) * 17.0 - _v.vz * 6.5) * PHYSICS_TIMESTEP
-                    _v.vy += ((UFO_ABDUCT_HOLD_Y - _v.y) * 18.0 - _v.vy * 6.5 + _g_eff * 0.92) * PHYSICS_TIMESTEP
+                    # Horizontal: damp RELATIVE to the saucer's carry velocity
+                    # (feedforward) — damping against absolute velocity made the
+                    # victim trail ~5 voxels behind at steady state
+                    _cvx = ufo_abduct_dir[0] * UFO_ABDUCT_CARRY_SPEED
+                    _cvz = ufo_abduct_dir[1] * UFO_ABDUCT_CARRY_SPEED
+                    _v.vx += ((ufo_x - _v.x) * 17.0 + (_cvx - _v.vx) * 6.5) * PHYSICS_TIMESTEP
+                    _v.vz += ((ufo_z - _v.z) * 17.0 + (_cvz - _v.vz) * 6.5) * PHYSICS_TIMESTEP
+                    # Asymmetric vertical spring: full strength lifting you UP
+                    # to the hold point, gentle settling DOWN when the beam
+                    # overshot — the symmetric spring yanked you visibly low
+                    _ky = 18.0 if _v.y < UFO_ABDUCT_HOLD_Y else 5.5
+                    _v.vy += ((UFO_ABDUCT_HOLD_Y - _v.y) * _ky - _v.vy * 7.5 + _g_eff * 0.92) * PHYSICS_TIMESTEP
 
         # === ARENA UFO LASER HAZARD ===
         elif ufo_mode:
@@ -26087,6 +26201,7 @@ try:
                 ufo_abduct_state = 1
                 ufo_abduct_timer = 0.0
                 ufo_abduct_victim = None
+                ufo_ring_phase = 0.5  # First ring spawns on the first beam frame
 
             # Fire phase: beam collision + knockback (hitbox follows visual beam head down,
             # AND stays live through the retraction while the sinking beam top is still
@@ -26162,12 +26277,16 @@ try:
                         # window the first substep this cycle's beam touches
                         if getattr(beetle, 'ufo_zap_cycle', -1) != cycle_count:
                             beetle.ufo_zap_cycle = cycle_count
-                            beetle.vx += dir_x * 16.0 / _hw
-                            beetle.vz += dir_z * 16.0 / _hw
+                            # Kick 26 with the cap RIDING it (old kick 16 with a
+                            # 12 ceiling got clamped instantly — zaps tilted
+                            # plenty but barely displaced)
+                            _zkick = 26.0 / _hw
+                            beetle.vx += dir_x * _zkick
+                            beetle.vz += dir_z * _zkick
                             beetle.vy += 9.0 / _hw
                             _prev_kb = getattr(beetle, 'knockback_cap_hit', 0.0) \
                                 if getattr(beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
-                            beetle.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _prev_kb)
+                            beetle.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _zkick * 0.95, _prev_kb)
                             beetle.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.5)
                             beetle.turn_hold_time = 0.0
 
@@ -26332,9 +26451,13 @@ try:
                         spawn_comet_telegraph(float(spot[0]), float(spot[1]),
                                               float(COMET_SPOT_RADIUS), float(comet_time))
 
-            elif cycle_pos < COMET_TELEGRAPH_DURATION + COMET_RAIN_DURATION:
-                # --- RAIN PHASE (spawn comets in random order with jittered timing) ---
-                rain_progress = (cycle_pos - COMET_TELEGRAPH_DURATION) / COMET_RAIN_DURATION
+            # --- COMET SPAWNING (random order, jittered timing) ---
+            # Begins at telegraph START, not end (2026-12-15): fall time
+            # (60/40 = 1.5s) equals the telegraph duration, so comets spawned
+            # during the telegraph LAND right as it ends — spawning after it
+            # meant the warning strip vanished 1.5-3s before anything arrived
+            if 0.5 <= cycle_pos < 0.5 + COMET_RAIN_DURATION and comet_landing_spots:
+                rain_progress = (cycle_pos - 0.5) / COMET_RAIN_DURATION
 
                 for i in range(COMET_COUNT):
                     if rain_progress >= comet_spawn_times[i] and i not in comet_spawned_indices:
@@ -26420,10 +26543,10 @@ try:
                                     # Vertical lever-arm torque — comet hits from above so
                                     # the HEIGHT above beetle center is what creates the tip.
                                     # Push is horizontal, lever is vertical = strong cross-product torque.
-                                    # Clamped to [2.5, 4.5]: unclamped lever ran 1-8+
-                                    # (horn-tip grazes hit 8x harder than body hits
-                                    # — the jerky-vs-soft inconsistency)
-                                    lever_y = min(max(hy - (RENDER_Y_OFFSET + beetle.y), 2.5), 4.5)
+                                    # Clamped to [3.0, 4.0] (was [2.5, 4.5], before that
+                                    # unclamped 1-8+): tight band = low hits tilt MORE,
+                                    # high hits LESS — height is flavor, not a lottery
+                                    lever_y = min(max(hy - (RENDER_Y_OFFSET + beetle.y), 3.0), 4.0)
                                     tip_mag = COMET_TIP_STRENGTH * mult * lever_y
                                     # Convert push direction to beetle's local frame for pitch/roll
                                     cos_r = math.cos(beetle.rotation)
@@ -26657,6 +26780,87 @@ try:
         elif bomb_ball.active or bomb_portal_phase != 0:
             deactivate_bomb()  # Hazard switched off mid-flight
             bomb_portal_phase = 0
+
+        # === LANDMINE HAZARD ===
+        if mine_mode:
+            # Shared blink (all mines pulse in sync, one scalar write per frame)
+            mine_pulse_phase += PHYSICS_TIMESTEP * 1.1
+            if physics_iterations_this_frame == 0:
+                simulation.mine_pulse[None] = 0.2 + 0.8 * (0.5 + 0.5 * math.sin(mine_pulse_phase * 6.28318))
+            # Spawn up to the cap, never on top of anyone
+            mine_spawn_timer += PHYSICS_TIMESTEP
+            if mine_spawn_timer >= MINE_SPAWN_INTERVAL and len(mines) < MINE_MAX:
+                mine_spawn_timer = 0.0
+                spawn_mine()
+            _mine_boom = []
+            for _m in mines:
+                _m['age'] += PHYSICS_TIMESTEP
+                if _m.get('chain') is not None:
+                    # Staggered chain detonation
+                    _m['chain'] -= PHYSICS_TIMESTEP
+                    if _m['chain'] <= 0.0:
+                        _mine_boom.append(_m)
+                    continue
+                if _m['age'] > MINE_LIFETIME:
+                    # Timed out: defuse quietly (puff, no boom)
+                    clear_mine_voxel(_m)
+                    _m['dead'] = True
+                    spawn_portal_ring(_m['x'], float(_m['gy']), _m['z'], 0.0, 1.0, 0.0,
+                                      0.0, 2.0, 8, 1, 0.6, 0.6, 0.6, 0.0, 0.0)
+                    continue
+                if _m['age'] < MINE_ARM_DELAY:
+                    continue  # Still materializing: can't trigger
+                # Cheap Python proximity precheck; the true VOXEL-CONTACT
+                # kernel only launches when something is within 8 units.
+                # Grounded beetles ALSO get an analytic footprint check: their
+                # planted legs can't stamp into mine-owned cells (the overwrite
+                # guard blocks them), so legs standing on the pad were invisible
+                # to the voxel scan — stance circle touching the pad = boom
+                _near = False
+                _stepped = False
+                for _t in hazard_targets():
+                    if _t.active and not _t.is_falling:
+                        _md2 = (_t.x - _m['x']) ** 2 + (_t.z - _m['z']) ** 2
+                        if _md2 < 110.0:
+                            if _md2 < 64.0:
+                                _near = True
+                            if _t.horn_type != "ball" and _t.y < 4.0:
+                                # CAPSULE footprint along the body axis: the
+                                # beetle is ~11 long, so a pivot (A/D) sweeps
+                                # its nose/rear over mines its CENTER never
+                                # nears — the old center-circle missed those
+                                _ffx = math.cos(_t.rotation)
+                                _ffz = math.sin(_t.rotation)
+                                _ppx = _m['x'] - _t.x
+                                _ppz = _m['z'] - _t.z
+                                _tpj = max(-5.5, min(5.5, _ppx * _ffx + _ppz * _ffz))
+                                _sd2 = ((_ppx - _ffx * _tpj) ** 2
+                                        + (_ppz - _ffz * _tpj) ** 2)
+                                if _sd2 < 12.25:  # Within 3.5 of the body axis
+                                    _stepped = True
+                                    break
+                if _stepped:
+                    _mine_boom.append(_m)
+                elif _near:
+                    check_mine_contact(_m['gx'], _m['gy'], _m['gz'])
+                    if mine_hit_flag[None] == 1:
+                        _mine_boom.append(_m)
+                    else:
+                        # NERVOUS: something's close — the eye crackles red
+                        # sparks as a fairness tell (precheck already paid for)
+                        _m['spark_t'] = _m.get('spark_t', 0.0) + PHYSICS_TIMESTEP
+                        if _m['spark_t'] >= MINE_SPARK_INTERVAL:
+                            _m['spark_t'] = 0.0
+                            spawn_portal_ring(_m['x'], float(_m['gy'] + 1), _m['z'],
+                                              0.0, 1.0, 0.0, random.uniform(0.0, 6.28),
+                                              0.6, 3, 1, 1.0, 0.15, 0.08, 0.0, 0.0)
+            for _m in _mine_boom:
+                if not _m.get('dead'):
+                    detonate_mine(_m)
+                    _m['dead'] = True
+            mines = [m for m in mines if not m.get('dead')]
+        elif mines:
+            clear_all_mines()  # Hazard switched off: sweep the field
 
         # === BOARD BREAK HAZARD ===
         if board_break_mode and not beetle_ball.active:
@@ -27034,6 +27238,22 @@ try:
                 else:
                     floor_y_ball = check_floor_collision(_mb_ball.x, _mb_ball.z)
                     floor_cache_ball = (_mb_ball.x, _mb_ball.z, floor_y_ball)
+                # HOLE + BOARD-BREAK overrides (2026-12-15): these hazards drop
+                # floor via masks, not voxels — beetles got the override, balls
+                # never needed it (combat-only hazards)... until the bomb, which
+                # rolled across broken cells and over the hole on phantom floor
+                if floor_y_ball > -100.0 and not beetle_ball.active:
+                    if hole_mode:
+                        _hdx = _mb_ball.x - hole_x
+                        _hdz = _mb_ball.z - hole_z
+                        if _hdx * _hdx + _hdz * _hdz < HOLE_FLOOR_DROP_RADIUS * HOLE_FLOOR_DROP_RADIUS:
+                            floor_y_ball = -1000.0
+                    if board_break_active and floor_y_ball > -100.0:
+                        _bgi = int(_mb_ball.x + 64.0)
+                        _bgk = int(_mb_ball.z + 64.0)
+                        if (0 <= _bgi < 128 and 0 <= _bgk < 128
+                                and renderer.board_break_mask[_bgi, _bgk] == 1):
+                            floor_y_ball = -1000.0
                 if floor_y_ball > -100.0:  # Floor detected under ball
                     # Ball's lowest point is center Y minus radius
                     lowest_point_ball = _mb_ball.y - _mb_ball.radius
@@ -27922,7 +28142,7 @@ try:
 
     if blue_horn_type_id == 6:  # Blue is spider - glow based on silk charge
         # Full glow when charge is full, fades as charge depletes
-        silk_ratio = silk_charge_blue / SILK_MAX_CHARGE
+        silk_ratio = silk_charge[0] / SILK_MAX_CHARGE
         blue_charge_glow = silk_ratio
 
         # Spider glow color: exotic yellow/gold when full, dark when depleted
@@ -27986,7 +28206,7 @@ try:
 
     if red_horn_type_id == 6:  # Red is spider - glow based on silk charge
         # Full glow when charge is full, fades as charge depletes
-        silk_ratio = silk_charge_red / SILK_MAX_CHARGE
+        silk_ratio = silk_charge[1] / SILK_MAX_CHARGE
         red_charge_glow = silk_ratio
 
         # Spider glow color: exotic yellow/gold when full, dark when depleted
@@ -29098,6 +29318,7 @@ try:
                             ufo_abduct_state = 0
                             ufo_abduct_victim = None
                             ufo_abduct_timer = 0.0
+                            expire_buoyant_debris()
                             if ufo_mode:
                                 ufo_time = 0.0; ufo_phase = 0.0; ufo_x = 0.0; ufo_z = 0.0
                                 ufo_target_x = 0.0; ufo_target_z = 0.0; ufo_dust_timer = 0.0
@@ -29167,6 +29388,12 @@ try:
                             if not bomb_mode and bomb_ball.active:
                                 deactivate_bomb()
                             print(f"Bomb {'ON' if bomb_mode else 'OFF'}")
+                        elif haz_id == 'mines':
+                            # Local/host-side only (net sync = Phase D, see
+                            # 4_player_steam.md)
+                            mine_mode = not mine_mode
+                            clear_all_mines()
+                            print(f"Mines {'ON' if mine_mode else 'OFF'}")
 
                         # Sync to guest
                         if network_manager and network_manager.is_host:

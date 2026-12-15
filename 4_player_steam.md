@@ -523,3 +523,36 @@ work is exposing what the protocol already ships.
 - [ ] Protocol v5 carries mode/team/lives fields (parsed, stored, unused) so
       2v2 and lives modes are handler work, not protocol work.
 - [ ] `--local4` still passes as the offline regression canary.
+
+## HAZARD + BOMB MULTIPLAYER SYNC (Part B, planned 2026-12-15 - DO WITH THE v7 TEST SESSION)
+
+Prereq context: hazard toggles already sync via send_game_options; hazard
+forces are host-authoritative (guests simulate + get corrected by the 20Hz
+state sync). The 2026-12 additions (bomb hazard, UFO abduction) are
+HOST-SIDE ONLY - guests see nothing. This lands with the protocol v7 bump
+(same bump as multi-ball sync).
+
+1. bomb_mode into send_game_options (positional arg appended at EVERY call
+   site - use replace_all) + PROTOCOL_VERSION bump to v7.
+2. Bomb state in the 20Hz state-sync packet: active, x/y/z, vx/vy/vz, fuse
+   fraction, portal phase + portal x/z + launch normal. Guest renders bomb,
+   portal rings, red pulse (drives simulation.bomb_pulse locally from the
+   synced fuse fraction) and simulates its own cosmetic fuse rope.
+3. Abduction state sync: ufo_abduct_state, victim slot (or ball/bomb id),
+   and the saucer's actual x/z (also fixes existing UFO position drift -
+   guests derive it from a local clock today).
+4. Host-only guards: bomb launches, landing-spot picks, abduction rolls and
+   captures must be gated on is_host; guests consume synced state. Forces
+   keep the simulate-and-correct pattern like other hazards.
+5. TEST LADDER: run the still-pending v6 two-PC smoke test FIRST, then this
+   as part of the v7 milestone with Rung 1 (2-PC + 2 bots). Checklist:
+   guest sees bomb arc/fuse/explosion at host positions; guest victim gets
+   carried smoothly (spring forces vs correction fighting - watch for
+   jitter, may need the net_vis_offset glide treatment the ball got);
+   hazard toggles mid-match propagate; join-in-progress gets bomb state.
+
+NOTE: P3/P4 weapon emitters (spray/venom/silk) were fixed offline
+2026-12-15 (hardcoded slots 0/1 -> loop over active_player_count; silk and
+spray Taichi fields were already 4P-sized). Verify in Rung 1 that remote
+slots' weapon particles appear on both machines (spawn is per-machine
+simulation driven by synced inputs/state).

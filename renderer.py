@@ -485,6 +485,15 @@ def get_voxel_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.
         _bps = simulation.bomb_pulse[None] * 0.6
         color = ti.math.vec3(0.95, 0.75, 0.20) * (1.0 - _bps) + ti.math.vec3(1.0, 0.25, 0.10) * _bps
 
+    # Landmine housing: static dark gunmetal (pad + corner prongs)
+    elif voxel_type == 77:  # MINE
+        color = ti.math.vec3(0.26, 0.27, 0.31)
+    # Landmine sensor eye: blinks to hot red (shared mine_pulse, CPU-driven;
+    # bright enough to read over floor silk)
+    elif voxel_type == 78:  # MINE_CORE
+        _mp = simulation.mine_pulse[None]
+        color = ti.math.vec3(0.25, 0.05, 0.05) * (1.0 - _mp) + ti.math.vec3(1.0, 0.1, 0.06) * _mp
+
     # Stag beetle hook interior - use body color (inner curve of pincers)
     elif voxel_type == 18:  # STAG_HOOK_INTERIOR_BLUE
         color = simulation.blue_body_color[None]
@@ -1210,8 +1219,8 @@ def _is_dynamic_vtype(vtype: ti.i32) -> ti.i32:
     dyn = 0
     if simulation.beetle_owner(vtype) >= 0:
         dyn = 1  # beetle body/horn/leg voxels, all 4 slots (voxel_owner table)
-    elif vtype == 16 or vtype == 17 or (71 <= vtype <= 76):
-        dyn = 1  # balls 1-3 body/stripe + bomb hazard body/stripe (75/76)
+    elif vtype == 16 or vtype == 17 or (71 <= vtype <= 78):
+        dyn = 1  # balls 1-3 body/stripe + bomb (75/76) + mine (77/78 — spawns/despawns mid-match, must not bake into the static index)
     elif 35 <= vtype <= 39:
         dyn = 1  # ladybug shell/spots/head/legs/wings (referee + decor)
     elif vtype == 23 or vtype == 24:
