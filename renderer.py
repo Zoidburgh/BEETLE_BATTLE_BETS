@@ -1,4 +1,4 @@
-import taichi as ti
+﻿import taichi as ti
 import numpy as np
 import simulation
 
@@ -30,7 +30,7 @@ voxel_radii = ti.field(dtype=ti.f32, shape=MAX_VOXELS)  # Per-vertex radius for 
 # fractional position that integer voxel-grid placement discards. Applied to
 # rendered particle positions ONLY, so beetle/ball motion glides at sub-voxel
 # resolution instead of stepping voxel-to-voxel. Grid/collision never see it.
-owner_frac_offset = ti.Vector.field(3, dtype=ti.f32, shape=9)  # 0-3 beetles, 4 ball, 5 ladybug (referee), 6-7 balls 2-3, 8 bomb
+owner_frac_offset = ti.Vector.field(3, dtype=ti.f32, shape=10)  # 0-3 beetles, 4 ball, 5 ladybug (referee), 6-7 balls 2-3, 8 bomb, 9 UFO
 
 # Floor mesh fields (flat quads + bevel skirts — single merged mesh for one draw call)
 # Capacity kept tight: scene.mesh() uploads the FULL vertex buffer every frame
@@ -1358,6 +1358,8 @@ def _emit_nonfloor_voxel(vtype: ti.i32, world_x: ti.f32, world_y: ti.f32,
             frac_owner = 7
         elif vtype == 75 or vtype == 76:  # Bomb hazard
             frac_owner = 8
+        elif 45 <= vtype <= 49:  # UFO hull/dome/lights/beam/rim
+            frac_owner = 9
         elif 35 <= vtype <= 39:  # Ladybug shell/spots/head/legs/wings
             # One shared slot: in practice only the flying referee
             # exists (last-drawn ladybug wins if more are spawned)
@@ -1876,17 +1878,17 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
 # extract. Slow turns glide as a rigid body between stamp steps instead of
 # re-snapping every voxel to the lattice each frame (rotation shimmer).
 # [yaw, pitch, roll] residuals — beetles use yaw only; ball uses all three
-owner_rot_residual = ti.Vector.field(3, dtype=ti.f32, shape=9)  # 0-3 beetles, 4 ball1, 5 ladybug, 6-7 balls 2-3 (MB2), 8 bomb
-owner_rot_pivot = ti.Vector.field(3, dtype=ti.f32, shape=9)
+owner_rot_residual = ti.Vector.field(3, dtype=ti.f32, shape=10)  # 0-3 beetles, 4 ball1, 5 ladybug, 6-7 balls 2-3 (MB2), 8 bomb, 9 UFO
+owner_rot_pivot = ti.Vector.field(3, dtype=ti.f32, shape=10)
 
 # Squash & stretch (ball bounce): applied in the FLOAT extract stage around
 # the owner's contact point, so the deformation is sub-voxel smooth — the
 # stamped grid stays a perfect sphere. [sx, sy, sz] scale, 1 = none
-owner_squash = ti.Vector.field(3, dtype=ti.f32, shape=9)
-owner_squash_pivot_y = ti.field(dtype=ti.f32, shape=9)
+owner_squash = ti.Vector.field(3, dtype=ti.f32, shape=10)
+owner_squash_pivot_y = ti.field(dtype=ti.f32, shape=10)
 # Impact-axis yaw for the squash frame (0 = world-aligned/vertical bounce)
-owner_squash_yaw = ti.field(dtype=ti.f32, shape=9)
-for _sq_i in range(9):
+owner_squash_yaw = ti.field(dtype=ti.f32, shape=10)
+for _sq_i in range(10):
     owner_squash[_sq_i] = [1.0, 1.0, 1.0]
 
 # Beetle respawn-assembly flight particles: FLOAT positions so the voxel rain
