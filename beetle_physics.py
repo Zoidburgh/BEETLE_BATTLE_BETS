@@ -2267,13 +2267,15 @@ COMET_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 8000 —
 # from below a random board edge; rolls/bounces (beetles can shove it — it's a
 # real ball entity), then explodes when the fuse runs out, wherever it is.
 # Phase B adds the voxel fuse string; Phase C tunes the blast; Phase D = net sync.
-BOMB_FUSE_TIME = 8.0        # Seconds from launch to detonation
-BOMB_COOLDOWN = 8.0         # Seconds between detonation and the next launch
-BOMB_BLAST_RADIUS = 16.0
-BOMB_BLAST_PUSH = 42.0      # One-shot horizontal impulse at blast center (linear falloff)
-BOMB_BLAST_LIFT = 58.0      # One-shot skyward launch — the comedy channel
-BOMB_BLAST_TIP = 6000.0     # Body-frame topple impulse
-BOMB_SHOVE_FORCE = 1200.0   # Short slide-only aftermath (reuses the comet shove pipeline)
+BOMB_FUSE_TIME = 4.0        # Seconds from launch to detonation (8 fuse voxels x 0.5s)
+BOMB_COOLDOWN = 4.0         # Seconds between detonation and the next launch (was 8)
+BOMB_BLAST_RADIUS = 32.0    # (was 16 — doubled 2026-12-14)
+BOMB_BLAST_PUSH = 72.0      # One-shot horizontal impulse at blast center (110 -35% 2026-12-14)
+BOMB_BLAST_LIFT = 94.0      # One-shot skyward launch — the comedy channel (144 -35%)
+BOMB_BLAST_TIP = 7800.0     # Body-frame topple impulse (12000 -35%)
+BOMB_BLAST_POP = 8.0        # pending_lift launch quantum at blast center (12 -35%; the beetle
+                            # vertical channel — raw vy clamps at 20; ram pop's cap is 3.5 for scale)
+BOMB_SHOVE_FORCE = 1560.0   # Short slide-only aftermath (2400 -35%; reuses the comet shove pipeline)
 BOMB_PORTAL_R = 42.0        # Portal distance from center (hovers at the board edge)
 BOMB_PORTAL_HEIGHT = 14.0   # Physics-y of the portal center (well above the board)
 BOMB_PORTAL_RING_R = 6.5    # Ring radius at full strength (bomb r=4 needs clearance through the band)
@@ -4482,6 +4484,31 @@ bomb_portal_vy = 0.0
 bomb_portal_vz = 0.0
 bomb_portal_spin = 0.0
 bomb_pulse_phase = 0.0            # Red-pulse heartbeat accumulator (fuse-driven rate)
+bomb_landing_spots = None         # Valid landing cells for the CURRENT arena (built lazily, invalidated on arena rebuild)
+bomb_blast_cx = 0.0               # Last blast center — vortex axis for the spiral smoke
+bomb_blast_cz = 0.0
+bomb_fuse_pts = None              # Verlet rope points, np (8,3) in RENDER space (0 = anchor)
+bomb_fuse_prev = None             # Previous positions (verlet integration)
+
+
+def _build_bomb_landing_spots():
+    """Scan the floor cache once for cells that can host the bomb: floor under
+    the center AND under 4 probes at +-4 voxels (the bomb's footprint margin),
+    within r<26 of arena center. Guarantees valid landings on sparse shapes
+    (X arms, squiggle, barbell...) where random sampling mostly hits space."""
+    _fh = floor_height_cache.to_numpy()  # One sync, once per arena
+    _spots = []
+    for _gx in range(38, 91):
+        for _gz in range(38, 91):
+            _wx = _gx - 64
+            _wz = _gz - 64
+            if _wx * _wx + _wz * _wz > 26 * 26:
+                continue
+            if (_fh[_gx, _gz] > -500.0
+                    and _fh[_gx - 4, _gz] > -500.0 and _fh[_gx + 4, _gz] > -500.0
+                    and _fh[_gx, _gz - 4] > -500.0 and _fh[_gx, _gz + 4] > -500.0):
+                _spots.append((float(_wx), float(_wz)))
+    return _spots
 
 
 def begin_bomb_portal():
@@ -4490,24 +4517,22 @@ def begin_bomb_portal():
     can face the true 3D launch angle, start the ring-forming warning phase."""
     global bomb_portal_phase, bomb_portal_timer, bomb_portal_x, bomb_portal_y, bomb_portal_z
     global bomb_portal_nx, bomb_portal_ny, bomb_portal_nz, bomb_portal_spin
-    global bomb_portal_vx, bomb_portal_vy, bomb_portal_vz
+    global bomb_portal_vx, bomb_portal_vy, bomb_portal_vz, bomb_landing_spots
     _a = random.uniform(0.0, 6.28318)
     bomb_portal_x = math.cos(_a) * BOMB_PORTAL_R
     bomb_portal_z = math.sin(_a) * BOMB_PORTAL_R
     bomb_portal_y = BOMB_PORTAL_HEIGHT
-    # Landing spot with actual floor under it (donut holes, yin-yang gaps,
-    # X arms... retry against the floor cache)
-    _tx, _tz = 0.0, 0.0
-    for _try in range(12):
-        _ta = random.uniform(0.0, 6.28318)
-        _tr = random.uniform(4.0, 20.0)
-        _cx = math.cos(_ta) * _tr
-        _cz = math.sin(_ta) * _tr
-        _gx = int(_cx + 64.0)
-        _gz = int(_cz + 64.0)
-        if 0 <= _gx < 128 and 0 <= _gz < 128 and floor_height_cache[_gx, _gz] > -500.0:
-            _tx, _tz = _cx, _cz
-            break
+    # Landing spot from the arena's precomputed valid-cell list (guaranteed
+    # floor under the bomb's whole footprint on ANY board shape)
+    if bomb_landing_spots is None:
+        bomb_landing_spots = _build_bomb_landing_spots()
+        print(f"[Bomb] landing spots for this arena: {len(bomb_landing_spots)}")
+    if bomb_landing_spots:
+        _tx, _tz = random.choice(bomb_landing_spots)
+        _tx += random.uniform(-0.5, 0.5)
+        _tz += random.uniform(-0.5, 0.5)
+    else:
+        _tx, _tz = 0.0, 0.0  # Degenerate arena: aim center
     # Solve the lob from portal center to target (~44 u/s, vy lands at rest height)
     g_eff = physics_params["GRAVITY"] * physics_params["BALL_GRAVITY_MULTIPLIER"]
     _ddx = _tx - bomb_portal_x
@@ -4553,9 +4578,18 @@ def launch_bomb():
     bomb_ball.has_exploded = False
     bomb_ball.scored_this_fall = False
     bomb_ball.visible = True
+    bomb_ball.on_ground = False  # Stale True from its previous life kept the
+                                 # ground roll-dust firing at floor height all
+                                 # flight — the "push trail" over empty space
     bomb_ball.active = True
     bomb_ball.save_previous_state()
     bomb_fuse_timer = BOMB_FUSE_TIME
+    # Fuse rope: born standing on the bomb's top — the launch jolt whips it back
+    global bomb_fuse_pts, bomb_fuse_prev
+    _fty = bomb_ball.y + RENDER_Y_OFFSET + bomb_ball.radius
+    bomb_fuse_pts = np.array([[bomb_ball.x, _fty + _i * 1.25, bomb_ball.z] for _i in range(9)],
+                             dtype=np.float32)
+    bomb_fuse_prev = bomb_fuse_pts.copy()
     # Exit pulse: double squirt — the full ring + an inner ring both pinch
     # and stream along the launch direction with the emerging bomb
     spawn_portal_ring(bomb_portal_x, bomb_portal_y + RENDER_Y_OFFSET, bomb_portal_z,
@@ -4580,13 +4614,21 @@ def explode_bomb():
     """Detonate wherever the bomb is: comedy radial blast — modest push, BIG
     skyward lift, body-frame topple, slide-only aftermath. Hits all active
     player slots (4P-correct) AND the game balls. All channels ÷ hazard_weight."""
-    global bomb_cooldown_timer
+    global bomb_cooldown_timer, bomb_blast_cx, bomb_blast_cz
     bx, by, bz = bomb_ball.x, bomb_ball.y, bomb_ball.z
+    bomb_blast_cx, bomb_blast_cz = bx, bz  # Vortex center for the spiral smoke
     by_render = by + RENDER_Y_OFFSET
-    # Visuals: big comet-style burst + glow spray geysers above it
+    # Visuals: core flash + a true shockwave radiating FROM the center out to
+    # the blast radius (ground ring wave + rising dome, white-hot front)
     spawn_comet_impact(bx, by_render + 1.0, bz)
     spawn_spray_explosion(bx, by_render + 1.0, bz, 1.0, 0.45, 0.1)
-    spawn_spray_explosion(bx, by_render + 3.5, bz, 1.0, 0.3, 0.05)
+    spawn_spray_explosion(bx, by_render + 4.0, bz, 1.0, 0.3, 0.05)
+    spawn_bomb_blast(bx, by_render, bz, BOMB_BLAST_RADIUS)
+    # Final fuse eruption: the tip blows its last sparks far and wide at the
+    # moment of detonation (urgency past 1 = extra-fast, extra-far; the one
+    # rope voxel this also appends lands in a buffer that resets pre-render)
+    if bomb_fuse_pts is not None:
+        append_fuse_to_assembly(1, 26, 1.7)
     for _t in list(beetles[:active_player_count]) + balls:
         if not _t.active or _t.is_falling:
             continue
@@ -4596,7 +4638,9 @@ def explode_bomb():
         _d = math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
         if _d > BOMB_BLAST_RADIUS:
             continue
-        falloff = 1.0 - _d / BOMB_BLAST_RADIUS
+        # Quadratic falloff: stays strong deep into the radius (linear made
+        # the outer half toothless — blast felt half its true size)
+        falloff = 1.0 - (_d / BOMB_BLAST_RADIUS) ** 2
         _dh = math.sqrt(ddx * ddx + ddz * ddz)
         if _dh > 0.5:
             dir_x, dir_z = ddx / _dh, ddz / _dh
@@ -4604,9 +4648,33 @@ def explode_bomb():
             # On top of the bomb: fling along facing so it always goes somewhere
             dir_x, dir_z = math.cos(_t.rotation), math.sin(_t.rotation)
         _hw = hazard_weight(_t)
-        _t.vx += dir_x * BOMB_BLAST_PUSH * falloff / _hw
-        _t.vz += dir_z * BOMB_BLAST_PUSH * falloff / _hw
-        _t.vy += BOMB_BLAST_LIFT * falloff / _hw
+        _push_applied = BOMB_BLAST_PUSH * falloff / _hw
+        _t.vx += dir_x * _push_applied
+        _t.vz += dir_z * _push_applied
+        # VERTICAL GEOMETRY (-1..1): above the bomb = ride the blast (up to
+        # ~1.8x launch — standing on a bomb is a moon shot); under it = the
+        # blast flattens you DOWNWARD instead of politely lifting
+        _vert = max(-1.0, min(1.0, ddy / max(_d, 0.5)))
+        _lift_m = 1.0 + (0.8 * _vert if _vert > 0.0 else 0.7 * _vert)
+        if _t.horn_type == "ball":
+            _t.vy += BOMB_BLAST_LIFT * falloff * _lift_m  # Balls: raw vy works (their cap is 50)
+            if _vert < -0.3:
+                _t.vy -= 30.0 * (-_vert) * falloff  # Overhead blast slams the ball down
+        else:
+            # BEETLES: per-substep caps eat one-shot impulses — the directional
+            # speed cap re-clamps within a frame and raw vy clamps at 20.
+            # Speak the engine's language: open the knockback grace window like
+            # real hits do (the cap ceiling rides the hit), and deliver the
+            # launch through pending_lift (the beetle vertical channel)
+            _t.vy += min(BOMB_BLAST_LIFT * falloff * max(_lift_m, 0.0) / _hw, 18.0)
+            _t.pending_lift += BOMB_BLAST_POP * falloff * max(_lift_m, 0.0) / _hw
+            if _vert < -0.3:
+                # Overhead blast: slam DOWN into the ground (cartoon flatten)
+                _t.vy -= 26.0 * (-_vert) * falloff / _hw
+            _prev_kb = getattr(_t, 'knockback_cap_hit', 0.0) if getattr(_t, 'knockback_timer', 0.0) > 0.0 else 0.0
+            _t.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _push_applied * 0.95, _prev_kb)
+            _t.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.5)
+            _t.turn_hold_time = 0.0  # A real knock wipes the turn ramp
         if _t.horn_type != "ball":
             # Body-frame topple away from the blast (the hazard tip idiom)
             tip_mag = BOMB_BLAST_TIP * falloff
@@ -5461,7 +5529,8 @@ def build_floor_height_cache_kernel():
 
 def build_floor_height_cache():
     """Build/rebuild the floor height cache (call after arena init or ball mode toggle)"""
-    global floor_cache_ball
+    global floor_cache_ball, bomb_landing_spots
+    bomb_landing_spots = None  # Arena changed: bomb landing-spot list is stale
     build_floor_height_cache_kernel()
     # Invalidate Python-level position caches so they re-query the new Taichi cache.
     # Without this, a stale cached -1000 (no floor) can persist after arena rebuild,
@@ -13314,6 +13383,131 @@ def spawn_tornado_ground_dust(pos_x: ti.f32, pos_z: ti.f32, time_val: ti.f32, sp
                     simulation.debris_radius[idx] = 0.20
                     simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.3
 
+# Bomb fuse rope: 9 verlet points (0 = anchor at bomb top, 1-8 = fuse voxels),
+# simulated in numpy on the CPU, uploaded here once per frame for rendering
+bomb_fuse_field = ti.Vector.field(3, dtype=ti.f32, shape=9)
+
+
+@ti.kernel
+def append_fuse_to_assembly(count: ti.i32, sparks: ti.i32, urgency: ti.f32):
+    """Draw the bomb's fuse rope through the shared assembly-particle float
+    buffer (no grid stamping, no new draw call): rope voxels 1..count, the
+    live tip charred black, plus a couple of glow spark particles crackling
+    off the tip. count = remaining fuse voxels (burns down 1 per 0.5s)."""
+    for i in range(1, count + 1):
+        aidx = ti.atomic_add(renderer.num_assembly_particles[None], 1)
+        if aidx < renderer.MAX_ASSEMBLY_PARTICLES:
+            renderer.assembly_pt_pos[aidx] = bomb_fuse_field[i]
+            if i == count:
+                # Glowing red burn tip; near detonation it FLASHES white-hot in
+                # sync with the shell's heartbeat (suspense crescendo)
+                _tfl = simulation.bomb_pulse[None] * ti.min(urgency, 1.0)
+                renderer.assembly_pt_color[aidx] = ti.math.vec3(1.0, 0.22 + 0.68 * _tfl, 0.05 + 0.6 * _tfl)
+            else:
+                renderer.assembly_pt_color[aidx] = ti.math.vec3(0.46, 0.31, 0.14)  # Rope braid
+    # Burning-tip sparks (debris, glow-flagged: stay bright)
+    for s in range(sparks):
+        idx = ti.atomic_add(simulation.num_debris[None], 1)
+        if idx < simulation.MAX_DEBRIS:
+            simulation.debris_active[idx] = 1
+            ti.atomic_add(simulation.debris_active_count[None], 1)
+            tip = bomb_fuse_field[count]
+            simulation.debris_pos[idx] = ti.math.vec3(tip[0], tip[1] + 0.4, tip[2])
+            # urgency (0-1, cubic-ramped by the caller): sparks fly harder,
+            # live longer and grow up to ~3x as detonation nears
+            _sp = 1.0 + urgency * 5.5
+            # Tight cone: lateral spread ~half the vertical — a fountain, not a fan
+            simulation.debris_vel[idx] = ti.math.vec3((ti.random() - 0.5) * 4.5 * _sp,
+                                                      (3.0 + ti.random() * 5.0) * _sp,
+                                                      (ti.random() - 0.5) * 4.5 * _sp)
+            # Color shifts to intense bright RED as detonation nears: the calm
+            # white/orange crackle turns into an angry red spray
+            _rb = ti.min(urgency, 1.0) * 0.85
+            if ti.random() < 0.5:
+                simulation.debris_material[idx] = ti.math.vec3(1.0, 0.9 * (1.0 - _rb) + 0.12 * _rb, 0.6 * (1.0 - _rb) + 0.05 * _rb)
+            else:
+                simulation.debris_material[idx] = ti.math.vec3(1.0, 0.5 * (1.0 - _rb) + 0.1 * _rb, 0.1 * (1.0 - _rb) + 0.04 * _rb)
+            simulation.debris_glow[idx] = 1
+            # Sparks stay SMALL at every urgency — drama comes from speed,
+            # count and reach, not size (big end-sparks read as blobs)
+            simulation.debris_radius[idx] = (0.12 + ti.random() * 0.06) * (1.0 + ti.min(urgency, 1.0) * 0.25)
+            simulation.debris_lifetime[idx] = 0.12 + ti.random() * 0.1 + urgency * 0.22
+
+
+@ti.kernel
+def spawn_bomb_blast(cx: ti.f32, cy: ti.f32, cz: ti.f32, blast_r: ti.f32):
+    """Bomb detonation shockwave: ALL particles spawn at the center and
+    radiate outward, speeds tuned so the visible wave expands to blast_r.
+    Deterministic sphere coverage: 60% ground ring wave + 40% rising dome.
+    White-hot fast front + orange body (glow-flagged), then lingering voxel
+    SMOKE puffs (NOT glow-flagged — the renderer's dust grey-fade dissolves
+    them like real smoke for free) and a few falling embers."""
+    for i in range(272):
+        idx = ti.atomic_add(simulation.num_debris[None], 1)
+        if idx < simulation.MAX_DEBRIS:
+            simulation.debris_active[idx] = 1
+            ti.atomic_add(simulation.debris_active_count[None], 1)
+            ang = ti.cast(i, ti.f32) * 0.3833  # Golden-step azimuth: even, no spokes
+            if i < 210:
+                # SHOCKWAVE
+                is_ring = (i % 5) < 3  # 60% ground wave / 40% dome
+                elev = 0.0
+                if is_ring:
+                    elev = ti.random() * 0.26          # 0-15 deg: hugging the floor
+                else:
+                    elev = 0.26 + ti.random() * 1.05   # 15-75 deg: the dome
+                life = 0.3 + ti.random() * 0.15
+                # Speed so this particle's reach ~ blast_r
+                spd = blast_r / life * (0.85 + ti.random() * 0.3)
+                ce = ti.cos(elev)
+                simulation.debris_pos[idx] = ti.math.vec3(cx, cy + 1.0, cz)
+                simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * spd * ce,
+                                                          ti.sin(elev) * spd + 3.0,
+                                                          ti.sin(ang) * spd * ce)
+                cvar = 0.85 + ti.random() * 0.3
+                if ti.random() < 0.3:
+                    simulation.debris_material[idx] = ti.math.vec3(1.0, 0.95 * cvar, 0.75 * cvar)
+                else:
+                    simulation.debris_material[idx] = ti.math.vec3(1.0, 0.45 * cvar, 0.08 * cvar)
+                simulation.debris_glow[idx] = 1
+                simulation.debris_radius[idx] = 0.3 + ti.random() * 0.12
+                simulation.debris_lifetime[idx] = life
+            elif i < 260:
+                # SMOKE: dark puffs that burst outward WITH the wave and
+                # scatter apart as they fade (air drag bleeds the speed off
+                # over their life; grey-fade dissolve does the dissipation)
+                _sr = 3.0 + ti.random() * 9.0
+                simulation.debris_pos[idx] = ti.math.vec3(cx + ti.cos(ang) * _sr,
+                                                          cy + 1.0 + ti.random() * 2.5,
+                                                          cz + ti.sin(ang) * _sr)
+                # Mostly-radial + some tangential launch; the debris_vortex
+                # centripetal pull (centered on the blast) curves each path
+                # into an outward SPIRAL — radial bias keeps the cloud
+                # ESCAPING instead of orbiting tight around the crater
+                _drift = 24.0 + ti.random() * 18.0
+                simulation.debris_vel[idx] = ti.math.vec3(
+                    (ti.cos(ang) * 0.88 - ti.sin(ang) * 0.48) * _drift,
+                    4.0 + ti.random() * 5.0,
+                    (ti.sin(ang) * 0.88 + ti.cos(ang) * 0.48) * _drift)
+                _g = 0.16 + ti.random() * 0.1
+                simulation.debris_material[idx] = ti.math.vec3(_g, _g, _g * 1.05)
+                simulation.debris_glow[idx] = 0
+                simulation.debris_vortex[idx] = 1  # Orbit the blast center
+                simulation.debris_radius[idx] = 0.3 + ti.random() * 0.15
+                simulation.debris_lifetime[idx] = 0.6 + ti.random() * 0.5
+            else:
+                # EMBERS: a few glowing cinders arcing out and falling
+                _espd = 14.0 + ti.random() * 12.0
+                simulation.debris_pos[idx] = ti.math.vec3(cx, cy + 1.5, cz)
+                simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * _espd,
+                                                          12.0 + ti.random() * 10.0,
+                                                          ti.sin(ang) * _espd)
+                simulation.debris_material[idx] = ti.math.vec3(1.0, 0.3 + ti.random() * 0.15, 0.05)
+                simulation.debris_glow[idx] = 1
+                simulation.debris_radius[idx] = 0.18 + ti.random() * 0.06
+                simulation.debris_lifetime[idx] = 0.5 + ti.random() * 0.4
+
+
 @ti.kernel
 def spawn_portal_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32,
                       nx: ti.f32, ny: ti.f32, nz: ti.f32,
@@ -19566,6 +19760,32 @@ def beetle_collision(b1, b2, params, precomputed_collision=None):
                     apply_impulse = False
 
             if apply_impulse:
+                # BALL BOUNCE BUDGET (2026-12-12): capture pre-impulse state.
+                # Post-collision ball speed gets capped at (incoming speed +
+                # beetle contact-point contribution x weight punch + slack) —
+                # redirection is free, amplification must be EARNED by motion.
+                # A stationary beetle can redirect a fast ball but never adds
+                # energy (the old weight-punch + moving-away redirect could).
+                # Scoop/flick/ram-pop live elsewhere and are untouched.
+                _bbb_ball = None
+                _bbb_pre = 0.0
+                _bbb_contact = 0.0
+                if is_ball_collision:
+                    _bbb_ball = b1 if b1.horn_type == "ball" else b2
+                    _bbb_beetle = b2 if b1.horn_type == "ball" else b1
+                    _bbb_pre = math.sqrt(_bbb_ball.vx ** 2 + _bbb_ball.vy ** 2 + _bbb_ball.vz ** 2)
+                    # Beetle contribution at the contact: body speed, or horn
+                    # tip speed from body spin / horn articulation (same
+                    # credit factors as the redirect block above: 0.5 / 0.1)
+                    _bbb_contact = math.sqrt(_bbb_beetle.vx ** 2 + _bbb_beetle.vz ** 2)
+                    _bbb_contact = max(_bbb_contact,
+                                       abs(_bbb_beetle.angular_velocity) * 15.0 * 0.5,
+                                       (abs(_bbb_beetle.horn_pitch_velocity)
+                                        + abs(_bbb_beetle.horn_yaw_velocity)) * 15.0 * 0.1)
+                    # Weight punch applies to the beetle's EARNED contribution
+                    # (heavies still punt harder — when they're actually moving)
+                    _bbb_wt = 1.0 if _bbb_beetle.horn_type == "ball" else max(0.05, BEETLE_TYPE_STATS[_bbb_beetle.horn_type_id]["weight"])
+                    _bbb_contact *= _bbb_wt ** params.get("WEIGHT_PUNCH", 1.0)
                 # Impulse magnitude (use ball-specific restitution for ball collisions)
                 if is_ball_collision:
                     # Ball collision: use ball restitution and momentum transfer
@@ -19779,6 +19999,18 @@ def beetle_collision(b1, b2, params, precomputed_collision=None):
                     _vmb = (1.0 - _psv) * params.get("PUSH_MATCH_RATE", 0.35)
                     b1.vy += _iy1 * _b1_scale * _psv + (_avv - b1.vy) * _vmb
                     b2.vy -= _iy2 * _b2_scale * _psv - (_avv - b2.vy) * _vmb
+                # BALL BOUNCE BUDGET cap (see capture above): magnitude only,
+                # direction untouched. Slider BOUNCE_BUDGET: 1 = full cap,
+                # 0 = old behavior (free amplification off passive beetles)
+                _bbbk = params.get("BOUNCE_BUDGET", 1.0)
+                if _bbb_ball is not None and _bbbk > 0.05:
+                    _post = math.sqrt(_bbb_ball.vx ** 2 + _bbb_ball.vy ** 2 + _bbb_ball.vz ** 2)
+                    _budget = _bbb_pre + _bbb_contact + 2.0  # small slack: resting taps stay lively
+                    if _post > _budget and _post > 0.01:
+                        _bsc = 1.0 - (1.0 - _budget / _post) * _bbbk
+                        _bbb_ball.vx *= _bsc
+                        _bbb_ball.vy *= _bsc
+                        _bbb_ball.vz *= _bsc
                 # KNOCKBACK CARRY GRACE (air_feel_notes step B, 2026-07-17):
                 # a real hit opens a short window where the directional speed
                 # cap's floor rises (update_physics) — without it the clamp
@@ -21433,6 +21665,7 @@ physics_params = {
     "SWEEP_BULLDOZE": 1.0,  # 2026-07-18 tunneling fix B: fast horn sweeps displace the penetrated ball positionally along the sweep tangent (0 = off/old)
     "SWEEP_CARRY_LIFT": 0.6,  # 2026-07-20: lift credit during an active bulldozer carry — the bulldozer keeps true penetration ~0 (anti-clip), which starved the pen-scaled scoop lift ("turning into the ball = jerky tap, no lift"). Carry engagement counts as contact for lift. 0 = starved behavior
     "BALL_CARRY_SPEED": 15.0,  # 2026-07-20 (--balltrace session): below this closing speed, horn/body contact CARRIES the ball (velocity matching, ball rides the surface, contact persists for scoops) instead of the full elastic pop. Real hits/shots above it pop as before. 0 = off/old always-pop. User tune 5->15; rebounds exempted via relative-vy gate (bouncing balls always pop)
+    "BOUNCE_BUDGET": 1.0,  # 2026-12-12: post-collision ball speed capped at incoming + beetle contact speed x weight punch + 2 slack — passive beetles redirect but never amplify (bomb bounced off bystanders harder than its launch). 1 = full cap, 0 = old free amplification
     "SCOOP_REFLECT": 0.5,  # 2026-07-20 bat model: fraction of a falling ball's speed reflected upward on a scoop flick (volley). The flick SETS launch vy (strength + this reflection) instead of adding-vs-the-fall — the old += made scoop outcomes depend on catch timing. 0 = strength-only launch
     "SCOOP_FLICK_WINDOW": 0.05,  # 2026-07-20 (--balltrace: only 12% of ball contacts had the horn mid-swing, vs 59% with good geometry — a ~60deg horn range is ~0.5s of travel and contact strobes, so real flicks were missed): seconds a real upward swing keeps counting for the scoop, decaying to zero. NOT phantom velocity — the horn did move that fast; holding at the cap still earns nothing. 0 = old exact-substep gate. User tune 0.15->0.05 (2026-07-21) after the real lever turned out to be Scoop Lift strength
     "LOW_HORN_LIFT_KEEP": 1.0,  # 2026-07-20 USER RETURN TO OLD: 1 = always-lift (tested "1 is good" — the 0 fade starved rhino sweep-lifts; the fade mechanism stays for re-tuning via slider)
@@ -21793,6 +22026,7 @@ spawn_tornado_dust(0.0, -100.0, 0.0)
 spawn_tornado_ground_dust(0.0, -100.0, 0.0, -1.0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 1)
+spawn_bomb_blast(0.0, -100.0, 0.0, 32.0)
 spawn_sandstorm_dust(1.0, 0.0, 1.0, 0.0, 1)
 spawn_leg_dust_staggered(0.0, -100.0, 0.0, 1.0, 0.0, 10.0, 0.45, 0.40, 0.35, 0.0, 0.0, 1.0, 1, 1.0)
 spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 1.0)
@@ -21886,6 +22120,7 @@ renderer.num_shadow_discs[None] = 0
 for _asm_slot in range(4):
     render_beetle_assembly_fast(_asm_slot, 0.0, -100.0, 0.0, 0.5)
 render_ball_assembly_fast(0.0, -100.0, 0.0, 0.5)  # Ball kernel too (0 voxels pre-cache, still compiles)
+append_fuse_to_assembly(8, 2, 0.5)  # Warm the bomb fuse kernel (field is zeros, offscreen-harmless)
 renderer.num_assembly_particles[None] = 0  # Drop the warmup particles
 clear_assembly_voxels()
 spawn_victory_confetti(0.0, 0.0, -100.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1)
@@ -24099,7 +24334,13 @@ try:
         _t_debris_start = time.perf_counter()
         # Update debris particles (physics, aging) - skip if no debris
         if simulation.num_debris[None] > 0:
-            update_debris_particles(PHYSICS_TIMESTEP, float(tornado_x), float(tornado_z))
+            # Vortex center: tornado owns it when active; otherwise the last
+            # bomb blast (spiral smoke). Tornado + bomb together = smoke drifts
+            # toward the funnel, which reads as intentional
+            if tornado_mode:
+                update_debris_particles(PHYSICS_TIMESTEP, float(tornado_x), float(tornado_z))
+            else:
+                update_debris_particles(PHYSICS_TIMESTEP, float(bomb_blast_cx), float(bomb_blast_cz))
 
             # Compact when approaching MAX_DEBRIS_CHECK (5000) to keep particles renderable
             # Hysteresis: trigger at 2500, don't re-trigger until below 1500
@@ -26064,11 +26305,55 @@ try:
         if bomb_mode:
             if bomb_ball.active:
                 bomb_fuse_timer -= PHYSICS_TIMESTEP
+                # FUSE ROPE (verlet, buoyant wick): anchor rides the bomb top;
+                # points keep momentum + gentle upward pull, so the wick stands
+                # at rest and whips/lags with every launch, bounce and ram
+                if bomb_fuse_pts is not None:
+                    # Deceleration-sensitive damping: when the bomb brakes hard
+                    # (lands, rams, stops), bleed the rope's momentum extra so
+                    # the trailing fuse settles instead of snapping across to
+                    # the opposite side
+                    _bspd = math.sqrt(bomb_ball.vx ** 2 + bomb_ball.vz ** 2)
+                    _bdecel = max(0.0, getattr(bomb_ball, 'fuse_prev_speed', _bspd) - _bspd)
+                    bomb_ball.fuse_prev_speed = _bspd
+                    _fdamp = 0.90 - min(0.16, _bdecel * 0.05)
+                    _fvel = (bomb_fuse_pts - bomb_fuse_prev) * _fdamp
+                    bomb_fuse_prev = bomb_fuse_pts.copy()
+                    bomb_fuse_pts += _fvel
+                    _fdt2 = PHYSICS_TIMESTEP * PHYSICS_TIMESTEP
+                    bomb_fuse_pts[:, 1] += 210.0 * _fdt2  # Gentle buoyancy: rights itself SLOWLY
+                    _fw = np.arange(9, dtype=np.float32) / 8.0
+                    # BREEZE: gentle wandering gusts, amplitude growing toward
+                    # the tip — a calm flutter, not chaos
+                    _ftm = bomb_fuse_timer * 3.5
+                    _bzx = math.sin(_ftm) + 0.5 * math.sin(_ftm * 2.3 + 1.3)
+                    _bzz = math.cos(_ftm * 0.8 + 0.7) + 0.5 * math.sin(_ftm * 2.9)
+                    bomb_fuse_pts[:, 0] += _bzx * _fw * 330.0 * _fdt2
+                    bomb_fuse_pts[:, 2] += _bzz * _fw * 330.0 * _fdt2
+                    # RELATIVE WIND: airborne, the air rushing past streams the
+                    # fuse BEHIND the bomb like a ribbon (accel opposite its
+                    # velocity, strongest at the tip)
+                    if not bomb_ball.on_ground:
+                        bomb_fuse_pts[:, 0] -= bomb_ball.vx * 4.5 * _fw * _fdt2
+                        bomb_fuse_pts[:, 1] -= bomb_ball.vy * 2.5 * _fw * _fdt2
+                        bomb_fuse_pts[:, 2] -= bomb_ball.vz * 4.5 * _fw * _fdt2
+                    bomb_fuse_pts[0] = (bomb_ball.x,
+                                        bomb_ball.y + RENDER_Y_OFFSET + bomb_ball.radius,
+                                        bomb_ball.z)
+                    for _c in range(2):  # Constraint passes: 1.25-voxel link spacing
+                        for _fi in range(1, 9):
+                            _seg = bomb_fuse_pts[_fi] - bomb_fuse_pts[_fi - 1]
+                            _sl = math.sqrt(float(_seg[0] ** 2 + _seg[1] ** 2 + _seg[2] ** 2))
+                            if _sl > 1e-5:
+                                bomb_fuse_pts[_fi] = bomb_fuse_pts[_fi - 1] + _seg * (1.25 / _sl)
                 # Red danger pulse: heartbeat that beats faster AND harder as
                 # the fuse runs down (renderer blends shell/stripe toward red)
                 _ffrac = max(0.0, bomb_fuse_timer / BOMB_FUSE_TIME)
-                bomb_pulse_phase += PHYSICS_TIMESTEP * (3.0 + (1.0 - _ffrac) * 18.0)
-                _pamp = 0.2 + (1.0 - _ffrac) * 0.8
+                # Cubic urgency (same curve as the sparks): calm slow throb for
+                # most of the fuse, then the heartbeat RACES in the final second
+                _purg = (1.0 - _ffrac) ** 3
+                bomb_pulse_phase += PHYSICS_TIMESTEP * (2.0 + _purg * 24.0)
+                _pamp = 0.15 + _purg * 0.85
                 simulation.bomb_pulse[None] = _pamp * (0.5 + 0.5 * math.sin(bomb_pulse_phase))
                 # Detonate on fuse end wherever it is (board, air, or below the
                 # lip after being knocked off — the harmless dud boom). The y
@@ -26077,20 +26362,23 @@ try:
                     explode_bomb()
                 if bomb_portal_phase == 2:
                     # Close-down: after the launch pulse the ring SHRINKS away,
-                    # spinning faster as it collapses to a point (wink-out)
+                    # spinning faster as it collapses to a point (wink-out).
+                    # Ring spawns gate on the FIRST substep only — per-substep
+                    # spawning tripled particle volume + kernel launches (perf)
                     bomb_portal_timer -= PHYSICS_TIMESTEP
                     _pfade = max(0.0, bomb_portal_timer / BOMB_PORTAL_FADE)
                     bomb_portal_spin += PHYSICS_TIMESTEP * (5.0 + (1.0 - _pfade) * 14.0)
-                    spawn_portal_ring(bomb_portal_x, bomb_portal_y + RENDER_Y_OFFSET, bomb_portal_z,
-                                      bomb_portal_nx, bomb_portal_ny, bomb_portal_nz, bomb_portal_spin,
-                                      max(0.4, BOMB_PORTAL_RING_R * _pfade),
-                                      int(6 + 18 * _pfade), 0)
-                    # Brief sustained after-jet right behind the bomb: the
-                    # squirt lasts ~0.15s instead of a single-frame puff
-                    if bomb_portal_timer > BOMB_PORTAL_FADE - 0.15:
+                    if physics_iterations_this_frame == 0:
                         spawn_portal_ring(bomb_portal_x, bomb_portal_y + RENDER_Y_OFFSET, bomb_portal_z,
-                                          bomb_portal_nx, bomb_portal_ny, bomb_portal_nz,
-                                          bomb_portal_spin * 1.7, BOMB_PORTAL_RING_R * 0.5, 9, 1)
+                                          bomb_portal_nx, bomb_portal_ny, bomb_portal_nz, bomb_portal_spin,
+                                          max(0.4, BOMB_PORTAL_RING_R * _pfade),
+                                          int(6 + 18 * _pfade), 0)
+                        # Brief sustained after-jet right behind the bomb: the
+                        # squirt lasts ~0.15s instead of a single-frame puff
+                        if bomb_portal_timer > BOMB_PORTAL_FADE - 0.15:
+                            spawn_portal_ring(bomb_portal_x, bomb_portal_y + RENDER_Y_OFFSET, bomb_portal_z,
+                                              bomb_portal_nx, bomb_portal_ny, bomb_portal_nz,
+                                              bomb_portal_spin * 1.7, BOMB_PORTAL_RING_R * 0.5, 9, 1)
                     if bomb_portal_timer <= 0.0:
                         bomb_portal_phase = 0
             elif bomb_portal_phase == 1:
@@ -26098,10 +26386,11 @@ try:
                 bomb_portal_timer -= PHYSICS_TIMESTEP
                 bomb_portal_spin += PHYSICS_TIMESTEP * 5.0
                 _pprog = min(1.0, 1.0 - bomb_portal_timer / BOMB_PORTAL_WARNING)
-                spawn_portal_ring(bomb_portal_x, bomb_portal_y + RENDER_Y_OFFSET, bomb_portal_z,
-                                  bomb_portal_nx, bomb_portal_ny, bomb_portal_nz, bomb_portal_spin,
-                                  BOMB_PORTAL_RING_R + (1.0 - _pprog) * 3.5,
-                                  int(4 + 22 * _pprog), 0)
+                if physics_iterations_this_frame == 0:  # Once per FRAME, not per substep
+                    spawn_portal_ring(bomb_portal_x, bomb_portal_y + RENDER_Y_OFFSET, bomb_portal_z,
+                                      bomb_portal_nx, bomb_portal_ny, bomb_portal_nz, bomb_portal_spin,
+                                      BOMB_PORTAL_RING_R + (1.0 - _pprog) * 3.5,
+                                      int(4 + 22 * _pprog), 0)
                 if bomb_portal_timer <= 0.0:
                     launch_bomb()
                     bomb_portal_phase = 2
@@ -26636,12 +26925,23 @@ try:
                                         # no reflection, just settle handling
                                         _mb_ball.vy = abs(_mb_ball.vy) * physics_params.get("BALL_ICE_BOUNCE", 0.4) * _micro_ring
                                 else:
-                                    _mb_ball.vy = -_mb_ball.vy * physics_params["BALL_GROUND_BOUNCE"] * _micro
+                                    _bounce_rest = physics_params["BALL_GROUND_BOUNCE"]
+                                    _grip_eff = _grip
+                                    if getattr(_mb_ball, 'is_bomb', False):
+                                        # DEAD-BLOW landing: the bomb is iron —
+                                        # quarter restitution (lands with a THUD
+                                        # off the mortar arc instead of
+                                        # trampolining off the board) + extra
+                                        # horizontal scrub on impact. Game
+                                        # balls take the branch above, untouched
+                                        _bounce_rest *= 0.25
+                                        _grip_eff = _grip * 0.75
+                                    _mb_ball.vy = -_mb_ball.vy * _bounce_rest * _micro
                                     # Bounce grip: contact friction scrubs some
                                     # horizontal speed on every bounce (real balls
                                     # lose tangential energy at each hop)
-                                    _mb_ball.vx *= _grip
-                                    _mb_ball.vz *= _grip
+                                    _mb_ball.vx *= _grip_eff
+                                    _mb_ball.vz *= _grip_eff
                                 # Squash & stretch: same 2-voxel gate as the
                                 # dust (computed above), SUBTLE at the gate and
                                 # ramping hard with fall height
@@ -26673,6 +26973,13 @@ try:
                     else:
                         # Ball is airborne - clear on_ground so rolling friction doesn't apply
                         _mb_ball.on_ground = False
+                else:
+                    # NO floor below at all (off the arena / over a void):
+                    # definitely airborne. Without this, on_ground kept its
+                    # stale on-board value — a bomb knocked off the edge kept
+                    # "rolling", spraying ground dust at floor height in mid-air
+                    # (the off-arena ghost trails)
+                    _mb_ball.on_ground = False
         if BALL_TRACE and beetle_ball.active:
             _ball_trace_rows.append((
                 physics_frame,
@@ -27635,6 +27942,16 @@ try:
             render_ball_assembly_fast(getattr(_ab, 'spawn_x', 0.0),
                                       getattr(_ab, 'spawn_y', 22.5) + RENDER_Y_OFFSET,
                                       getattr(_ab, 'spawn_z', 0.0), progress)
+
+    # Bomb fuse rope: remaining voxels (1 per 0.5s of fuse) through the same
+    # assembly float buffer + tip sparks — one upload, one kernel launch
+    if bomb_ball.active and bomb_fuse_pts is not None:
+        _n_fuse = max(1, min(8, int(math.ceil(bomb_fuse_timer / 0.5))))
+        bomb_fuse_field.from_numpy(bomb_fuse_pts)
+        # Cubic urgency: barely grows for the first half, then ramps hard —
+        # the tip visibly ERUPTS in the last second before detonation
+        _furg = (1.0 - max(0.0, bomb_fuse_timer) / BOMB_FUSE_TIME) ** 3
+        append_fuse_to_assembly(_n_fuse, 2 + int(_furg * 4.0), _furg)
 
     # Clear and render ladybugs using bounded clearing (much faster than full grid scan)
     # Each ladybug clears both previous and current positions to prevent leftover voxels on movement
@@ -30926,6 +31243,7 @@ try:
                 # (carry) instead of popping away; hits above it pop full.
                 # 0 = old always-pop
                 physics_params["BALL_CARRY_SPEED"] = window.GUI.slider_float("Ball Carry Speed", physics_params.get("BALL_CARRY_SPEED", 15.0), 0.0, 20.0)
+                physics_params["BOUNCE_BUDGET"] = window.GUI.slider_float("Bounce Budget", physics_params.get("BOUNCE_BUDGET", 1.0), 0.0, 1.0)
                 # Volley reflection on scoop flicks: fraction of a falling
                 # ball's speed bounced back upward (0 = flick strength only)
                 physics_params["SCOOP_REFLECT"] = window.GUI.slider_float("Scoop Reflect", physics_params.get("SCOOP_REFLECT", 0.5), 0.0, 1.0)
