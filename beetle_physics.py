@@ -22406,7 +22406,8 @@ render_ball_assembly_fast(0.0, -100.0, 0.0, 0.5)  # Ball kernel too (0 voxels pr
 append_fuse_to_assembly(8, 2, 0.5)  # Warm the bomb fuse kernel (field is zeros, offscreen-harmless)
 renderer.num_assembly_particles[None] = 0  # Drop the warmup particles
 clear_assembly_voxels()
-spawn_victory_confetti(0.0, 0.0, -100.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1)
+# (spawn_victory_confetti warmup removed 2026-12-16 — score confetti disabled,
+# kernel kept but never called)
 update_loading(5)
 
 # PHASE 6: Spray/venom kernels
@@ -27826,7 +27827,10 @@ try:
                 # Count range widened 2026-07-18: slow steps ~5 particles,
                 # full ramp same 22 max — the trail THICKENS with the ramp
                 base_dust = 4 if b.horn_type_id == 6 else 8
-                dust_count = max(2, int(base_dust * (0.6 + _spd_frac * 2.15)))
+                # Count slope 2.15 -> 1.4 -> 1.1 (2026-12-16: full-sprint burst
+                # 22 -> ~13 — the wall of dust thinned; walk end untouched,
+                # speed still reads via particle velocity)
+                dust_count = max(2, int(base_dust * (0.6 + _spd_frac * 1.1)))
                 # Use front legs (0,1) when backward, back legs (4,5 + 6,7 for scorpion) when forward
                 if b.is_moving_backward:
                     dust_legs = [0, 1]  # Front legs
@@ -27875,7 +27879,10 @@ try:
                             # out ~43 deg: a long LOW trail. NOTE vy = kick
                             # speed x 0.364 x height_mult, so horizontal
                             # boosts raise height too — height cap compensates
-                            height_mult = 0.35 + _spd_frac * _spd_frac * 2.2
+                            # Height slope 2.2 -> 1.5 -> 1.2 (2026-12-16:
+                            # full-charge tail ~43 deg -> ~29 deg — long low
+                            # smear out of the sightline; walk end untouched)
+                            height_mult = 0.35 + _spd_frac * _spd_frac * 1.2
                             # Horizontal kick is the star now: ~3.85x at full
                             # ramp (dust RACES backward instead of climbing;
                             # slope 1.9→2.4→3.0 2026-07-18 — trail length
@@ -27959,21 +27966,8 @@ try:
         # Pulsing brightness: oscillates between 1.0 and 1.9, fading to 1.0 over time
         blue_pulse = 1.0 + 0.9 * blue_fade * math.sin(blue_pulse_timer * 14.0)
 
-        # Blue confetti - independent timer
-        if blue_pulse_timer >= VICTORY_CONFETTI_DELAY:
-            blue_confetti_timer += frame_dt
-            if blue_confetti_timer >= VICTORY_CONFETTI_INTERVAL:
-                blue_confetti_timer = 0.0
-                b_body = window.blue_body_color
-                b_leg = window.blue_leg_color
-                b_stripe = window.blue_stripe_color
-                b_tip = window.blue_horn_tip_color
-                spawn_victory_confetti(0.0, 0.0, confetti_height,
-                                       b_body[0], b_body[1], b_body[2],
-                                       b_leg[0], b_leg[1], b_leg[2],
-                                       b_stripe[0], b_stripe[1], b_stripe[2],
-                                       b_tip[0], b_tip[1], b_tip[2],
-                                       VICTORY_CONFETTI_PARTICLES)
+        # (Perimeter confetti REMOVED 2026-12-16 — the ladybug score zap +
+        # victory flash already celebrate; confetti was visual noise)
 
         # Pulse all blue beetle colors
         b = window.blue_body_color
@@ -27997,21 +27991,7 @@ try:
         # Pulsing brightness: oscillates between 1.0 and 1.9, fading to 1.0 over time
         red_pulse = 1.0 + 0.9 * red_fade * math.sin(red_pulse_timer * 14.0)
 
-        # Red confetti - independent timer
-        if red_pulse_timer >= VICTORY_CONFETTI_DELAY:
-            red_confetti_timer += frame_dt
-            if red_confetti_timer >= VICTORY_CONFETTI_INTERVAL:
-                red_confetti_timer = 0.0
-                r_body = window.red_body_color
-                r_leg = window.red_leg_color
-                r_stripe = window.red_stripe_color
-                r_tip = window.red_horn_tip_color
-                spawn_victory_confetti(0.0, 0.0, confetti_height,
-                                       r_body[0], r_body[1], r_body[2],
-                                       r_leg[0], r_leg[1], r_leg[2],
-                                       r_stripe[0], r_stripe[1], r_stripe[2],
-                                       r_tip[0], r_tip[1], r_tip[2],
-                                       VICTORY_CONFETTI_PARTICLES)
+        # (Perimeter confetti REMOVED 2026-12-16 — see the blue branch note)
 
         # Pulse all red beetle colors
         r = window.red_body_color
