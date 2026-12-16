@@ -26,6 +26,26 @@ voxel_positions = ti.Vector.field(3, dtype=ti.f32, shape=MAX_VOXELS)
 voxel_colors = ti.Vector.field(3, dtype=ti.f32, shape=MAX_VOXELS)
 voxel_radii = ti.field(dtype=ti.f32, shape=MAX_VOXELS)  # Per-vertex radius for mixed voxel/debris sizes
 
+# === PARTICLE SMALL TIER (perf_bigwins_plan.md Part A, 2026-12-16) ===
+# scene.particles uploads FULL field capacity per call (index_count only limits
+# drawing), so a light scene with ~2.4k live voxels still paid the 16000-slot
+# upload (~1.1ms). Same cure as the floor mesh tier: when the frame's count
+# fits, GPU-copy the head into these small fields and draw THEM (~0.4ms
+# upload). Heavy frames (bg themes, debris storms) use the full buffer as
+# before — per-frame decision, no hysteresis needed (copy cost is trivial).
+SMALL_VOXELS = 6000
+voxel_positions_small = ti.Vector.field(3, dtype=ti.f32, shape=SMALL_VOXELS)
+voxel_colors_small = ti.Vector.field(3, dtype=ti.f32, shape=SMALL_VOXELS)
+voxel_radii_small = ti.field(dtype=ti.f32, shape=SMALL_VOXELS)
+
+@ti.kernel
+def copy_voxels_to_small(n: ti.i32):
+    for i in range(SMALL_VOXELS):
+        if i < n:
+            voxel_positions_small[i] = voxel_positions[i]
+            voxel_colors_small[i] = voxel_colors[i]
+            voxel_radii_small[i] = voxel_radii[i]
+
 # Sub-voxel render offsets per owner (slots 0-3 = beetles, 4 = ball): the
 # fractional position that integer voxel-grid placement discards. Applied to
 # rendered particle positions ONLY, so beetle/ball motion glides at sub-voxel
@@ -1890,6 +1910,21 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
 owner_rot_residual = ti.Vector.field(3, dtype=ti.f32, shape=10)  # 0-3 beetles, 4 ball1, 5 ladybug, 6-7 balls 2-3 (MB2), 8 bomb, 9 UFO
 owner_rot_pivot = ti.Vector.field(3, dtype=ti.f32, shape=10)
 
+# Python-side staging for the owner transform fields. Writers (beetles, balls,
+# bomb, ladybug, UFO) fill these numpy rows during the frame; ONE from_numpy
+# per field flushes them before scene render. Replaces up to ~21 per-element
+# Taichi field writes/frame at ~26us each (ball_perf_plan lesson, 2026-12-16).
+# Rows persist across frames (never zeroed) — same semantics as the old
+# element writes, where inactive owners kept their stale (harmless) values.
+owner_frac_np = np.zeros((10, 3), dtype=np.float32)
+owner_rot_residual_np = np.zeros((10, 3), dtype=np.float32)
+owner_rot_pivot_np = np.zeros((10, 3), dtype=np.float32)
+
+def flush_owner_transforms():
+    owner_frac_offset.from_numpy(owner_frac_np)
+    owner_rot_residual.from_numpy(owner_rot_residual_np)
+    owner_rot_pivot.from_numpy(owner_rot_pivot_np)
+
 # Squash & stretch (ball bounce): applied in the FLOAT extract stage around
 # the owner's contact point, so the deformation is sub-voxel smooth — the
 # stamped grid stays a perfect sphere. [sx, sy, sz] scale, 1 = none
@@ -2326,14 +2361,26 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     # writes are guarded — an unclamped index_count would overrun the buffer
     count = min(num_voxels[None], MAX_VOXELS)
     _t_particles0 = time.perf_counter()
+    _particles_small = count <= SMALL_VOXELS
     if count > 0:
-        scene.particles(
-            voxel_positions,
-            radius=VOXEL_RADIUS,  # Fallback radius (per_vertex_radius overrides this)
-            per_vertex_color=voxel_colors,
-            per_vertex_radius=voxel_radii,  # Mixed sizes: 0.37 voxels, 0.25 debris/spray/silk, 0.8 projectiles
-            index_count=count
-        )
+        if _particles_small:
+            # SMALL TIER: copy head, upload 6000 slots instead of 16000
+            copy_voxels_to_small(count)
+            scene.particles(
+                voxel_positions_small,
+                radius=VOXEL_RADIUS,
+                per_vertex_color=voxel_colors_small,
+                per_vertex_radius=voxel_radii_small,
+                index_count=count
+            )
+        else:
+            scene.particles(
+                voxel_positions,
+                radius=VOXEL_RADIUS,  # Fallback radius (per_vertex_radius overrides this)
+                per_vertex_color=voxel_colors,
+                per_vertex_radius=voxel_radii,  # Mixed sizes: 0.37 voxels, 0.25 debris/spray/silk, 0.8 projectiles
+                index_count=count
+            )
     _t_particles1 = time.perf_counter()
 
     # Build shadow discs into the ACTIVE tier's floor-field tail BEFORE the
@@ -2419,7 +2466,15 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
         'sky_dome_on': 1 if sky_dome_enabled else 0,  # dome rides the floor mesh call
         'voxel_count': count,
         'floor_quads': floor_count,
+        'particles_tier': 'SMALL' if _particles_small else 'FULL',
     }
+    # Session peak watermarks (perf_bigwins_plan.md A0): size tiers from REAL
+    # peaks, not guesses. Piggybacks on counts already read this frame.
+    global _peak_voxel_count, _peak_floor_quads
+    if count > _peak_voxel_count:
+        _peak_voxel_count = count
+    if floor_count > _peak_floor_quads:
+        _peak_floor_quads = floor_count
     # Rolling history for the ms keys (single frames lie — perf_plan.md protocol)
     for _k in _RENDER_TIMING_MS_KEYS:
         _render_timing_history[_k].append(_render_timing[_k])
@@ -2428,6 +2483,8 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
 
 # Module-level timing storage
 _render_timing = {}
+_peak_voxel_count = 0   # Session max live render voxels (tier sizing data)
+_peak_floor_quads = 0   # Session max floor quads
 _RENDER_TIMING_MS_KEYS = ('extract_all', 'lighting_setup', 'scene_draw',
                           'particles_draw', 'floor_mesh_draw', 'shadow_draw')
 from collections import deque as _deque

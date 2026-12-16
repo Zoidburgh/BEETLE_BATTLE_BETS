@@ -193,13 +193,16 @@ def get_resolution_from_args():
         return RESOLUTION_PRESETS['1080'], '1080'
 
 def get_vsync_from_args():
-    """Parse --vsync/--novsync arguments (default: OFF)"""
+    """Parse --vsync/--novsync arguments (default: ON since 2026-12-16,
+    frame_pacing_plan.md Phase 2 — unsynced presentation was the main judder
+    source; gates passed: extract audit clean + feel test both modes)"""
     for arg in sys.argv:
+        if arg in ('--novsync',):
+            print("[VSync] DISABLED (--novsync flag)")
+            return False
         if arg in ('--vsync',):
-            print("[VSync] ENABLED (--vsync flag)")
             return True
-    # Default: vsync OFF for better performance on varied hardware
-    return False
+    return True
 
 def get_steam_connect_lobby():
     """Parse +connect_lobby argument from Steam friend join"""
@@ -537,6 +540,24 @@ def toggle_fullscreen_windows():
         print(f"[Fullscreen] Toggle failed: {e}")
         return False
 VSYNC_ENABLED = get_vsync_from_args()
+
+def get_display_refresh_hz():
+    """Desktop refresh rate (Hz) via GetDeviceCaps(VREFRESH). Pacing targets
+    are refresh-relative (frame_pacing_plan.md): 60Hz paces evenly at 60/30,
+    120Hz at 120/60/40/30. Returns 0 if detection fails."""
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+        hdc = user32.GetDC(0)
+        rate = gdi32.GetDeviceCaps(hdc, 116)  # VREFRESH
+        user32.ReleaseDC(0, hdc)
+        return int(rate) if rate > 1 else 0
+    except Exception:
+        return 0
+
+DISPLAY_REFRESH_HZ = get_display_refresh_hz()
+print(f"[Display] Refresh rate: {DISPLAY_REFRESH_HZ or 'unknown'} Hz | VSync: {'ON' if VSYNC_ENABLED else 'OFF'}")
 STEAM_CONNECT_LOBBY = get_steam_connect_lobby()
 print(f"[Resolution] Using {RESOLUTION_NAME} ({WINDOW_RESOLUTION[0]}x{WINDOW_RESOLUTION[1]})")
 
@@ -586,7 +607,11 @@ class PerformanceMonitor:
             'physics',          # Physics loop (all iterations)
             'animation',        # Walk animation updates
             'voxel_clear',      # Clearing dirty voxels
-            'beetle_render',    # Placing beetle voxels
+            'beetle_render',    # Placing beetle voxels (parent bucket)
+            'br_stamp',         # └ beetle stamp kernels + frac/residual writes
+            'br_assembly',      # └ assembly ghosts + bomb fuse rope
+            'br_ladybug',       # └ ladybug clears + stamps (referee etc.)
+            'br_ufo',           # └ UFO saucer/beam clears + stamps
             'ball_render',      # Ball rendering
             'background',       # Background animation + extraction
             'scene_render',     # renderer.render() call
@@ -607,6 +632,15 @@ class PerformanceMonitor:
         self.frame_count = 0
         self.physics_iterations_per_frame = deque(maxlen=history_size)
 
+        # FRAME PACING (frame_pacing_plan.md Phase 0): wall-clock period
+        # between end_frame calls = true frame-to-frame cadence including
+        # present. Judder = VARIANCE here, not low average FPS.
+        self.frame_periods = deque(maxlen=history_size)
+        self._last_frame_ts = None
+        # Spike log: (frame#, period_ms, attribution string) for frames whose
+        # period exceeded 1.5x the rolling median — these read as hitches
+        self.spike_log = deque(maxlen=20)
+
         # Enable/disable display
         self.show_stats = True
         self.show_detailed = False  # Show per-category breakdown
@@ -624,11 +658,61 @@ class PerformanceMonitor:
 
     def end_frame(self, physics_iterations=0):
         """End frame: store current timings to history and reset"""
+        # Pacing: wall-clock period since the previous end_frame (includes the
+        # present that ran between them). Spike attribution BEFORE reset so
+        # the current frame's bucket values are still available.
+        now_ts = time.perf_counter()
+        if self._last_frame_ts is not None:
+            period_ms = (now_ts - self._last_frame_ts) * 1000.0
+            if len(self.frame_periods) >= 30:
+                srt = sorted(self.frame_periods)
+                median = srt[len(srt) // 2]
+                if period_ms > median * 1.5 and period_ms > 4.0:
+                    # Which buckets grew vs their rolling average?
+                    deltas = []
+                    for cat in self.categories:
+                        h = self.history[cat]
+                        avg = sum(h) / len(h) if h else 0.0
+                        deltas.append((self.current[cat] - avg, cat))
+                    deltas.sort(reverse=True)
+                    attrib = ", ".join(f"{c} +{d:.1f}ms" for d, c in deltas[:3] if d > 0.3)
+                    self.spike_log.append((self.frame_count, period_ms,
+                                           attrib if attrib else "(no bucket grew — external/OS)"))
+            self.frame_periods.append(period_ms)
+        self._last_frame_ts = now_ts
+
         for cat in self.categories:
             self.history[cat].append(self.current[cat])
             self.current[cat] = 0.0
         self.physics_iterations_per_frame.append(physics_iterations)
         self.frame_count += 1
+
+    def get_pacing_stats(self):
+        """Percentiles + histogram of the frame period (rolling window).
+        Returns dict or None if not enough data."""
+        if len(self.frame_periods) < 30:
+            return None
+        srt = sorted(self.frame_periods)
+        n = len(srt)
+        def pct(p):
+            return srt[min(n - 1, int(n * p))]
+        buckets = [0, 0, 0, 0, 0]  # <16.7 / 16.7-20 / 20-25 / 25-33.4 / >33.4
+        for v in srt:
+            if v < 16.7:
+                buckets[0] += 1
+            elif v < 20.0:
+                buckets[1] += 1
+            elif v < 25.0:
+                buckets[2] += 1
+            elif v < 33.4:
+                buckets[3] += 1
+            else:
+                buckets[4] += 1
+        return {
+            'p50': pct(0.50), 'p95': pct(0.95), 'p99': pct(0.99),
+            'min': srt[0], 'max': srt[-1], 'n': n,
+            'buckets': buckets,
+        }
 
     def get_avg(self, category):
         """Get average time for category (ms)"""
@@ -662,11 +746,14 @@ class PerformanceMonitor:
         render = self.get_avg('beetle_render') + self.get_avg('ball_render') + self.get_avg('scene_render')
         gui = self.get_avg('gui')
 
+        pace = self.get_pacing_stats()
+        pace_str = f" | Pace p50/p95: {pace['p50']:.1f}/{pace['p95']:.1f}ms" if pace else ""
+
         return (f"Frame: {total:.1f}ms | "
                 f"Physics: {physics:.1f}ms | "
                 f"Render: {render:.1f}ms | "
                 f"BG: {bg:.1f}ms | "
-                f"GUI: {gui:.1f}ms")
+                f"GUI: {gui:.1f}ms" + pace_str)
 
     def get_detailed_breakdown(self):
         """Get detailed breakdown as list of strings"""
@@ -883,6 +970,25 @@ def save_perf_log():
     w("  NOTE: present (window.show swapchain/GPU wait) is OUTSIDE frame_total — true frame period = frame_total + present")
 
     w("")
+    w("--- Frame Pacing (rolling 120, wall-clock frame-to-frame period) ---")
+    w(f"  display: {DISPLAY_REFRESH_HZ or 'unknown'} Hz | vsync: {'ON' if VSYNC_ENABLED else 'OFF'}")
+    _pace = perf_monitor.get_pacing_stats()
+    if _pace:
+        w(f"  period p50/p95/p99: {_pace['p50']:.1f} / {_pace['p95']:.1f} / {_pace['p99']:.1f}ms"
+          f" (min {_pace['min']:.1f}, max {_pace['max']:.1f}, n={_pace['n']})")
+        _bk = _pace['buckets']
+        _bn = max(1, _pace['n'])
+        w(f"  histogram: <16.7ms {_bk[0]} ({100*_bk[0]//_bn}%) | 16.7-20 {_bk[1]} | 20-25 {_bk[2]}"
+          f" | 25-33 {_bk[3]} | >33 {_bk[4]} ({100*_bk[4]//_bn}%)")
+        w("  NOTE: judder = p95 far from p50, or mass outside one bucket. Smooth = one tight bucket.")
+    else:
+        w("  (not enough frames yet)")
+    if perf_monitor.spike_log:
+        w("  spikes (period > 1.5x median; which buckets grew that frame):")
+        for _sf, _sp, _sa in perf_monitor.spike_log:
+            w(f"    frame {_sf}: {_sp:.1f}ms — {_sa}")
+
+    w("")
     w("--- Physics Breakdown (avg over last 120 frames) ---")
     def _avg(h):
         return sum(h) / len(h) if h else 0.0
@@ -969,8 +1075,10 @@ def save_perf_log():
         _rt('floor_mesh_draw', "    ", " (floor mesh upload+draw)")
         _rt('shadow_draw', "    ")
         w(f"    sky_dome: {'ON (rides floor mesh call)' if rt.get('sky_dome_on', 0) else 'off'}")
-        w(f"  voxel_count: {rt.get('voxel_count', 0)} (last frame)")
-        w(f"  floor_quads: {rt.get('floor_quads', 0)} (last frame)")
+        w(f"  voxel_count: {rt.get('voxel_count', 0)} (last frame; SESSION PEAK {renderer._peak_voxel_count})")
+        w(f"  floor_quads: {rt.get('floor_quads', 0)} (last frame; SESSION PEAK {renderer._peak_floor_quads})")
+        w(f"  particles_tier: {rt.get('particles_tier', '?')} (small cap {renderer.SMALL_VOXELS} of {renderer.MAX_VOXELS};"
+          f" small uploads {renderer.SMALL_VOXELS * 28 // 1024}KB vs full {renderer.MAX_VOXELS * 28 // 1024}KB)")
         w(f"  extract_mode: {renderer.dirty_extract_mode} (static_index {renderer._static_index_count} cells, "
           f"dyn_boxes {renderer._dyn_box_count} = {renderer._dyn_box_total_cells} cells vs full-scan 1522704)")
         w(f"  floor_mesh_tier: {'SMALL' if renderer.floor_tier_small else 'BIG'} "
@@ -10606,11 +10714,12 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
     grid_y = int(ball_y + RENDER_Y_OFFSET)
     grid_z = int(ball_z + simulation.n_grid / 2.0)
 
-    # Sub-voxel render offset: the fraction int() drops
-    renderer.owner_frac_offset[_slot] = [
+    # Sub-voxel render offset: the fraction int() drops (numpy staging — one
+    # flush_owner_transforms() per frame uploads all owners)
+    renderer.owner_frac_np[_slot] = (
         ball_x + simulation.n_grid / 2.0 - grid_x,
         ball_y + RENDER_Y_OFFSET - grid_y,
-        ball_z + simulation.n_grid / 2.0 - grid_z]
+        ball_z + simulation.n_grid / 2.0 - grid_z)
 
     # Rotation-residual smoothing: stamp the ball at quantized spin angles
     # (~2.9 deg steps) and glide the remainder in the extract — kills the
@@ -10618,8 +10727,8 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
     _rq = round(rotation / 0.05) * 0.05
     _pq = round(pitch / 0.05) * 0.05
     _lq = round(roll / 0.05) * 0.05
-    renderer.owner_rot_residual[_slot] = [rotation - _rq, pitch - _pq, roll - _lq]
-    renderer.owner_rot_pivot[_slot] = [float(grid_x) - 64.0, float(grid_y), float(grid_z) - 64.0]
+    renderer.owner_rot_residual_np[_slot] = (rotation - _rq, pitch - _pq, roll - _lq)
+    renderer.owner_rot_pivot_np[_slot] = (float(grid_x) - 64.0, float(grid_y), float(grid_z) - 64.0)
     rotation, pitch, roll = _rq, _pq, _lq
 
     # Clear old position if this ball was previously rendered
@@ -16344,10 +16453,34 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
                          rotation: ti.f32, body_tilt: ti.f32, body_roll: ti.f32,
                          kick_phase: ti.f32, wing_phase: ti.f32, head_turn: ti.f32,
                          bounds_slot: ti.i32):
-    """Place a ladybug at world position with rotation, tilt, roll, kick, wing flap, and head turn"""
+    """Place a ladybug at world position with rotation, tilt, roll, kick, wing
+    flap, and head turn. ALSO clears last frame's stamp first (merged from
+    clear_ladybug_exact 2026-12-16 — one kernel launch per ladybug instead of
+    two; the bounds still hold the previous AABB when the kernel starts)."""
     center_x = int(world_x + simulation.n_grid / 2.0)
     center_z = int(world_z + simulation.n_grid / 2.0)
     base_y = int(world_y + RENDER_Y_OFFSET)
+
+    # Phase 1: exact clear of the previous stamp (sentinel bounds = no-op)
+    cx0 = ladybug_stamp_bounds[bounds_slot, 0]
+    cy0 = ladybug_stamp_bounds[bounds_slot, 1]
+    cz0 = ladybug_stamp_bounds[bounds_slot, 2]
+    cx1 = ladybug_stamp_bounds[bounds_slot, 3]
+    cy1 = ladybug_stamp_bounds[bounds_slot, 4]
+    cz1 = ladybug_stamp_bounds[bounds_slot, 5]
+    csy = ti.max(0, cy1 - cy0 + 1)
+    csz = ti.max(0, cz1 - cz0 + 1)
+    cvol = ti.max(0, cx1 - cx0 + 1) * csy * csz
+    for t in range(cvol):  # top-level loop = parallelized; runs before the stamp loops
+        ci = cx0 + t // (csy * csz)
+        crem = t % (csy * csz)
+        cj = cy0 + crem // csz
+        ck = cz0 + crem % csz
+        cvt = simulation.voxel_type[ci, cj, ck]
+        if cvt == simulation.LADYBUG_SHELL or cvt == simulation.LADYBUG_SPOTS or \
+           cvt == simulation.LADYBUG_HEAD or cvt == simulation.LADYBUG_LEGS or \
+           cvt == simulation.LADYBUG_WINGS:
+            simulation.voxel_type[ci, cj, ck] = simulation.EMPTY
 
     # Reset this slot's stamp AABB (consumed by next frame's exact clear)
     ladybug_stamp_bounds[bounds_slot, 0] = 10000
@@ -16553,9 +16686,13 @@ def render_ladybug(ladybug, dt, bounds_slot=0):
     """Render a single ladybug and update its animation.
 
     bounds_slot: this ladybug's row in ladybug_stamp_bounds (role-based:
-    0=referee, 1=test, 2+=circle cheerleaders) — the caller must clear via
-    clear_ladybug_exact(SAME slot) before calling."""
+    0=referee, 1=test, 2+=circle cheerleaders). The place kernel clears its
+    own previous stamp (merged 2026-12-16)."""
     if not ladybug.visible:
+        # The merged clear below won't run — clear the old stamp explicitly
+        # or an invisible ladybug leaves ghost voxels (pre-merge behavior:
+        # the standalone clear ran before the visibility check)
+        clear_ladybug_exact(bounds_slot)
         return
 
     # Kick animation disabled for now - will implement later
@@ -16584,12 +16721,12 @@ def render_ladybug(ladybug, dt, bounds_slot=0):
     _lb_wx = ladybug.x + 64.0
     _lb_wy = ladybug.y + bob_offset + RENDER_Y_OFFSET
     _lb_wz = ladybug.z + 64.0
-    renderer.owner_frac_offset[5] = [
-        _lb_wx - int(_lb_wx), _lb_wy - int(_lb_wy), _lb_wz - int(_lb_wz)]
+    renderer.owner_frac_np[5] = (
+        _lb_wx - int(_lb_wx), _lb_wy - int(_lb_wy), _lb_wz - int(_lb_wz))
     _lb_rot_q = round(ladybug.rotation / 0.05) * 0.05
-    renderer.owner_rot_residual[5] = [ladybug.rotation - _lb_rot_q, 0.0, 0.0]
-    renderer.owner_rot_pivot[5] = [
-        float(int(_lb_wx)) - 64.0, 0.0, float(int(_lb_wz)) - 64.0]
+    renderer.owner_rot_residual_np[5] = (ladybug.rotation - _lb_rot_q, 0.0, 0.0)
+    renderer.owner_rot_pivot_np[5] = (
+        float(int(_lb_wx)) - 64.0, 0.0, float(int(_lb_wz)) - 64.0)
 
     # Place voxels
     place_ladybug_kernel(ladybug.x, ladybug.y + bob_offset, ladybug.z,
@@ -22310,6 +22447,7 @@ spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 1, 0.62, 0.2, 1.
 spawn_bomb_blast(0.0, -100.0, 0.0, 32.0)
 expire_buoyant_debris()
 check_mine_contact(64, 2, 64)  # Warm the landmine contact kernel (read-only scan)
+renderer.copy_voxels_to_small(0)  # Warm the particle small-tier copy kernel
 spawn_sandstorm_dust(1.0, 0.0, 1.0, 0.0, 1)
 spawn_leg_dust_staggered(0.0, -100.0, 0.0, 1.0, 0.0, 10.0, 0.45, 0.40, 0.35, 0.0, 0.0, 1.0, 1, 1.0)
 spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 1.0)
@@ -28302,6 +28440,7 @@ try:
 
     # === BEETLE RENDER TIMING ===
     perf_monitor.start('beetle_render')
+    perf_monitor.start('br_stamp')
 
     # Per-slot charge glow (slots 2/3 get no glow effects yet - Phase 5)
     charge_glow_by_slot = (blue_charge_glow, red_charge_glow, 0.0, 0.0)
@@ -28324,10 +28463,10 @@ try:
         # reappears, suspect a new path that moves y while grounded.
         # Y fraction uses int() (not floor) to mirror the kernel's base_y.
         _by_f = render_y[slot] + RENDER_Y_OFFSET
-        renderer.owner_frac_offset[slot] = [
+        renderer.owner_frac_np[slot] = (
             render_x[slot] + 64.0 - math.floor(render_x[slot] + 64.0),
             _by_f - int(_by_f),
-            render_z[slot] + 64.0 - math.floor(render_z[slot] + 64.0)]
+            render_z[slot] + 64.0 - math.floor(render_z[slot] + 64.0))
         # Rotation-residual smoothing: stamp at quantized angles (~2.9 deg
         # steps), glide the remainder in the extract — slow turns/tilts move
         # as a rigid body instead of per-voxel lattice-snapping every frame.
@@ -28338,14 +28477,14 @@ try:
         _rot_q = round(render_rotation[slot] / 0.05) * 0.05
         _pitch_q = round(render_pitch[slot] / 0.05) * 0.05
         _roll_q = round(render_roll[slot] / 0.05) * 0.05
-        renderer.owner_rot_residual[slot] = [
+        renderer.owner_rot_residual_np[slot] = (
             render_rotation[slot] - _rot_q,
             render_pitch[slot] - _pitch_q,
-            render_roll[slot] - _roll_q]
-        renderer.owner_rot_pivot[slot] = [
+            render_roll[slot] - _roll_q)
+        renderer.owner_rot_pivot_np[slot] = (
             float(int(render_x[slot] + 64.0)) - 64.0,
             float(int(_by_f)),
-            float(int(render_z[slot] + 64.0)) - 64.0]
+            float(int(render_z[slot] + 64.0)) - 64.0)
         place_beetle_kernels[slot](
             render_x[slot], render_y[slot], render_z[slot],
             _rot_q, _pitch_q, _roll_q,
@@ -28360,6 +28499,9 @@ try:
             charge_glow_by_slot[slot],
             render_spray_aim[slot] * SPRAY_AIM_MAX,
             render_spider_aim[slot] * SPIDER_AIM_MAX)
+
+    perf_monitor.stop('br_stamp')
+    perf_monitor.start('br_assembly')
 
     # Render beetle assembly animations (voxel rain effect) - GPU accelerated
     g = globals()
@@ -28408,6 +28550,9 @@ try:
         _furg = (1.0 - max(0.0, bomb_fuse_timer) / BOMB_FUSE_TIME) ** 3
         append_fuse_to_assembly(_n_fuse, 2 + int(_furg * 4.0), _furg)
 
+    perf_monitor.stop('br_assembly')
+    perf_monitor.start('br_ladybug')
+
     # Clear and render ladybugs using bounded clearing (much faster than full grid scan)
     # Each ladybug clears both previous and current positions to prevent leftover voxels on movement
 
@@ -28415,21 +28560,24 @@ try:
     # (clear_ladybug_exact) instead of two margin-28 ~185k-cell sweeps each —
     # the stamp kernel records its own bounds, same trick as beetle stamps.
 
+    # (clear is MERGED into place_ladybug_kernel since 2026-12-16 — one launch
+    # per ladybug; standalone clear_ladybug_exact remains for despawn paths)
+
     # Render test ladybug (if active) — bounds slot 1
     if test_ladybug is not None:
-        clear_ladybug_exact(1)
         render_ladybug(test_ladybug, frame_dt, 1)
 
     # Render active ladybug cheerleaders — bounds slots 2+
     for _lb_i, ladybug in enumerate(active_ladybugs):
         _lb_slot = min(2 + _lb_i, MAX_LADYBUG_SLOTS - 1)  # >6 would share the last slot
-        clear_ladybug_exact(_lb_slot)
         render_ladybug(ladybug, frame_dt, _lb_slot)
 
     # Render flying referee ladybug — bounds slot 0
     if referee_ladybug is not None and referee_enabled:
-        clear_ladybug_exact(0)
         render_ladybug(referee_ladybug, frame_dt, 0)
+
+    perf_monitor.stop('br_ladybug')
+    perf_monitor.start('br_ufo')
 
     # Render UFO saucer and beam (interpolated for smooth movement)
     if ufo_mode:
@@ -28440,11 +28588,11 @@ try:
         # Sub-voxel glide (owner slot 9): the stamp quantizes with int(), the
         # extract adds back the dropped fraction — without this the saucer
         # voxel-stepped, visibly choppy at abduction carry speeds
-        renderer.owner_frac_offset[9] = [
+        renderer.owner_frac_np[9] = (
             ufo_render_x + simulation.n_grid / 2.0 - int(ufo_render_x + simulation.n_grid / 2.0),
             0.0,
-            ufo_render_z + simulation.n_grid / 2.0 - int(ufo_render_z + simulation.n_grid / 2.0)]
-        renderer.owner_rot_residual[9] = [0.0, 0.0, 0.0]
+            ufo_render_z + simulation.n_grid / 2.0 - int(ufo_render_z + simulation.n_grid / 2.0))
+        renderer.owner_rot_residual_np[9] = (0.0, 0.0, 0.0)
 
         # Clear previous and current positions (skip if overlapping render pos)
         clear_ufo_bounded(ufo_render_x, UFO_ALTITUDE, ufo_render_z)
@@ -28483,6 +28631,7 @@ try:
             # After fire phase ends, one final clear already happened above; stop clearing
             ufo_beam_needs_clear = False
 
+    perf_monitor.stop('br_ufo')
     perf_monitor.stop('beetle_render')
 
     # Update silk stuck to beetles/ball - positions need to match transforms
@@ -28865,6 +29014,10 @@ try:
                       red_scale_x, red_scale_y, camera.pos_x, camera.pos_z, red_reveal)
 
     # === SCENE RENDER TIMING ===
+    # One upload for all owner transforms staged this frame (beetles, balls,
+    # bomb, ladybug, UFO) — replaces ~9-21 per-element field writes
+    renderer.flush_owner_transforms()
+
     perf_monitor.start('scene_render')
 
     # Title screen uses special lighting aimed at title text
