@@ -95,6 +95,40 @@ someday) or spike hunting via the pacing attribution log.
 FEEL-PASS CHECKLIST still owed: close-quarters 4P horn brawls (pair windows),
 comet volley visuals + direct hits, floor settling/edge tipping/bowl arenas.
 
+## Part B lever 4 (PLANNED 2026-12-16): batch the contact-frame cluster kernel
+
+DIAGNOSIS: bc_response (0.77 avg, 3.25 max in the post-sprint heavy log)
+spikes on exactly the frames where beetles collide: beetle_collision() calls
+cluster_pair_kernel (fused occupied-scan x2 + collision-point scan + packed
+collision_pack readback) ONCE PER COLLIDING PAIR — a 4P scrum with 2-3
+simultaneous contacts pays 2-3 launch+syncs in the already-heaviest frames.
+Worth ~0.5-1.5ms at brawl peaks. Also the GC fix (landed same day) covers
+the unattributed 37-55ms stalls; after both, remaining physics rows are
+fixed launch overhead (~2.2ms/frame) and real simulation — sprint closed.
+
+DESIGN (serialize-inside-one-kernel — minimal divergence from today):
+1. Inputs: cluster_batch_data field (MAX_COLLISION_PAIRS, 6) = x1,z1,c1,
+   x2,z2,c2 per colliding pair, numpy-staged. Outputs: cluster_batch_pack
+   (MAX_COLLISION_PAIRS, 9) — per-pair copy of today's collision_pack.
+2. ONE kernel: ti.loop_config(serialize=True) outer loop over pairs,
+   body = exactly today's _occupied_scan x2 + _collision_point_scan,
+   REUSING the existing singleton occupied/hash fields (serial pair order
+   = safe, zero new memory). Writes pack row p. One launch + one to_numpy.
+3. Host: collect colliding pairs after the batched detection readback,
+   launch the cluster batch ONCE, then run the beetle_collision() response
+   loop with its pack row passed in (new precomputed_pack arg; the kernel
+   call inside beetle_collision skipped when provided).
+
+KNOWN DELTA (the one honesty caveat): today pair N's cluster scan sees
+positions ALREADY MUTATED by pair N-1's separation response (the calls
+interleave with responses). Batched, all scans use pre-response positions.
+Separation moves beetles sub-voxel per substep and the scan window is a
+±20-cell int-truncated box, so outcomes differ only when a separation
+nudge crosses an int boundary on a multi-contact frame — rare single-frame
+edge. Mitigation: --clusterbatch kill switch (old per-pair path kept),
+user feel-pass on 4P scrums, ledger entry either way. If ANY feel
+difference is reported, revert without argument.
+
 ## Part B (original plan, kept for rationale)
 
 Target: heavy 4P frame ~30ms → low-20s (physics 12.4 → ~7-8ms) with ZERO

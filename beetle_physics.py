@@ -612,6 +612,7 @@ class PerformanceMonitor:
             'br_assembly',      # └ assembly ghosts + bomb fuse rope
             'br_ladybug',       # └ ladybug clears + stamps (referee etc.)
             'br_ufo',           # └ UFO saucer/beam clears + stamps
+            'gc',               # scheduled garbage-collection sweeps (auto GC disabled)
             'ball_render',      # Ball rendering
             'background',       # Background animation + extraction
             'scene_render',     # renderer.render() call
@@ -676,8 +677,16 @@ class PerformanceMonitor:
                         deltas.append((self.current[cat] - avg, cat))
                     deltas.sort(reverse=True)
                     attrib = ", ".join(f"{c} +{d:.1f}ms" for d, c in deltas[:3] if d > 0.3)
+                    # Drill into the physics bucket: name this frame's top
+                    # physics sub-rows too (the dict still holds the current
+                    # frame's values at end_frame time)
+                    try:
+                        _pt = sorted(_physics_timing.items(), key=lambda kv: kv[1], reverse=True)[:3]
+                        _pt_s = " | phys: " + ", ".join(f"{k} {v:.1f}" for k, v in _pt if v > 0.5)
+                    except Exception:
+                        _pt_s = ""
                     self.spike_log.append((self.frame_count, period_ms,
-                                           attrib if attrib else "(no bucket grew — external/OS)"))
+                                           (attrib if attrib else "(no bucket grew — external/OS)") + _pt_s))
             self.frame_periods.append(period_ms)
         self._last_frame_ts = now_ts
 
@@ -814,6 +823,17 @@ _physics_timing = {
     'hz_bomb': 0.0,
     'hz_mines': 0.0,
     'hz_board': 0.0,
+    'hzc_cycle': 0.0,     # comet sub-laps (2026-12-16 spike hunt)
+    'hzc_telegraph': 0.0,
+    'hzc_update': 0.0,
+    'hzm_spawn': 0.0,     # mine sub-laps
+    'hzm_detonate': 0.0,
+    'pre_silk_sync': 0.0, # pre-substep silk count batch + to_numpy SYNC
+    'bot_ai': 0.0,        # get_bot_inputs (local: slots 2/3; online host: bot peers, nested in net_bots)
+    'net_prologue': 0.0,  # online: poll_messages / state sync / departures (pre-substep)
+    'net_bots': 0.0,      # online host: bot peer packet build + _handle_packet (incl. bot_ai)
+    'net_send': 0.0,      # online host: send_inputs_all per substep
+    'net_debug': 0.0,     # online: periodic responsiveness print
 }
 
 def get_physics_timing():
@@ -3110,6 +3130,10 @@ def _apply_bot_types():
 
 def reset_match():
     """Reset beetles to starting positions for new match"""
+    # Safe moment for a FULL GC (the auto collector is disabled; gen2 cycles
+    # otherwise only get swept here and at the scheduled gen1 interval)
+    import gc as _gc
+    _gc.collect()
     global match_winner, blue_celebrating, red_celebrating, victory_pulse_timer, victory_confetti_timer, previous_stinger_curvature, previous_tail_rotation, blue_horn_type, red_horn_type
     global blue_pulse_timer, red_pulse_timer, blue_confetti_timer, red_confetti_timer
     global silk_might_exist
@@ -10571,6 +10595,29 @@ def cluster_pair_kernel(x1: ti.f32, z1: ti.f32, c1: ti.i32,
     _collision_point_scan(c1, c2)
 
 
+# Lever 4 (perf_bigwins_plan.md, 2026-12-16): contact-frame cluster BATCH.
+# cluster_pair_kernel cost ~1 launch + 1 SYNC per colliding pair per substep
+# (multi-contact scrums paid 2-3x in the heaviest frames). The row variant
+# writes its pack into a per-pair row; launches queue in submission order on
+# one GPU stream (shared scan fields stay race-free), and the caller does ONE
+# readback for all pairs. --noclusterbatch = kill switch (legacy per-pair
+# launch+sync inside beetle_collision). KNOWN DELTA: all pairs' scans use
+# pre-response positions (legacy interleaved responses between pairs) — a
+# sub-voxel difference that matters only when a separation nudge crosses an
+# int cell boundary on a multi-contact frame.
+CLUSTER_BATCH = '--noclusterbatch' not in sys.argv
+cluster_batch_pack = ti.field(ti.f32, shape=(MAX_COLLISION_PAIRS, 9))
+
+@ti.kernel
+def cluster_pair_kernel_row(x1: ti.f32, z1: ti.f32, c1: ti.i32,
+                            x2: ti.f32, z2: ti.f32, c2: ti.i32, row: ti.i32):
+    _occupied_scan(x1, z1, c1, beetle1_occupied_x, beetle1_occupied_z, beetle1_occupied_count)
+    _occupied_scan(x2, z2, c2, beetle2_occupied_x, beetle2_occupied_z, beetle2_occupied_count)
+    _collision_point_scan(c1, c2)
+    for q in range(9):
+        cluster_batch_pack[row, q] = collision_pack[q]
+
+
 def calculate_horn_length(shaft_len, prong_len, horn_type):
     """Calculate actual horn reach based on geometry and beetle type
 
@@ -17820,9 +17867,12 @@ TIP_FACTOR = {"bombardier": 0.3, "spider": 0.6, "scorpion": 0.7}
 # stays tiny.
 _pair_tip_blend = {}
 
-def beetle_collision(b1, b2, params, precomputed_collision=None):
+def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pack=None):
     """Handle collision with voxel-perfect detection, pushing, and horn leverage.
 
+    precomputed_pack: this pair's cluster results row (lever 4 batch — the
+    caller pre-launched cluster_pair_kernel_row for all colliding pairs and
+    read ONE packed field; None = legacy per-pair launch + sync here).
     precomputed_collision: result from the batched check_collision_pairs_kernel
     (main loop); None falls back to a standalone single-pair kernel launch."""
     collision_stats['pairs_checked'] += 1
@@ -18376,14 +18426,19 @@ def beetle_collision(b1, b2, params, precomputed_collision=None):
             pair_tip_factor *= params.get("TIP_BONUS", 1.0)
             leg_contact_scale = 1.0  # ball impulse branch never uses it
         else:
-            # GPU-ACCELERATED, FUSED (perf_plan.md #4): both occupied scans +
-            # collision point in ONE launch instead of three
-            cluster_pair_kernel(float(b1.x), float(b1.z), int(b1.color),
-                                float(b2.x), float(b2.z), int(b2.color))
+            if precomputed_pack is not None:
+                # Lever 4: cluster already ran in the caller's batch — this
+                # pair's row, zero launches/syncs here
+                _cpk = precomputed_pack
+            else:
+                # GPU-ACCELERATED, FUSED (perf_plan.md #4): both occupied scans +
+                # collision point in ONE launch instead of three
+                cluster_pair_kernel(float(b1.x), float(b1.z), int(b1.color),
+                                    float(b2.x), float(b2.z), int(b2.color))
 
-            # Read ALL results in ONE sync (packed field; the old per-scalar
-            # [None] reads were ~8 round-trips per colliding pair)
-            _cpk = collision_pack.to_numpy()
+                # Read ALL results in ONE sync (packed field; the old per-scalar
+                # [None] reads were ~8 round-trips per colliding pair)
+                _cpk = collision_pack.to_numpy()
             collision_x = float(_cpk[0])
             collision_y = float(_cpk[1])
             collision_z = float(_cpk[2])
@@ -22633,6 +22688,8 @@ check_collision_pairs_kernel(1)
 check_collision_pairs_kernel_ball(1)
 cluster_pair_kernel(0.0, 0.0, int(simulation.BEETLE_BLUE),
                     0.0, 0.0, int(simulation.BEETLE_RED))
+cluster_pair_kernel_row(0.0, 0.0, int(simulation.BEETLE_BLUE),
+                        0.0, 0.0, int(simulation.BEETLE_RED), 0)
 update_loading(1)
 
 # PHASE 2: Death/explosion kernels
@@ -22842,6 +22899,20 @@ simulation.num_debris[None] = 0
 update_loading(10)  # Show full bar briefly
 print(f"[Timing] Total warmup: {time.perf_counter() - _t_warmup_start:.2f}s")
 print(f"[Timing] Total startup: {time.perf_counter() - simulation._startup_clock:.2f}s")
+
+# === GC MANAGEMENT (2026-12-16, frame_pacing follow-up) ===
+# Python's automatic gen2 collections caused 37-55ms mid-combat stalls that
+# showed in the spike log as frames where NO perf bucket grew (the cost lives
+# between our timers). Strategy: clean slate + freeze the (huge) startup
+# object graph out of future scans, disable the automatic collector, then pay
+# a tiny scheduled sweep from the main loop instead (gen0 every other frame,
+# gen1 every ~30s, full gen2 only at safe moments like reset_match).
+import gc
+gc.collect()
+gc.freeze()
+gc.disable()
+_gc_frame_counter = 0
+print("[GC] Automatic collector disabled — scheduled sweeps from the main loop")
 
 # Explode loading screen and immediately show title
 # (explosion particles will render naturally during title screen loop)
@@ -23501,6 +23572,7 @@ try:
     # Reset physics timing for this frame
     for key in _physics_timing:
         _physics_timing[key] = 0.0
+    _t_net_pro = time.perf_counter()  # net_prologue: poll/sync/departures block
 
     # === NETWORK POLLING (must happen every frame) ===
     if network_manager and game_state == GAME_STATE_ONLINE_PLAY:
@@ -23904,10 +23976,13 @@ try:
     # GPU SYNC OPTIMIZATION: Fetch silk counts ONCE per frame, BEFORE physics loop
     # This prevents GPU sync stalls on every physics iteration during network catch-up frames
     # Indices: 0=on_blue, 1=under_blue, 2=on_red, 3=under_red, 4=on_ball, 5=under_ball
+    _physics_timing['net_prologue'] += (time.perf_counter() - _t_net_pro) * 1000
     silk_counts = None
     if silk_might_exist:
+        _t_pre = time.perf_counter()
         simulation.batch_silk_counts()
         silk_counts = simulation.silk_counts_batched.to_numpy()
+        _physics_timing['pre_silk_sync'] += (time.perf_counter() - _t_pre) * 1000
 
     while accumulator >= PHYSICS_TIMESTEP:
         # Cap physics iterations to prevent freeze when many frames need catch-up
@@ -23929,14 +24004,20 @@ try:
             # routing, last-known-input fallback and the MSG_INPUTS_ALL
             # rebroadcast all exercise the same code a human guest would
             if network_manager.is_host and network_manager.bot_peers:
+                _t_nb = time.perf_counter()
                 for _bot_id in network_manager.bot_peers:
                     _bot_slot = network_manager.peers.get(_bot_id)
                     if _bot_slot is None or _bot_slot >= active_player_count:
                         continue
+                    _t_bot = time.perf_counter()
+                    _bot_in = get_bot_inputs(_bot_slot)
+                    _physics_timing['bot_ai'] += (time.perf_counter() - _t_bot) * 1000
                     _bot_pkt = struct.pack('>BIB', MSG_INPUT,
                                            input_buffer.current_frame,
-                                           get_bot_inputs(_bot_slot))
+                                           _bot_in)
                     network_manager._handle_packet(_bot_pkt, _bot_id, input_buffer)
+                # net_bots = packet build + _handle_packet (bot_ai split out)
+                _physics_timing['net_bots'] += (time.perf_counter() - _t_nb) * 1000
 
             # Check if we can simulate (have both players' inputs)
             if not input_buffer.can_simulate():
@@ -23973,10 +24054,13 @@ try:
             # Host redistributes the authoritative input set for this frame
             # (one small packet; guests predict ALL beetles from it)
             if network_manager.is_host:
+                _t_ns = time.perf_counter()
                 network_manager.send_inputs_all(input_buffer.current_frame,
                                                 list(enumerate(frame_inputs)))
+                _physics_timing['net_send'] += (time.perf_counter() - _t_ns) * 1000
 
             # === DEBUG: Network responsiveness logging (every 120 frames = ~2 sec) ===
+            _t_ndbg = time.perf_counter()
             if input_buffer.current_frame - input_buffer.debug_last_report >= 120:
                 role = "HOST" if network_manager.is_host else "GUEST"
                 frame_diff = input_buffer.remote_frame_received - input_buffer.current_frame
@@ -23989,6 +24073,7 @@ try:
                 input_buffer.debug_wait_count = 0
                 input_buffer.debug_predict_count = 0
                 input_buffer.debug_total_frames = 0
+            _physics_timing['net_debug'] += (time.perf_counter() - _t_ndbg) * 1000
         else:
             # LOCAL MODE: keyboard drives slot 0, controller/hotseat drives slot 1,
             # bots drive slots 2/3 (--local4). --canary: bots drive ALL slots
@@ -23998,8 +24083,10 @@ try:
             else:
                 input_buffer.add_local(frame_blue_inputs)
                 input_buffer.add_remote(1, input_buffer.current_frame, frame_red_inputs)
+            _t_bot = time.perf_counter()
             for _bot_slot in range(2, active_player_count):
                 input_buffer.add_remote(_bot_slot, input_buffer.current_frame, get_bot_inputs(_bot_slot))
+            _physics_timing['bot_ai'] += (time.perf_counter() - _t_bot) * 1000
             frame_inputs = input_buffer.get_frame_inputs(input_buffer.current_frame, active_player_count)
             blue_inputs, red_inputs = frame_inputs[0], frame_inputs[1]
             g['last_blue_inputs'] = blue_inputs
@@ -26766,6 +26853,7 @@ try:
             if cycle_pos < COMET_TELEGRAPH_DURATION:
                 # --- TELEGRAPH PHASE ---
                 # On first frame of new cycle, pick new strip position + rotation
+                _t_hzc = time.perf_counter()
                 if cycle_pos < PHYSICS_TIMESTEP * 2:
                     comet_cycle_count += 1
                     comet_rng.seed(hazard_seed + comet_cycle_count)
@@ -26836,7 +26924,10 @@ try:
                         comet_spawn_times.append(max(0.0, min(0.95, base_time + jitter)))
                     comet_spawn_times.sort()
 
+                _physics_timing['hzc_cycle'] += (time.perf_counter() - _t_hzc) * 1000
+
                 # Spawn warning particles — one circle per landing spot
+                _t_hzc = time.perf_counter()
                 comet_dust_timer += PHYSICS_TIMESTEP
                 if comet_dust_timer >= COMET_PARTICLE_INTERVAL:
                     comet_dust_timer -= COMET_PARTICLE_INTERVAL
@@ -26849,6 +26940,7 @@ try:
                     if _nspots > 0:
                         comet_batch_data.from_numpy(_comet_batch_np)
                         spawn_comet_telegraph_batch(_nspots, float(COMET_SPOT_RADIUS), float(comet_time))
+                _physics_timing['hzc_telegraph'] += (time.perf_counter() - _t_hzc) * 1000
 
             # --- COMET SPAWNING (random order, jittered timing) ---
             # Begins at telegraph START, not end (2026-12-15): fall time
@@ -26878,6 +26970,7 @@ try:
             # Update falling comets — runs during rain AND cooldown so comets
             # spawned late in the rain phase still reach the floor and explode
             if comet_impacts:
+                _t_hzc = time.perf_counter()
                 comet_dust_timer += PHYSICS_TIMESTEP
                 # PASS 1 (pure Python): advance timers + drift, stage airborne
                 # comets into the batch (fx flags cleared, set in pass 2)
@@ -27087,6 +27180,7 @@ try:
 
                 if comet_dust_timer >= COMET_PARTICLE_INTERVAL:
                     comet_dust_timer -= COMET_PARTICLE_INTERVAL
+                _physics_timing['hzc_update'] += (time.perf_counter() - _t_hzc) * 1000
 
         # === SUSTAINED SHOVE EFFECTS (comet floor blasts AND UFO laser hits) ===
         # Moved OUT of the comet_mode block (2026-12-12): UFO appends entries
@@ -27231,7 +27325,9 @@ try:
             mine_spawn_timer += PHYSICS_TIMESTEP
             if mine_spawn_timer >= MINE_SPAWN_INTERVAL and len(mines) < MINE_MAX:
                 mine_spawn_timer = 0.0
+                _t_hzm = time.perf_counter()
                 spawn_mine()
+                _physics_timing['hzm_spawn'] += (time.perf_counter() - _t_hzm) * 1000
             _mine_boom = []
             for _m in mines:
                 _m['age'] += PHYSICS_TIMESTEP
@@ -27294,10 +27390,13 @@ try:
                             spawn_portal_ring(_m['x'], float(_m['gy'] + 1), _m['z'],
                                               0.0, 1.0, 0.0, random.uniform(0.0, 6.28),
                                               0.6, 3, 1, 1.0, 0.15, 0.08, 0.0, 0.0)
+            _t_hzm = time.perf_counter()
             for _m in _mine_boom:
                 if not _m.get('dead'):
                     detonate_mine(_m)
                     _m['dead'] = True
+            if _mine_boom:
+                _physics_timing['hzm_detonate'] += (time.perf_counter() - _t_hzm) * 1000
             mines = [m for m in mines if not m.get('dead')]
         elif mines:
             clear_all_mines()  # Hazard switched off: sweep the field
@@ -28006,11 +28105,28 @@ try:
                 collision_stats['batch_check_ms'].append(_t_batch_ms)
                 _physics_timing['bc_batch'] += _t_batch_ms
                 _t_resp_start = time.perf_counter()
+                # Lever 4: pre-launch the cluster pipeline for ALL colliding
+                # pairs (async, ordered on one stream) + ONE readback — the
+                # legacy path paid a launch + full sync per colliding pair
+                _cluster_np = None
+                if CLUSTER_BATCH:
+                    _any_contact = False
+                    for _pi, (_bi, _bj) in enumerate(_active_pairs):
+                        if _pair_results[_pi]:
+                            cluster_pair_kernel_row(
+                                float(beetles[_bi].x), float(beetles[_bi].z), int(beetles[_bi].color),
+                                float(beetles[_bj].x), float(beetles[_bj].z), int(beetles[_bj].color), _pi)
+                            _any_contact = True
+                    if _any_contact:
+                        _cluster_np = cluster_batch_pack.to_numpy()
                 for _pi, (_bi, _bj) in enumerate(_active_pairs):
                     pair_collision_last[(_bi, _bj)] = int(_pair_results[_pi])
                     _t_pair_start = time.perf_counter()
                     beetle_collision(beetles[_bi], beetles[_bj], physics_params,
-                                     precomputed_collision=int(_pair_results[_pi]))
+                                     precomputed_collision=int(_pair_results[_pi]),
+                                     precomputed_pack=(_cluster_np[_pi]
+                                                       if _cluster_np is not None and _pair_results[_pi]
+                                                       else None))
                     _pair_hist = collision_stats['pair_time_ms'].setdefault((_bi, _bj), deque(maxlen=120))
                     _pair_hist.append((time.perf_counter() - _t_pair_start) * 1000)
                 _physics_timing['bc_response'] += (time.perf_counter() - _t_resp_start) * 1000
@@ -28032,6 +28148,22 @@ try:
     # ===== END FIXED TIMESTEP PHYSICS LOOP =====
     perf_monitor.stop('physics')
     _prev_frame_iters = physics_iterations_this_frame  # spiral breaker trigger
+
+    # UNACCOUNTED physics time (2026-12-16 spike hunt): bucket total minus the
+    # sum of all sub-rows = cost living BETWEEN the timed sections. Spike
+    # frames showed physics +24ms with named rows summing ~4 — this row makes
+    # the ghost visible in the breakdown and the spike drill-down.
+    # (Sub-laps hzc_*/hzm_*/bc_* double-count inside their parents — subtract
+    # parents only: the top-level section rows.)
+    _pt_sections = ('input_controls', 'beetle_physics', 'ball_physics',
+                    'all_particles_total', 'death_explosions', 'respawn_timers',
+                    'hazards', 'floor_collision', 'beetle_collision',
+                    'pre_silk_sync', 'net_prologue', 'net_bots', 'net_send', 'net_debug')
+    # bot_ai only counts separately in LOCAL mode (online it's nested in net_bots)
+    _pt_bot_local = 0.0 if game_state == GAME_STATE_ONLINE_PLAY else _physics_timing.get('bot_ai', 0.0)
+    _physics_timing['phys_unaccounted'] = max(
+        0.0, perf_monitor.current['physics']
+        - sum(_physics_timing.get(_k, 0.0) for _k in _pt_sections) - _pt_bot_local)
 
     # Record this frame's physics breakdown into rolling history (for perf log avg/max)
     for _pt_key, _pt_val in _physics_timing.items():
@@ -32598,6 +32730,21 @@ try:
             save_perf_log()
             print(f"[Canary] Complete ({CANARY_SECONDS:.0f}s of play) — perf log saved, exiting")
             break
+
+    # Scheduled GC sweeps (automatic collector is disabled — see the setup
+    # after warmup). gen0 every other frame is typically <0.3ms; gen1 every
+    # ~30s a few ms; gen2 only at reset_match. Kills the 37-55ms stalls.
+    # Gen1 every 10 frames, NOT every 1800: a collection's cost scales with
+    # how many objects piled up in the generations it scans. Every-1800
+    # let ~900 gen0-survivor batches pile into gen1 -> one ~70ms sweep (spike
+    # log frame 1799). Every-10 keeps gen1 tiny so each sweep is a sliver.
+    _gc_frame_counter += 1
+    perf_monitor.start('gc')
+    if _gc_frame_counter % 10 == 0:
+        gc.collect(1)
+    elif _gc_frame_counter % 2 == 0:
+        gc.collect(0)
+    perf_monitor.stop('gc')
 
     # === END FRAME TIMING ===
     perf_monitor.stop('frame_total')
