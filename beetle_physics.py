@@ -804,6 +804,16 @@ _physics_timing = {
     'hazards': 0.0,
     'floor_collision': 0.0,
     'beetle_collision': 0.0,
+    'bc_batch': 0.0,      # └ pair fill + upload + kernel + readback sync
+    'bc_response': 0.0,   # └ Python beetle_collision() response loop
+    'hz_tornado': 0.0,    # hazards bucket split (perf_bigwins Part B)
+    'hz_sandstorm': 0.0,
+    'hz_ufo': 0.0,
+    'hz_ice': 0.0,
+    'hz_comet': 0.0,
+    'hz_bomb': 0.0,
+    'hz_mines': 0.0,
+    'hz_board': 0.0,
 }
 
 def get_physics_timing():
@@ -4786,7 +4796,7 @@ def spawn_mine():
             continue
         _gx = int(_sx + 64.0)
         _gz = int(_sz + 64.0)
-        _fl = floor_height_cache[_gx, _gz]
+        _fl = float(floor_height_np[_gx, _gz])
         if _fl < -500.0:
             continue
         _gy = int(_fl + RENDER_Y_OFFSET) + 1  # One voxel above the floor top
@@ -5849,11 +5859,29 @@ def build_floor_height_cache_kernel():
                         highest_y = world_y
         floor_height_cache[i, k] = highest_y
 
+# Python-side numpy mirror of floor_height_cache (perf_bigwins Part B lever 3,
+# 2026-12-16): check_floor_collision was a RETURNING kernel = launch + full
+# GPU sync per call, fired up to 8x/substep (4 beetles + 4 balls). The cache
+# only changes on arena rebuild (single writer path below), so a numpy mirror
+# makes every probe a ~2us window-max with zero launches. The kernel remains
+# defined as the instant revert.
+floor_height_np = np.full((128, 128), -1000.0, dtype=np.float32)
+
+def probe_floor_height(world_x, world_z):
+    """Python replacement for the check_floor_collision kernel: 7x7 window max
+    over the numpy mirror. Identical math — the kernel's index clamping only
+    duplicated cells already inside the clipped window."""
+    cx = int(world_x + 64.0)
+    cz = int(world_z + 64.0)
+    return float(floor_height_np[max(0, min(127, cx - 3)):max(1, min(128, cx + 4)),
+                                 max(0, min(127, cz - 3)):max(1, min(128, cz + 4))].max())
+
 def build_floor_height_cache():
     """Build/rebuild the floor height cache (call after arena init or ball mode toggle)"""
-    global floor_cache_ball, bomb_landing_spots
+    global floor_cache_ball, bomb_landing_spots, floor_height_np
     bomb_landing_spots = None  # Arena changed: bomb landing-spot list is stale
     build_floor_height_cache_kernel()
+    floor_height_np = floor_height_cache.to_numpy()  # refresh the Python mirror
     # Invalidate Python-level position caches so they re-query the new Taichi cache.
     # Without this, a stale cached -1000 (no floor) can persist after arena rebuild,
     # causing entities to fall through the floor.
@@ -6391,15 +6419,72 @@ def check_collision_kernel(x1: ti.f32, z1: ti.f32, y1: ti.f32, x2: ti.f32, z2: t
 # physics cost. Detection logic is shared via _column_pair_contact.
 MAX_COLLISION_PAIRS = 18  # 6 beetle pairs (4P) + up to 12 (beetle x ball) pairs (MB3 batch — the ball checks share these fields in a SEPARATE launch earlier in the substep)
 PAIR_TILE = 77           # max intersection box width (2 * 38 reach + 1)
-pair_check_data = ti.field(dtype=ti.f32, shape=(MAX_COLLISION_PAIRS, 6))   # x1, z1, y1, x2, z2, y2
+# Cols 0-5: x1, z1, y1, x2, z2, y2. Cols 6-9 (2026-12-16, perf_bigwins_plan
+# Part B): per-pair XZ scan window [x_min, x_max) [z_min, z_max) from the
+# STAMPED AABB intersection — the grid only holds beetle voxels inside the
+# stamp bounds, so scanning only where both entities' AABBs overlap (+2
+# margin for the column test's cardinal-neighbor edge checks) is detection-
+# identical to the old fixed REACH=38 window at a fraction of the columns.
+# --fullpairwindow restores the old full windows (kill switch + A/B).
+pair_check_data = ti.field(dtype=ti.f32, shape=(MAX_COLLISION_PAIRS, 10))
 pair_check_colors = ti.field(dtype=ti.i32, shape=(MAX_COLLISION_PAIRS, 2))
 pair_check_result = ti.field(dtype=ti.i32, shape=MAX_COLLISION_PAIRS)
 # P1 fill fix (ball_perf_plan.md, benchmarked 2026-07-18): writing these
 # fields element-by-element from Python costs ~26us PER WRITE through the
 # Taichi runtime — ~2.5ms/substep at 12 rows, the top ball cost by far.
 # Stage rows in numpy, upload with ONE from_numpy per batch (~0.1ms flat).
-_pair_np_data = np.zeros((MAX_COLLISION_PAIRS, 6), dtype=np.float32)
+_pair_np_data = np.zeros((MAX_COLLISION_PAIRS, 10), dtype=np.float32)
 _pair_np_colors = np.zeros((MAX_COLLISION_PAIRS, 2), dtype=np.int32)
+
+FULL_PAIR_WINDOW = '--fullpairwindow' in sys.argv  # kill switch: old REACH windows
+_beetle_bounds_cache = None  # beetle_stamp_bounds.to_numpy(), refreshed after stamps
+
+def _pair_window_beetles(slot_a, slot_b, cx1, cz1, cx2, cz2):
+    """XZ scan window for a beetle-beetle pair: stamped-AABB intersection +2.
+    Fallback (no bounds yet, or --fullpairwindow) = the OLD center-based
+    REACH=38 window, byte-identical to the pre-2026-12-16 kernel. NOTE both
+    windows are <=77 wide (PAIR_TILE) by construction: the old one via the
+    dist<=76 rejection, the new one via max stamp extent (~45) + margins."""
+    _c1x = int(cx1 + 64.0)
+    _c1z = int(cz1 + 64.0)
+    _c2x = int(cx2 + 64.0)
+    _c2z = int(cz2 + 64.0)
+    fx0 = float(max(_c1x, _c2x) - 38)
+    fx1 = float(min(_c1x, _c2x) + 39)
+    fz0 = float(max(_c1z, _c2z) - 38)
+    fz1 = float(min(_c1z, _c2z) + 39)
+    b = _beetle_bounds_cache
+    if FULL_PAIR_WINDOW or b is None:
+        return fx0, fx1, fz0, fz1
+    a = b[slot_a]
+    c = b[slot_b]
+    if a[3] < a[0] or c[3] < c[0]:  # sentinel: nothing stamped yet
+        return fx0, fx1, fz0, fz1
+    x0 = float(max(a[0], c[0]) - 2)
+    x1 = float(min(a[3], c[3]) + 3)  # inclusive max -> exclusive, +2 margin
+    z0 = float(max(a[2], c[2]) - 2)
+    z1 = float(min(a[5], c[5]) + 3)
+    return x0, max(x0, x1), z0, max(z0, z1)
+
+def _pair_window_ball(slot, ball_cx, ball_cz):
+    """XZ window for a ball-beetle pair: the old ball tile (+-12 around the
+    ball center, the proven occupancy guarantee) intersected with the
+    beetle's stamped AABB +2."""
+    bx0 = float(ball_cx - 12)
+    bx1 = float(ball_cx + 13)
+    bz0 = float(ball_cz - 12)
+    bz1 = float(ball_cz + 13)
+    b = _beetle_bounds_cache
+    if FULL_PAIR_WINDOW or b is None:
+        return bx0, bx1, bz0, bz1
+    a = b[slot]
+    if a[3] < a[0]:
+        return bx0, bx1, bz0, bz1
+    x0 = max(bx0, float(a[0] - 2))
+    x1 = min(bx1, float(a[3] + 3))
+    z0 = max(bz0, float(a[2] - 2))
+    z1 = min(bz1, float(a[5] + 3))
+    return x0, max(x0, x1), z0, max(z0, z1)
 
 @ti.kernel
 def check_collision_pairs_kernel(pair_count: ti.i32):
@@ -6432,11 +6517,12 @@ def check_collision_pairs_kernel(pair_count: ti.i32):
             dz = center1_z - center2_z
             dist_sq = dx * dx + dz * dz
             if dist_sq <= 5776:  # same too_far rejection as single-pair kernel
-                REACH = 38
-                x_min = ti.max(0, ti.max(center1_x, center2_x) - REACH)
-                x_max = ti.min(simulation.n_grid, ti.min(center1_x, center2_x) + REACH + 1)
-                z_min = ti.max(0, ti.max(center1_z, center2_z) - REACH)
-                z_max = ti.min(simulation.n_grid, ti.min(center1_z, center2_z) + REACH + 1)
+                # Per-pair window from cols 6-9 (stamped-AABB intersection, or
+                # the old REACH window as fallback — Python fill decides)
+                x_min = ti.max(0, int(pair_check_data[p, 6]))
+                x_max = ti.min(simulation.n_grid, int(pair_check_data[p, 7]))
+                z_min = ti.max(0, int(pair_check_data[p, 8]))
+                z_max = ti.min(simulation.n_grid, int(pair_check_data[p, 9]))
 
                 gx = x_min + ix
                 gz = z_min + iz
@@ -6478,11 +6564,12 @@ def check_collision_pairs_kernel_ball(pair_count: ti.i32):
             dz = center1_z - ball_cz
             dist_sq = dx * dx + dz * dz
             if dist_sq <= 5776:  # same too_far rejection as the shared kernel
-                HALF_TILE = ti.static(BALL_PAIR_TILE // 2)
-                x_min = ti.max(0, ball_cx - HALF_TILE)
-                x_max = ti.min(simulation.n_grid, ball_cx + HALF_TILE + 1)
-                z_min = ti.max(0, ball_cz - HALF_TILE)
-                z_max = ti.min(simulation.n_grid, ball_cz + HALF_TILE + 1)
+                # Per-pair window from cols 6-9 (old ball tile intersected
+                # with the beetle's stamped AABB — Python fill decides)
+                x_min = ti.max(0, int(pair_check_data[p, 6]))
+                x_max = ti.min(simulation.n_grid, int(pair_check_data[p, 7]))
+                z_min = ti.max(0, int(pair_check_data[p, 8]))
+                z_max = ti.min(simulation.n_grid, int(pair_check_data[p, 9]))
 
                 gx = x_min + ix
                 gz = z_min + iz
@@ -15794,7 +15881,12 @@ def spawn_ufo_beam_sparks(target_x: ti.f32, target_z: ti.f32, time_val: ti.f32):
 
 @ti.kernel
 def spawn_comet_telegraph(spot_x: ti.f32, spot_z: ti.f32, radius: ti.f32, phase: ti.f32):
-    """Spawn pulsing red circle particles at a single comet landing spot"""
+    """Pulsing red circle at ONE landing spot (single-call wrapper — the
+    telegraph phase uses spawn_comet_telegraph_batch)"""
+    _comet_telegraph_fx(spot_x, spot_z, radius, phase)
+
+@ti.func
+def _comet_telegraph_fx(spot_x, spot_z, radius, phase):
     floor_y = RENDER_Y_OFFSET + 0.5
     pulse = 0.5 + 0.5 * ti.sin(phase * 8.0)
     for i in range(10):
@@ -15822,7 +15914,13 @@ def spawn_comet_telegraph(spot_x: ti.f32, spot_z: ti.f32, radius: ti.f32, phase:
 @ti.kernel
 def spawn_comet_body(x: ti.f32, y: ti.f32, z: ti.f32,
                      vx_in: ti.f32, vy_in: ti.f32, vz_in: ti.f32):
-    """Spawn bright particle cluster for comet head — elongated oval along velocity"""
+    """Spawn bright particle cluster for comet head (single-call wrapper —
+    the per-substep rain path uses spawn_comet_fx_batch)"""
+    _comet_body_fx(x, y, z, vx_in, vy_in, vz_in)
+
+@ti.func
+def _comet_body_fx(x, y, z, vx_in, vy_in, vz_in):
+    """Comet head particle cluster — elongated oval along velocity"""
     # Normalize velocity to get travel direction
     spd = ti.sqrt(vx_in * vx_in + vy_in * vy_in + vz_in * vz_in)
     dx = 0.0
@@ -15886,7 +15984,11 @@ def spawn_comet_body(x: ti.f32, y: ti.f32, z: ti.f32,
 
 @ti.kernel
 def spawn_comet_trail(x: ti.f32, y: ti.f32, z: ti.f32):
-    """Spawn ember trail particles behind falling comet"""
+    """Spawn ember trail particles behind falling comet (single-call wrapper)"""
+    _comet_trail_fx(x, y, z)
+
+@ti.func
+def _comet_trail_fx(x, y, z):
     for i in range(10):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
@@ -15905,6 +16007,61 @@ def spawn_comet_trail(x: ti.f32, y: ti.f32, z: ti.f32):
             cb = 0.05
             simulation.debris_material[idx] = ti.math.vec3(cr, cg, cb)
             simulation.debris_lifetime[idx] = 0.4 + ti.random() * 0.3
+
+# Batched comet processing (perf_bigwins Part B, 2026-12-16): the rain loop
+# used to launch check_comet_collision PER COMET PER SUBSTEP plus trail/body
+# spawn kernels (~40 launches/substep in a volley) and read the hit fields
+# element-wise from Python (~26us each) — hz_comet 2.4ms avg / 10ms spikes.
+# Now: ONE check launch + ONE packed readback + ONE fx launch per substep.
+MAX_COMET_CHECKS = 24
+comet_batch_data = ti.field(ti.f32, shape=(MAX_COMET_CHECKS, 7))   # x, y, z, vx, vy, vz, fx_flag
+comet_batch_hit = ti.field(ti.f32, shape=(MAX_COMET_CHECKS, 4, 4))  # per slot: hit, wx, wy, wz
+_comet_batch_np = np.zeros((MAX_COMET_CHECKS, 7), dtype=np.float32)
+
+@ti.kernel
+def check_comet_collision_batch(n: ti.i32):
+    """Voxel-perfect comet-vs-beetle checks for ALL airborne comets in one
+    launch. Scan logic identical to check_comet_collision; results packed
+    into one f32 field so the host does ONE to_numpy."""
+    for c, s in ti.ndrange(MAX_COMET_CHECKS, 4):
+        comet_batch_hit[c, s, 0] = 0.0
+    for c in range(n):
+        n_half = simulation.n_grid / 2.0
+        cx = int(comet_batch_data[c, 0] + n_half)
+        cy = int(comet_batch_data[c, 1])
+        cz = int(comet_batch_data[c, 2] + n_half)
+        for dx in range(-3, 4):
+            for dy in range(-3, 4):
+                for dz in range(-3, 4):
+                    gx = cx + dx
+                    gy = cy + dy
+                    gz = cz + dz
+                    if 0 <= gx < simulation.n_grid and 0 <= gy < simulation.n_grid and 0 <= gz < simulation.n_grid:
+                        vtype = simulation.voxel_type[gx, gy, gz]
+                        owner = simulation.beetle_owner(vtype)
+                        if owner >= 0:
+                            if comet_batch_hit[c, owner, 0] == 0.0:
+                                comet_batch_hit[c, owner, 1] = float(gx) - n_half
+                                comet_batch_hit[c, owner, 2] = float(gy)
+                                comet_batch_hit[c, owner, 3] = float(gz) - n_half
+                            comet_batch_hit[c, owner, 0] = 1.0
+
+@ti.kernel
+def spawn_comet_telegraph_batch(n: ti.i32, radius: ti.f32, phase: ti.f32):
+    """Telegraph circles for ALL landing spots in one launch (x in col 0,
+    z in col 2 of comet_batch_data) — replaces ~16 launches per tick."""
+    for c in range(n):
+        _comet_telegraph_fx(comet_batch_data[c, 0], comet_batch_data[c, 2], radius, phase)
+
+@ti.kernel
+def spawn_comet_fx_batch(n: ti.i32):
+    """Trail + head particles for every comet whose fx_flag is set — one
+    launch replaces 2 launches per comet per substep."""
+    for c in range(n):
+        if comet_batch_data[c, 6] > 0.5:
+            _comet_trail_fx(comet_batch_data[c, 0], comet_batch_data[c, 1], comet_batch_data[c, 2])
+            _comet_body_fx(comet_batch_data[c, 0], comet_batch_data[c, 1], comet_batch_data[c, 2],
+                           comet_batch_data[c, 3], comet_batch_data[c, 4], comet_batch_data[c, 5])
 
 @ti.kernel
 def spawn_comet_impact(x: ti.f32, y: ti.f32, z: ti.f32):
@@ -22425,6 +22582,8 @@ check_collision_kernel(0.0, 0.0, 0.0, 100.0, 100.0, 0.0, simulation.BEETLE_BLUE,
 # Warm up the batched all-pairs kernel with the same pair
 pair_check_data[0, 3] = 100.0
 pair_check_data[0, 4] = 100.0
+pair_check_data[0, 7] = 77.0  # warmup window x_max (cols 6-9 pair window)
+pair_check_data[0, 9] = 77.0  # warmup window z_max
 pair_check_colors[0, 0] = simulation.BEETLE_BLUE
 pair_check_colors[0, 1] = simulation.BEETLE_RED
 check_collision_pairs_kernel(1)
@@ -22479,6 +22638,9 @@ spawn_comet_body(0.0, -100.0, 0.0, 0.0, 0.0, 0.0)
 spawn_comet_trail(0.0, -100.0, 0.0)
 spawn_comet_impact(0.0, -100.0, 0.0)
 check_comet_collision(0.0, -100.0, 0.0)
+check_comet_collision_batch(0)  # warm the batched comet kernels (perf_bigwins B)
+spawn_comet_fx_batch(0)
+spawn_comet_telegraph_batch(0, 4.0, 0.0)
 # Board break hazard warmup (debris-based kernels)
 spawn_board_break_telegraph(0.0, -100.0, 0.0)
 spawn_board_break_vibrate(0.0, -100.0)
@@ -23423,7 +23585,7 @@ try:
 
                 # Clamp to floor so corrections never leave us under the arena
                 if beetle.active:
-                    floor_y = check_floor_collision(float(beetle.x), float(beetle.z))
+                    floor_y = probe_floor_height(beetle.x, beetle.z)
                     if floor_y > -100.0:
                         floor_surface = floor_y + 0.5
                         if beetle.y < floor_surface:
@@ -23536,7 +23698,7 @@ try:
                     # Grounded vs airborne changes who owns the vertical axis:
                     # grounded -> local floor contact owns small y (blending fights
                     # it and shakes); airborne -> host trajectory owns y fully
-                    floor_y = check_floor_collision(float(opp.x), float(opp.z))
+                    floor_y = probe_floor_height(opp.x, opp.z)
                     floor_surface = floor_y + 0.5 if floor_y > -100.0 else None
                     airborne = floor_surface is None or opp.y > floor_surface + 0.75 or tgt['y'] > floor_surface + 0.75
 
@@ -24366,6 +24528,11 @@ try:
                     _pair_np_data[_row, 3] = _pb.x
                     _pair_np_data[_row, 4] = _pb.z
                     _pair_np_data[_row, 5] = _pb.y
+                    _pw = _pair_window_ball(_ps, int(_pb.x + 64.0), int(_pb.z + 64.0))
+                    _pair_np_data[_row, 6] = _pw[0]
+                    _pair_np_data[_row, 7] = _pw[1]
+                    _pair_np_data[_row, 8] = _pw[2]
+                    _pair_np_data[_row, 9] = _pw[3]
                     _pair_np_colors[_row, 0] = _pbb.color
                     _pair_np_colors[_row, 1] = _pb.color
                     _ballpair_rows.append((_pb.index, _ps))
@@ -25949,6 +26116,8 @@ try:
         # === HAZARDS TIMING: tornado/sandstorm/ufo/comet/board break (+ the
         # downwash block above) previously landed in the floor_collision
         # bucket - now measured separately so hazard arenas show their cost
+        _t_hz_mark = time.perf_counter()  # per-hazard lap timing
+
         # === ARENA TORNADO HAZARD ===
         if tornado_mode:
             # Update deterministic variable-speed Lissajous path (same on host and guest)
@@ -25984,7 +26153,7 @@ try:
                 grid_cz = int(tornado_z + simulation.n_grid / 2.0)
                 ground_spawn_y = -1.0
                 if 0 <= grid_cx < 128 and 0 <= grid_cz < 128:
-                    cached_floor = floor_height_cache[grid_cx, grid_cz]
+                    cached_floor = float(floor_height_np[grid_cx, grid_cz])
                     if cached_floor > -500.0:
                         ground_spawn_y = RENDER_Y_OFFSET + cached_floor + 0.5
                 spawn_tornado_ground_dust(tornado_x, tornado_z, tornado_time, ground_spawn_y)
@@ -26042,6 +26211,8 @@ try:
                         local_z = -dir_x * sin_r + dir_z * cos_r
                         beetle.roll_velocity += local_x * tip_mag / max(beetle.roll_inertia, 0.1)
                         beetle.pitch_velocity += local_z * tip_mag / max(beetle.pitch_inertia, 0.1)
+
+        _hz_now = time.perf_counter(); _physics_timing['hz_tornado'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
 
         # === ARENA SANDSTORM HAZARD ===
         if sandstorm_mode:
@@ -26129,6 +26300,8 @@ try:
                         beetle.rotation += SANDSTORM_YAW * sandstorm_force_intensity * PHYSICS_TIMESTEP * math.sin(sandstorm_time * 3.0)
 
         # === UFO ABDUCTION (tractor variant: cycle clock frozen while active) ===
+        _hz_now = time.perf_counter(); _physics_timing['hz_sandstorm'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
+
         if ufo_mode and ufo_abduct_state != 0:
             ufo_abduct_timer += PHYSICS_TIMESTEP
             # prev updated EVERY substep (hover included) — stale prev on the
@@ -26467,6 +26640,8 @@ try:
                             else:
                                 comet_shove_effects.append([_ub, dir_x, dir_z, UFO_SHOVE_DURATION, UFO_SHOVE_FORCE * 3.0, UFO_SHOVE_TIP])
 
+        _hz_now = time.perf_counter(); _physics_timing['hz_ufo'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
+
         # === ARENA ICE PATCHES HAZARD ===
         if ice_mode:
             ice_time += PHYSICS_TIMESTEP
@@ -26498,6 +26673,8 @@ try:
                 hole_center_z[None] = 0.0
                 renderer.hole_params[None] = [0.0, 0.0, 0.0]
                 renderer.set_hole_active(False)
+
+        _hz_now = time.perf_counter(); _physics_timing['hz_ice'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
 
         # === COMET RAIN HAZARD ===
         if comet_mode:
@@ -26586,9 +26763,15 @@ try:
                 comet_dust_timer += PHYSICS_TIMESTEP
                 if comet_dust_timer >= COMET_PARTICLE_INTERVAL:
                     comet_dust_timer -= COMET_PARTICLE_INTERVAL
-                    for spot in comet_landing_spots:
-                        spawn_comet_telegraph(float(spot[0]), float(spot[1]),
-                                              float(COMET_SPOT_RADIUS), float(comet_time))
+                    # ONE launch for all spots (was one per spot — the same
+                    # launch-count disease as the rain loop, perf_bigwins B)
+                    _nspots = min(len(comet_landing_spots), MAX_COMET_CHECKS)
+                    for _si in range(_nspots):
+                        _comet_batch_np[_si, 0] = comet_landing_spots[_si][0]
+                        _comet_batch_np[_si, 2] = comet_landing_spots[_si][1]
+                    if _nspots > 0:
+                        comet_batch_data.from_numpy(_comet_batch_np)
+                        spawn_comet_telegraph_batch(_nspots, float(COMET_SPOT_RADIUS), float(comet_time))
 
             # --- COMET SPAWNING (random order, jittered timing) ---
             # Begins at telegraph START, not end (2026-12-15): fall time
@@ -26619,25 +26802,48 @@ try:
             # spawned late in the rain phase still reach the floor and explode
             if comet_impacts:
                 comet_dust_timer += PHYSICS_TIMESTEP
-                for impact in comet_impacts:
+                # PASS 1 (pure Python): advance timers + drift, stage airborne
+                # comets into the batch (fx flags cleared, set in pass 2)
+                _cc_row_of = {}
+                for _ci, impact in enumerate(comet_impacts):
                     if impact[3]:
                         continue  # Already impacted
                     impact[2] -= PHYSICS_TIMESTEP
-                    # Drift comet horizontally
+                    impact[0] += impact[4] * PHYSICS_TIMESTEP
+                    impact[1] += impact[5] * PHYSICS_TIMESTEP
+                    if impact[2] > 0 and len(_cc_row_of) < MAX_COMET_CHECKS:
+                        _ri = len(_cc_row_of)
+                        _cc_row_of[_ci] = _ri
+                        _comet_batch_np[_ri, 0] = impact[0]
+                        _comet_batch_np[_ri, 1] = (RENDER_Y_OFFSET + 0.5) + impact[2] * COMET_FALL_SPEED
+                        _comet_batch_np[_ri, 2] = impact[1]
+                        _comet_batch_np[_ri, 3] = impact[4]
+                        _comet_batch_np[_ri, 4] = -COMET_FALL_SPEED
+                        _comet_batch_np[_ri, 5] = impact[5]
+                        _comet_batch_np[_ri, 6] = 0.0
+                # ONE check launch + ONE packed readback for all airborne comets
+                _hit_np = None
+                if _cc_row_of:
+                    comet_batch_data.from_numpy(_comet_batch_np)
+                    check_comet_collision_batch(len(_cc_row_of))
+                    _hit_np = comet_batch_hit.to_numpy()
+                _fx_rows = len(_cc_row_of)  # extra fx rows (hole-fallers) appended past these
+
+                # PASS 2: responses + fx staging (logic unchanged from the
+                # per-comet version; hit data now numpy-sourced)
+                for _ci, impact in enumerate(comet_impacts):
+                    if impact[3]:
+                        continue
                     hvx, hvz = impact[4], impact[5]
-                    impact[0] += hvx * PHYSICS_TIMESTEP
-                    impact[1] += hvz * PHYSICS_TIMESTEP
                     current_y = (RENDER_Y_OFFSET + 0.5) + impact[2] * COMET_FALL_SPEED
                     cx, cz = impact[0], impact[1]
 
                     # Check direct beetle hit — voxel-perfect collision (like UFO beam)
                     hit_beetle = False
-                    if impact[2] > 0:
-                        check_comet_collision(float(cx), float(cz), float(current_y))
-                        # EVERY slot (kernel fills comet_hit[4]; the consumer
-                        # previously read only slots 0/1)
-                        _comet_slots = [(beetles[_cs], comet_hit[_cs],
-                                         comet_hit_pos[_cs] if comet_hit[_cs] else None)
+                    if impact[2] > 0 and _ci in _cc_row_of:
+                        _hrow = _hit_np[_cc_row_of[_ci]]
+                        _comet_slots = [(beetles[_cs], _hrow[_cs, 0] > 0.5,
+                                         _hrow[_cs, 1:4] if _hrow[_cs, 0] > 0.5 else None)
                                         for _cs in range(active_player_count)]
                         if any(_ch for _cb, _ch, _cp in _comet_slots):
                             hit_beetle = True
@@ -26752,12 +26958,13 @@ try:
                                 gx = int(cx + 64.0)
                                 gz = int(cz + 64.0)
                                 if 0 <= gx < 128 and 0 <= gz < 128:
-                                    if floor_height_cache[gx, gz] < -500.0:
+                                    if floor_height_np[gx, gz] < -500.0:
                                         over_hole = True
                         if not over_hole and comet_dust_timer >= COMET_PARTICLE_INTERVAL:
-                            spawn_comet_trail(float(cx), float(current_y), float(cz))
-                            spawn_comet_body(float(cx), float(current_y), float(cz),
-                                             float(hvx), float(-COMET_FALL_SPEED), float(hvz))
+                            # Airborne: flag the comet's existing batch row for
+                            # the single fx launch below
+                            if _ci in _cc_row_of:
+                                _comet_batch_np[_cc_row_of[_ci], 6] = 1.0
                     else:
                         # Reached floor level — check if in any hole first
                         in_hole = False
@@ -26772,14 +26979,21 @@ try:
                             gx = int(cx + 64.0)
                             gz = int(cz + 64.0)
                             if 0 <= gx < 128 and 0 <= gz < 128:
-                                if floor_height_cache[gx, gz] < -500.0:
+                                if floor_height_np[gx, gz] < -500.0:
                                     in_hole = True
                         if in_hole:
-                            # Keep falling through the hole, spawn trail as it goes down
-                            if comet_dust_timer >= COMET_PARTICLE_INTERVAL:
-                                spawn_comet_trail(float(cx), float(current_y), float(cz))
-                                spawn_comet_body(float(cx), float(current_y), float(cz),
-                                                 float(hvx), float(-COMET_FALL_SPEED), float(hvz))
+                            # Keep falling through the hole, spawn trail as it
+                            # goes down (hole-fallers have no check row — append
+                            # a dedicated fx row)
+                            if comet_dust_timer >= COMET_PARTICLE_INTERVAL and _fx_rows < MAX_COMET_CHECKS:
+                                _comet_batch_np[_fx_rows, 0] = cx
+                                _comet_batch_np[_fx_rows, 1] = current_y
+                                _comet_batch_np[_fx_rows, 2] = cz
+                                _comet_batch_np[_fx_rows, 3] = hvx
+                                _comet_batch_np[_fx_rows, 4] = -COMET_FALL_SPEED
+                                _comet_batch_np[_fx_rows, 5] = hvz
+                                _comet_batch_np[_fx_rows, 6] = 1.0
+                                _fx_rows += 1
                             # Kill it once it's far enough below floor
                             if current_y < RENDER_Y_OFFSET - 20.0:
                                 impact[3] = True
@@ -26787,6 +27001,12 @@ try:
                             impact[3] = True
                             spawn_comet_impact(float(cx), float(RENDER_Y_OFFSET + 0.5), float(cz))
                             apply_comet_knockback(cx, cz, COMET_IMPACT_RADIUS)
+
+                # ONE fx launch for every flagged row (airborne trails +
+                # hole-fallers) — launch-only, no readback
+                if _fx_rows > 0 and _comet_batch_np[:_fx_rows, 6].any():
+                    comet_batch_data.from_numpy(_comet_batch_np)
+                    spawn_comet_fx_batch(_fx_rows)
 
                 if comet_dust_timer >= COMET_PARTICLE_INTERVAL:
                     comet_dust_timer -= COMET_PARTICLE_INTERVAL
@@ -26815,6 +27035,8 @@ try:
                     beetle.pitch_velocity += local_z * tip_frame / max(beetle.pitch_inertia, 0.1)
                 shove[3] -= PHYSICS_TIMESTEP
             comet_shove_effects = [s for s in comet_shove_effects if s[3] > 0]
+
+        _hz_now = time.perf_counter(); _physics_timing['hz_comet'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
 
         # === ARENA BOMB HAZARD ===
         # (bomb physics itself rides the per-ball loops — this is the portal
@@ -26920,6 +27142,8 @@ try:
             deactivate_bomb()  # Hazard switched off mid-flight
             bomb_portal_phase = 0
 
+        _hz_now = time.perf_counter(); _physics_timing['hz_bomb'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
+
         # === LANDMINE HAZARD ===
         if mine_mode:
             # Shared blink (all mines pulse in sync, one scalar write per frame)
@@ -27002,6 +27226,8 @@ try:
             clear_all_mines()  # Hazard switched off: sweep the field
 
         # === BOARD BREAK HAZARD ===
+        _hz_now = time.perf_counter(); _physics_timing['hz_mines'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
+
         if board_break_mode and not beetle_ball.active:
             board_break_time += PHYSICS_TIMESTEP
             if board_break_time >= board_break_current_cycle_len:
@@ -27129,6 +27355,7 @@ try:
 
         # === HAZARDS TIMING END ===
         _t_hazards_end = time.perf_counter()
+        _physics_timing['hz_board'] += (_t_hazards_end - _t_hz_mark) * 1000
         _physics_timing['hazards'] = _physics_timing.get('hazards', 0) + (_t_hazards_end - _t_respawn_end) * 1000
 
         # Floor collision per player slot - prevent penetration by pushing
@@ -27146,10 +27373,10 @@ try:
                     if dx*dx + dz*dz < FLOOR_CACHE_THRESHOLD * FLOOR_CACHE_THRESHOLD:
                         floor_y_by_slot[slot] = cache_y  # Reuse cached value
                     else:
-                        floor_y_by_slot[slot] = check_floor_collision(beetles[slot].x, beetles[slot].z)
+                        floor_y_by_slot[slot] = probe_floor_height(beetles[slot].x, beetles[slot].z)
                         floor_cache[slot] = (beetles[slot].x, beetles[slot].z, floor_y_by_slot[slot])
                 else:
-                    floor_y_by_slot[slot] = check_floor_collision(beetles[slot].x, beetles[slot].z)
+                    floor_y_by_slot[slot] = probe_floor_height(beetles[slot].x, beetles[slot].z)
                     floor_cache[slot] = (beetles[slot].x, beetles[slot].z, floor_y_by_slot[slot])
                 # Moving hole override: only drop floor when beetle center is well inside hole
                 if hole_mode and not beetle_ball.active:
@@ -27372,10 +27599,10 @@ try:
                     if dx*dx + dz*dz < FLOOR_CACHE_THRESHOLD * FLOOR_CACHE_THRESHOLD:
                         floor_y_ball = cache_y  # Reuse cached value
                     else:
-                        floor_y_ball = check_floor_collision(_mb_ball.x, _mb_ball.z)
+                        floor_y_ball = probe_floor_height(_mb_ball.x, _mb_ball.z)
                         floor_cache_ball = (_mb_ball.x, _mb_ball.z, floor_y_ball)
                 else:
-                    floor_y_ball = check_floor_collision(_mb_ball.x, _mb_ball.z)
+                    floor_y_ball = probe_floor_height(_mb_ball.x, _mb_ball.z)
                     floor_cache_ball = (_mb_ball.x, _mb_ball.z, floor_y_ball)
                 # HOLE + BOARD-BREAK overrides (2026-12-15): these hazards drop
                 # floor via masks, not voxels — beetles got the override, balls
@@ -27685,13 +27912,23 @@ try:
                     _pair_np_data[_pi, 3] = beetles[_bj].x
                     _pair_np_data[_pi, 4] = beetles[_bj].z
                     _pair_np_data[_pi, 5] = beetles[_bj].y
+                    _pw = _pair_window_beetles(_bi, _bj,
+                                               beetles[_bi].x, beetles[_bi].z,
+                                               beetles[_bj].x, beetles[_bj].z)
+                    _pair_np_data[_pi, 6] = _pw[0]
+                    _pair_np_data[_pi, 7] = _pw[1]
+                    _pair_np_data[_pi, 8] = _pw[2]
+                    _pair_np_data[_pi, 9] = _pw[3]
                     _pair_np_colors[_pi, 0] = beetles[_bi].color
                     _pair_np_colors[_pi, 1] = beetles[_bj].color
                 pair_check_data.from_numpy(_pair_np_data)
                 pair_check_colors.from_numpy(_pair_np_colors)
                 check_collision_pairs_kernel(len(_active_pairs))
                 _pair_results = pair_check_result.to_numpy()  # single sync for all pairs
-                collision_stats['batch_check_ms'].append((time.perf_counter() - _t_batch_start) * 1000)
+                _t_batch_ms = (time.perf_counter() - _t_batch_start) * 1000
+                collision_stats['batch_check_ms'].append(_t_batch_ms)
+                _physics_timing['bc_batch'] += _t_batch_ms
+                _t_resp_start = time.perf_counter()
                 for _pi, (_bi, _bj) in enumerate(_active_pairs):
                     pair_collision_last[(_bi, _bj)] = int(_pair_results[_pi])
                     _t_pair_start = time.perf_counter()
@@ -27699,6 +27936,7 @@ try:
                                      precomputed_collision=int(_pair_results[_pi]))
                     _pair_hist = collision_stats['pair_time_ms'].setdefault((_bi, _bj), deque(maxlen=120))
                     _pair_hist.append((time.perf_counter() - _t_pair_start) * 1000)
+                _physics_timing['bc_response'] += (time.perf_counter() - _t_resp_start) * 1000
 
         # === BEETLE COLLISION TIMING END ===
         _t_collision_end = time.perf_counter()
@@ -27934,8 +28172,7 @@ try:
         grid_z = int(z + 64.0)
         grid_x = max(0, min(127, grid_x))
         grid_z = max(0, min(127, grid_z))
-        floor_y = floor_height_cache[grid_x, grid_z]
-        return floor_y > -100.0  # -1000 means no floor
+        return float(floor_height_np[grid_x, grid_z]) > -100.0  # -1000 means no floor
 
     # Leg dust kick-up per player slot
     for slot in range(active_player_count):
@@ -28499,6 +28736,12 @@ try:
             charge_glow_by_slot[slot],
             render_spray_aim[slot] * SPRAY_AIM_MAX,
             render_spider_aim[slot] * SPIDER_AIM_MAX)
+
+    # Refresh the collision pair-window bounds cache (perf_bigwins Part B):
+    # one to_numpy sync per frame, AFTER the stamps — the grid the NEXT
+    # frame's physics scans is exactly what these bounds describe.
+    # (Main loop is module scope, so plain assignment rebinds the global.)
+    _beetle_bounds_cache = beetle_stamp_bounds.to_numpy()
 
     perf_monitor.stop('br_stamp')
     perf_monitor.start('br_assembly')

@@ -80,7 +80,22 @@ win.
 
 ---
 
-## Part B — heavy-scene physics sprint (the big one, own session)
+## Part B — heavy-scene physics sprint — **TARGET HIT 2026-12-16**
+
+Three levers landed same-day (full A/Bs in perf_plan.md ledger):
+1. Stamped-AABB pair windows (--fullpairwindow kill switch): bc_batch 2.86→1.56
+2. Comet batching (check + fx + telegraph, ~40 launches/substep → 3): hz_comet 2.43→~0, 10ms spikes gone
+3. Floor numpy mirror (probe_floor_height, returning-kernel killed): floor_collision 2.1→0.94
+RESULT: physics 12.55 → 7.02ms perfsync heavy, iters 1.8 → 1.4 (compounding),
+frame ~29 → 21.4ms under measurement tax. Remaining rows are fixed launch+sync
+overhead (bc_batch/ball_batch ~1ms each/launch) — the merge idea is REJECTED
+(moves detection timing within the substep = behavior change). Further gains
+here = diminishing returns; next perf frontier is GPU-side (renderer rework,
+someday) or spike hunting via the pacing attribution log.
+FEEL-PASS CHECKLIST still owed: close-quarters 4P horn brawls (pair windows),
+comet volley visuals + direct hits, floor settling/edge tipping/bowl arenas.
+
+## Part B (original plan, kept for rationale)
 
 Target: heavy 4P frame ~30ms → low-20s (physics 12.4 → ~7-8ms) with ZERO
 behavior change. Precedent: July ball sprint 37.9 → 24.3ms; the decisive
@@ -125,6 +140,34 @@ Candidate levers (hypotheses to CONFIRM with the trace, not assumptions):
   substep (dust spawn checks, particle timers) can run per frame instead —
   audit which per-substep loops are feel-relevant vs cosmetic. Visual-only
   moves are behavior-safe by definition.
+
+### Lever 3 (PLANNED 2026-12-16): floor_collision — kill the probe kernel
+
+DIAGNOSIS: floor_collision (2.0-2.3ms heavy) is dominated by
+`check_floor_collision(x, z)` — a @ti.kernel WITH A RETURN VALUE, meaning
+every call is a launch + full GPU sync. It's called per beetle (4) and per
+ball/bomb (4) per substep (amortized by the Python floor_cache, but during
+active play everyone moves, so it fires most substeps) ≈ up to 8 launch+syncs
+per substep. The kernel itself does trivial work: a 7x7 window MAX over
+floor_height_cache, a 128x128 field rebuilt ONLY on arena changes.
+
+FIX — numpy mirror (same cure as the owner transforms):
+1. `floor_height_np = floor_height_cache.to_numpy()` refreshed in
+   build_floor_height_cache() — the ONLY writer path (verified by grep:
+   the kernel is called from exactly one function). No other invalidation
+   sites exist, so the mirror cannot go stale.
+2. `check_floor_collision` calls → Python helper doing
+   `floor_height_np[max(0,cx-3):cx+4, max(0,cz-3):cz+4].max()` (~2us, no
+   launch, no sync). Identical result: the kernel's index clamping only ever
+   duplicates cells already inside the clipped window, so the max is the same.
+3. Switch the 6 Python-side single-element reads of floor_height_cache[...]
+   (26us each) to the mirror: mine spawn, tornado ground dust, comet hole
+   checks (2 sites — these run PER COMET PER SUBSTEP during rain), + 2 misc.
+4. Keep the kernel defined (warmup unchanged) but unused — zero-risk revert.
+
+EXPECTED: floor_collision 2.1 → ~0.5ms heavy (the remaining cost is the real
+Python branch logic), plus a shave off hz_comet's hole checks. Risk: LOW —
+single writer path, read-only mirror, identical math.
 
 ### Rules of engagement
 - Physics BEHAVIOR untouched: no timestep, cap, threshold, or ordering
