@@ -32805,27 +32805,24 @@ try:
     # sleep granularity). If the frame already ran long, the deadline resets
     # to now instead of piling up debt (a slow frame must not cause a burst
     # of uncapped catch-up frames after it).
-    # VSYNC ON: aim 3ms SHORT of the cap period measured from the previous
-    # present's return (which happens right after a vblank) — present then
-    # blocks to the vblank, so the cap phase-locks to the real refresh and
-    # never drifts (a free-running 33.33ms timer against a 59.94Hz panel
-    # would slip one vblank every ~16s = a periodic hitch).
-    # VSYNC OFF: free-running absolute deadlines (nothing to lock to).
+    # Free-running ABSOLUTE deadlines for the present CALL, vsync or not.
+    # (A phase-lock to the previous present's return was tried first and
+    # FAILED on the weak mini PC 2026-12-16: windowed present doesn't block
+    # to vblank there — DWM composites — and present itself costs ~7ms of GPU
+    # work, so "return + period" added that 7ms every frame: 36ms frames.)
+    # Deadline cadence makes the present-call spacing exactly 1/cap whatever
+    # present costs; DWM shows each frame on the next vblank after it's ready.
     if FPS_CAP > 0:
         _cap_period = 1.0 / FPS_CAP
         _cap_now = time.perf_counter()
-        # (vsync: _fps_cap_next = last present end + period - 3ms, set after
-        # present; no vsync: the running absolute deadline)
-        _cap_target = _fps_cap_next
-        if _cap_now < _cap_target:
-            _cap_rem = _cap_target - _cap_now
+        if _cap_now < _fps_cap_next:
+            _cap_rem = _fps_cap_next - _cap_now
             if _cap_rem > 0.0015:
                 time.sleep(_cap_rem - 0.001)
-            while time.perf_counter() < _cap_target:
+            while time.perf_counter() < _fps_cap_next:
                 pass
-            if not VSYNC_ENABLED:
-                _fps_cap_next += _cap_period
-        elif not VSYNC_ENABLED:
+            _fps_cap_next += _cap_period
+        else:
             _fps_cap_next = _cap_now + _cap_period
 
     # Present timed OUTSIDE frame_total (keeps frame_total comparable to pre-2026-12
@@ -32833,11 +32830,6 @@ try:
     perf_monitor.start('present')
     safe_window_show(window)
     perf_monitor.stop('present')
-    if FPS_CAP > 0 and VSYNC_ENABLED:
-        # Present just returned = just after a vblank: next frame may present
-        # no earlier than one cap period later (minus 3ms so the vsync wait,
-        # not our timer, decides the exact vblank)
-        _fps_cap_next = time.perf_counter() + 1.0 / FPS_CAP - 0.003
 
 except Exception as e:
     # Save crash log to file
