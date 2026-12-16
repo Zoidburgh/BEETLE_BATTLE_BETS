@@ -22784,6 +22784,23 @@ for _wf in (cluster_batch_pack, collision_pack, comet_batch_hit, comet_batch_dat
             ball_cache_x, ball_cache_y, ball_cache_z, ball_cache_is_stripe,
             renderer.board_break_mask, ladybug_stamp_bounds):
     _wf.from_numpy(_wf.to_numpy())
+
+# Round 4 (2-PC test, spike probes): MATCH-START FREEZE = renderer
+# extract_all 6652ms on the mini PC's first gameplay frame (~300ms on the
+# laptop). Menus use the full-scan extract; the first gameplay frame switches
+# to the dirty-region path, whose kernels had never run. Warm them all. The
+# static index is NOT kept valid (built from menu voxels here) — the real
+# build still runs on the first gameplay frame, it just no longer compiles.
+renderer.dyn_box_data.from_numpy(np.zeros((renderer.MAX_DYN_BOXES, 7), dtype=np.int32))
+renderer.build_static_index(simulation.voxel_type)
+renderer.emit_static_index(simulation.voxel_type, simulation.n_grid, -1)
+renderer.emit_dynamic_windows(simulation.voxel_type, simulation.n_grid, 0, 0, -1)
+renderer.num_voxels[None] = 0  # discard the warmup emits
+# FIRST-DEATH spike = fl_tipping 141ms: the edge-tipping kernel was warm, but
+# Python-scope field access compiles a small accessor kernel PER FIELD on
+# first touch — these four are only touched when a beetle hangs off an edge
+bb_tip_immune[None] = bb_tip_immune[None]
+_ = (edge_tipping_vy[None], edge_tipping_pitch_vel[None], edge_tipping_roll_vel[None])
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
 spawn_tornado_dust(0.0, -100.0, 0.0)
