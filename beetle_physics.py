@@ -2407,12 +2407,12 @@ COMET_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 8000 —
 BOMB_FUSE_TIME = 4.0        # Seconds from launch to detonation (8 fuse voxels x 0.5s)
 BOMB_COOLDOWN = 4.0         # Seconds between detonation and the next launch (was 8)
 BOMB_BLAST_RADIUS = 32.0    # (was 16 — doubled 2026-12-14)
-BOMB_BLAST_PUSH = 72.0      # One-shot horizontal impulse at blast center (110 -35% 2026-12-14)
-BOMB_BLAST_LIFT = 94.0      # One-shot skyward launch — the comedy channel (144 -35%)
-BOMB_BLAST_TIP = 7800.0     # Body-frame topple impulse (12000 -35%)
-BOMB_BLAST_POP = 8.0        # pending_lift launch quantum at blast center (12 -35%; the beetle
+BOMB_BLAST_PUSH = 103.0     # One-shot horizontal impulse at blast center (+20% twice 2026-12-16)
+BOMB_BLAST_LIFT = 136.0     # One-shot skyward launch — the comedy channel
+BOMB_BLAST_TIP = 11230.0    # Body-frame topple impulse
+BOMB_BLAST_POP = 11.5       # pending_lift launch quantum at blast center (+20% twice; the beetle
                             # vertical channel — raw vy clamps at 20; ram pop's cap is 3.5 for scale)
-BOMB_SHOVE_FORCE = 1560.0   # Short slide-only aftermath (2400 -35%; reuses the comet shove pipeline)
+BOMB_SHOVE_FORCE = 2240.0   # Short slide-only aftermath (+20% twice; reuses the comet shove pipeline)
 BOMB_PORTAL_R = 42.0        # Portal distance from center (hovers at the board edge)
 BOMB_PORTAL_HEIGHT = 14.0   # Physics-y of the portal center (well above the board)
 BOMB_PORTAL_RING_R = 6.5    # Ring radius at full strength (bomb r=4 needs clearance through the band)
@@ -4597,7 +4597,7 @@ SCORE_BOUNCE_DURATION = 0.4  # Duration of pop & squash animation
 # Score burst particle spawning over time
 blue_burst_timer = 0.0        # Timer for spawning blue burst particles over time
 red_burst_timer = 0.0         # Timer for spawning red burst particles over time
-SCORE_BURST_DURATION = 0.4    # Spawn particles over 0.4 seconds (doubled)
+SCORE_BURST_DURATION = 0.2    # Spawn window (0.4 -> 0.2 2026-12-16: with short particle lifetimes the stretched spawn read as a prolonged dribble — one snappy pop now)
 SCORE_BURST_PARTICLES = 600   # Total particles to spawn (doubled)
 blue_burst_spawned = 0        # Particles spawned so far for blue
 red_burst_spawned = 0         # Particles spawned so far for red
@@ -4853,19 +4853,20 @@ def _build_bomb_landing_spots():
     the center AND under 4 probes at +-4 voxels (the bomb's footprint margin),
     within r<26 of arena center. Guarantees valid landings on sparse shapes
     (X arms, squiggle, barbell...) where random sampling mostly hits space."""
-    _fh = floor_height_cache.to_numpy()  # One sync, once per arena
-    _spots = []
-    for _gx in range(38, 91):
-        for _gz in range(38, 91):
-            _wx = _gx - 64
-            _wz = _gz - 64
-            if _wx * _wx + _wz * _wz > 26 * 26:
-                continue
-            if (_fh[_gx, _gz] > -500.0
-                    and _fh[_gx - 4, _gz] > -500.0 and _fh[_gx + 4, _gz] > -500.0
-                    and _fh[_gx, _gz - 4] > -500.0 and _fh[_gx, _gz + 4] > -500.0):
-                _spots.append((float(_wx), float(_wz)))
-    return _spots
+    # Vectorized (2026-12-16): the Python double loop + per-cell probes ran at
+    # FIRST PORTAL OPEN and contributed to the first-launch lag. Uses the
+    # floor numpy mirror — no GPU sync at all now.
+    _fh = floor_height_np
+    _has = _fh > -500.0
+    _ok = (_has[38:91, 38:91]
+           & _has[34:87, 38:91] & _has[42:95, 38:91]
+           & _has[38:91, 34:87] & _has[38:91, 42:95])
+    _gx_grid, _gz_grid = np.meshgrid(np.arange(38, 91) - 64,
+                                     np.arange(38, 91) - 64, indexing='ij')
+    _ok &= (_gx_grid * _gx_grid + _gz_grid * _gz_grid) <= 26 * 26
+    _ii, _kk = np.nonzero(_ok)
+    return [(float(_gx_grid[_i, _k]), float(_gz_grid[_i, _k]))
+            for _i, _k in zip(_ii, _kk)]
 
 
 def begin_bomb_portal():
@@ -4980,7 +4981,9 @@ def explode_bomb():
     spawn_comet_impact(bx, by_render + 1.0, bz)
     spawn_spray_explosion(bx, by_render + 1.0, bz, 1.0, 0.45, 0.1, 1.0)
     spawn_spray_explosion(bx, by_render + 4.0, bz, 1.0, 0.3, 0.05, 1.0)
-    spawn_bomb_blast(bx, by_render, bz, BOMB_BLAST_RADIUS)
+    # Visual wave 20% wider than the physics radius (2026-12-16: reads right
+    # with the twice-buffed blast strength)
+    spawn_bomb_blast(bx, by_render, bz, BOMB_BLAST_RADIUS * 1.2)
     # Final fuse eruption: the tip blows its last sparks far and wide at the
     # moment of detonation (urgency past 1 = extra-fast, extra-far; the one
     # rope voxel this also appends lands in a buffer that resets pre-render)
@@ -5098,8 +5101,8 @@ board_break_edge_idx = 0          # cycling index for even perimeter distributio
 board_break_saws_exploded = False  # True once saws have exploded before break
 
 # Beetle assembly animation state (voxel rain effect)
-ASSEMBLY_DURATION = 3.0  # Time for voxels to assemble (slower, more dramatic)
-ASSEMBLY_START_TIME = 1.0  # When assembly starts during respawn delay (earlier to compensate)
+ASSEMBLY_DURATION = 1.44  # 3.0 -> 1.8 (2026-12-16: scatter condensed 40%, same mote speed). Start gate is `remaining <= ASSEMBLY_DURATION`, so the handoff stays frame-exact
+ASSEMBLY_START_TIME = 1.0  # (legacy, unused — the start gate keys on ASSEMBLY_DURATION)
 
 # Hover-to-spawn animation state (beetle flies from center to safe spawn point)
 HOVER_DURATION = 1.2  # Time to fly from center to spawn point
@@ -5114,7 +5117,7 @@ assembly_spawn = [None] * 4
 # Ball assembly animation state (voxel rain effect)
 beetle_ball.assembling = False
 beetle_ball.assembly_timer = 0.0
-BALL_ASSEMBLY_DURATION = 3.0  # Time for ball voxels to assemble (slower, more dramatic)
+BALL_ASSEMBLY_DURATION = 1.44  # 3.0 -> 1.8 with the condensed scatter (2026-12-16)
 
 # Track if assembly happened last frame (need one final clear after assembly ends)
 assembly_needs_final_clear = False
@@ -5802,19 +5805,20 @@ ball_scatter_z = ti.field(ti.f32, shape=MAX_BALL_VOXELS)
 import random as _random
 for _i in range(MAX_ASSEMBLY_VOXELS):
     _random.seed(_i * 31337)
-    # Beetle scatter - wide flat pancake sweep-in: strong horizontal spread,
-    # squished vertical band (still starts above) so the convergence reads
-    # as a dramatic gather rather than a tall rain column
-    assembly_scatter_x[_i] = _random.uniform(-52, 52)
-    assembly_scatter_y[_i] = _random.uniform(18, 32)
-    assembly_scatter_z[_i] = _random.uniform(-52, 52)
+    # Beetle scatter - flat pancake sweep-in: horizontal spread, squished
+    # vertical band (still starts above) so the convergence reads as a gather
+    # rather than a tall rain column. CONDENSED 40% (2026-12-16: ±52 on a
+    # 64-wide arena started the gather board-wide = noisy; durations cut with
+    # it so mote SPEED is unchanged)
+    assembly_scatter_x[_i] = _random.uniform(-25, 25)
+    assembly_scatter_y[_i] = _random.uniform(9, 15)
+    assembly_scatter_z[_i] = _random.uniform(-25, 25)
 for _i in range(MAX_BALL_VOXELS):
-    # Ball scatter - same flat-pancake shape as the beetles: strong horizontal
-    # spread, squished vertical band (still starts above) for a dramatic gather
+    # Ball scatter - same flat-pancake shape as the beetles (condensed 40%)
     _random.seed(_i * 31337 + 1)  # Different seed for variation
-    ball_scatter_x[_i] = _random.uniform(-52, 52)
-    ball_scatter_y[_i] = _random.uniform(8, 18)
-    ball_scatter_z[_i] = _random.uniform(-52, 52)
+    ball_scatter_x[_i] = _random.uniform(-25, 25)
+    ball_scatter_y[_i] = _random.uniform(4, 9)
+    ball_scatter_z[_i] = _random.uniform(-25, 25)
 
 @ti.kernel
 def clear_assembly_voxels():
@@ -5891,22 +5895,28 @@ def build_floor_height_cache():
     print("Floor height cache built")
 
 def init_ball_cache(radius: float):
-    """Pre-compute ball voxel positions relative to center (with stripe info)"""
-    idx = 0
+    """Pre-compute ball voxel positions relative to center (with stripe info).
+    NUMPY-STAGED (2026-12-16): the old per-element Taichi field writes (~26us
+    EACH, ~2000 of them) cost ~50ms — in combat mode this ran at the FIRST
+    BOMB LAUNCH and was half of the portal lag spike."""
     r_int = int(radius) + 1
     stripe_width = 2.0  # Same as render_ball
+    _xs, _ys, _zs, _st = [], [], [], []
     for dx in range(-r_int, r_int + 1):
         for dy in range(-r_int, r_int + 1):
             for dz in range(-r_int, r_int + 1):
-                dist_sq = dx*dx + dy*dy + dz*dz
-                if dist_sq <= radius * radius:
-                    if idx < MAX_BALL_VOXELS:
-                        ball_cache_x[idx] = dx
-                        ball_cache_y[idx] = dy
-                        ball_cache_z[idx] = dz
-                        # Pre-compute stripe based on x position (default orientation)
-                        ball_cache_is_stripe[idx] = 1 if abs(dx) <= stripe_width else 0
-                        idx += 1
+                if dx * dx + dy * dy + dz * dz <= radius * radius and len(_xs) < MAX_BALL_VOXELS:
+                    _xs.append(dx)
+                    _ys.append(dy)
+                    _zs.append(dz)
+                    # Pre-compute stripe based on x position (default orientation)
+                    _st.append(1 if abs(dx) <= stripe_width else 0)
+    idx = len(_xs)
+    _pad = MAX_BALL_VOXELS - idx
+    ball_cache_x.from_numpy(np.array(_xs + [0] * _pad, dtype=np.int32))
+    ball_cache_y.from_numpy(np.array(_ys + [0] * _pad, dtype=np.int32))
+    ball_cache_z.from_numpy(np.array(_zs + [0] * _pad, dtype=np.int32))
+    ball_cache_is_stripe.from_numpy(np.array(_st + [0] * _pad, dtype=np.int32))
     ball_cache_size[None] = idx
     for _bri in range(4):
         ball_last_rendered[_bri] = 0  # No balls rendered yet (3 = bomb)
@@ -6048,14 +6058,19 @@ def make_assembly_particle_kernel(slot):
             start_x = target_x + assembly_scatter_x[si]
             start_y = target_y + assembly_scatter_y[si]
             start_z = target_z + assembly_scatter_z[si]
-            # Per-mote stagger (reuses scatter randomness) so arrivals
-            # desync, + smoothstep so each mote eases in AND settles softly
-            stagger = ti.min(ti.abs(assembly_scatter_x[si]) * 0.02
-                             + ti.abs(assembly_scatter_z[si]) * 0.013, 0.35)
+            # Per-mote stagger (reuses scatter randomness) so arrivals desync
+            # (coefficients x1.67 compensate the 40% scatter shrink — same
+            # desync spread). EASE-OUT cubic replaces smoothstep (2026-12-16):
+            # smoothstep starts at ZERO velocity, so every mote materialized
+            # parked then accelerated — now they spawn already flying and
+            # decelerate into their socket (soft landing kept)
+            stagger = ti.min(ti.abs(assembly_scatter_x[si]) * 0.033
+                             + ti.abs(assembly_scatter_z[si]) * 0.022, 0.35)
             tt = ti.min(ti.max((t - stagger) / (1.0 - stagger), 0.0), 1.0)
             if tt <= 0.0:
                 continue  # Mote's clock hasn't started — don't park it visibly
-            ease = tt * tt * (3.0 - 2.0 * tt)
+            _inv = 1.0 - tt
+            ease = 1.0 - _inv * _inv * _inv
             px = start_x + (target_x - start_x) * ease
             py = start_y + (target_y - start_y) * ease
             pz = start_z + (target_z - start_z) * ease
@@ -6157,7 +6172,10 @@ def assembly_particles_ball(center_x: ti.f32, center_y: ti.f32, center_z: ti.f32
         local_t = ti.max(0.0, ti.min(1.0, (t - stagger) / (1.0 - stagger)))
         if local_t <= 0.0:
             continue  # Mote's clock hasn't started — don't park it visibly
-        smooth_t = local_t * local_t * (3.0 - 2.0 * local_t)
+        # Ease-out cubic (was smoothstep — zero start velocity read as motes
+        # parking before flying; matches the beetle assembly 2026-12-16)
+        _binv = 1.0 - local_t
+        smooth_t = 1.0 - _binv * _binv * _binv
         target_x = center_x + lx
         target_y = center_y + ly
         target_z = center_z + lz
@@ -13438,8 +13456,12 @@ def spawn_death_explosion_batch(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
             phi = ti.acos(1.0 - 2.0 * t)  # Vertical angle
             theta = golden_angle * i  # Golden angle for horizontal
 
-            # 3.12x faster than original (2x * 1.2 * 1.3) for 56% more distance total
-            speed = 140.4 + ti.random() * 171.6  # 140-312 units/sec
+            # Speed cut ~3x (2026-12-16 de-noise): 140-312 u/s crossed the
+            # whole 64-wide arena several times per particle — pure screen
+            # noise. 45-90 blooms a ~25-40 unit burst AT the death spot, and
+            # the upward bias + gravity finally read as a fountain that rains
+            # back down around the corpse instead of straight-line streaks
+            speed = 68.0 + ti.random() * 67.0  # 68-135 units/sec (+50% 2026-12-16: 45-90 played out too slow)
 
             # Convert spherical to Cartesian with upward bias
             sin_phi = ti.sin(phi)
@@ -13466,7 +13488,14 @@ def spawn_death_explosion_batch(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
                 simulation.debris_pos[idx] = ti.math.vec3(pos_x, pos_y, pos_z)
                 simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
                 simulation.debris_material[idx] = particle_color
-                simulation.debris_lifetime[idx] = 0.5 + ti.random() * 0.5  # 0.5-1.0 sec - varied lifetime for more random fade timing
+                # Lifetime shaped (2026-12-16, the July dust lesson), then cut
+                # again same day: speed is right (fast pop), RANGE was still
+                # too far — range = speed x life, so life is the range knob.
+                # Most die 0.22-0.4s, ~15% stragglers to ~0.6
+                _dl = 0.22 + ti.random() * 0.18
+                if ti.random() < 0.15:
+                    _dl += 0.2
+                simulation.debris_lifetime[idx] = _dl
 
 @ti.kernel
 def spawn_ball_explosion_batch(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
@@ -13487,8 +13516,8 @@ def spawn_ball_explosion_batch(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
             phi = ti.acos(1.0 - 2.0 * t)  # Vertical angle
             theta = golden_angle * i  # Golden angle for horizontal
 
-            # Speed similar to beetle explosion
-            speed = 140.4 + ti.random() * 171.6  # 140-312 units/sec
+            # Speed similar to beetle explosion (tuned with it, 2026-12-16)
+            speed = 68.0 + ti.random() * 67.0  # 68-135 units/sec
 
             # Convert spherical to Cartesian with upward bias
             sin_phi = ti.sin(phi)
@@ -13510,7 +13539,12 @@ def spawn_ball_explosion_batch(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
                 simulation.debris_pos[idx] = ti.math.vec3(pos_x, pos_y, pos_z)
                 simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
                 simulation.debris_material[idx] = particle_color
-                simulation.debris_lifetime[idx] = 0.5 + ti.random() * 0.5  # 0.5-1.0 sec
+                # Shaped lifetimes (matches the beetle explosion: fast pop,
+                # short range)
+                _bl = 0.22 + ti.random() * 0.18
+                if ti.random() < 0.15:
+                    _bl += 0.2
+                simulation.debris_lifetime[idx] = _bl
 
 @ti.kernel
 def spawn_victory_confetti(center_x: ti.f32, center_z: ti.f32, spawn_height: ti.f32,
@@ -13888,6 +13922,13 @@ def spawn_bomb_blast(cx: ti.f32, cy: ti.f32, cz: ti.f32, blast_r: ti.f32):
                     elev = ti.random() * 0.26          # 0-15 deg: hugging the floor
                 else:
                     elev = 0.26 + ti.random() * 1.05   # 15-75 deg: the dome
+                # AIRBURST (2026-12-16): detonation well above rest height
+                # mirrors HALF of each class downward — the physics slams
+                # targets under an airburst, but the visual had no below
+                # component (hits from above read as misses). Ground blasts
+                # (cy ~37-38 at rest) are untouched.
+                if cy > 43.0 and (i % 2) == 0:
+                    elev = -elev - 0.1  # ring half dips slightly, dome half mirrors
                 life = 0.3 + ti.random() * 0.15
                 # Speed so this particle's reach ~ blast_r
                 spd = blast_r / life * (0.85 + ti.random() * 0.3)
@@ -17656,8 +17697,10 @@ def spawn_score_burst(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
             b = particle_color.z * brightness * (1.0 - white_blend) + white_blend
             simulation.debris_material[idx] = ti.math.vec3(r, g, b)
 
-            # Short lifetime for snappy burst
-            simulation.debris_lifetime[idx] = 0.4 + ti.random() * 0.4  # 0.4-0.8 sec
+            # Short lifetime for snappy burst (0.4-0.8 -> 0.25-0.45 2026-12-16:
+            # same pop speed, tighter range — digits sit high over the pits,
+            # long-lived particles sprayed across half the board)
+            simulation.debris_lifetime[idx] = 0.25 + ti.random() * 0.2
 
 # Base leg tip offsets from beetle center (unrotated, in voxel units) for leg_length=6
 # Beetle coordinate system: +X = forward (head), -X = backward (rear)
@@ -22597,6 +22640,22 @@ spawn_death_explosion_batch(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5,
 spawn_ball_explosion_batch(0.0, -100.0, 0.0, 0, 1, 1)
 spawn_ball_bounce_dust(0.0, -100.0, 0.0, 10.0, 4.0, 7.0)
 spawn_ball_roll_dust(0.0, -100.0, 0.0, 10.0, 4.0)
+# Warm the ball stamp/clear kernels with ZERO voxels (combat mode never runs
+# them until the first bomb launch — they JIT-compiled mid-match = lag spike)
+render_ball_fast(64, 2, 64, 0.0, 0.0, 0.0, 0, simulation.BALL)
+clear_ball_fast(64, 2, 64, 0, simulation.BALL)
+# Round 2 (2026-12-16, spike log frame 673: physics +73.7ms / ball_render
+# +28.2ms at first bomb launch): the rest of the ball-path kernels that only
+# fire once a ball EXISTS — in combat mode that's the first bomb. All no-op
+# bodies here (ball_active 0 / num_silk 0 / zero fuse rows)
+# (update_ball_physics / check_ball_beetle_collision_kernel are DEAD legacy —
+# they reference the removed simulation.ball_active field and would fail to
+# compile if ever called; not warmed, not the spike)
+update_ball_stuck_silk(0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0)
+count_floor_silk_under_ball(0.0, 0.0)
+check_silk_ball_collision(0.0, -100.0, 0.0, 4.0, 0.0, 0.0, 0.0)
+bomb_fuse_field.from_numpy(np.zeros((9, 3), dtype=np.float32))  # first-upload JIT
+render_ball_assembly_fast(0.0, -100.0, 0.0, 0.5)  # ball-mode match start pays this otherwise
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
 spawn_tornado_dust(0.0, -100.0, 0.0)
@@ -23084,12 +23143,10 @@ try:
     if third_person_camera and game_state not in [GAME_STATE_TITLE, GAME_STATE_TITLE_TRANSITION]:
         target_beetle = get_follow_beetle()
 
-        # Check if tracked beetle is respawning
-        respawn_timer = 0.0
-        if target_beetle == beetles[0]:
-            respawn_timer = respawn_timers[0]
-        elif target_beetle == beetles[1]:
-            respawn_timer = respawn_timers[1]
+        # Check if tracked beetle is respawning (ANY slot — was 0/1 only)
+        _cam_slot = next((_ci for _ci in range(active_player_count)
+                          if beetles[_ci] is target_beetle), 0)
+        respawn_timer = respawn_timers[_cam_slot]
 
         # Height scales with distance (dampened) so camera pulls back at an angle
         tp_zoom = THIRD_PERSON_DISTANCE / 60.0  # Ratio vs default distance
@@ -23105,8 +23162,16 @@ try:
             # Calculate where beetle will spawn and position camera behind it
             is_blue = (target_beetle == beetles[0])
 
-            # Get spawn position based on arena mode (deterministic for most modes)
-            if donut_mode:
+            # THE REAL SPAWN when it's known (2026-12-16 camera-flip fix):
+            # assembly_spawn[slot] is the point/facing the beetle will ACTUALLY
+            # materialize at (chosen at assembly start). The hardcoded guesses
+            # below predate it — when they disagreed with the real spawn, the
+            # camera flew behind the wrong point/facing and flipped on spawn
+            if assembly_spawn[_cam_slot] is not None:
+                spawn_x, spawn_z, spawn_rot = assembly_spawn[_cam_slot]
+            # Fallbacks (spawn not chosen yet — early in the delay): arena-mode
+            # guesses, corrected smoothly once the real spawn is picked
+            elif donut_mode:
                 # Donut is random, just go to center
                 spawn_x, spawn_z, spawn_rot = 0.0, 0.0, 0.0 if is_blue else math.pi
             elif barbell_mode:
@@ -25174,8 +25239,11 @@ try:
         EXPLOSION_TRIGGER_Y = -16.0  # Trigger explosion after falling 16 voxels
         EXPLOSION_DELAY = 0.1  # Delay before particles start spawning
         EXPLOSION_DURATION = 0.7  # Spawn particles over 0.7 seconds
-        TOTAL_PARTICLES = 1012  # 50% more than 675 (675 * 1.5 = 1012)
-        PARTICLES_PER_FRAME = int(TOTAL_PARTICLES / (EXPLOSION_DURATION * 60))  # ~24 particles per frame at 60 FPS
+        # 1012 -> 450 -> 675 (2026-12-16 de-noise pass +50% density): speeds
+        # ~halved + short lifetimes concentrate the cloud at the death spot;
+        # live-debris peak still well under the old 1012-with-1s-lifetimes
+        TOTAL_PARTICLES = 675  # 450 +50% density (2026-12-16; still well under the old 1012, lifetimes are short)
+        PARTICLES_PER_FRAME = int(TOTAL_PARTICLES / (EXPLOSION_DURATION * 60))  # ~11 particles per frame at 60 FPS
 
         # Network mode: Check for score events from host (guest only)
         # This ensures both computers score at the same time
@@ -25656,10 +25724,16 @@ try:
                 elif b.explosion_timer > 0.0:
                     b.explosion_timer -= PHYSICS_TIMESTEP
                     # Calculate which batch to spawn
+                    # FRONT-LOADED spawn curve (2026-12-16): cubic ease-out —
+                    # ~4x rate at the bang tapering to zero, so density peaks
+                    # AT the explosion instant and fades (constant rate + short
+                    # lifetimes used to peak the live count mid-explosion)
                     progress = 1.0 - (b.explosion_timer / EXPLOSION_DURATION)
-                    particles_spawned = int(progress * TOTAL_PARTICLES)
-                    batch_offset = max(0, particles_spawned - PARTICLES_PER_FRAME)
-                    batch_size = min(PARTICLES_PER_FRAME, TOTAL_PARTICLES - batch_offset)
+                    _prev_prog = max(0.0, progress - PHYSICS_TIMESTEP / EXPLOSION_DURATION)
+                    _eased = 1.0 - (1.0 - min(1.0, progress)) ** 3
+                    _prev_eased = 1.0 - (1.0 - _prev_prog) ** 3
+                    batch_offset = int(_prev_eased * TOTAL_PARTICLES)
+                    batch_size = min(int(_eased * TOTAL_PARTICLES), TOTAL_PARTICLES) - batch_offset
 
                     if batch_size > 0:
                         # Per-slot death explosion colors (slots 2/3: static green/yellow)
@@ -25732,10 +25806,13 @@ try:
             elif _mb_ball.explosion_timer > 0.0:
                 _mb_ball.explosion_timer = _mb_ball.explosion_timer - PHYSICS_TIMESTEP
                 # Calculate which batch to spawn
+                # Front-loaded cubic ease-out, same as the beetle explosion
                 progress = 1.0 - (_mb_ball.explosion_timer / EXPLOSION_DURATION)
-                particles_spawned = int(progress * TOTAL_PARTICLES)
-                batch_offset = max(0, particles_spawned - PARTICLES_PER_FRAME)
-                batch_size = min(PARTICLES_PER_FRAME, TOTAL_PARTICLES - batch_offset)
+                _prev_prog = max(0.0, progress - PHYSICS_TIMESTEP / EXPLOSION_DURATION)
+                _eased = 1.0 - (1.0 - min(1.0, progress)) ** 3
+                _prev_eased = 1.0 - (1.0 - _prev_prog) ** 3
+                batch_offset = int(_prev_eased * TOTAL_PARTICLES)
+                batch_size = min(int(_eased * TOTAL_PARTICLES), TOTAL_PARTICLES) - batch_offset
 
                 if batch_size > 0:
                     spawn_ball_explosion_batch(_mb_ball.explosion_pos_x, _mb_ball.explosion_pos_y,
@@ -29049,13 +29126,16 @@ try:
 
     # Score explosion triggers when beam hits the digit (not on fixed timer)
     if referee_beam_hit_target and referee_beam_target == 'blue':
+        # Burst/bounce only when THIS path consumes the score (2026-12-16: the
+        # fallback below also bursts — when it processed the score first and
+        # the beam landed a beat later, the digit exploded TWICE)
         if blue_score_pending > 0:
             scores[0] += blue_score_pending
             blue_score_pending = 0
             print(f"Blue {scores[0]} - {scores[1]} Red")
-        blue_score_bounce_timer = SCORE_BOUNCE_DURATION
-        blue_burst_timer = SCORE_BURST_DURATION
-        blue_burst_spawned = 0
+            blue_score_bounce_timer = SCORE_BOUNCE_DURATION
+            blue_burst_timer = SCORE_BURST_DURATION
+            blue_burst_spawned = 0
         referee_beam_hit_target = False  # Reset so it only triggers once
 
     if referee_beam_hit_target and referee_beam_target == 'red':
@@ -29063,9 +29143,9 @@ try:
             scores[1] += red_score_pending
             red_score_pending = 0
             print(f"Blue {scores[0]} - {scores[1]} Red")
-        red_score_bounce_timer = SCORE_BOUNCE_DURATION
-        red_burst_timer = SCORE_BURST_DURATION
-        red_burst_spawned = 0
+            red_score_bounce_timer = SCORE_BOUNCE_DURATION
+            red_burst_timer = SCORE_BURST_DURATION
+            red_burst_spawned = 0
         referee_beam_hit_target = False  # Reset so it only triggers once
 
     # FALLBACK: Process pending scores if delay expired but beam didn't handle them
