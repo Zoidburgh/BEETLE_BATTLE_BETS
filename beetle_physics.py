@@ -22741,6 +22741,32 @@ count_floor_silk_under_ball(0.0, 0.0)
 check_silk_ball_collision(0.0, -100.0, 0.0, 4.0, 0.0, 0.0, 0.0)
 bomb_fuse_field.from_numpy(np.zeros((9, 3), dtype=np.float32))  # first-upload JIT
 render_ball_assembly_fast(0.0, -100.0, 0.0, 0.5)  # ball-mode match start pays this otherwise
+
+# Round 3 (2026-12-16, 2-PC test on the weak mini PC): one-off mid-match
+# spikes that repeated at the same size across runs (floor_collision ~315ms
+# on the first death, bc_response ~60-70ms on the first beetle hit) = first-
+# use COMPILES, not driver stalls. Sweep of everything that can first run
+# mid-match:
+# - Per-slot kernel families: only slot 0 (or none) was ever warmed
+for _ws in range(4):
+    lowest_point_kernels[_ws](0.0, 0.0, 0.0, 0.0, 0.0)          # first-death floor spike
+    render_beetle_assembly_fast(_ws, 0.0, -100.0, 0.0, 0.5)    # first respawn per slot
+    silk_collision_kernels[_ws](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                0, 12, 6, 0.0, 0.0, 0.0)        # first web (num_silk 0 = no-op)
+    stuck_silk_update_kernels[_ws](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                   0, 12, 6, 0.0, 0.0, 0.0)
+renderer.num_assembly_particles[None] = 0  # drop the assembly warmup motes
+# - Grid-scan cleanups (nothing of theirs exists yet — real ones restamp per frame)
+clear_ball()
+clear_ladybug_voxels()
+reset_floor_silk_counts()
+count_floor_silk_under(0.0, 0.0, 0)
+# - Field <-> numpy copies compile a copy kernel per field on FIRST use:
+#   read-then-write-back the same contents (no state change)
+for _wf in (cluster_batch_pack, collision_pack, comet_batch_hit, comet_batch_data,
+            ball_cache_x, ball_cache_y, ball_cache_z, ball_cache_is_stripe,
+            renderer.board_break_mask, ladybug_stamp_bounds):
+    _wf.from_numpy(_wf.to_numpy())
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
 spawn_tornado_dust(0.0, -100.0, 0.0)
