@@ -581,6 +581,7 @@ _fps_cap_next = 0.0  # perf_counter deadline for the next present
 # Online guest catch-up debt (see the substep loop): frames behind the host,
 # paid back NET_CATCHUP_PER_FRAME extra physics steps per frame
 NET_CATCHUP_PER_FRAME = 2
+NET_CATCHUP_FAST_PER_FRAME = 4   # when more than 60 frames behind
 net_catchup_debt = 0
 print(f"[Display] Refresh rate: {DISPLAY_REFRESH_HZ or 'unknown'} Hz | VSync: {'ON' if VSYNC_ENABLED else 'OFF'}"
       f" | FPS cap: {FPS_CAP if FPS_CAP else 'off'}")
@@ -641,7 +642,10 @@ class PerformanceMonitor:
             'gc',               # scheduled garbage-collection sweeps (auto GC disabled)
             'ball_render',      # Ball rendering
             'background',       # Background animation + extraction
-            'scene_render',     # renderer.render() call
+            'scene_render',     # renderer.render() call (parent bucket)
+            'sr_render',        # └ extract boxes + renderer.render()
+            'sr_canvas',        # └ canvas.scene()
+            'sr_post',          # └ settings handlers / geometry rebuilds / overlay
             'gui',              # GUI overlay
             'present',          # window.show() swapchain present (GPU wait) — OUTSIDE frame_total; true frame period = frame_total + present
         ]
@@ -711,8 +715,18 @@ class PerformanceMonitor:
                         _pt_s = " | phys: " + ", ".join(f"{k} {v:.1f}" for k, v in _pt if v > 0.5)
                     except Exception:
                         _pt_s = ""
+                    # Renderer drill-down too (this frame's render() breakdown)
+                    try:
+                        _rt = renderer.get_render_timing()
+                        _rk = sorted(((k, v) for k, v in _rt.items()
+                                      if k in ('extract_all', 'lighting_setup', 'particles_draw',
+                                               'floor_mesh_draw', 'shadow_draw')),
+                                     key=lambda kv: kv[1], reverse=True)[:3]
+                        _rt_s = " | rnd: " + ", ".join(f"{k} {v:.1f}" for k, v in _rk if v > 0.5)
+                    except Exception:
+                        _rt_s = ""
                     self.spike_log.append((self.frame_count, period_ms,
-                                           (attrib if attrib else "(no bucket grew — external/OS)") + _pt_s))
+                                           (attrib if attrib else "(no bucket grew — external/OS)") + _pt_s + _rt_s))
             self.frame_periods.append(period_ms)
         self._last_frame_ts = now_ts
 
@@ -860,6 +874,9 @@ _physics_timing = {
     'net_bots': 0.0,      # online host: bot peer packet build + _handle_packet (incl. bot_ai)
     'net_send': 0.0,      # online host: send_inputs_all per substep
     'net_debug': 0.0,     # online: periodic responsiveness print
+    'fl_beetles': 0.0,    # floor_collision split: beetle floor probes + lowest-point
+    'fl_balls': 0.0,      # └ per-ball/bomb floor path
+    'fl_tipping': 0.0,    # └ spawn immunity + edge tipping kernel
 }
 
 def get_physics_timing():
@@ -24037,8 +24054,16 @@ try:
     # frame cap still bounds the worst frame). Extra steps run the FULL sim
     # (hazard clocks, timers) so the guest's world stays time-aligned.
     if net_catchup_debt > 0 and game_state == GAME_STATE_ONLINE_PLAY:
-        _cu = min(net_catchup_debt, NET_CATCHUP_PER_FRAME)
+        # Big gaps (match-start freeze on weak PCs: ~400 frames) pay back
+        # faster: 4 extra steps/frame past 60 frames behind, 2 below — the
+        # 2-PC test showed 2/frame = ~7s of visible host lag after a start
+        # freeze. The extra steps RAISE the per-frame step cap for this frame
+        # (the cap of 4 left room for only ~2 extra at 30 FPS, silently
+        # throttling any faster rate)
+        _cu = min(net_catchup_debt,
+                  NET_CATCHUP_FAST_PER_FRAME if net_catchup_debt > 60 else NET_CATCHUP_PER_FRAME)
         accumulator += PHYSICS_TIMESTEP * _cu
+        MAX_PHYSICS_STEPS_PER_FRAME += _cu
         net_catchup_debt -= _cu
         network_stats['catchup_steps'] = network_stats.get('catchup_steps', 0) + _cu
 
@@ -27722,6 +27747,9 @@ try:
                         beetles[slot].airborne_h = False
                 elif beetles[slot].air_gap > _agl_h * (1.0 + _ahy):
                     beetles[slot].airborne_h = True
+        _t_fl = time.perf_counter()
+        _physics_timing['fl_beetles'] += (_t_fl - _t_hazards_end) * 1000
+
         # Ball floor collision (same as beetles, but skip in goal pit areas)
         for _mb_ball in balls + [bomb_ball]:  # MB1: per-ball floor collision (+ bomb)
             if not _mb_ball.active:
@@ -28098,6 +28126,9 @@ try:
             if len(_ball_trace_rows) > 80000:
                 del _ball_trace_rows[:20000]
 
+        _t_fl2 = time.perf_counter()
+        _physics_timing['fl_balls'] += (_t_fl2 - _t_fl) * 1000
+
         # Apply edge tipping physics (GPU-accelerated)
         # Reuse cached floor_y values from penetration check above
         # Tick spawn immunity timers
@@ -28123,6 +28154,7 @@ try:
 
         # === FLOOR COLLISION TIMING END ===
         _t_floor_end = time.perf_counter()
+        _physics_timing['fl_tipping'] += (_t_floor_end - _t_fl2) * 1000
         _physics_timing['floor_collision'] += (_t_floor_end - _t_hazards_end) * 1000
 
         # Beetle collision (voxel-perfect) - only if both beetles are active, not falling, and not hovering
@@ -29640,6 +29672,7 @@ try:
 
     # Dirty-region extract windows: one box per dynamic stamper this frame;
     # [] = full-scan fallback (title/menus, referee beam, overflow)
+    perf_monitor.start('sr_render')
     renderer.set_dynamic_boxes(_build_extract_boxes())
     renderer.render(camera, canvas, scene, simulation.voxel_type, simulation.n_grid,
                     dynamic_lighting=dynamic_lighting_enabled,
@@ -29648,7 +29681,11 @@ try:
                     base_light_brightness=render_base_brightness,
                     front_light_strength=render_front_strength,
                     floor_y=int(RENDER_Y_OFFSET))
+    perf_monitor.stop('sr_render')
+    perf_monitor.start('sr_canvas')
     canvas.scene(scene)
+    perf_monitor.stop('sr_canvas')
+    _t_sr_post = time.perf_counter()  # sr_post: everything after canvas.scene in this bucket
 
     # === CANVAS OVERLAY MENU (drawn after scene, before GUI) ===
     if show_settings_panel:
@@ -30336,6 +30373,10 @@ try:
 
         overlay_draw(canvas)
 
+    # sr_post: settings-panel handlers (beetle geometry REBUILDS on config
+    # change), overlay menu, hazard toggles — everything in this bucket after
+    # canvas.scene. Match-start freeze hunt (mini PC: 6.6s in scene_render)
+    perf_monitor.current['sr_post'] += (time.perf_counter() - _t_sr_post) * 1000
     perf_monitor.stop('scene_render')
 
     # === GUI TIMING ===
