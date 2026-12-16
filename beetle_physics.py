@@ -565,7 +565,25 @@ def get_display_refresh_hz():
         return 0
 
 DISPLAY_REFRESH_HZ = get_display_refresh_hz()
-print(f"[Display] Refresh rate: {DISPLAY_REFRESH_HZ or 'unknown'} Hz | VSync: {'ON' if VSYNC_ENABLED else 'OFF'}")
+
+# --fpscap N: hold an even N FPS by sleeping out each frame's remainder before
+# presenting (frame_pacing_plan.md: on a 60Hz screen a steady 30 looks smoother
+# than an uneven 40-55). 0 = uncapped. Physics is fixed-timestep, so gameplay
+# speed is unaffected — a 30 FPS frame just runs 2 physics steps.
+FPS_CAP = 0
+if '--fpscap' in sys.argv:
+    try:
+        FPS_CAP = max(0, int(sys.argv[sys.argv.index('--fpscap') + 1]))
+    except (IndexError, ValueError):
+        print("[FPS cap] usage: --fpscap 30")
+_fps_cap_next = 0.0  # perf_counter deadline for the next present
+
+# Online guest catch-up debt (see the substep loop): frames behind the host,
+# paid back NET_CATCHUP_PER_FRAME extra physics steps per frame
+NET_CATCHUP_PER_FRAME = 2
+net_catchup_debt = 0
+print(f"[Display] Refresh rate: {DISPLAY_REFRESH_HZ or 'unknown'} Hz | VSync: {'ON' if VSYNC_ENABLED else 'OFF'}"
+      f" | FPS cap: {FPS_CAP if FPS_CAP else 'off'}")
 STEAM_CONNECT_LOBBY = get_steam_connect_lobby()
 print(f"[Resolution] Using {RESOLUTION_NAME} ({WINDOW_RESOLUTION[0]}x{WINDOW_RESOLUTION[1]})")
 
@@ -1140,6 +1158,8 @@ def save_perf_log():
         w(f"  render_frames: {network_stats['total_render_frames']}")
         w(f"  physics_per_render: {physics_per_render:.2f} (should be ~1.0)")
         w(f"  accumulator_drains: {network_stats['accumulator_drains']} (waits for opponent)")
+        w(f"  catchup_steps: {network_stats.get('catchup_steps', 0)} (extra guest steps paid back after stalls)"
+          f" | fps_cap: {FPS_CAP if FPS_CAP else 'off'}")
         w(f"  frame_diff: {network_stats['last_frame_diff']:+d} (host vs guest sync)")
         if network_manager:
             w(f"  ping: {network_manager.ping_ms}ms")
@@ -23082,6 +23102,8 @@ try:
 
     # Add frame time to accumulator
     accumulator += frame_dt
+    if game_state != GAME_STATE_ONLINE_PLAY:
+        net_catchup_debt = 0  # Debt only means anything inside an online match
 
     # Cap accumulator to allow physics catch-up at low framerates
     # This keeps game speed consistent - physics runs at real-time even if rendering is slow
@@ -23981,6 +24003,19 @@ try:
 
     MAX_PHYSICS_STEPS_PER_FRAME = 4  # Cap catch-up to prevent freeze during lag spikes
 
+    # GUEST CATCH-UP (2026-12-16): pay down the measured frame gap with a few
+    # EXTRA physics steps per frame, added AFTER the accumulator clamp so lost
+    # time actually comes back. NET_CATCHUP_PER_FRAME extra steps at ~43 FPS
+    # recovers ~85 frames/sec — a 270-frame gap closes in ~3s, without a
+    # freeze (each extra step ~3ms on the weak test machine; the steps-per-
+    # frame cap still bounds the worst frame). Extra steps run the FULL sim
+    # (hazard clocks, timers) so the guest's world stays time-aligned.
+    if net_catchup_debt > 0 and game_state == GAME_STATE_ONLINE_PLAY:
+        _cu = min(net_catchup_debt, NET_CATCHUP_PER_FRAME)
+        accumulator += PHYSICS_TIMESTEP * _cu
+        net_catchup_debt -= _cu
+        network_stats['catchup_steps'] = network_stats.get('catchup_steps', 0) + _cu
+
     # GPU SYNC OPTIMIZATION: Fetch silk counts ONCE per frame, BEFORE physics loop
     # This prevents GPU sync stalls on every physics iteration during network catch-up frames
     # Indices: 0=on_blue, 1=under_blue, 2=on_red, 3=under_red, 4=on_ball, 5=under_ball
@@ -24048,8 +24083,15 @@ try:
                     network_manager.target_frame = None
                     continue
                 elif frame_diff > 5:
-                    # Guest is BEHIND host - run extra step by adding to accumulator
-                    accumulator += PHYSICS_TIMESTEP
+                    # Guest is BEHIND host: record the gap as a catch-up DEBT,
+                    # paid back a few extra steps per frame (see before the
+                    # substep loop). The old one-step-per-sync crawl took
+                    # minutes to close the 150-270 frame gaps that weak-machine
+                    # driver stalls produced (2-PC test 2026-12-16). SET, not
+                    # add: each sync is a fresh measurement of the true gap
+                    net_catchup_debt = frame_diff
+                else:
+                    net_catchup_debt = 0
                 network_manager.target_frame = None  # Consumed
 
             # Get inputs for this frame (list indexed by player slot)
@@ -32758,11 +32800,44 @@ try:
     perf_monitor.stop('frame_total')
     perf_monitor.end_frame(physics_iterations=physics_iterations_this_frame)
 
+    # FPS CAP: sleep out the rest of this frame's slot so every frame lands on
+    # an even cadence. sleep() to ~1ms short, then spin the remainder (Windows
+    # sleep granularity). If the frame already ran long, the deadline resets
+    # to now instead of piling up debt (a slow frame must not cause a burst
+    # of uncapped catch-up frames after it).
+    # VSYNC ON: aim 3ms SHORT of the cap period measured from the previous
+    # present's return (which happens right after a vblank) — present then
+    # blocks to the vblank, so the cap phase-locks to the real refresh and
+    # never drifts (a free-running 33.33ms timer against a 59.94Hz panel
+    # would slip one vblank every ~16s = a periodic hitch).
+    # VSYNC OFF: free-running absolute deadlines (nothing to lock to).
+    if FPS_CAP > 0:
+        _cap_period = 1.0 / FPS_CAP
+        _cap_now = time.perf_counter()
+        # (vsync: _fps_cap_next = last present end + period - 3ms, set after
+        # present; no vsync: the running absolute deadline)
+        _cap_target = _fps_cap_next
+        if _cap_now < _cap_target:
+            _cap_rem = _cap_target - _cap_now
+            if _cap_rem > 0.0015:
+                time.sleep(_cap_rem - 0.001)
+            while time.perf_counter() < _cap_target:
+                pass
+            if not VSYNC_ENABLED:
+                _fps_cap_next += _cap_period
+        elif not VSYNC_ENABLED:
+            _fps_cap_next = _cap_now + _cap_period
+
     # Present timed OUTSIDE frame_total (keeps frame_total comparable to pre-2026-12
     # logs); accrues into the NEXT frame's history row — averages unaffected.
     perf_monitor.start('present')
     safe_window_show(window)
     perf_monitor.stop('present')
+    if FPS_CAP > 0 and VSYNC_ENABLED:
+        # Present just returned = just after a vblank: next frame may present
+        # no earlier than one cap period later (minus 3ms so the vsync wait,
+        # not our timer, decides the exact vblank)
+        _fps_cap_next = time.perf_counter() + 1.0 / FPS_CAP - 0.003
 
 except Exception as e:
     # Save crash log to file
