@@ -27669,9 +27669,12 @@ try:
                 _lp_vals[_s] = float(_lp_np[_s])
         elif _lp_slots:
             _s = _lp_slots[0]
+            # float() wraps: a numpy scalar here (e.g. state-synced values
+            # on a guest) makes Taichi RECOMPILE this kernel on first use —
+            # the first-death ~144-316ms spike on the 2-PC test
             _lp_vals[_s] = lowest_point_kernels[_s](
-                beetles[_s].y, beetles[_s].rotation, beetles[_s].pitch,
-                beetles[_s].roll, beetles[_s].horn_pitch
+                float(beetles[_s].y), float(beetles[_s].rotation), float(beetles[_s].pitch),
+                float(beetles[_s].roll), float(beetles[_s].horn_pitch)
             )
 
         for slot in range(active_player_count):
