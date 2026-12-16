@@ -211,6 +211,14 @@ def get_steam_connect_lobby():
             lobby_id = sys.argv[i + 1]
             print(f"[Steam] Friend join detected! Lobby ID: {lobby_id}")
             return lobby_id
+    # --lanjoin: wait for a --lanhost host's lobby announce on the local
+    # network, then auto-join through this same path (dev convenience)
+    if '--lanjoin' in sys.argv:
+        try:
+            from network import lan_wait_for_lobby
+            return lan_wait_for_lobby()
+        except Exception as e:
+            print(f"[LAN] Join helper failed: {e}")
     return None
 
 def get_fullscreen_from_args():

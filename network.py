@@ -48,6 +48,71 @@ PROTOCOL_VERSION = 6  # v6: state sync carries angular rates (beetle yaw/pitch/
                       # lives modes - parsed and stored, only mode 0 ships)
                       # v4: N-player - state sync player_count, MSG_INPUTS_ALL, score victim
 
+# --- LAN lobby announce (dev convenience, 2026-12-16) ---
+# py_steam_net can't search/tag Steam lobbies, so for same-network testing the
+# host (--lanhost) broadcasts its fresh lobby ID on the local network and a
+# guest launched with --lanjoin picks it up and auto-joins. LAN-only, opt-in
+# on BOTH ends; never active in normal play.
+LAN_ANNOUNCE_PORT = 47777
+LAN_ANNOUNCE_PREFIX = b"BBBB_LOBBY:"
+LAN_HOST_FLAG = '--lanhost' in sys.argv
+
+
+def _lan_announce_loop(manager):
+    """Broadcast the lobby ID every second until the match starts or the
+    lobby closes (daemon thread)."""
+    import socket
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    except OSError as e:
+        print(f"[LAN] Announce socket failed: {e}")
+        return
+    print(f"[LAN] Announcing lobby {manager.lobby_id} on the local network (port {LAN_ANNOUNCE_PORT})")
+    while manager.in_lobby and manager.is_host and not getattr(manager, 'match_started', False):
+        try:
+            sock.sendto(LAN_ANNOUNCE_PREFIX + str(manager.lobby_id).encode(),
+                        ('255.255.255.255', LAN_ANNOUNCE_PORT))
+        except OSError:
+            pass
+        time.sleep(1.0)
+    sock.close()
+    print("[LAN] Announce stopped")
+
+
+def lan_wait_for_lobby(timeout_s=180.0):
+    """Guest side (--lanjoin): block until a host's announce arrives, return
+    the lobby ID string (or None on timeout)."""
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(('', LAN_ANNOUNCE_PORT))
+    except OSError as e:
+        print(f"[LAN] Could not listen on port {LAN_ANNOUNCE_PORT}: {e}")
+        return None
+    sock.settimeout(2.0)
+    print("[LAN] Waiting for a host on the local network... "
+          "(host: launch with --lanhost, then HOST ONLINE GAME)")
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            data, addr = sock.recvfrom(256)
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+        if data.startswith(LAN_ANNOUNCE_PREFIX):
+            lobby = data[len(LAN_ANNOUNCE_PREFIX):].decode(errors='ignore').strip()
+            if lobby.isdigit():
+                print(f"[LAN] Found host lobby {lobby} from {addr[0]}")
+                sock.close()
+                return lobby
+    sock.close()
+    print("[LAN] No host found (timed out)")
+    return None
+
+
 # Network message types
 MSG_INPUT = 0x01        # Frame input data
 MSG_READY = 0x02        # Player ready signal
@@ -353,6 +418,9 @@ class NetworkManager:
             self.lobby_id = lobby_id
             self.in_lobby = True
             print(f"[Network] Lobby created! ID: {lobby_id}")
+            if LAN_HOST_FLAG:
+                threading.Thread(target=_lan_announce_loop, args=(self,),
+                                 daemon=True).start()
         else:
             print(f"[Network] Lobby creation failed - no lobby_id in args")
             self.is_host = False
