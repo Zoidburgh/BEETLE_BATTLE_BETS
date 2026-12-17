@@ -594,6 +594,35 @@ NET_HZ_BOMB_EXPLODE = 2
 NET_HZ_MINE_SPAWN = 3
 NET_HZ_MINE_DETONATE = 4
 NET_HZ_MINE_DEFUSE = 5
+NET_HZ_UFO_ABDUCT = 6   # host captured a victim: (victim code, carry dir, saucer xz)
+NET_HZ_UFO_RELEASE = 7  # host ended the abduction (any reason)
+NET_HZ_UFO_STATE = 8    # host UFO snapshot ~2/s: clock, saucer xz, abduct state/timer
+
+
+def _ufo_victim_code(obj):
+    """Encode an abduction victim for the network: beetle slot 0-3, game ball
+    4 + index (4-6), bomb 7, 255 = none."""
+    if obj is None:
+        return 255
+    for _vi in range(active_player_count):
+        if beetles[_vi] is obj:
+            return _vi
+    if obj is bomb_ball:
+        return 7
+    for _vb in balls:
+        if _vb is obj:
+            return 4 + _vb.index
+    return 255
+
+
+def _ufo_victim_from_code(code):
+    if code < 4:
+        return beetles[code] if code < active_player_count else None
+    if code == 7:
+        return bomb_ball
+    if 4 <= code <= 6 and code - 4 < len(balls):
+        return balls[code - 4]
+    return None
 _mine_next_id = 0  # host-assigned mine ids (wraps at 65536)
 _net_bomb_adopt_block_until = 0.0  # guest: no bomb adoption until this perf_counter time
 
@@ -5262,18 +5291,79 @@ ufo_abduct_timer = 0.0
 ufo_abduct_victim = None
 ufo_abduct_dir = (1.0, 0.0)       # Fixed carry heading, chosen at capture
 ufo_ring_phase = 0.0
+ufo_ring_prefilled = True  # False at abduction start -> fill the column once
 
 
 def end_ufo_abduction():
     """Release the victim (wherever it happens to be — the drop is NOT safety-
     checked, user call) and resume the UFO cycle at the cooldown phase."""
     global ufo_abduct_state, ufo_abduct_victim, ufo_abduct_timer, ufo_time
+    _was_active = ufo_abduct_state != 0
     ufo_abduct_state = 0
     ufo_abduct_victim = None
     ufo_abduct_timer = 0.0
     ufo_time = (int(ufo_time / UFO_CYCLE_TOTAL) * UFO_CYCLE_TOTAL
                 + UFO_CRUISE_DURATION + UFO_TELEGRAPH_DURATION + UFO_FIRE_DURATION)
     expire_buoyant_debris()  # Beam's off: live rings fade out fast instead of lingering
+    # v7 Phase 4: every end (time up, ram rescue, nobody taken) is the host's
+    # call — the guest ends ONLY on this event (plus a safety timeout). Carries
+    # the resumed clock so both machines restart the cycle at the same point
+    if _was_active and _is_net_host():
+        network_manager.send_hazard_event(NET_HZ_UFO_RELEASE, struct.pack('>fff', ufo_time, ufo_x, ufo_z))
+
+
+def net_guest_ufo_abduct(payload):
+    """v7 guest: the host captured a victim. Take the same victim with the
+    same carry heading from the same saucer spot — the carry itself (constant
+    speed along the heading + damped spring) then runs identically locally."""
+    global ufo_abduct_state, ufo_abduct_victim, ufo_abduct_timer, ufo_abduct_dir
+    global ufo_x, ufo_z, ufo_prev_x, ufo_prev_z
+    if len(payload) < 17:
+        return
+    code, dx, dz, sx, sz = struct.unpack('>Bffff', payload[:17])
+    victim = _ufo_victim_from_code(code)
+    if victim is None:
+        return
+    ufo_abduct_victim = victim
+    ufo_abduct_state = 2
+    ufo_abduct_timer = 0.0
+    ufo_abduct_dir = (dx, dz)
+    ufo_x, ufo_z = sx, sz
+    ufo_prev_x, ufo_prev_z = sx, sz
+    print(f"[UFO] Abduction from host: victim {code}")
+
+
+def net_guest_ufo_release(payload):
+    """v7 guest: the host ended the abduction — end here and resume the cycle
+    from the host's clock + saucer position."""
+    global ufo_time, ufo_x, ufo_z, ufo_prev_x, ufo_prev_z
+    if ufo_abduct_state != 0:
+        end_ufo_abduction()
+    if len(payload) >= 12:
+        _ht, _hx, _hz = struct.unpack('>fff', payload[:12])
+        ufo_time = _ht
+        ufo_x, ufo_z = _hx, _hz
+        ufo_prev_x, ufo_prev_z = _hx, _hz
+
+
+def net_guest_ufo_state(payload):
+    """v7 guest: periodic host snapshot. Keeps the UFO clock + saucer aligned
+    (the guest's clock used to free-run and drift). Gentle when close, snaps
+    when far; also recovers a missed release (guest still abducting while the
+    host has been idle for a while)."""
+    global ufo_time, ufo_x, ufo_z
+    if len(payload) < 17:
+        return
+    _ht, _hx, _hz, _hstate, _htimer = struct.unpack('>fffBf', payload[:17])
+    if _hstate == 0 and ufo_abduct_state != 0 and ufo_abduct_timer > 1.0:
+        end_ufo_abduction()  # Missed release: host is long done
+    if _hstate == ufo_abduct_state:
+        if abs(_ht - ufo_time) > 0.25:
+            ufo_time = _ht
+        else:
+            ufo_time += (_ht - ufo_time) * 0.5
+        ufo_x += (_hx - ufo_x) * 0.5
+        ufo_z += (_hz - ufo_z) * 0.5
 
 # Arena ice patches hazard state
 ice_mode = False
@@ -8674,84 +8764,69 @@ def rebuild_beetle(slot, shaft_len, prong_len, front_body_height=4, back_body_he
         print(f"WARNING: Blue beetle body voxels ({len(g_body)}) exceeds max ({MAX_BODY_VOXELS})!")
         return
 
-    # Clear old cache entries to prevent voxel pollution when switching beetle types
-    old_size = body_cache_size[None]
+    # NUMPY-STAGED UPLOAD (2026-12-17): the old loops wrote every cache
+    # element from Python one at a time (~26us EACH — ~7 writes per body
+    # voxel plus element-wise zeroing of the leg tails) = ~150ms per rebuild
+    # on the weak mini PC, which spiked every type change mid-match. Build the
+    # FULL-capacity arrays in numpy (zeros beyond the new geometry replace the
+    # old "zero leftovers" loops) and upload each field with one from_numpy.
     new_size = len(g_body)
-
-    # Write new geometry
-    for i, (dx, dy, dz) in enumerate(g_body):
-        body_cache_x[i] = dx
-        body_cache_y[i] = dy
-        body_cache_z[i] = dz
-        # Copy pre-computed metadata flags
-        if i < len(g_stripe):
-            body_stripe_flags[i] = g_stripe[i]
-            body_horn_tip_flags[i] = g_horn_tip[i]
-            body_very_tip_flags[i] = g_very_tip[i]
-            body_hook_flags[i] = g_hook[i]
-        else:
-            body_stripe_flags[i] = 0
-            body_horn_tip_flags[i] = 0
-            body_very_tip_flags[i] = 0
-            body_hook_flags[i] = 0
-
-    # Zero out any leftover voxels from previous geometry
-    for i in range(new_size, old_size):
-        body_cache_x[i] = 0
-        body_cache_y[i] = 0
-        body_cache_z[i] = 0
-        body_stripe_flags[i] = 0
-        body_horn_tip_flags[i] = 0
-        body_very_tip_flags[i] = 0
-        body_hook_flags[i] = 0
+    _n_flags = min(new_size, len(g_stripe), len(g_horn_tip), len(g_very_tip), len(g_hook))
+    _body = np.zeros((MAX_BODY_VOXELS, 3), dtype=np.int32)
+    if new_size:
+        _body[:new_size] = np.asarray(g_body, dtype=np.int32).reshape(-1, 3)
+    _fl_stripe = np.zeros(MAX_BODY_VOXELS, dtype=np.int32)
+    _fl_htip = np.zeros(MAX_BODY_VOXELS, dtype=np.int32)
+    _fl_vtip = np.zeros(MAX_BODY_VOXELS, dtype=np.int32)
+    _fl_hook = np.zeros(MAX_BODY_VOXELS, dtype=np.int32)
+    if _n_flags:
+        _fl_stripe[:_n_flags] = np.asarray(g_stripe[:_n_flags], dtype=np.int32)
+        _fl_htip[:_n_flags] = np.asarray(g_horn_tip[:_n_flags], dtype=np.int32)
+        _fl_vtip[:_n_flags] = np.asarray(g_very_tip[:_n_flags], dtype=np.int32)
+        _fl_hook[:_n_flags] = np.asarray(g_hook[:_n_flags], dtype=np.int32)
+    body_cache_x.from_numpy(np.ascontiguousarray(_body[:, 0]))
+    body_cache_y.from_numpy(np.ascontiguousarray(_body[:, 1]))
+    body_cache_z.from_numpy(np.ascontiguousarray(_body[:, 2]))
+    body_stripe_flags.from_numpy(_fl_stripe)
+    body_horn_tip_flags.from_numpy(_fl_htip)
+    body_very_tip_flags.from_numpy(_fl_vtip)
+    body_hook_flags.from_numpy(_fl_hook)
 
     # Update size LAST to prevent race conditions
     body_cache_size[None] = new_size
 
+    def _stage_legs(groups, capacity):
+        """Flatten per-leg voxel lists into full-capacity x/y/z arrays plus
+        8-slot start/end index arrays (unused legs 6/7 stay 0/0 — the old
+        scorpion->6-leg clear)."""
+        _xyz = np.zeros((capacity, 3), dtype=np.int32)
+        _start = np.zeros(8, dtype=np.int32)
+        _end = np.zeros(8, dtype=np.int32)
+        _off = 0
+        for _lid, _vox in enumerate(groups[:8]):
+            _start[_lid] = _off
+            _take = min(len(_vox), capacity - _off)
+            if _take > 0:
+                _xyz[_off:_off + _take] = np.asarray(_vox[:_take], dtype=np.int32).reshape(-1, 3)
+            _off += _take
+            _end[_lid] = _off
+        return _xyz, _start, _end
+
     # Update leg cache
-    offset = 0
-    for leg_id, leg_voxels in enumerate(g_legs):
-        leg_start_idx[leg_id] = offset
-        for i, (dx, dy, dz) in enumerate(leg_voxels):
-            leg_cache_x[offset + i] = dx
-            leg_cache_y[offset + i] = dy
-            leg_cache_z[offset + i] = dz
-        offset += len(leg_voxels)
-        leg_end_idx[leg_id] = offset
-
-    # Clear extra legs (6 & 7) when switching from scorpion to 6-legged beetles
-    num_legs = len(g_legs)
-    for leg_id in range(num_legs, 8):
-        leg_start_idx[leg_id] = 0
-        leg_end_idx[leg_id] = 0
-
-    # Zero out any leftover leg voxels from previous geometry (offset = total new leg voxels)
-    for i in range(offset, MAX_LEG_VOXELS):
-        leg_cache_x[i] = 0
-        leg_cache_y[i] = 0
-        leg_cache_z[i] = 0
+    _lxyz, _lstart, _lend = _stage_legs(g_legs, MAX_LEG_VOXELS)
+    leg_cache_x.from_numpy(np.ascontiguousarray(_lxyz[:, 0]))
+    leg_cache_y.from_numpy(np.ascontiguousarray(_lxyz[:, 1]))
+    leg_cache_z.from_numpy(np.ascontiguousarray(_lxyz[:, 2]))
+    leg_start_idx.from_numpy(_lstart)
+    leg_end_idx.from_numpy(_lend)
 
     # Update leg tip cache
-    offset = 0
-    for leg_id, leg_tip_voxels in enumerate(g_leg_tips):
-        leg_tip_start_idx[leg_id] = offset
-        for i, (dx, dy, dz) in enumerate(leg_tip_voxels):
-            leg_tip_cache_x[offset + i] = dx
-            leg_tip_cache_y[offset + i] = dy
-            leg_tip_cache_z[offset + i] = dz
-        offset += len(leg_tip_voxels)
-        leg_tip_end_idx[leg_id] = offset
-
-    # Clear extra leg tips (6 & 7) when switching from scorpion to 6-legged beetles
-    for leg_id in range(num_legs, 8):
-        leg_tip_start_idx[leg_id] = 0
-        leg_tip_end_idx[leg_id] = 0
-
-    # Zero out any leftover leg tip voxels from previous geometry (offset = total new leg tip voxels)
-    for i in range(offset, MAX_LEG_TIP_VOXELS):
-        leg_tip_cache_x[i] = 0
-        leg_tip_cache_y[i] = 0
-        leg_tip_cache_z[i] = 0
+    _txyz, _tstart, _tend = _stage_legs(g_leg_tips, MAX_LEG_TIP_VOXELS)
+    leg_tip_cache_x.from_numpy(np.ascontiguousarray(_txyz[:, 0]))
+    leg_tip_cache_y.from_numpy(np.ascontiguousarray(_txyz[:, 1]))
+    leg_tip_cache_z.from_numpy(np.ascontiguousarray(_txyz[:, 2]))
+    leg_tip_start_idx.from_numpy(_tstart)
+    leg_tip_end_idx.from_numpy(_tend)
 
     # Update blue beetle horn dimensions for accurate collision detection
     horn_length = calculate_horn_length(shaft_len, prong_len, horn_type)
@@ -14279,7 +14354,7 @@ def spawn_portal_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32,
                 vy = ny * fwd - ry * pinch + 2.0
                 vz = nz * fwd - rz * pinch
                 life = 0.25 + ti.random() * 0.15
-            elif burst == 2:
+            elif burst == 2 or burst == 3:
                 # TRACTOR mode: long-lived DISCRETE rings born at the floor,
                 # gliding up the beam slowly (smooth AND stately — fast rise
                 # smeared the ring identity; stationary respawns strobed),
@@ -14288,6 +14363,13 @@ def spawn_portal_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32,
                 vy = ny * 11.0 + (vyy * ca) * 2.5 - ry * 3.6
                 vz = nz * 11.0 + (-uz * sa + vzz * ca) * 2.5 - rz * 3.6  # 3.6 inward: tapers to ~1 at the dome WITHOUT crossing the axis (4.2 overshot center and rings re-expanded out the far side)
                 life = 2.25 + ti.random() * 0.15  # Full climb: floor to saucer underside (~25 voxels at 11 u/s)
+                if burst == 3:
+                    # PRE-AGED tractor ring (2026-12-17): the caller places it
+                    # mid-column (height + shrunken radius already applied)
+                    # and passes its age in ivx — so the column is full floor-
+                    # to-ship on the beam's FIRST frame instead of the first
+                    # ring crawling up for ~2s. Remaining life = life - age
+                    life = ti.max(0.05, life - ivx)
                 simulation.debris_vortex[idx] = 2  # Buoyant: gravity-exempt so the climb survives
             else:
                 # Shimmer: slow tangential drift so the ring reads as spinning
@@ -14299,7 +14381,10 @@ def spawn_portal_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32,
             # source (abduction carry) travel with it instead of forming a
             # horizontal staircase of stale circles
             simulation.debris_pos[idx] = ti.math.vec3(cx + rx * jr, cy + ry * jr, cz + rz * jr)
-            simulation.debris_vel[idx] = ti.math.vec3(vx + ivx, vy, vz + ivz)
+            if burst == 3:
+                simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)  # ivx carried the AGE, not a velocity
+            else:
+                simulation.debris_vel[idx] = ti.math.vec3(vx + ivx, vy, vz + ivz)
             # Caller-colored ring; white-hot sparkle fraction doubles in the
             # launch pulse so the pop reads as a flash
             cvar = 0.85 + ti.random() * 0.3
@@ -23902,6 +23987,11 @@ try:
         # v7 Phase 3: re-announce live mines every ~4s (guests ignore ids they
         # already have) — a late joiner or a guest that enabled mines after
         # they spawned still gets the full field. <=4 mines x 18 bytes
+        # v7 Phase 4: UFO snapshot ~2/s (clock + saucer + abduction state) —
+        # the guest's UFO clock used to free-run and drift; reliable + tiny
+        if network_manager.is_host and ufo_mode and physics_frame % 30 == 15:
+            network_manager.send_hazard_event(NET_HZ_UFO_STATE, struct.pack(
+                '>fffBf', ufo_time, ufo_x, ufo_z, ufo_abduct_state & 0xFF, ufo_abduct_timer))
         if network_manager.is_host and mine_mode and mines and physics_frame % 240 == 60:
             for _am in mines:
                 if 'id' in _am and not _am.get('dead'):
@@ -26164,7 +26254,15 @@ try:
                         net_guest_mine_detonate(_hz_payload)
                     elif _hz_sub == NET_HZ_MINE_DEFUSE:
                         net_guest_mine_defuse(_hz_payload)
-                    # UFO subtypes land in Phase 4
+                    elif _hz_sub == NET_HZ_UFO_ABDUCT:
+                        if ufo_mode:
+                            net_guest_ufo_abduct(_hz_payload)
+                    elif _hz_sub == NET_HZ_UFO_RELEASE:
+                        if ufo_mode:
+                            net_guest_ufo_release(_hz_payload)
+                    elif _hz_sub == NET_HZ_UFO_STATE:
+                        if ufo_mode:
+                            net_guest_ufo_state(_hz_payload)
 
         # Determine if we should detect deaths locally
         # Network mode: only host detects, then sends to guest
@@ -26912,6 +27010,17 @@ try:
             # physically gliding up the beam (mode 2) — slow, coherent circles
             # that read as controlled abduction, not a particle stream.
             # They inherit the saucer's carry velocity so the column travels
+            # FULL COLUMN FROM THE ONSET (2026-12-17, user call): on the
+            # beam's first frame, also spawn the rings that WOULD already be
+            # in the column — ages 0.5/1.0/1.5/2.0s at their climbed height
+            # (11 u/s) and pinched radius (3.6 u/s inward), each with its
+            # remaining life. The column reads floor-to-ship immediately
+            if not ufo_ring_prefilled:
+                ufo_ring_prefilled = True
+                for _age in (0.5, 1.0, 1.5, 2.0):
+                    spawn_portal_ring(ufo_x, 2.0 + RENDER_Y_OFFSET + 11.0 * _age, ufo_z, 0.0, 1.0, 0.0,
+                                      _age * 1.3, max(0.8, UFO_BEAM_RADIUS + 3.5 - 3.6 * _age), 16, 3,
+                                      0.3, 1.0, 0.5, _age, 0.0)
             ufo_ring_phase += PHYSICS_TIMESTEP
             if physics_iterations_this_frame == 0 and ufo_ring_phase >= 0.5:
                 ufo_ring_phase -= 0.5
@@ -26952,7 +27061,12 @@ try:
                             _t.vx -= (_adx / _ad) * UFO_ABDUCT_PULL * _suck * PHYSICS_TIMESTEP / _hw
                             _t.vz -= (_adz / _ad) * UFO_ABDUCT_PULL * _suck * PHYSICS_TIMESTEP / _hw
                         _t.vy += UFO_ABDUCT_LIFT * PHYSICS_TIMESTEP / _hw
-                        if ufo_abduct_victim is None and _ad < 5.5 and _t.y > 8.0:
+                        # v7 Phase 4: CAPTURE is host-only (each machine's
+                        # beetles sit slightly differently, so local checks
+                        # could grab different victims) — the guest's beam
+                        # keeps pulling and waits for HZ_UFO_ABDUCT
+                        if (ufo_abduct_victim is None and _ad < 5.5 and _t.y > 8.0
+                                and not _is_net_guest()):
                             ufo_abduct_victim = _t
                             ufo_abduct_timer = 0.0
                             ufo_abduct_state = 2
@@ -26972,16 +27086,25 @@ try:
                                 # Fallback: head toward center
                                 _cd = max(1.0, math.sqrt(ufo_x ** 2 + ufo_z ** 2))
                                 ufo_abduct_dir = (-ufo_x / _cd, -ufo_z / _cd)
-                if ufo_abduct_state == 1 and ufo_abduct_timer > UFO_ABDUCT_BEAM_TIME:
-                    end_ufo_abduction()  # Nothing taken (too heavy / nobody home)
+                            if _is_net_host():
+                                network_manager.send_hazard_event(NET_HZ_UFO_ABDUCT, struct.pack(
+                                    '>Bffff', _ufo_victim_code(_t), ufo_abduct_dir[0], ufo_abduct_dir[1],
+                                    ufo_x, ufo_z))
+                # Nothing taken (too heavy / nobody home). Guest: host's
+                # HZ_UFO_RELEASE ends it — local end only as a +2s safety net
+                if ufo_abduct_state == 1 and ufo_abduct_timer > UFO_ABDUCT_BEAM_TIME + (2.0 if _is_net_guest() else 0.0):
+                    end_ufo_abduction()
             elif ufo_abduct_state == 2:
                 _v = ufo_abduct_victim
                 # RESCUE: a real hit on the victim (its knockback window is
                 # open) breaks the beam — allies can ram you free
-                if (_v is None or not _v.active or _v.is_falling
-                        or (_v.horn_type != "ball" and getattr(_v, 'knockback_timer', 0.0) > 0.0)):
+                # v7 Phase 4: rescue + carry-end are the HOST's call (guest
+                # ends on HZ_UFO_RELEASE; the +2s local end is a safety net)
+                _ufo_guest = _is_net_guest()
+                if (not _ufo_guest and (_v is None or not _v.active or _v.is_falling
+                        or (_v.horn_type != "ball" and getattr(_v, 'knockback_timer', 0.0) > 0.0))):
                     end_ufo_abduction()
-                elif ufo_abduct_timer > UFO_ABDUCT_CARRY_TIME:
+                elif _v is None or ufo_abduct_timer > UFO_ABDUCT_CARRY_TIME + (2.0 if _ufo_guest else 0.0):
                     end_ufo_abduction()  # Released wherever this is — enjoy the fall
                 else:
                     # CONSTANT-velocity carry: same distance, same speed, every
@@ -27113,6 +27236,7 @@ try:
                 ufo_abduct_timer = 0.0
                 ufo_abduct_victim = None
                 ufo_ring_phase = 0.5  # First ring spawns on the first beam frame
+                ufo_ring_prefilled = False  # Next beam frame pre-fills the whole column
 
             # Fire phase: beam collision + knockback (hitbox follows visual beam head down,
             # AND stays live through the retraction while the sinking beam top is still

@@ -149,6 +149,7 @@ HZ_MINE_DETONATE = 4  # Phase 3
 HZ_MINE_DEFUSE = 5    # Phase 3
 HZ_UFO_ABDUCT = 6     # Phase 4
 HZ_UFO_RELEASE = 7    # Phase 4
+HZ_UFO_STATE = 8      # Phase 4 (periodic UFO clock/position/abduction snapshot)
 BALL_ID_BOMB = 3      # ball-block id of the bomb in state sync (game balls 0-2)
 
 MAX_PLAYERS = 4

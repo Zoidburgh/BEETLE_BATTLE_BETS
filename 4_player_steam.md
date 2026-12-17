@@ -623,6 +623,25 @@ plays the blast at the host's coordinates).
 - Mines need stable ids (host counter) — the list today is position-only.
 
 ### Phase 4 — UFO abduction + clock
+STATUS 2026-12-17: IMPLEMENTED, awaiting 2-PC test (Phase 3 mines PASSED the
+2-PC test same day with 3 balls: guest 100.0% speed, frame_diff +1). Done as
+HOST EVENTS rather than a state-sync block (no packet-format change needed):
+- Tractor START stays local on both (seeded roll from cycle_count).
+- CAPTURE host-only -> HZ_UFO_ABDUCT (victim code: beetle 0-3, ball 4-6,
+  bomb 7; carry dir; saucer xz). Guest beam keeps pulling, never captures;
+  the carry (constant speed + damped spring) then runs identically locally.
+- Every END (timeout / ram rescue / nobody taken) host-only ->
+  HZ_UFO_RELEASE (resumed clock + saucer xz). Guest local end only as a +2s
+  safety net.
+- HZ_UFO_STATE ~2/s (clock, saucer xz, state, timer): guest blends (snaps
+  if >0.25s off) — fixes the latent free-running-clock drift; also ends a
+  guest abduction the host finished >1s ago (missed release).
+WATCH IN TEST: guest's OWN beetle carried — local spring vs own-beetle
+correction. If it jitters: suspend own correction while ufo_abduct_victim
+is the guest's beetle (both sides run the same carry, so drift is small).
+Also same commit: beetle rebuild numpy-staged (~150ms -> few ms on the mini
+PC; type changes mid-match spiked it), verified identical to the old loops
+on 9 consecutive 6<->8-leg / big<->small rebuilds.
 - State sync gets a UFO block: ufo_time, ufo_x/z, abduct_state, victim id
   (slot / ball id / 255), carry heading. Guest SNAPS ufo_time and abduction
   state from it and glides the saucer position (net_vis_offset pattern).
