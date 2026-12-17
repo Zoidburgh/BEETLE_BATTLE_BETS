@@ -38,6 +38,50 @@ def boot_mark(stage):
     _boot_marks.append((stage, time.perf_counter() - _BOOT_T0))
 
 
+# ============================================================================
+# ONE LOGS FOLDER (2026-12-17): every log a player might send us lands in
+# Documents\BeetleBattle Logs (menu: OPEN LOGS FOLDER). Was scattered over
+# the working directory (= deep inside the Steam install for players).
+#   perf_<stamp>_<N>p.txt + perf_log_latest.txt, boot_log.txt,
+#   boot_log_fresh.txt, boot_history.csv, crash_log.txt, net_logs\*.csv
+# ============================================================================
+def _find_log_dir():
+    docs = None
+    try:  # real Documents path (handles OneDrive / moved Documents folders)
+        import ctypes as _ld_ct
+        _buf = _ld_ct.create_unicode_buffer(260)
+        if _ld_ct.windll.shell32.SHGetFolderPathW(None, 5, None, 0, _buf) == 0:  # CSIDL_PERSONAL
+            docs = _buf.value
+    except Exception:
+        pass
+    for base in (docs, os.path.join(os.path.expanduser('~'), 'Documents'),
+                 os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'BeetleBattle')):
+        if not base:
+            continue
+        d = os.path.join(base, 'BeetleBattle Logs')
+        try:
+            os.makedirs(d, exist_ok=True)
+            return d
+        except Exception:
+            continue
+    return os.getcwd()
+
+
+LOG_DIR = _find_log_dir()
+
+
+def log_path(name):
+    """Full path for a log file inside the logs folder."""
+    return os.path.join(LOG_DIR, name)
+
+
+def open_logs_folder():
+    try:
+        os.startfile(LOG_DIR)
+    except Exception as e:
+        print(f"[Logs] could not open {LOG_DIR}: {e}")
+
+
 def _boot_cache_stats():
     """(files, MB) in the Taichi offline kernel cache dir, or (None, None)."""
     try:
@@ -156,7 +200,7 @@ def boot_write_logs(final=False):
                  f" | args: {' '.join(sys.argv[1:])}"] + boot_timeline_lines()
         # Separate files per mode so a --fresh run doesn't overwrite the warm one
         _blname = "boot_log_fresh.txt" if '--fresh' in sys.argv else "boot_log.txt"
-        with open(_blname, "w", encoding="utf-8") as fh:
+        with open(log_path(_blname), "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
         if not final:  # history row at the FIRST TITLE FRAME (closing at the
             # title used to skip the row — it was only written at title done)
@@ -164,8 +208,8 @@ def boot_write_logs(final=False):
             _cf, _cm = _boot_cache_at_start
             title = marks.get('first title frame', 0.0)
             playable = 0.0  # unknown yet; boot_log.txt gets it at title done
-            new = not os.path.exists("boot_history.csv")
-            with open("boot_history.csv", "a", encoding="utf-8") as fh:
+            new = not os.path.exists(log_path("boot_history.csv"))
+            with open(log_path("boot_history.csv"), "a", encoding="utf-8") as fh:
                 if new:
                     fh.write("date,machine,fresh,pre_script_s,lan_wait_s,to_title_s,"
                              "to_playable_s,load_excl_wait_s,cache_files,cache_mb\n")
@@ -1610,18 +1654,25 @@ def save_perf_log():
     w("  >20ms = CUDA->Vulkan transfer (use --vulkan instead)")
 
     text = "\n".join(lines) + "\n"
-    with open("perf_log.txt", "w") as f:
-        f.write(text)
-    # Timestamped archive so test runs can be compared before/after changes
-    archive_path = None
+    # Logs folder: perf_log_latest.txt (always the newest) + a timestamped copy
+    # per save so test runs can be compared before/after changes
+    archive_path = log_path(f"perf_{stamp}_{active_player_count}p.txt")
     try:
-        os.makedirs("perf_logs", exist_ok=True)
-        archive_path = os.path.join("perf_logs", f"perf_{stamp}_{active_player_count}p.txt")
+        with open(log_path("perf_log_latest.txt"), "w") as f:
+            f.write(text)
         with open(archive_path, "w") as f:
             f.write(text)
     except OSError as e:
-        print(f"Perf log archive failed: {e}")
-    print(f"Performance log saved to perf_log.txt" + (f" and {archive_path}" if archive_path else ""))
+        print(f"Perf log save failed: {e}")
+    # Dev convenience: keep perf_log.txt in the working folder too (the repo
+    # copy the analysis tooling has always read)
+    if not getattr(sys, 'frozen', False):
+        try:
+            with open("perf_log.txt", "w") as f:
+                f.write(text)
+        except OSError:
+            pass
+    print(f"Performance log saved to {archive_path}")
 
 # OPTIMIZATION: Pre-computed constants to avoid repeated calculations
 TWO_PI = 2.0 * math.pi  # Avoids ~20 multiplications per frame
@@ -23125,6 +23176,7 @@ apply_camera_distance(camera_distance_level)  # Set initial targets from default
 # Camera always uses opposite side view (beetles in foreground, edge in background)
 camera_edge_angle = None  # Previous edge angle for smooth transitions (None = not yet initialized)
 spotlight_strength = 0.443  # Spotlight intensity (adjustable via GUI slider)
+spotlight_enabled = False  # Beetle-following spotlight (MOVING LIGHT button; off 2026-12-17)
 spotlight_height = 36.0  # Spotlight height above beetles (lower = smaller/focused, higher = bigger/softer)
 base_light_brightness = 1.313  # Brightness multiplier for all non-spotlight lights (adjustable via GUI slider)
 front_light_strength = 0.35  # Front camera light intensity (adjustable via GUI slider)
@@ -23468,7 +23520,9 @@ def net_log_tick(actual_fps):
     try:
         if net_hud['log_fh'] is None:
             role = 'host' if network_manager.is_host else 'guest'
-            net_hud['log_path'] = f"net_log_{role}_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+            os.makedirs(log_path("net_logs"), exist_ok=True)
+            net_hud['log_path'] = log_path(os.path.join(
+                "net_logs", f"net_log_{role}_{time.strftime('%Y%m%d_%H%M%S')}.csv"))
             net_hud['log_fh'] = open(net_hud['log_path'], 'w')
             net_hud['log_fh'].write(NET_LOG_COLUMNS + "\n")
             net_hud['log_t0'] = now
@@ -23542,6 +23596,12 @@ previous_tail_rotation = blue_previous_tail_rotation
 # Ball state now handled by beetle_ball Beetle object (created at line ~318)
 
 boot_mark("music + pre-warmup setup")
+# Beetle voxel size (render-only) — set before the first render; the slider
+# reads + writes it, so this also warms both Python-scope accessors
+renderer.beetle_voxel_scale[None] = renderer.BEETLE_VOXEL_SCALE_DEFAULT
+_ = renderer.beetle_voxel_scale[None]
+renderer.flush_owner_transforms()  # warms the owner-transform uploads incl. owner_stamp_yaw
+
 # ============== WARMUP WITH LOADING SCREEN ==============
 # Phase 0 uses imgui loading bar (no renderer needed).
 # Once renderer is warm, switches to the voxel loading bar for remaining phases.
@@ -30519,6 +30579,7 @@ try:
             float(int(render_x[slot] + 64.0)) - 64.0,
             float(int(_by_f)),
             float(int(render_z[slot] + 64.0)) - 64.0)
+        renderer.owner_stamp_yaw_np[slot] = _rot_q  # body frame for the shell sheen
         place_beetle_kernels[slot](
             render_x[slot], render_y[slot], render_z[slot],
             _rot_q, _pitch_q, _roll_q,
@@ -31116,7 +31177,11 @@ try:
         spotlight_mid_x = (render_x[0] + render_x[1]) / 2.0
         spotlight_mid_y = max(render_y[0], render_y[1]) + spotlight_height
         spotlight_mid_z = (render_z[0] + render_z[1]) / 2.0
-        render_spotlight_pos = (spotlight_mid_x, spotlight_mid_y, spotlight_mid_z)
+        # Beetle-following spotlight: OFF by default (user 2026-12-17 — the
+        # light moving with the beetles made body/stripe shading jump around).
+        # None = renderer skips the point_light call entirely.
+        render_spotlight_pos = ((spotlight_mid_x, spotlight_mid_y, spotlight_mid_z)
+                                if spotlight_enabled else None)
         render_spotlight_strength = spotlight_strength * light_factor  # Spotlight fades in from 0
         # Base brightness: start at 1.0 (same as end of title transition), fade to full gameplay brightness
         render_base_brightness = 1.0 + (base_light_brightness - 1.0) * light_factor
@@ -31887,6 +31952,8 @@ try:
             _perf_saved_label = time.strftime("%H:%M:%S")
         if _perf_saved_label:
             window.GUI.text(f"  saved {_perf_saved_label}")
+        if window.GUI.button("OPEN LOGS FOLDER"):
+            open_logs_folder()  # Documents\BeetleBattle Logs
 
         # Collapse the panel (perf: skips the whole widget forest below)
         if window.GUI.button("HIDE PANEL (+FPS)"):
@@ -33397,6 +33464,12 @@ try:
             apply_biome_sky(None)
             print("All background themes cleared")
 
+        # Beetle voxel size (render-only; 1.0 = old look, default 1.1)
+        _bvs_old = renderer.beetle_voxel_scale[None]
+        _bvs_new = window.GUI.slider_float("BEETLE VOXEL SIZE", _bvs_old, 0.8, 1.4)
+        if _bvs_new != _bvs_old:
+            renderer.beetle_voxel_scale[None] = _bvs_new
+
         # === ATMOSPHERE (BACKGROUND_ART_PLAN.md) ===
         window.GUI.text("--- ATMOSPHERE ---")
         BG_MUTE_STRENGTH = window.GUI.slider_float("BIOME MUTE", BG_MUTE_STRENGTH, 0.0, 3.0)
@@ -34060,6 +34133,8 @@ try:
             physics_params["CAMERA_PITCH"] = window.GUI.slider_float("Camera Angle", physics_params["CAMERA_PITCH"], -90.0, -30.0)
             physics_params["CAMERA_BASE_HEIGHT"] = window.GUI.slider_float("Camera Height", physics_params["CAMERA_BASE_HEIGHT"], 20.0, 120.0)
             physics_params["CAMERA_DISTANCE"] = window.GUI.slider_float("Camera Distance", physics_params["CAMERA_DISTANCE"], 10.0, 80.0)
+            if window.GUI.button(f"MOVING LIGHT: {'ON' if spotlight_enabled else 'OFF'}"):
+                spotlight_enabled = not spotlight_enabled
             spotlight_strength = window.GUI.slider_float("Spotlight Strength", spotlight_strength, 0.0, 1.5)
             spotlight_height = window.GUI.slider_float("Spotlight Size", spotlight_height, 10.0, 100.0)
             base_light_brightness = window.GUI.slider_float("Base Light Brightness", base_light_brightness, 0.0, 2.0)
@@ -34363,7 +34438,7 @@ except Exception as e:
     # Save crash log to file
     import traceback
     crash_time = time.strftime("%Y-%m-%d %H:%M:%S")
-    with open("crash_log.txt", "w") as f:
+    with open(log_path("crash_log.txt"), "w") as f:
         f.write(f"=== CRASH LOG ===\n")
         f.write(f"Time: {crash_time}\n")
         f.write(f"Backend: {simulation.BACKEND_REASON}\n")
@@ -34373,7 +34448,7 @@ except Exception as e:
         f.write(f"{type(e).__name__}: {e}\n")
         f.write(f"\n=== TRACEBACK ===\n")
         f.write(traceback.format_exc())
-    print(f"\n!!! CRASH - see crash_log.txt for details !!!")
+    print(f"\n!!! CRASH - see {log_path('crash_log.txt')} for details !!!")
     print(f"Error: {e}")
     # Keep console open briefly
     import time as time_module

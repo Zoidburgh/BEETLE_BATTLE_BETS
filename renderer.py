@@ -319,6 +319,11 @@ _write_dome_colors(np.zeros((SKY_DOME_VERTS, 3), dtype=np.float32))  # compile a
 
 # Particle radius constants
 VOXEL_RADIUS = 0.407  # Standard voxel size (10% bigger)
+# Beetle-only voxel size multiplier (2026-12-17, user: beetles ~10% bigger).
+# A FIELD so the BEETLE VOXEL SIZE slider changes it live without recompiling
+# the extract kernels. Render-only: collision/physics use the voxel grid.
+beetle_voxel_scale = ti.field(dtype=ti.f32, shape=())
+BEETLE_VOXEL_SCALE_DEFAULT = 1.1  # written by beetle_physics before the first render
 DEBRIS_RADIUS = 0.25  # Smaller dust/debris particles
 
 # Arena SDF shape mode for smooth border snapping
@@ -657,7 +662,26 @@ def get_voxel_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.
         color = simulation.p4_horn_tip_color[None]
     # OPTIMIZATION: Metallic sheen from lookup table instead of sin() (~8-12% speedup)
     if (voxel_type >= 5 and voxel_type <= 15) or voxel_type == 18 or voxel_type == 19 or voxel_type == 33 or voxel_type == 34 or voxel_type == 35 or voxel_type == 45 or voxel_type == 49 or (voxel_type >= 51 and voxel_type <= 64):  # All beetle/ladybug shell/UFO hull/rim parts
-        shimmer = get_shimmer_from_lut(world_x, world_z)
+        sx = world_x
+        sz = world_z
+        # BODY-ANCHORED SHEEN for beetles (2026-12-17): the sheen bands used
+        # WORLD position, so a driving beetle slid under fixed diagonal
+        # stripes = "lines of shimmer moving down" the shell (user report).
+        # Beetles now sample the pattern in their own body frame (cell offset
+        # from the stamp pivot, un-rotated by the stamped yaw) so the bands
+        # are painted ON the shell and move/turn with it. Ladybug/UFO keep
+        # the world pattern (unchanged).
+        sh_owner = simulation.beetle_owner(voxel_type)
+        if sh_owner >= 0:
+            piv = owner_rot_pivot[sh_owner]
+            syaw = owner_stamp_yaw[sh_owner]
+            dx = world_x - piv[0]
+            dz = world_z - piv[2]
+            cy = ti.cos(syaw)
+            sy = ti.sin(syaw)
+            sx = dx * cy + dz * sy
+            sz = -dx * sy + dz * cy
+        shimmer = get_shimmer_from_lut(sx, sz)
         color *= shimmer
 
     return color
@@ -1446,6 +1470,10 @@ def _emit_nonfloor_voxel(vtype: ti.i32, world_x: ti.f32, world_y: ti.f32,
         voxel_colors[idx] = color
         if vtype == 23 or vtype == 24:  # SCORE_DIGIT_BLUE or SCORE_DIGIT_RED
             voxel_radii[idx] = VOXEL_RADIUS * 0.72
+        elif simulation.beetle_owner(vtype) >= 0:
+            # Beetle voxels: live size multiplier (BEETLE VOXEL SIZE slider).
+            # Render-only — collisions use the grid, untouched
+            voxel_radii[idx] = VOXEL_RADIUS * beetle_voxel_scale[None]
         else:
             voxel_radii[idx] = VOXEL_RADIUS
 
@@ -1909,6 +1937,9 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
 # [yaw, pitch, roll] residuals — beetles use yaw only; ball uses all three
 owner_rot_residual = ti.Vector.field(3, dtype=ti.f32, shape=10)  # 0-3 beetles, 4 ball1, 5 ladybug, 6-7 balls 2-3 (MB2), 8 bomb, 9 UFO
 owner_rot_pivot = ti.Vector.field(3, dtype=ti.f32, shape=10)
+# Stamped (quantized) yaw per owner — the body frame the sheen pattern is
+# anchored to (get_voxel_color). Beetle slots 0-3 only are written.
+owner_stamp_yaw = ti.field(dtype=ti.f32, shape=10)
 
 # Python-side staging for the owner transform fields. Writers (beetles, balls,
 # bomb, ladybug, UFO) fill these numpy rows during the frame; ONE from_numpy
@@ -1919,11 +1950,13 @@ owner_rot_pivot = ti.Vector.field(3, dtype=ti.f32, shape=10)
 owner_frac_np = np.zeros((10, 3), dtype=np.float32)
 owner_rot_residual_np = np.zeros((10, 3), dtype=np.float32)
 owner_rot_pivot_np = np.zeros((10, 3), dtype=np.float32)
+owner_stamp_yaw_np = np.zeros(10, dtype=np.float32)
 
 def flush_owner_transforms():
     owner_frac_offset.from_numpy(owner_frac_np)
     owner_rot_residual.from_numpy(owner_rot_residual_np)
     owner_rot_pivot.from_numpy(owner_rot_pivot_np)
+    owner_stamp_yaw.from_numpy(owner_stamp_yaw_np)
 
 # Squash & stretch (ball bounce): applied in the FLOAT extract stage around
 # the owner's contact point, so the deformation is sub-voxel smooth — the
@@ -1956,7 +1989,8 @@ def extract_particles():
         if asm_write < MAX_VOXELS:
             voxel_positions[asm_write] = assembly_pt_pos[aidx]
             voxel_colors[asm_write] = assembly_pt_color[aidx]
-            voxel_radii[asm_write] = VOXEL_RADIUS
+            # Flying respawn voxels BECOME the beetle — match its voxel size
+            voxel_radii[asm_write] = VOXEL_RADIUS * beetle_voxel_scale[None]
 
     # ===== PHASE 2: Extract debris particles =====
     debris_count = simulation.num_debris[None]

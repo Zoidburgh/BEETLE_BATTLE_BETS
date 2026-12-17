@@ -114,7 +114,9 @@ much bigger project.
   parameterized enough; genetics test files suggest yes]**). Live derived-stat
   bars while dragging + one-click test-drive vs a bot. TYPE IDENTITY window
   gains a read-only "derived" display mode for player builds.
-- **Phase C — breeding (optional, charm layer).** Genome = the garage
+- **Phase C — breeding** (2026-12-17: promoted to a potential main hook —
+  full plan in plans/breeding_plan.md: fleet, solo + friend breeding,
+  hatching, shape-only genes). Genome = the garage
   parameter set. Crossover + mutation -> body -> weigh-in -> fight. Builds on
   the existing beetle_genetics_test_v2 / horn_genetics_test prototypes. Zero
   new physics.
