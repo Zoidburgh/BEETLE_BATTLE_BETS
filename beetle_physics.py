@@ -649,6 +649,7 @@ def _ufo_victim_from_code(code):
         return balls[code - 4]
     return None
 _mine_next_id = 0  # host-assigned mine ids (wraps at 65536)
+_perf_saved_label = ""  # "HH:MM:SS" of the last SAVE PERF LOG click (menu confirmation)
 _net_bomb_adopt_block_until = 0.0  # guest: no bomb adoption until this perf_counter time
 
 
@@ -4568,9 +4569,12 @@ def process_spray_collisions(target_beetle, target_color, skip_owner):
                      float(color[0]), float(color[1]), float(color[2])))
     return hits
 
-def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, spray_vy, spray_vz, color_r, color_g, color_b):
+def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, spray_vy, spray_vz, color_r, color_g, color_b,
+                       fx_out=None):
     """Push beetle back and spawn explosion when spray hits. Uses hit position for torque/flip physics.
-    All data passed as Python floats — no Taichi field reads (avoids 200ms first-access penalty)."""
+    All data passed as Python floats — no Taichi field reads (avoids 200ms first-access penalty).
+    fx_out: if a list, the hit's explosion + particle kill are APPENDED to it
+    (spawned later in one batched launch) instead of done here."""
 
     # Detect venom (yellow: R > G) vs bombardier spray (green: G > R)
     is_venom = color_r > color_g
@@ -4658,6 +4662,12 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         # Roll torque (side-to-side tilt)
         roll_torque = lever_x * lift_force * 2.0
         target_beetle.roll_velocity += roll_torque / target_beetle.roll_inertia
+
+    if fx_out is not None:
+        # Batched path: explosion + kill happen in spray_hits_fx_batch
+        fx_out.append((hit_x, hit_y, hit_z, color_r, color_g, color_b,
+                       1.5 if color_g > color_r else 1.0, float(spray_idx)))
+        return
 
     # Spawn mini explosion at hit position with spray's color
     spawn_spray_explosion(hit_x, hit_y, hit_z, color_r, color_g, color_b,
@@ -4754,6 +4764,103 @@ def check_spray_ball_collision():
         spawn_spray_explosion(float(pos[0]), float(pos[1]), float(pos[2]), float(color[0]), float(color[1]), float(color[2]),
                               1.5 if float(color[1]) > float(color[0]) else 1.0)  # Bombardier 50% bigger
         simulation.spray_lifetime[idx] = 0
+
+def process_spray_hits_batched(num_spray):
+    """BATCHED spray hit pass for one substep (see spray_pack notes). Same hit
+    rules, same physics, same order as the old per-slot path + ball check —
+    but 1 detection launch + 1 readback + 1 FX launch instead of ~17 syncs,
+    a Python particle x ball loop, and one launch + one field write per hit."""
+    slot_mask = 0
+    for _s in range(active_player_count):
+        _tb = beetles[_s]
+        if _tb.active and not _tb.is_falling:
+            slot_mask |= (1 << _s)
+    check_spray_hits_all(slot_mask, active_player_count)
+    pack = spray_pack.to_numpy()[:num_spray]
+    fx = []
+    if slot_mask:
+        masks = pack[:, 0].astype(np.int32)
+        if masks.any():
+            for _s in range(active_player_count):
+                if not (slot_mask >> _s) & 1:
+                    continue
+                for _idx in np.nonzero(masks & (1 << _s))[0]:
+                    _r = pack[_idx]
+                    apply_spray_impact(beetles[_s], int(_idx),
+                                       float(_r[1]), float(_r[2]), float(_r[3]),
+                                       float(_r[4]), float(_r[5]), float(_r[6]),
+                                       float(_r[7]), float(_r[8]), float(_r[9]),
+                                       fx_out=fx)
+    _spray_ball_and_mines_batched(pack, fx)
+    if fx:
+        spray_hits_fx_batch(np.asarray(fx, dtype=np.float32), len(fx))
+
+
+def _spray_ball_and_mines_batched(pack, fx_out):
+    """Ball + mine half of the batched spray pass (logic of
+    check_spray_ball_collision, vectorized over the shared pack)."""
+    active_balls = [_b for _b in balls + [bomb_ball] if _b.active]
+    _armed_mines = [_m for _m in mines if _m['age'] >= MINE_ARM_DELAY and _m.get('chain') is None] if mine_mode else []
+    if not active_balls and not _armed_mines:
+        return
+    if len(pack) == 0:
+        return
+    pos = pack[:, 1:4]
+    act = pack[:, 11]
+    # LANDMINE detonation by projectile (spray/venom): same test as before
+    for _m in _armed_mines:
+        _mdx = pos[:, 0] - _m['x']
+        _mdy = pos[:, 1] - float(_m['gy'])
+        _mdz = pos[:, 2] - _m['z']
+        if ((act == 1) & (_mdx * _mdx + _mdy * _mdy + _mdz * _mdz < 3.24)).any():  # within 1.8
+            _m['chain'] = 0.0  # Detonates this substep via the chain path
+    if not active_balls:
+        return
+    # Eligible = live and past the grace period. (The old path read lifetime
+    # AFTER beetle-hit kills set it to 0 — still <= 1.7, so eligibility is
+    # identical to reading it before)
+    elig = np.nonzero((act == 1) & (pack[:, 10] <= 1.7))[0]
+    if elig.size == 0:
+        return
+    bx = np.array([_b.x for _b in active_balls], dtype=np.float32)
+    by = np.array([_b.y + RENDER_Y_OFFSET for _b in active_balls], dtype=np.float32)
+    bz = np.array([_b.z for _b in active_balls], dtype=np.float32)
+    brad = np.array([_b.radius + 2.0 for _b in active_balls], dtype=np.float32)
+    dx = pos[elig, 0:1] - bx[None, :]
+    dy = pos[elig, 1:2] - by[None, :]
+    dz = pos[elig, 2:3] - bz[None, :]
+    dist = np.sqrt(dx * dx + dy * dy + dz * dz)
+    hitm = dist < brad[None, :]
+    rows = np.nonzero(hitm.any(axis=1))[0]
+    if rows.size == 0:
+        return
+    first_ball = hitm[rows].argmax(axis=1)  # particle consumed by its FIRST ball (old break)
+    for _ri, _bj in zip(rows, first_ball):
+        _idx = int(elig[_ri])
+        _ball = active_balls[int(_bj)]
+        _r = pack[_idx]
+        vx, vy, vz = float(_r[4]), float(_r[5]), float(_r[6])
+        _d = float(dist[_ri, _bj])
+        _ddx, _ddy, _ddz = float(dx[_ri, _bj]), float(dy[_ri, _bj]), float(dz[_ri, _bj])
+        spray_speed = math.sqrt(vx * vx + vy * vy + vz * vz)
+        if spray_speed > 0.1:
+            push_x, push_y, push_z = vx / spray_speed, vy / spray_speed, vz / spray_speed
+        elif _d > 0.1:
+            push_x, push_y, push_z = _ddx / _d, _ddy / _d, _ddz / _d
+        else:
+            push_x, push_y, push_z = 1.0, 0.0, 0.0
+        push_force = SPRAY_PUSH_FORCE * 0.8  # Slightly less than beetle push
+        _ball.vx += push_x * push_force
+        _ball.vy += push_y * push_force * 0.3  # Less vertical
+        _ball.vz += push_z * push_force
+        spin_strength = push_force * 0.1
+        _ball.angular_velocity += push_z * spin_strength
+        _ball.pitch_velocity += push_x * spin_strength
+        _ball.roll_velocity += push_y * spin_strength
+        _cr, _cg, _cb = float(_r[7]), float(_r[8]), float(_r[9])
+        fx_out.append((float(_r[1]), float(_r[2]), float(_r[3]), _cr, _cg, _cb,
+                       1.5 if _cg > _cr else 1.0, float(_idx)))
+
 
 # Goal celebration state (scored-on beetle explodes, then winner confetti/flash)
 goal_scored_by = None  # "BLUE" or "RED" - who scored
@@ -18004,6 +18111,13 @@ def spawn_spray_explosion(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
     bombardier (green) = flat horizontal ring (echoes its push physics).
     scale multiplies particle speeds (reach ~ x scale): bombardier weapon hits
     + UFO zaps pass 1.5, venom and the comet garnish stay 1.0."""
+    _spray_explosion_fx(pos_x, pos_y, pos_z, color_r, color_g, color_b, scale)
+
+
+@ti.func
+def _spray_explosion_fx(pos_x, pos_y, pos_z, color_r, color_g, color_b, scale):
+    """Body of spawn_spray_explosion — shared with the batched hit-FX kernel
+    (spray_hits_fx_batch) so a barrage's explosions spawn in ONE launch."""
     is_venom = color_r > color_g
     for i in range(16):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
@@ -18129,6 +18243,81 @@ def check_spray_voxel_collision_kernel(target_color: ti.i32, skip_owner: ti.i32)
         if hit == 1:
             simulation.spray_hit[idx] = 1
             simulation.spray_hit_pos[idx] = ti.math.vec3(spray_x, spray_y, spray_z)
+
+
+# ===== BATCHED SPRAY HITS (2026-12-17) =====
+# The per-substep spray path cost 8-13ms on the weak mini PC (and was the
+# heaviest physics row on the laptop) in barrages: ~17 field->numpy syncs per
+# substep (2 cull reads + 5 per targeted beetle + 5 for balls), a per-
+# particle Python loop against every ball, and one explosion kernel launch +
+# one Python field write PER HIT. Now: ONE kernel checks every particle
+# against every targetable beetle and packs everything Python needs into
+# spray_pack; ONE to_numpy; hits/balls/mines all read that copy; ONE kernel
+# spawns every explosion and kills every hit particle.
+# EQUIVALENCE: the old per-slot kernels never saw each other's kills (a kill
+# sets lifetime 0, and the checks only skip lifetime > 1.7), so checking all
+# slots in one pass gives the identical hit set. --oldspray = old path.
+SPRAY_BATCH = '--oldspray' not in sys.argv
+SPRAY_PACK_COLS = 12  # mask, pos xyz, vel xyz, color rgb, lifetime, active
+spray_pack = ti.field(ti.f32, shape=(simulation.MAX_SPRAY, SPRAY_PACK_COLS))
+
+
+@ti.kernel
+def check_spray_hits_all(slot_mask: ti.i32, n_slots: ti.i32):
+    """One launch: per live particle, test the same +-1 voxel neighborhood as
+    check_spray_voxel_collision_kernel against EVERY slot in slot_mask (bit s
+    = slot s is a candidate target) except the particle's owner. Bit s of
+    column 0 = hit slot s. Every row up to num_spray is written (inactive rows
+    carry active = 0) so Python never reads stale data."""
+    n_grid = simulation.n_grid
+    num = simulation.num_spray[None]
+    for idx in range(num):
+        sp = simulation.spray_pos[idx]
+        sv = simulation.spray_vel[idx]
+        sc = simulation.spray_color[idx]
+        life = simulation.spray_lifetime[idx]
+        act = simulation.spray_active[idx]
+        mask = 0
+        if act != 0 and life <= 1.7:  # same grace-period rule as the old kernel
+            owner = simulation.spray_owner[idx]
+            grid_x = int(sp[0] + n_grid / 2.0)
+            grid_y = int(sp[1])  # Already includes RENDER_Y_OFFSET
+            grid_z = int(sp[2] + n_grid / 2.0)
+            for s in range(n_slots):
+                if ((slot_mask >> s) & 1) == 1 and owner != s:
+                    hit = 0
+                    for dx, dy, dz in ti.ndrange((-1, 2), (-1, 2), (-1, 2)):
+                        gx = grid_x + dx
+                        gy = grid_y + dy
+                        gz = grid_z + dz
+                        if 0 <= gx < n_grid and 0 <= gy < n_grid and 0 <= gz < n_grid:
+                            o = simulation.beetle_owner(simulation.voxel_type[gx, gy, gz])
+                            if o == s and o >= 0:
+                                hit = 1
+                    if hit == 1:
+                        mask = mask | (1 << s)
+        spray_pack[idx, 0] = ti.cast(mask, ti.f32)
+        spray_pack[idx, 1] = sp[0]
+        spray_pack[idx, 2] = sp[1]
+        spray_pack[idx, 3] = sp[2]
+        spray_pack[idx, 4] = sv[0]
+        spray_pack[idx, 5] = sv[1]
+        spray_pack[idx, 6] = sv[2]
+        spray_pack[idx, 7] = sc[0]
+        spray_pack[idx, 8] = sc[1]
+        spray_pack[idx, 9] = sc[2]
+        spray_pack[idx, 10] = life
+        spray_pack[idx, 11] = ti.cast(act, ti.f32)
+
+
+@ti.kernel
+def spray_hits_fx_batch(hits: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32):
+    """One launch for ALL of a substep's spray hits: spawn each hit's explosion
+    and kill the hitting particle. Row = x, y, z, r, g, b, scale, particle idx."""
+    for h in range(n):
+        _spray_explosion_fx(hits[h, 0], hits[h, 1], hits[h, 2],
+                            hits[h, 3], hits[h, 4], hits[h, 5], hits[h, 6])
+        simulation.spray_lifetime[ti.cast(hits[h, 7], ti.i32)] = 0.0
 
 @ti.kernel
 def spawn_score_burst(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
@@ -23411,6 +23600,11 @@ update_loading(8)
 # PHASE 9: GPU sync and .to_numpy() warmup
 ti.sync()
 _ = simulation.spray_hit.to_numpy()
+# Batched spray-hit path (2026-12-17): detection kernel (mask 0 = no targets,
+# just packs), the pack readback, and the FX kernel with n = 0 (no-op)
+check_spray_hits_all(0, 4)
+_ = spray_pack.to_numpy()
+spray_hits_fx_batch(np.zeros((1, 8), dtype=np.float32), 0)
 _ = simulation.spray_hit_pos.to_numpy()
 _ = simulation.spray_active.to_numpy()
 _ = simulation.spray_lifetime.to_numpy()
@@ -25884,23 +26078,29 @@ try:
                 # so skip the per-slot kernel when no particle is near - a
                 # burst is localized, and 4 kernel launches per step cost
                 # ~3ms during barrages. Two cheap numpy reads replace them.
-                _spray_pos_np = simulation.spray_pos.to_numpy()[:actual_spray_count]
-                _spray_act_np = simulation.spray_active.to_numpy()[:actual_spray_count]
-                for _spray_slot in range(active_player_count):
-                    _tb = beetles[_spray_slot]
-                    if not (_tb.active and not _tb.is_falling):
-                        continue
-                    _near_mask = ((_spray_act_np == 1) &
-                                  (abs(_spray_pos_np[:, 0] - _tb.x) < 30.0) &
-                                  (abs(_spray_pos_np[:, 2] - _tb.z) < 30.0))
-                    if not _near_mask.any():
-                        continue  # No particle can possibly touch this slot
-                    hits = process_spray_collisions(_tb, _spray_slot, _spray_slot)
-                    for hit_idx, hit_x, hit_y, hit_z, vx, vy, vz, cr, cg, cb in hits:
-                        apply_spray_impact(_tb, hit_idx, hit_x, hit_y, hit_z, vx, vy, vz, cr, cg, cb)
+                if SPRAY_BATCH:
+                    # BATCHED (2026-12-17): 1 detection launch for all slots +
+                    # 1 readback shared by beetle/ball/mine checks + 1 FX launch
+                    process_spray_hits_batched(actual_spray_count)
+                else:
+                    # LEGACY per-slot path (--oldspray kill switch / A-B)
+                    _spray_pos_np = simulation.spray_pos.to_numpy()[:actual_spray_count]
+                    _spray_act_np = simulation.spray_active.to_numpy()[:actual_spray_count]
+                    for _spray_slot in range(active_player_count):
+                        _tb = beetles[_spray_slot]
+                        if not (_tb.active and not _tb.is_falling):
+                            continue
+                        _near_mask = ((_spray_act_np == 1) &
+                                      (abs(_spray_pos_np[:, 0] - _tb.x) < 30.0) &
+                                      (abs(_spray_pos_np[:, 2] - _tb.z) < 30.0))
+                        if not _near_mask.any():
+                            continue  # No particle can possibly touch this slot
+                        hits = process_spray_collisions(_tb, _spray_slot, _spray_slot)
+                        for hit_idx, hit_x, hit_y, hit_z, vx, vy, vz, cr, cg, cb in hits:
+                            apply_spray_impact(_tb, hit_idx, hit_x, hit_y, hit_z, vx, vy, vz, cr, cg, cb)
 
-                # Check if any spray hits the ball
-                check_spray_ball_collision()
+                    # Check if any spray hits the ball
+                    check_spray_ball_collision()
                 _t_spray_collision = time.perf_counter()
                 _physics_timing['spray_collision'] = _physics_timing.get('spray_collision', 0) + (_t_spray_collision - _t_spray_update) * 1000
 
@@ -31058,6 +31258,14 @@ try:
         window.GUI.begin("SETTINGS AND NETWORKING", 0.01, 0.01, 0.35, 0.95)
         window.GUI.text(f"FPS: {actual_fps:3.0f}")
 
+        # SAVE PERF LOG — very top of the menu (user call 2026-12-17: it used
+        # to sit at the bottom, a long scroll away mid-test)
+        if window.GUI.button("SAVE PERF LOG"):
+            save_perf_log()
+            _perf_saved_label = time.strftime("%H:%M:%S")
+        if _perf_saved_label:
+            window.GUI.text(f"  saved {_perf_saved_label}")
+
         # Collapse the panel (perf: skips the whole widget forest below)
         if window.GUI.button("HIDE PANEL (+FPS)"):
             hide_settings_panel = True
@@ -33294,9 +33502,7 @@ try:
         if window.GUI.button(ref_text):
             toggle_referee()
 
-        # Save performance log button (at bottom of menu)
-        if window.GUI.button("SAVE PERF LOG"):
-            save_perf_log()
+        # (SAVE PERF LOG moved to the very top of this panel 2026-12-17)
 
         window.GUI.end()
 
