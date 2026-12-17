@@ -95,11 +95,12 @@ def boot_write_logs(final=False):
         _blname = "boot_log_fresh.txt" if '--fresh' in sys.argv else "boot_log.txt"
         with open(_blname, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
-        if final:
+        if not final:  # history row at the FIRST TITLE FRAME (closing at the
+            # title used to skip the row — it was only written at title done)
             marks = dict(_boot_marks)
             _cf, _cm = _boot_cache_at_start
             title = marks.get('first title frame', 0.0)
-            playable = marks.get('title done (arena playable)', 0.0)
+            playable = 0.0  # unknown yet; boot_log.txt gets it at title done
             new = not os.path.exists("boot_history.csv")
             with open("boot_history.csv", "a", encoding="utf-8") as fh:
                 if new:
@@ -109,7 +110,7 @@ def boot_write_logs(final=False):
                          f"{int('--fresh' in sys.argv)},{(_boot_pre_script_s or 0):.1f},{_boot_wait_s:.1f},"
                          f"{title:.1f},{playable:.1f},{title - _boot_wait_s:.1f},"
                          f"{_cf if _cf is not None else ''},{(_cm or 0):.1f}\n")
-        print(f"[Boot] timeline written to boot_log.txt{' + boot_history.csv' if final else ''}")
+        print(f"[Boot] timeline written to {_blname}{'' if final else ' + boot_history.csv'}")
     except Exception as e:
         print(f"[Boot] could not write boot log: {e}")
 
