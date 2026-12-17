@@ -13,6 +13,106 @@ import atexit
 from collections import deque
 
 # ============================================================================
+# BOOT TIMELINE (plans/boot_time_plan.md Phase 0, 2026-12-17): boot_mark()
+# at each loading stage; written to boot_log.txt + boot_history.csv when the
+# title first shows, and into every perf log. Measurement only.
+# ============================================================================
+_BOOT_T0 = time.perf_counter()
+_boot_marks = [('script start', 0.0)]   # (stage, seconds since script start)
+_boot_wait_s = 0.0                      # time spent WAITING (LAN lobby), not loading
+_boot_pre_script_s = None               # process creation -> script start (interpreter)
+try:
+    import ctypes as _bt_ct
+    _bt_ft = [_bt_ct.c_ulonglong() for _ in range(4)]
+    _bt_k32 = _bt_ct.windll.kernel32
+    _bt_k32.GetCurrentProcess.restype = _bt_ct.c_void_p  # 64-bit pseudo-handle
+    if _bt_k32.GetProcessTimes(_bt_ct.c_void_p(_bt_k32.GetCurrentProcess()),
+                               *[_bt_ct.byref(_f) for _f in _bt_ft]):
+        _bt_created = _bt_ft[0].value / 1e7 - 11644473600.0  # FILETIME -> unix
+        _boot_pre_script_s = max(0.0, time.time() - _bt_created - (time.perf_counter() - _BOOT_T0))
+except Exception:
+    pass
+
+
+def boot_mark(stage):
+    _boot_marks.append((stage, time.perf_counter() - _BOOT_T0))
+
+
+def _boot_cache_stats():
+    """(files, MB) in the Taichi offline kernel cache dir, or (None, None)."""
+    try:
+        import simulation as _bs
+        d = getattr(_bs, '_ti_cache_dir', None)
+        if not d or not os.path.isdir(d):
+            return None, None
+        n = 0
+        size = 0
+        for root, _dirs, files in os.walk(d):
+            for fn in files:
+                n += 1
+                try:
+                    size += os.path.getsize(os.path.join(root, fn))
+                except OSError:
+                    pass
+        return n, size / (1024 * 1024)
+    except Exception:
+        return None, None
+
+
+_boot_cache_at_start = (None, None)  # filled right after simulation import
+
+
+def boot_timeline_lines():
+    """Human-readable timeline (used by boot_log.txt and the perf log)."""
+    out = []
+    pre = f"{_boot_pre_script_s:.1f}s" if _boot_pre_script_s is not None else "?"
+    out.append(f"  python startup before script: {pre}")
+    _cf, _cm = _boot_cache_at_start
+    out.append(f"  kernel cache at boot: {_cf if _cf is not None else '?'} files, "
+               f"{(_cm or 0):.1f} MB | --fresh: {'YES (cold compile)' if '--fresh' in sys.argv else 'no'}")
+    out.append(f"  waiting for LAN/Steam lobby (excluded from load): {_boot_wait_s:.1f}s")
+    out.append(f"  {'stage':58s} {'step':>7s} {'total':>7s}")
+    prev = 0.0
+    rows = []
+    for name, t in _boot_marks[1:]:
+        rows.append((name, t - prev, t))
+        prev = t
+    for name, dt, t in rows:
+        out.append(f"  {name:58s} {dt:6.2f}s {t:6.1f}s")
+    top = sorted(rows, key=lambda r: -r[1])[:6]
+    out.append("  SLOWEST STEPS: " + " | ".join(f"{n} {dt:.1f}s" for n, dt, _ in top))
+    return out
+
+
+def boot_write_logs(final=False):
+    """boot_log.txt (overwritten) + one boot_history.csv row on the final call."""
+    try:
+        lines = ["=== BOOT TIMELINE ===",
+                 f"saved: {time.strftime('%Y-%m-%d %H:%M:%S')} | machine: {os.environ.get('COMPUTERNAME', '?')}"
+                 f" | args: {' '.join(sys.argv[1:])}"] + boot_timeline_lines()
+        # Separate files per mode so a --fresh run doesn't overwrite the warm one
+        _blname = "boot_log_fresh.txt" if '--fresh' in sys.argv else "boot_log.txt"
+        with open(_blname, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        if final:
+            marks = dict(_boot_marks)
+            _cf, _cm = _boot_cache_at_start
+            title = marks.get('first title frame', 0.0)
+            playable = marks.get('title done (arena playable)', 0.0)
+            new = not os.path.exists("boot_history.csv")
+            with open("boot_history.csv", "a", encoding="utf-8") as fh:
+                if new:
+                    fh.write("date,machine,fresh,pre_script_s,lan_wait_s,to_title_s,"
+                             "to_playable_s,load_excl_wait_s,cache_files,cache_mb\n")
+                fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')},{os.environ.get('COMPUTERNAME', '?')},"
+                         f"{int('--fresh' in sys.argv)},{(_boot_pre_script_s or 0):.1f},{_boot_wait_s:.1f},"
+                         f"{title:.1f},{playable:.1f},{title - _boot_wait_s:.1f},"
+                         f"{_cf if _cf is not None else ''},{(_cm or 0):.1f}\n")
+        print(f"[Boot] timeline written to boot_log.txt{' + boot_history.csv' if final else ''}")
+    except Exception as e:
+        print(f"[Boot] could not write boot log: {e}")
+
+# ============================================================================
 # SPLASH SCREEN — show immediately before heavy Taichi imports (~4s)
 # Uses pygame with real display driver, then closes before Taichi window opens
 # ============================================================================
@@ -56,11 +156,16 @@ except Exception:
     pass  # Splash failed (headless, missing pygame, etc.) — continue without it
 
 # Heavy imports (ti.init, field allocation — this is the ~4s the splash covers)
+boot_mark("splash shown")
 import taichi as ti
 import numpy as np
+boot_mark("taichi + numpy imported")
 import simulation
+boot_mark("simulation imported (ti.init + fields)")
+_boot_cache_at_start = _boot_cache_stats()
 import renderer
 
+boot_mark("renderer imported")
 # Keep splash screen alive during Taichi window creation + Phase 0 warmup
 # Set it TOPMOST so it stays above the Taichi window
 import ctypes as _ctypes
@@ -755,7 +860,11 @@ def _is_net_host():
             and network_manager.is_host)
 print(f"[Display] Refresh rate: {DISPLAY_REFRESH_HZ or 'unknown'} Hz | VSync: {'ON' if VSYNC_ENABLED else 'OFF'}"
       f" | FPS cap: {FPS_CAP if FPS_CAP else 'off'}")
+boot_mark("module code: early helpers")
+_bw0 = time.perf_counter()
 STEAM_CONNECT_LOBBY = get_steam_connect_lobby()
+_boot_wait_s += time.perf_counter() - _bw0  # LAN lobby wait (not loading)
+boot_mark("LAN/Steam lobby lookup (includes --lanjoin WAIT)")
 print(f"[Resolution] Using {RESOLUTION_NAME} ({WINDOW_RESOLUTION[0]}x{WINDOW_RESOLUTION[1]})")
 
 # Add DLL directory for Steam networking (must be before network import)
@@ -1338,6 +1447,10 @@ def save_perf_log():
         for _et, _etxt in _av['events']:
             w(f"      {_et:7.1f}s  {_etxt}")
     w("  recent arena events: " + (" | ".join(f"{_et:.1f}s {_etxt}" for _et, _etxt in _arena_events[-6:]) or "none"))
+    w("")
+    w("--- Boot Timeline (plans/boot_time_plan.md; seconds since script start) ---")
+    for _bl in boot_timeline_lines():
+        w(_bl)
 
     _ud = ufo_net_diag
     if _ud['snapshots'] or _ud['abduct_events']:
@@ -1931,6 +2044,7 @@ def get_local_inputs(window, player='blue', network_mode=False, horn_type_id=0):
     return keyboard_inputs | controller_inputs
 
 
+boot_mark("module code: networking/helpers")
 # ===== Bot AI (local --local4 slots 2/3; NOT used in network play) ===========
 # Structured as _bot_observe() -> get_bot_inputs() so the heuristic can later
 # be swapped for a trained policy behind the same observation (see plan for
@@ -4017,6 +4131,7 @@ def deactivate_extra_balls():
 balls = [beetle_ball]
 ball_cache_initialized = False  # Will be initialized when ball is first activated
 
+boot_mark("module code: bots")
 # ===== BOMB HAZARD ENTITY (2026-12-12, Phase A) =====
 # A 4th ball-physics entity, deliberately NOT in balls[]: balls[] means "game
 # balls" (scoring, respawn pipeline, Ball Count slider, spawn_extra_balls all
@@ -6009,6 +6124,7 @@ def get_text_width(text: str, scale: float = 2.0) -> float:
     return width - scale  # Remove trailing space
 
 
+boot_mark("module code: bomb/hazards")
 # ============== LOADING SCREEN ==============
 # Loading screen constants
 LOADING_TEXT_Y = 58  # Same height as title text
@@ -7573,6 +7689,7 @@ def place_beetle_rotated(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32, rota
             if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
                 simulation.voxel_type[grid_x, grid_y, grid_z] = color_type
 
+boot_mark("module code: loading screen/arena watch")
 # ========== PERFORMANCE OPTIMIZATION: GEOMETRY CACHING ==========
 def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_height=4, back_body_height=6, body_length=12, body_width=7, leg_length=8, horn_type="rhino", stinger_curvature=0.0, tail_rotation_angle=0.0):
     """Generate beetle geometry separated into body and legs for animation
@@ -11316,6 +11433,7 @@ def calculate_horn_length(shaft_len, prong_len, horn_type):
         # (both splice whole voxel units; reach grows with each)
         return float(shaft_len + prong_len)
 
+boot_mark("module code: geometry caching")
 # ========== BALL SYSTEM (Beetle Soccer) ==========
 
 def generate_sphere_voxels(radius):
@@ -15422,6 +15540,7 @@ def cleanup_dead_spray():
 
     simulation.num_spray[None] = write_idx
 
+boot_mark("module code: ball system")
 # ============== SPIDER SILK PARTICLE SYSTEM ==============
 
 def make_transform_func(slot):
@@ -16988,6 +17107,7 @@ def apply_comet_knockback(impact_x, impact_z, radius, force_mult=1.0):
             _kb.vz += dir_z * COMET_PUSH_FORCE * 3.0 * falloff * force_mult
             _kb.vy += COMET_LIFT_FORCE * 3.0 * falloff * force_mult
 
+boot_mark("module code: silk/ladybug/UFO")
 # ============== BOARD BREAK HAZARD FUNCTIONS ==============
 
 def generate_board_break_pattern(rng=None):
@@ -18406,6 +18526,7 @@ def check_spray_voxel_collision_kernel(target_color: ti.i32, skip_owner: ti.i32)
             simulation.spray_hit_pos[idx] = ti.math.vec3(spray_x, spray_y, spray_z)
 
 
+boot_mark("module code: board break/kernels")
 # ===== BATCHED SPRAY HITS (2026-12-17) =====
 # The per-substep spray path cost 8-13ms on the weak mini PC (and was the
 # heaviest physics row on the laptop) in barrages: ~17 field->numpy syncs per
@@ -21800,6 +21921,7 @@ window = ti.ui.Window("Beetle Physics", WINDOW_RESOLUTION, vsync=VSYNC_ENABLED, 
 canvas = window.get_canvas()
 scene = window.get_scene()
 
+boot_mark("module code: window created")
 # === CANVAS UI OVERLAY SYSTEM ===
 # Bitmap font rendered via canvas.triangles() for readable game UI
 # 5x7 pixel font, each char = up to 35 filled quads (2 triangles each)
@@ -22717,6 +22839,7 @@ def overlay_draw(canvas):
         overlay_colors.from_numpy(_overlay_colors_np)
     canvas.triangles(overlay_positions, per_vertex_color=overlay_colors)
 
+boot_mark("module code: menus/overlay")
 # === IMGUI LOADING SCREEN ===
 # Used before the voxel renderer is compiled. Provides immediate visual feedback
 # in the Taichi window using flat imgui drawing (no GPU kernels needed).
@@ -22960,6 +23083,7 @@ beetle_tuning_note = ""  # Last save/load feedback line in the tuning window
 # Initialize controller support
 init_controllers()
 
+boot_mark("imgui loading screen up")
 # ============ BACKGROUND MUSIC (separate process) ============
 # This process has NO real audio device (dummy driver, see splash section) —
 # music runs in music_player.py as a windowless subprocess so audio
@@ -23351,6 +23475,7 @@ previous_tail_rotation = blue_previous_tail_rotation
 
 # Ball state now handled by beetle_ball Beetle object (created at line ~318)
 
+boot_mark("music + pre-warmup setup")
 # ============== WARMUP WITH LOADING SCREEN ==============
 # Phase 0 uses imgui loading bar (no renderer needed).
 # Once renderer is warm, switches to the voxel loading bar for remaining phases.
@@ -23478,6 +23603,7 @@ def update_loading(phase):
 # Show initial loading bar (empty)
 update_loading(0)
 
+boot_mark("warmup P0: renderer")
 # PHASE 1: Renderer LUT kernels + collision detection
 renderer.init_gradient_background()
 renderer.init_shimmer_lut()
@@ -23497,6 +23623,7 @@ cluster_pair_kernel_row(0.0, 0.0, int(simulation.BEETLE_BLUE),
                         0.0, 0.0, int(simulation.BEETLE_RED), 0)
 update_loading(1)
 
+boot_mark("warmup P1: LUT + collision")
 # PHASE 2: Death/explosion kernels
 spawn_death_explosion_batch(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0, 1, 1)
 spawn_ball_explosion_batch(0.0, -100.0, 0.0, 0, 1, 1)
@@ -23660,6 +23787,7 @@ spawn_arena_transition_rings(0.0, 4.0, 1)  # Arena transition rings warmup
 simulation.num_debris[None] = 0  # Clear warmup debris from transition rings
 update_loading(2)
 
+boot_mark("warmup P2: death/explosion")
 # PHASE 3: Debris/particle kernels - render with debris to warm up renderer's debris code paths
 update_debris_particles(0.016, 0.0, 0.0, 0.0, 0.0)
 renderer.render(
@@ -23676,6 +23804,7 @@ cleanup_dead_debris()
 simulation.num_debris[None] = 0  # Clear debris after warmup render
 update_loading(3)
 
+boot_mark("warmup P3: debris")
 # PHASE 4: Edge tipping, beetle placement, and beetle clear kernels
 calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_BLUE, 0.016, 1.0, 1.0)
 calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_RED, 0.016, 1.0, 1.0)
@@ -23688,6 +23817,7 @@ clear_beetles()
 clear_beetles_bounded(0.0, 0.0, 0.0, 10.0, 10.0, 10.0)
 update_loading(4)
 
+boot_mark("warmup P4: edge tipping/placement")
 # PHASE 5: Shadow, assembly, and misc render kernels
 clear_shadow_layer(int(RENDER_Y_OFFSET), 0)
 place_shadow_kernel(0.0, 0.0, 3.0, int(RENDER_Y_OFFSET))
@@ -23717,6 +23847,7 @@ clear_assembly_voxels()
 # kernel kept but never called)
 update_loading(5)
 
+boot_mark("warmup P5: shadow/assembly")
 # PHASE 6: Spray/venom kernels
 _t6a = time.perf_counter()
 spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 50.0, 0, 1, 0.0, 0.6, 0.2, 1.0, 0.3, 1.0, 1.0)
@@ -23744,6 +23875,7 @@ spawn_spray_explosion(_np32.float32(0.0), _np32.float32(0.0), _np32.float32(-100
 print(f"[Timing]   6g spawn_spray_explosion: {time.perf_counter() - _t6a:.2f}s")
 update_loading(6)
 
+boot_mark("warmup P6: spray/venom")
 # PHASE 7: Spider silk kernels
 spawn_silk(0.0, -100.0, 0.0, 1.0, 0.0, 50.0, 0.0, 0, 0.0)
 build_silk_spatial_grid()
@@ -23758,6 +23890,7 @@ cleanup_dead_silk()
 simulation.batch_silk_counts()
 update_loading(7)
 
+boot_mark("warmup P7: silk")
 # PHASE 8: Referee, score digits, and ladybug kernels
 clear_referee_beam_voxels()
 render_referee_beam(0.0, -100.0, 0.0, 0.0, -100.0, 0.0, 0.5, 0.0, 0.0, simulation.SCORE_DIGIT_BLUE)
@@ -23771,6 +23904,7 @@ update_all_stuck_silk_positions(
     (0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0))
 update_loading(8)
 
+boot_mark("warmup P8: referee/digits/ladybug")
 # PHASE 9: GPU sync and .to_numpy() warmup
 ti.sync()
 _ = simulation.spray_hit.to_numpy()
@@ -23788,6 +23922,7 @@ _ = simulation.spray_color.to_numpy()
 _ = simulation.silk_counts_batched.to_numpy()
 update_loading(9)
 
+boot_mark("warmup P9: syncs + field copies")
 # PHASE 10: Final cleanup
 simulation.num_spray[None] = 0
 simulation.num_silk[None] = 0
@@ -23796,6 +23931,7 @@ update_loading(10)  # Show full bar briefly
 print(f"[Timing] Total warmup: {time.perf_counter() - _t_warmup_start:.2f}s")
 print(f"[Timing] Total startup: {time.perf_counter() - simulation._startup_clock:.2f}s")
 
+boot_mark("warmup P10 + post-warmup")
 # === GC MANAGEMENT (2026-12-16, frame_pacing follow-up) ===
 # Python's automatic gen2 collections caused 37-55ms mid-combat stalls that
 # showed in the spike log as frames where NO perf bucket grew (the cost lives
@@ -23810,6 +23946,7 @@ gc.disable()
 _gc_frame_counter = 0
 print("[GC] Automatic collector disabled — scheduled sweeps from the main loop")
 
+boot_mark("gc freeze")
 # Explode loading screen and immediately show title
 # (explosion particles will render naturally during title screen loop)
 explode_loading_screen()
@@ -23829,6 +23966,7 @@ _t_sdf = time.perf_counter()
 renderer.set_arena_snap(1)
 print(f"[Timing]   precompute_sdf compile: {time.perf_counter() - _t_sdf:.2f}s")
 
+boot_mark("arena mode warmups (9 arenas + sdf)")
 # Warm up background system: bg_flush() from_numpy transfers + all animation branches
 # Populate one sample voxel per animation type (0-37) at offscreen positions
 for anim_type in range(38):
@@ -23907,6 +24045,7 @@ hover_target_x[1] = 0.0
 hover_target_z[1] = 0.0
 hover_target_rot[1] = 0.0
 
+boot_mark("background + late warmups")
 # === AUTO-JOIN FROM STEAM FRIEND INVITE ===
 # When friend clicks "Join Game" in Steam, game launches with +connect_lobby <id>
 # AUTO-JOIN (+connect_lobby friend join, --lanjoin): DEFERRED until the title
@@ -24057,6 +24196,9 @@ if '--biome' in sys.argv:
     else:
         print(f"[Dev] --biome: unknown biome '{_biome_arg}' (use desert/grass/ocean/swamp/lava)")
 
+boot_mark("biome/theme + enter main loop")
+_boot_title_marked = False
+_boot_playable_marked = False
 try:
   while window.running:
     # === START FRAME TIMING ===
@@ -24111,6 +24253,10 @@ try:
 
     # === TITLE SCREEN HANDLING ===
     if game_state == GAME_STATE_TITLE:
+        if not _boot_title_marked:
+            _boot_title_marked = True
+            boot_mark("first title frame")
+            boot_write_logs()
         # Animate title flash (pulsing glow)
         flash_speed = 1.0  # Pulses per second
         flash_min = 1.1
@@ -24187,6 +24333,10 @@ try:
             arena_lights_timer = 0.0  # Start dramatic lights fade-in
             print("Game started!")
             _arena_event("title transition done")
+            if not _boot_playable_marked:
+                _boot_playable_marked = True
+                boot_mark("title done (arena playable)")
+                boot_write_logs(final=True)
             # Deferred auto-join (see _auto_join_pending): same as clicking
             # CONNECT from local play, now that the title has played out
             if _auto_join_pending:
