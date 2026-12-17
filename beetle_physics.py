@@ -3775,7 +3775,9 @@ def apply_remote_beetle_config(network_mgr):
 
 
 def _apply_one_remote_config(network_mgr, config, horn_names):
-    global blue_horn_type, red_horn_type
+    global blue_horn_type, red_horn_type, _lan_guest_config_seen
+    if config.get('player_id', 0) != 0:
+        _lan_guest_config_seen = True  # --lanhost auto-start waits for this
     horn_type = horn_names[config['horn_type_id']] if config['horn_type_id'] < len(horn_names) else "rhino"
 
     # Determine which beetle to update based on sender's player_id
@@ -23848,6 +23850,119 @@ hover_target_rot[1] = 0.0
 # and the arena lights never faded in. Now the title auto-starts (like
 # --canary) and the join runs at the end of the pan, exactly like clicking
 # CONNECT from local play.
+def _host_start_online_match():
+    """Host START (lobby button, or the --lanhost auto-start countdown)."""
+    global game_state, local_player_id, hazard_seed
+    global donut_mode, x_stage_mode, barbell_mode, figure8_mode, yinyang_mode
+    # Go to syncing state - wait for guest to confirm ready
+    game_state = GAME_STATE_SYNCING
+    input_buffer.is_network_mode = True
+    # Host-authoritative: host input applies immediately
+    input_buffer.delay = HOST_INPUT_DELAY_FRAMES
+    input_buffer.local_player_id = 0  # Host is blue
+    input_buffer.reset()
+    local_player_id = 0  # Host is blue
+    network_manager.start_match_now()  # Send START signal to guest (registers --bots peers)
+    apply_online_match_size()
+    # Sync hazard RNG seed so comets/board break are identical on both clients
+    hazard_seed = network_manager.random_seed
+    print(f"[Game] Host hazard seed: {hazard_seed}")
+    # Reset all arena modes to normal when starting network match (prevents desync)
+    if beetle_ball.active:
+        if ball_last_rendered[0] == 1:
+            num_voxels = ball_cache_size[None]
+            if num_voxels > 0:
+                clear_ball_fast(ball_last_grid_x[0], ball_last_grid_y[0], ball_last_grid_z[0], num_voxels, beetle_ball.color)
+            ball_last_rendered[0] = 0
+        else:
+            clear_ball()
+        simulation.clear_bowl_perimeter()
+        beetle_ball.active = False
+        print("[Game] Beetle ball mode disabled for network sync")
+    if donut_mode:
+        donut_mode = False
+        donut_mode_active[None] = 0
+        print("[Game] Donut mode disabled for network sync")
+    if x_stage_mode:
+        x_stage_mode = False
+        x_stage_mode_active[None] = 0
+        print("[Game] X Stage mode disabled for network sync")
+    if barbell_mode:
+        barbell_mode = False
+        barbell_mode_active[None] = 0
+        print("[Game] Barbell mode disabled for network sync")
+    if figure8_mode:
+        figure8_mode = False
+        figure8_mode_active[None] = 0
+        print("[Game] Figure 8 mode disabled for network sync")
+    if yinyang_mode:
+        yinyang_mode = False
+        yinyang_mode_active[None] = 0
+        print("[Game] Yin-Yang mode disabled for network sync")
+    # Restore normal arena
+    simulation.init_beetle_arena()
+    build_floor_height_cache()
+    renderer.invalidate_static_extract()
+    _roll_bot_types()  # pick bot types BEFORE reset (its tail applies them)
+    reset_match()
+    print(f"[Game] Host sent START, waiting for guest sync... Delay: 8 frames")
+
+
+# --lanhost dev flow (2026-12-17): the host opens its lobby by itself after
+# the title, and once a real guest has connected AND its beetle config has
+# arrived, a short countdown starts the match — guest + --bots together from
+# frame one (bots used to be startable before the slow guest finished
+# loading). Without --lanhost nothing here runs (solo bot tests unchanged).
+LAN_HOST_MODE = '--lanhost' in sys.argv
+LAN_AUTOSTART_DELAY = 3.0
+_lan_autohost_pending = LAN_HOST_MODE
+_lan_autostart_at = None      # perf_counter deadline once a guest is ready
+_lan_autostart_cancelled = False  # host hit CANCEL AUTO-START: manual from then on
+_lan_autostart_left = None    # seconds left on the countdown (lobby UI), None = idle
+
+
+_lan_guest_config_seen = False  # set by _apply_one_remote_config (guest slot)
+
+
+def _lan_guest_ready():
+    """A real (non-bot) guest is connected and we've received its beetle
+    config (until then the host would start against a default beetle)."""
+    global _lan_guest_config_seen
+    if not (network_manager and network_manager.connected):
+        _lan_guest_config_seen = False
+        return False
+    if not network_manager.has_real_guests():
+        _lan_guest_config_seen = False
+        return False
+    apply_remote_beetle_config(network_manager)  # GUI-independent (panel may be hidden)
+    return _lan_guest_config_seen
+
+
+def _lan_autostart_tick():
+    """Per frame while hosting with --lanhost: arm / fire the countdown.
+    Returns seconds left (None = not armed)."""
+    global _lan_autostart_at
+    if not LAN_HOST_MODE or _lan_autostart_cancelled or game_state != GAME_STATE_LOBBY_HOST:
+        _lan_autostart_at = None
+        return None
+    if network_manager and network_manager.connected and physics_frame % 30 == 0:
+        send_local_beetle_config(network_manager, is_host=True)  # GUI-independent
+    if not _lan_guest_ready():
+        _lan_autostart_at = None
+        return None
+    now = time.perf_counter()
+    if _lan_autostart_at is None:
+        _lan_autostart_at = now + LAN_AUTOSTART_DELAY
+        print(f"[LAN] Guest ready - auto-starting in {LAN_AUTOSTART_DELAY:.0f}s")
+    left = _lan_autostart_at - now
+    if left <= 0:
+        _lan_autostart_at = None
+        print("[LAN] Auto-start: host starting match")
+        _host_start_online_match()
+        return None
+    return left
+
+
 _auto_join_pending = STEAM_CONNECT_LOBBY if (STEAM_CONNECT_LOBBY and NETWORK_AVAILABLE) else None
 if _auto_join_pending:
     print(f"[Steam] Auto-join queued for lobby {_auto_join_pending} (after the title sequence)")
@@ -23912,6 +24027,8 @@ try:
     # Must poll even in lobby states to receive callbacks
     if network_manager and game_state in [GAME_STATE_LOBBY_HOST, GAME_STATE_LOBBY_CONNECTING, GAME_STATE_LOBBY_WAITING, GAME_STATE_SYNCING]:
         network_manager.poll_messages(None)  # No input buffer during lobby/sync
+        # --lanhost: auto-start countdown once the guest is in (no-op otherwise)
+        _lan_autostart_left = _lan_autostart_tick()
 
     # === PROCESS PENDING ARENA TRANSITION (before rendering) ===
     # This ensures the first debris ring spawns at frame start, not after rendering
@@ -23940,7 +24057,7 @@ try:
                 except:
                     pass
 
-        if space_pressed or a_button_pressed or CANARY_MODE or _auto_join_pending:
+        if space_pressed or a_button_pressed or CANARY_MODE or _auto_join_pending or _lan_autohost_pending:
             # Start transition to game - explode title immediately
             # (--canary and auto-join start without input)
             explode_title_screen()
@@ -24014,6 +24131,23 @@ try:
                         network_manager = None
                 else:
                     print("[Steam] Failed to init network for auto-join")
+                    network_manager = None
+            elif _lan_autohost_pending and NETWORK_AVAILABLE:
+                # --lanhost: open the host lobby automatically (same as
+                # clicking HOST ONLINE GAME) — the LAN announce goes out
+                # from create_lobby, so --lanjoin guests find us
+                _lan_autohost_pending = False
+                network_manager = NetworkManager()
+                if network_manager.init():
+                    network_manager.create_lobby("public", 4)
+                    game_state = GAME_STATE_LOBBY_HOST
+                    network_error_msg = ""
+                    _lan_guest_config_seen = False
+                    print("[LAN] Auto-hosting lobby (--lanhost)"
+                          + (f" - waiting for a guest, then auto-start with {NET_BOTS_COUNT} bot(s)"
+                             if NET_BOTS_REQUESTED else " - waiting for a guest, then auto-start"))
+                else:
+                    print("[LAN] Failed to init network for auto-host")
                     network_manager = None
 
     # === CAMERA TIMING ===
@@ -24548,7 +24682,14 @@ try:
                     sync_errors[own_idx] = math.sqrt((_hb0['x'] - _own_ref[0]) ** 2
                                                      + (_hb0['y'] - _own_ref[1]) ** 2
                                                      + (_hb0['z'] - _own_ref[2]) ** 2)
-            if local_player_id < len(sync_errors):
+            # Skip falls/deaths: the guest deliberately doesn't correct then,
+            # and the drop (hundreds of voxels) swamped the per-type averages
+            _own_live = (local_player_id < len(sync['beetles'])
+                         and sync['beetles'][local_player_id]['active']
+                         and not sync['beetles'][local_player_id]['is_falling']
+                         and beetles[local_player_id].active
+                         and not beetles[local_player_id].is_falling)
+            if _own_live and local_player_id < len(sync_errors):
                 _ot = beetles[local_player_id].horn_type
                 _oc = own_corr_by_type.setdefault(_ot, [0.0, 0, 0.0, 0])  # sum, n, max, >snap count
                 _oe = sync_errors[local_player_id]
@@ -31511,6 +31652,19 @@ try:
             if network_manager:
                 apply_remote_beetle_config(network_manager)
 
+            # --lanhost auto-start status (countdown / waiting / cancelled)
+            if LAN_HOST_MODE and not _lan_autostart_cancelled:
+                if _lan_autostart_left is not None:
+                    window.GUI.text(f"AUTO-START in {max(0.0, _lan_autostart_left):.1f}s"
+                                    + (f" (+{NET_BOTS_COUNT} bots)" if NET_BOTS_REQUESTED else ""))
+                else:
+                    window.GUI.text("Waiting for guest... auto-start when ready"
+                                    + (f" (+{NET_BOTS_COUNT} bots)" if NET_BOTS_REQUESTED else ""))
+                if window.GUI.button("CANCEL AUTO-START"):
+                    _lan_autostart_cancelled = True
+                    _lan_autostart_left = None
+                    print("[LAN] Auto-start cancelled - manual START from now on")
+
             # Check if opponent joined (or allow a solo bot match with --bots)
             _solo_bots_ok = NET_BOTS_REQUESTED and network_manager and not network_manager.connected
             if network_manager and (network_manager.connected or _solo_bots_ok):
@@ -31525,60 +31679,10 @@ try:
                     _start_label = f"START MATCH ({_predicted_players} players)"
                 else:
                     window.GUI.text("No guest yet - solo bot match available")
-                    _start_label = "START BOT MATCH (solo test)"
+                    _start_label = ("START SOLO (no guest)" if LAN_HOST_MODE
+                                    else "START BOT MATCH (solo test)")
                 if window.GUI.button(_start_label):
-                    # Go to syncing state - wait for guest to confirm ready
-                    game_state = GAME_STATE_SYNCING
-                    input_buffer.is_network_mode = True
-                    # Host-authoritative: host input applies immediately
-                    input_buffer.delay = HOST_INPUT_DELAY_FRAMES
-                    input_buffer.local_player_id = 0  # Host is blue
-                    input_buffer.reset()
-                    local_player_id = 0  # Host is blue
-                    network_manager.start_match_now()  # Send START signal to guest (registers --bots peers)
-                    apply_online_match_size()
-                    # Sync hazard RNG seed so comets/board break are identical on both clients
-                    hazard_seed = network_manager.random_seed
-                    print(f"[Game] Host hazard seed: {hazard_seed}")
-                    # Reset all arena modes to normal when starting network match (prevents desync)
-                    if beetle_ball.active:
-                        if ball_last_rendered[0] == 1:
-                            num_voxels = ball_cache_size[None]
-                            if num_voxels > 0:
-                                clear_ball_fast(ball_last_grid_x[0], ball_last_grid_y[0], ball_last_grid_z[0], num_voxels, beetle_ball.color)
-                            ball_last_rendered[0] = 0
-                        else:
-                            clear_ball()
-                        simulation.clear_bowl_perimeter()
-                        beetle_ball.active = False
-                        print("[Game] Beetle ball mode disabled for network sync")
-                    if donut_mode:
-                        donut_mode = False
-                        donut_mode_active[None] = 0
-                        print("[Game] Donut mode disabled for network sync")
-                    if x_stage_mode:
-                        x_stage_mode = False
-                        x_stage_mode_active[None] = 0
-                        print("[Game] X Stage mode disabled for network sync")
-                    if barbell_mode:
-                        barbell_mode = False
-                        barbell_mode_active[None] = 0
-                        print("[Game] Barbell mode disabled for network sync")
-                    if figure8_mode:
-                        figure8_mode = False
-                        figure8_mode_active[None] = 0
-                        print("[Game] Figure 8 mode disabled for network sync")
-                    if yinyang_mode:
-                        yinyang_mode = False
-                        yinyang_mode_active[None] = 0
-                        print("[Game] Yin-Yang mode disabled for network sync")
-                    # Restore normal arena
-                    simulation.init_beetle_arena()
-                    build_floor_height_cache()
-                    renderer.invalidate_static_extract()
-                    _roll_bot_types()  # pick bot types BEFORE reset (its tail applies them)
-                    reset_match()
-                    print(f"[Game] Host sent START, waiting for guest sync... Delay: 8 frames")
+                    _host_start_online_match()
 
             if window.GUI.button("CANCEL"):
                 if network_manager:
