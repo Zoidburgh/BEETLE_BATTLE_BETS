@@ -23216,6 +23216,16 @@ for _wo in (4, 6, 7, 8):  # ball owner slots + bomb
 simulation.bomb_pulse[None] = simulation.bomb_pulse[None]
 simulation.mine_pulse[None] = simulation.mine_pulse[None]
 mine_hit_flag[None] = mine_hit_flag[None]
+# First spray / spray hit / silk of a session still showed ~45ms one-off spikes
+# on the mini PC with every weapon KERNEL already warm — the Python-scope READ
+# accessors of the particle counters (reads and writes compile separately;
+# only the writes were touched at boot)
+_ = (simulation.num_spray[None], simulation.num_silk[None], simulation.num_debris[None],
+     simulation.debris_active_count[None])
+# First SPRAY HIT (~48ms): apply_spray_impact / check_spray_ball_collision kill
+# the hitting particle with a Python-scope ELEMENT write to spray_lifetime —
+# its writer accessor compiled on the first hit of the session
+simulation.spray_lifetime[0] = simulation.spray_lifetime[0]
 # BEETLE REBUILD UPLOAD KERNELS (2026-12-17): warm all 4 by uploading each
 # slot's CURRENT geometry (state-preserving): slots 0/1 from their geometry
 # lists, empty slots 2/3 with empty geometry (all-zero = what they hold).
