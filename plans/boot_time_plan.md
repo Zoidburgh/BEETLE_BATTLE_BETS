@@ -78,6 +78,19 @@ warmups that are only needed AT MATCH TIME (hazards, weapons, ball modes,
 - Out of scope: AOT compilation (cache_plan.md: incompatible with our
   dynamic kernel factories).
 
+## MINI PC FINDING (2026-12-17) — THE BIG ONE
+Mini kernel cache = **0 files**: normal launch 96.3/96.0s == --fresh 95.3s.
+Every launch recompiles everything. Taichi writes the cache only at program
+teardown; a process killed or crashing during shutdown writes NOTHING
+(verified headless: compile + os._exit = 0 files; explicit ti.reset() first =
+files written). Fix: the game calls ti.reset() itself at the end of a normal
+exit (save_kernel_cache_and_exit_marker), and an exit marker
+(%LOCALAPPDATA%\BeetleBattle\last_exit.txt) tells the next boot log whether
+the last run exited cleanly / died while saving / was killed. Expected mini
+warm boot after one clean exit: roughly laptop-like ratio (~1/3 of cold).
+Mini cold breakdown: extract_voxels 21.7s, late warmups 13.7s, P4 7.2s,
+P2e 6.8s, P2c 6.5s, P1 6.5s.
+
 ## Ledger
 | Date | Change | Laptop boot | Mini boot | Verdict |
 |---|---|---|---|---|

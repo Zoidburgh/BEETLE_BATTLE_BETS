@@ -61,6 +61,65 @@ def _boot_cache_stats():
 
 _boot_cache_at_start = (None, None)  # filled right after simulation import
 
+# EXIT MARKER (2026-12-17): the mini PC's kernel cache was EMPTY (0 files) —
+# every launch recompiled everything (normal 96s == --fresh 95s). Taichi only
+# writes the cache when the program is torn down; a process killed/crashing at
+# shutdown writes nothing (verified: os._exit after compile = 0 files, explicit
+# ti.reset() first = files written). The game now calls ti.reset() itself at
+# the end of a normal exit, and this marker tells the NEXT boot how the last
+# exit went: never reached the end (killed/crashed) / started saving but died /
+# saved OK.
+def _exit_marker_path():
+    try:
+        import simulation as _es
+        if getattr(_es, '_ti_cache_dir', None):
+            return os.path.join(os.path.dirname(_es._ti_cache_dir), 'last_exit.txt')
+    except Exception:
+        pass
+    return 'last_exit.txt'
+
+
+def _exit_marker_write(text):
+    try:
+        with open(_exit_marker_path(), 'w', encoding='utf-8') as fh:
+            fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    except Exception:
+        pass
+
+
+def _exit_marker_read_and_arm():
+    """At boot: read how the previous run exited, then mark this run as
+    'running' (overwritten at a clean exit)."""
+    prev = "no record (first run with the marker)"
+    try:
+        p = _exit_marker_path()
+        if os.path.exists(p):
+            with open(p, encoding='utf-8') as fh:
+                prev = fh.read().strip() or prev
+    except Exception:
+        pass
+    _exit_marker_write("RUNNING - if a later boot sees this, the run was KILLED or CRASHED (no cache save)")
+    return prev
+
+
+_boot_prev_exit = None  # filled after simulation import
+
+
+def save_kernel_cache_and_exit_marker():
+    """Clean-exit path: write the Taichi kernel cache NOW (ti.reset tears the
+    program down = cache dump) instead of trusting interpreter teardown."""
+    _exit_marker_write("SAVING - reached the end of the game loop, cache save started (died during save if still here)")
+    try:
+        import taichi as _eti
+        _eti.reset()
+        _n, _mb = _boot_cache_stats()
+        _exit_marker_write(f"CLEAN EXIT - kernel cache saved ({_n} files, {(_mb or 0):.1f} MB)")
+        print(f"[Cache] kernel cache saved at exit ({_n} files, {(_mb or 0):.1f} MB)")
+    except Exception as e:
+        _exit_marker_write(f"SAVE FAILED - {type(e).__name__}: {e}")
+
 
 def boot_timeline_lines():
     """Human-readable timeline (used by boot_log.txt and the perf log)."""
@@ -71,6 +130,7 @@ def boot_timeline_lines():
     out.append(f"  kernel cache at boot: {_cf if _cf is not None else '?'} files, "
                f"{(_cm or 0):.1f} MB | --fresh: {'YES (cold compile)' if '--fresh' in sys.argv else 'no'}"
                f" | compile threads: {getattr(sys.modules.get('simulation'), 'COMPILE_THREADS', '?')}")
+    out.append(f"  previous run's exit: {_boot_prev_exit}")
     out.append(f"  waiting for LAN/Steam lobby (excluded from load): {_boot_wait_s:.1f}s")
     out.append(f"  {'stage':58s} {'step':>7s} {'total':>7s}")
     prev = 0.0
@@ -165,6 +225,7 @@ boot_mark("taichi + numpy imported")
 import simulation
 boot_mark("simulation imported (ti.init + fields)")
 _boot_cache_at_start = _boot_cache_stats()
+_boot_prev_exit = _exit_marker_read_and_arm()
 import renderer
 
 boot_mark("renderer imported")
@@ -34312,5 +34373,10 @@ print("="*60)
 for line in perf_monitor.get_detailed_breakdown():
     print(line)
 print("="*60)
+
+# Write the Taichi kernel cache explicitly (boot_time_plan.md: the mini PC's
+# cache stayed empty = full recompile every launch). Must be the LAST Taichi
+# use: ti.reset() tears the program down.
+save_kernel_cache_and_exit_marker()
 
 print("Done!")
