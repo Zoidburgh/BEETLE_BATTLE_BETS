@@ -524,7 +524,107 @@ work is exposing what the protocol already ships.
       2v2 and lives modes are handler work, not protocol work.
 - [ ] `--local4` still passes as the offline regression canary.
 
-## HAZARD + BOMB MULTIPLAYER SYNC (Part B, planned 2026-12-15 - DO WITH THE v7 TEST SESSION)
+## HAZARD SYNC v7 — CURRENT PLAN (2026-12-16, supersedes Part B below)
+
+STATUS GOING IN: v6 two-PC smoke test DONE 2026-12-16 (laptop host + weak
+mini PC guest via --lanhost/--lanjoin, 2P, 1 ball): host authority holds,
+game_speed ~100%, seeded hazards (comet/tornado/sandstorm/ice/board break/
+hole) visibly in sync. Fixed along the way: guest catch-up debt, --fpscap,
+first-use compile spikes (match-start 6.7s extract freeze, first death).
+
+### Audit: why each hazard does or doesn't sync today
+- SEEDED = in sync for free: comet (comet_rng seeded from hazard_seed),
+  tornado (deterministic Lissajous), sandstorm, ice, board break, hole.
+  Toggles already ride send_game_options.
+- UFO = HALF: cruise target (golden-ratio from cycle_count), zap, and the
+  abduct/zap ROLL (random.Random(cycle_count...)) are deterministic. Breaks
+  at the first abduction: capture depends on each machine's local beetle
+  positions, the carry heading is unseeded random.uniform, and ufo_time
+  FREEZES during abduction — host and guest clocks diverge for the rest of
+  the match.
+- BOMB / MINES = NOT AT ALL: toggles not in game options; portal position,
+  landing spot, mine placement are unseeded random; triggers are local.
+
+### Design principle (one rule for all three)
+DECISIONS ARE HOST-ONLY, EFFECTS RUN EVERYWHERE.
+- Anything random or position-triggered (launch spot, landing spot, mine
+  spawn, mine/bomb detonation, abduction capture/victim/heading) is decided
+  ONLY on the host (guard: `not online or is_host`) and sent as a reliable
+  hazard EVENT. Guests never roll dice or evaluate triggers for these.
+- Effects (blast visuals + forces, voxel stamps, portal rings) run locally on
+  every machine when the event arrives. Forces on the guest's own beetle are
+  then reconciled by the existing state-sync correction (same simulate-and-
+  correct pattern beetles/balls already use) — no new force channel.
+- Continuous motion (bomb flight, UFO saucer + abduction clock) rides the
+  30Hz state sync so guests can't drift.
+
+### Phase 1 — protocol v7 foundation (no gameplay change)
+STATUS 2026-12-16: IMPLEMENTED, awaiting 2-PC test. Packets round-trip
+verified headless (stubbed Steam): options w/ bomb/mine/ball_count, state
+sync 2 beetles + 3 balls + bomb = 273 B, two explodes queued in one frame,
+hazard event passthrough. Also: spawn_extra_balls online clamp REMOVED;
+Ball Count slider now sends options; HOST OPTIONS HEARTBEAT every ~2s (the
+22 send sites were all menu-click handlers — anything set before a guest
+joined never reached it; ball mode alone had a state-sync fallback).
+Guest records bomb/mine flags (net_host_bomb_mode/net_host_mine_mode) but
+doesn't act on them until Phases 2-3.
+1. PROTOCOL_VERSION 6 → 7.
+2. Game options: append bomb_mode, mine_mode (+ ball_count, the pending MB5
+   item — same bump) at ALL 22 send_game_options call sites (replace_all) +
+   the MSG_GAME_OPTIONS parse + the guest apply block (~line 25740).
+3. State sync: replace the single ball block with [ball_count:1] + N ball
+   blocks [id:1][9 f32][flags:1] — game balls AND the bomb (bomb_ball is a
+   ball entity; flags carry active/has_exploded; bomb block adds fuse
+   fraction f32). Guest apply loops balls (de-singleton; per-ball
+   net_vis_offset glide already exists per ball).
+4. New reliable MSG_HAZARD_EVENT [type:1][subtype:1][payload]. Ordered
+   reliable channel = events can't be lost or reordered.
+5. GATE: offline --local4 canary unchanged; 2-PC 1-ball run still passes.
+
+### Phase 2 — bomb
+- Host: begin_bomb_portal() unchanged (picks portal + landing, solves launch)
+  → sends BOMB_PORTAL(portal x/z, launch vx/vy/vz). Guest: on event, runs
+  the same portal phase with those params (skips its own random picks).
+- Launch/flight: bomb rides the N-ball state sync (Phase 1) — guest bomb is
+  simulated + corrected like a ball. Fuse rope + red pulse driven from the
+  synced fuse fraction (cosmetic, local).
+- Detonation: host-only (fuse expiry). Sends BOMB_EXPLODE(x,y,z). Guest runs
+  explode_bomb at THOSE coordinates (visuals + apply_radial_blast locally;
+  chain-triggered mines come from host events, see Phase 3). Guest's own
+  fuse timer never detonates.
+
+### Phase 3 — mines
+- Host-only spawn: spawn_mine() → MINE_SPAWN(mine_id:2, gx,gy,gz). Guest
+  stamps voxels from the event (no local placement roll).
+- Host-only triggers: capsule footprint, voxel-contact kernel, spray/venom
+  hits, chain countdowns, lifetime defuse all evaluated on the host only →
+  MINE_DETONATE(mine_id) / MINE_DEFUSE(mine_id). Guest runs detonate_mine
+  (visual + local forces) / clear on event. Chains arrive as individual
+  host events with the stagger already applied.
+- Mines need stable ids (host counter) — the list today is position-only.
+
+### Phase 4 — UFO abduction + clock
+- State sync gets a UFO block: ufo_time, ufo_x/z, abduct_state, victim id
+  (slot / ball id / 255), carry heading. Guest SNAPS ufo_time and abduction
+  state from it and glides the saucer position (net_vis_offset pattern).
+- Abduction capture + heading host-only; guest never runs capture checks.
+  Victim spring forces run on both (guest's own beetle corrected as usual).
+- Fixes the latent drift too: guest ufo_time is no longer free-running.
+
+### Test ladder (each phase gated before the next)
+- Phase 1: 2-PC 1-ball regression (mini PC guest, --fpscap 30) + 3-ball run.
+- Phase 2: bomb arc identical on both screens; explosion at the same spot
+  and moment; guest beetle in the blast launched sensibly (watch for the
+  correction fighting the launch — may need the knockback window honored
+  on correction, like abduction's ram-rescue).
+- Phase 3: mines appear at the same spots; stepping on one detonates on both
+  screens (host decides — expect up to ~ping/2 delay on the guest's own
+  step, acceptable; flag if it feels unfair); chain reactions match.
+- Phase 4: abduction grabs the same beetle on both screens, carry path
+  matches, release point matches; UFO stays aligned across several cycles.
+- Then --simlag 80 --simloss 3 on the host for each, then Rung 1 with bots.
+
+## HAZARD + BOMB MULTIPLAYER SYNC (Part B, planned 2026-12-15 - SUPERSEDED by "HAZARD SYNC v7" above)
 
 Prereq context: hazard toggles already sync via send_game_options; hazard
 forces are host-authoritative (guests simulate + get corrected by the 20Hz

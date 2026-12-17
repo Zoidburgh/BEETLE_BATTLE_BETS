@@ -40,7 +40,12 @@ except Exception as e:
 # Protocol version - bump whenever a packet format changes incompatibly.
 # Carried in MSG_READY (guest->host) and MSG_START (host->guest); a mismatch
 # refuses the match with a clear message instead of desyncing silently.
-PROTOCOL_VERSION = 6  # v6: state sync carries angular rates (beetle yaw/pitch/
+PROTOCOL_VERSION = 7  # v7 (2026-12-16, HAZARD SYNC v7 Phase 1): state sync
+                      # carries N ball blocks (game balls 0-2 + bomb id 3,
+                      # with fuse); game options +bomb_mode/mine_mode/
+                      # ball_count; MSG_BALL_EXPLODE carries the ball index;
+                      # new reliable MSG_HAZARD_EVENT (host-decided hazards)
+                      # v6: state sync carries angular rates (beetle yaw/pitch/
                       # roll velocity + ball spin) and runs at 30Hz - guests
                       # extrapolate rotation instead of chasing stale absolutes
                       # v5: 4-player lobby; game options carry game_mode +
@@ -133,7 +138,18 @@ MSG_RECONNECT_STATE = 0x10    # Host sends full game state snapshot
 MSG_DISCONNECT = 0x11         # Player intentionally leaving (graceful exit)
 MSG_BALL_EXPLODE = 0x12       # Host tells guest ball has exploded (with position)
 MSG_SLOT_ASSIGN = 0x13        # Host sends player slot roster (N-player support)
-MSG_INPUTS_ALL = 0x14         # Host broadcasts all players' inputs for a frame
+MSG_INPUTS_ALL = 0x14     # Host broadcasts all players' inputs for a frame
+MSG_HAZARD_EVENT = 0x15   # v7: host-decided hazard event [type][subtype:1][payload]
+# MSG_HAZARD_EVENT subtypes (payloads defined by the phase that uses them —
+# 4_player_steam.md "HAZARD SYNC v7"). Reserved here so ids never collide.
+HZ_BOMB_PORTAL = 1    # Phase 2
+HZ_BOMB_EXPLODE = 2   # Phase 2
+HZ_MINE_SPAWN = 3     # Phase 3
+HZ_MINE_DETONATE = 4  # Phase 3
+HZ_MINE_DEFUSE = 5    # Phase 3
+HZ_UFO_ABDUCT = 6     # Phase 4
+HZ_UFO_RELEASE = 7    # Phase 4
+BALL_ID_BOMB = 3      # ball-block id of the bomb in state sync (game balls 0-2)
 
 MAX_PLAYERS = 4
 
@@ -150,7 +166,7 @@ MSG_NAMES = {
     MSG_SCORE: "SCORE", MSG_GAME_OPTIONS: "OPTIONS",
     MSG_RECONNECT_REQUEST: "RECONREQ", MSG_RECONNECT_STATE: "RECONST",
     MSG_DISCONNECT: "DISCON", MSG_BALL_EXPLODE: "BALLEXP",
-    MSG_SLOT_ASSIGN: "SLOT", MSG_INPUTS_ALL: "INPUTSALL",
+    MSG_SLOT_ASSIGN: "SLOT", MSG_INPUTS_ALL: "INPUTSALL", MSG_HAZARD_EVENT: "HAZARD",
 }
 
 # Steam message send flags
@@ -288,7 +304,8 @@ class NetworkManager:
         self.pending_disconnect = False  # Opponent gracefully leaving
 
         # Ball explosion sync (host-authoritative)
-        self.pending_ball_explode = None  # Guest: ball explosion event from host
+        self.pending_ball_explodes = []   # Guest: ball explosion events from host (v7: per ball index)
+        self.pending_hazard_events = []   # Guest: (subtype, payload bytes) host-decided hazard events
 
         # Protocol version check (set when peer runs an incompatible build)
         self.version_mismatch = False
@@ -506,6 +523,8 @@ class NetworkManager:
         self.sync_ready_peers = set()
         self.remote_beetle_configs = {}
         self.pending_peer_departures = []  # Slots of guests who left mid-match
+        self.pending_ball_explodes = []    # v7 queues: never carry into a new lobby
+        self.pending_hazard_events = []
         self.match_started = False
         self.local_ready = False
         self.remote_ready = False
@@ -785,7 +804,7 @@ class NetworkManager:
         """Request a rematch."""
         self._send_packet(struct.pack('>B', MSG_REMATCH), reliable=True)
 
-    def send_state_sync(self, frame, beetle_states, ball_state):
+    def send_state_sync(self, frame, beetle_states, ball_states):
         """
         Host sends authoritative state to guest.
 
@@ -795,14 +814,17 @@ class NetworkManager:
                 x, y, z, rot, pitch, roll, vx, vy, vz,
                 avel, pvel, rvel (yaw/pitch/roll angular velocity),
                 active (bool), is_falling (bool)
-            ball_state: dict with x, y, z, vx, vy, vz, avel, pvel, rvel,
-                active (bool)
+            ball_states: list of per-ball dicts (v7) with id (0-2 game
+                balls, BALL_ID_BOMB=3 the bomb), x, y, z, vx, vy, vz, avel,
+                pvel, rvel, active (bool), exploded (bool), fuse (0-1, bomb)
 
-        Packet (v6): [type:1][frame:4][player_count:1]
+        Packet (v7): [type:1][frame:4][player_count:1]
                 per beetle: [x,y,z,rot,pitch,roll,vx,vy,vz,avel,pvel,rvel (12*f32)][flags:1] = 49 bytes
                             flags bit0 = active, bit1 = is_falling
-                ball: [x,y,z,vx,vy,vz,avel,pvel,rvel (9*f32)][active:1] = 37 bytes
-        Total: 6 + 49*N + 37 (= 141 bytes for 2 players, 239 for 4)
+                [ball_count:1]
+                per ball: [id:1][x,y,z,vx,vy,vz,avel,pvel,rvel (9*f32)][flags:1][fuse:f32] = 42 bytes
+                            flags bit0 = active, bit1 = has_exploded
+        Total: 7 + 49*N + 42*B (2P + 1 ball = 147 bytes; 4P + 3 balls + bomb = 371)
         """
         if not self.is_host or not self.connected:
             return
@@ -815,12 +837,22 @@ class NetworkManager:
                                      b['rot'], b['pitch'], b['roll'],
                                      b['vx'], b['vy'], b['vz'],
                                      b['avel'], b['pvel'], b['rvel'], flags))
-        parts.append(struct.pack('>fffffffffB',
-                                 ball_state['x'], ball_state['y'], ball_state['z'],
-                                 ball_state['vx'], ball_state['vy'], ball_state['vz'],
-                                 ball_state['avel'], ball_state['pvel'], ball_state['rvel'],
-                                 1 if ball_state['active'] else 0))
+        parts.append(struct.pack('>B', len(ball_states)))
+        for s in ball_states:
+            flags = (1 if s['active'] else 0) | (2 if s.get('exploded') else 0)
+            parts.append(struct.pack('>BfffffffffBf', s['id'] & 0xFF,
+                                     s['x'], s['y'], s['z'],
+                                     s['vx'], s['vy'], s['vz'],
+                                     s['avel'], s['pvel'], s['rvel'],
+                                     flags, s.get('fuse', 0.0)))
         self._broadcast(b''.join(parts), reliable=False)  # Unreliable is fine for periodic sync
+
+    def send_hazard_event(self, subtype, payload=b''):
+        """v7: host-decided hazard event (reliable + ordered — can't be lost
+        or reordered). Packet: [type:1][subtype:1][payload]"""
+        if not self.is_host or not self.connected:
+            return
+        self._broadcast(struct.pack('>BB', MSG_HAZARD_EVENT, subtype & 0xFF) + payload, reliable=True)
 
     def send_sync_ready(self):
         """Guest sends SYNC_READY to host to confirm ready to start."""
@@ -908,11 +940,13 @@ class NetworkManager:
         print(f"[Network] Sent score event: slot {scorer} scores ({type_str}), victim slot {victim} at ({death_x:.1f}, {death_z:.1f})")
 
     def send_game_options(self, referee_enabled, ball_active, donut_mode=False, x_stage_mode=False, barbell_mode=False, yinyang_mode=False, hourglass_mode=False, tornado_mode=False, sandstorm_mode=False, ufo_mode=False, ice_mode=False, figure8_mode=False, squiggle_mode=False, hole_mode=False, comet_mode=False, square_mode=False, cut_square_mode=False, board_break_mode=False, star_mode=False,
-                          game_mode=0, team_of_slot=(0, 0, 0, 0), lives_per_player=0):
+                          game_mode=0, team_of_slot=(0, 0, 0, 0), lives_per_player=0,
+                          bomb_mode=False, mine_mode=False, ball_count=1):
         """
         Host sends game options to guest.
-        Packet (v5, 23 bytes): [type:1] + 19 mode flags + [game_mode:1]
+        Packet (v7, 26 bytes): [type:1] + 19 mode flags + [game_mode:1]
         [team_of_slot packed 2 bits/slot:1] [lives_per_player:1]
+        [bomb_mode:1] [mine_mode:1] [ball_count:1]  (v7 additions)
         game_mode: 0=FFA-score (reserved: 1=FFA-lives, 2=2v2-score, 3=2v2-ball)
         The trailing 3 fields are parsed/stored but only mode 0 ships today —
         they exist so 2v2/lives modes are handler work, not a protocol bump.
@@ -927,7 +961,7 @@ class NetworkManager:
                 lives_per_player = 3
         teams_packed = ((team_of_slot[0] & 3) | ((team_of_slot[1] & 3) << 2) |
                         ((team_of_slot[2] & 3) << 4) | ((team_of_slot[3] & 3) << 6))
-        data = struct.pack('>BBBBBBBBBBBBBBBBBBBBBBB', MSG_GAME_OPTIONS,
+        data = struct.pack('>BBBBBBBBBBBBBBBBBBBBBBBBBB', MSG_GAME_OPTIONS,
                           1 if referee_enabled else 0,
                           1 if ball_active else 0,
                           1 if donut_mode else 0,
@@ -949,19 +983,23 @@ class NetworkManager:
                           1 if star_mode else 0,
                           game_mode & 0xFF,
                           teams_packed,
-                          lives_per_player & 0xFF)
+                          lives_per_player & 0xFF,
+                          1 if bomb_mode else 0,
+                          1 if mine_mode else 0,
+                          max(1, min(3, int(ball_count))))
         self._broadcast(data, reliable=True)
 
-    def send_ball_explode(self, pos_x, pos_y, pos_z):
+    def send_ball_explode(self, pos_x, pos_y, pos_z, ball_index=0):
         """
-        Host tells guest the ball has exploded (host-authoritative).
-        Packet format: [type:1][x:4][y:4][z:4] = 13 bytes
+        Host tells guest a ball has exploded (host-authoritative).
+        Packet (v7): [type:1][ball_index:1][x:4][y:4][z:4] = 14 bytes
+        (v6 had no index — every explosion landed on ball 0)
         """
         if not self.is_host or not self.connected:
             return
-        data = struct.pack('>Bfff', MSG_BALL_EXPLODE, pos_x, pos_y, pos_z)
+        data = struct.pack('>BBfff', MSG_BALL_EXPLODE, ball_index & 0xFF, pos_x, pos_y, pos_z)
         self._broadcast(data, reliable=True)
-        print(f"[Network] Sent ball explode at ({pos_x:.1f}, {pos_y:.1f}, {pos_z:.1f})")
+        print(f"[Network] Sent ball {ball_index} explode at ({pos_x:.1f}, {pos_y:.1f}, {pos_z:.1f})")
 
     def send_reconnect_request(self):
         """
@@ -1320,10 +1358,11 @@ class NetworkManager:
                     self.ping_ms = (0xFFFFFFFF - sent_time) + now
 
         elif msg_type == MSG_STATE_SYNC:
-            # Protocol v6: [type:1][frame:4][player_count:1] + Nx beetle(49B) + ball(37B)
+            # Protocol v7: [type:1][frame:4][player_count:1] + Nx beetle(49B)
+            #              + [ball_count:1] + Bx ball(42B)
             if len(data) >= 6 and not self.is_host:
                 _, frame, sync_count = struct.unpack('>BIB', data[:6])
-                if len(data) < 6 + 49 * sync_count + 37:
+                if len(data) < 6 + 49 * sync_count + 1:
                     return  # Truncated packet
                 offset = 6
                 beetles = []
@@ -1338,15 +1377,25 @@ class NetworkManager:
                         'active': bool(flags & 1), 'is_falling': bool(flags & 2),
                     })
                     offset += 49
-                (ball_x, ball_y, ball_z, ball_vx, ball_vy, ball_vz,
-                 ball_avel, ball_pvel, ball_rvel, ball_active) = struct.unpack('>fffffffffB', data[offset:offset + 37])
+                ball_count = data[offset]
+                offset += 1
+                if len(data) < offset + 42 * ball_count:
+                    return  # Truncated packet
+                balls = []
+                for _b in range(ball_count):
+                    (bid, bx, by, bz, bvx, bvy, bvz, bav, bpv, brv,
+                     bflags, bfuse) = struct.unpack('>BfffffffffBf', data[offset:offset + 42])
+                    balls.append({'id': bid, 'x': bx, 'y': by, 'z': bz,
+                                  'vx': bvx, 'vy': bvy, 'vz': bvz,
+                                  'avel': bav, 'pvel': bpv, 'rvel': brv,
+                                  'active': bool(bflags & 1),
+                                  'exploded': bool(bflags & 2),
+                                  'fuse': bfuse})
+                    offset += 42
                 self.pending_state_sync = {
                     'frame': frame,
                     'beetles': beetles,
-                    'ball': {'x': ball_x, 'y': ball_y, 'z': ball_z,
-                             'vx': ball_vx, 'vy': ball_vy, 'vz': ball_vz,
-                             'avel': ball_avel, 'pvel': ball_pvel, 'rvel': ball_rvel,
-                             'active': ball_active == 1},
+                    'balls': balls,
                 }
 
         elif msg_type == MSG_SYNC_READY:
@@ -1444,11 +1493,14 @@ class NetworkManager:
             # Host sends game options (guest receives). v5: 23 bytes with
             # trailing game_mode / packed teams / lives (stored for future
             # 2v2 and lives modes; only mode 0 exists today)
-            if len(data) >= 23 and not self.is_host:
+            if len(data) >= 26 and not self.is_host:
                 _, referee_enabled, ball_active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode = struct.unpack('>BBBBBBBBBBBBBBBBBBBB', data[:20])
                 game_mode = data[20]
                 teams_packed = data[21]
                 lives_per_player = data[22]
+                bomb_mode = data[23]      # v7
+                mine_mode = data[24]      # v7
+                ball_count = max(1, min(3, data[25]))  # v7
                 self.game_mode = game_mode
                 self.team_of_slot = tuple((teams_packed >> (2 * s)) & 3 for s in range(4))
                 self.lives_per_player = lives_per_player
@@ -1474,7 +1526,10 @@ class NetworkManager:
                     'square_mode': square_mode == 1,
                     'cut_square_mode': cut_square_mode == 1,
                     'board_break_mode': board_break_mode == 1,
-                    'star_mode': star_mode == 1
+                    'star_mode': star_mode == 1,
+                    'bomb_mode': bomb_mode == 1,
+                    'mine_mode': mine_mode == 1,
+                    'ball_count': ball_count,
                 }
                 print(f"[Network] Received game options: referee={referee_enabled}, ball={ball_active}, donut={donut_mode}, x_stage={x_stage_mode}, barbell={barbell_mode}, yinyang={yinyang_mode}, hourglass={hourglass_mode}, tornado={tornado_mode}, sandstorm={sandstorm_mode}, ufo={ufo_mode}, ice={ice_mode}, figure8={figure8_mode}, squiggle={squiggle_mode}, hole={hole_mode}, comet={comet_mode}, square={square_mode}, cut_square={cut_square_mode}, board_break={board_break_mode}, star={star_mode}")
 
@@ -1532,11 +1587,18 @@ class NetworkManager:
                 print("[Network] Received disconnect message - opponent leaving")
 
         elif msg_type == MSG_BALL_EXPLODE:
-            # Host says ball exploded (guest receives)
-            if len(data) >= 13 and not self.is_host:
-                _, pos_x, pos_y, pos_z = struct.unpack('>Bfff', data[:13])
-                self.pending_ball_explode = {'x': pos_x, 'y': pos_y, 'z': pos_z}
-                print(f"[Network] Received ball explode at ({pos_x:.1f}, {pos_y:.1f}, {pos_z:.1f})")
+            # Host says a ball exploded (guest receives). v7: carries index;
+            # QUEUED — several balls can explode in one frame
+            if len(data) >= 14 and not self.is_host:
+                _, bidx, pos_x, pos_y, pos_z = struct.unpack('>BBfff', data[:14])
+                self.pending_ball_explodes.append({'index': bidx, 'x': pos_x, 'y': pos_y, 'z': pos_z})
+                print(f"[Network] Received ball {bidx} explode at ({pos_x:.1f}, {pos_y:.1f}, {pos_z:.1f})")
+
+        elif msg_type == MSG_HAZARD_EVENT:
+            # v7: host-decided hazard event (guest receives). Queued raw —
+            # the game loop dispatches by subtype (Phases 2-4)
+            if len(data) >= 2 and not self.is_host:
+                self.pending_hazard_events.append((data[1], bytes(data[2:])))
 
         elif msg_type == MSG_SLOT_ASSIGN:
             # Host-assigned roster: [type][your_slot][player_count] + [slot][steam64] per player
