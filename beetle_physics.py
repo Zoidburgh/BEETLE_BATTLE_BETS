@@ -597,6 +597,20 @@ NET_HZ_MINE_DEFUSE = 5
 NET_HZ_UFO_ABDUCT = 6   # host captured a victim: (victim code, carry dir, saucer xz)
 NET_HZ_UFO_RELEASE = 7  # host ended the abduction (any reason)
 NET_HZ_UFO_STATE = 8    # host UFO snapshot ~2/s: clock, saucer xz, abduct state/timer
+# Guest-side UFO sync diagnostics (written to the perf log "UFO Net Sync")
+ufo_net_diag = {'snapshots': 0, 'abduct_events': 0, 'abduct_unknown_victim': 0,
+                'release_events': 0, 'state_mismatch': 0, 'missed_release_recovered': 0,
+                'cruise_err_sum': 0.0, 'cruise_err_n': 0, 'cruise_err_max': 0.0,
+                'carry_err_sum': 0.0, 'carry_err_n': 0, 'carry_err_max': 0.0,
+                'victim_err_sum': 0.0, 'victim_err_n': 0, 'victim_err_max': 0.0}
+
+
+def _net_one_way_s():
+    """Half the measured round trip, in seconds (clamped 0-150ms)."""
+    try:
+        return max(0.0, min(0.15, (network_manager.ping_ms or 0) / 2000.0))
+    except Exception:
+        return 0.0
 
 
 def _ufo_victim_code(obj):
@@ -1178,6 +1192,20 @@ def save_perf_log():
             w("  --perfsync ON: midtick stamp ms include ti.sync (true GPU cost)")
         else:
             w("  --perfsync OFF: midtick stamp ms are LAUNCH cost only — GPU cost lands at the NEXT sync (batch readbacks/render). Rerun with --perfsync before trusting the stamp ranking")
+
+    _ud = ufo_net_diag
+    if _ud['snapshots'] or _ud['abduct_events']:
+        def _avg_of(k):
+            return _ud[k + '_sum'] / _ud[k + '_n'] if _ud[k + '_n'] else 0.0
+        w("")
+        w("--- UFO Net Sync (guest; HAZARD SYNC v7 Phase 4) ---")
+        w(f"  snapshots: {_ud['snapshots']} | abduct events: {_ud['abduct_events']}"
+          f" (unknown victim {_ud['abduct_unknown_victim']}) | release events: {_ud['release_events']}")
+        w(f"  state mismatches at snapshot: {_ud['state_mismatch']} | missed releases recovered: {_ud['missed_release_recovered']}")
+        w(f"  saucer error CRUISE: avg {_avg_of('cruise_err'):.2f} max {_ud['cruise_err_max']:.2f} (n={_ud['cruise_err_n']})")
+        w(f"  saucer error CARRY:  avg {_avg_of('carry_err'):.2f} max {_ud['carry_err_max']:.2f} (n={_ud['carry_err_n']})")
+        w(f"  carried-beetle error vs host: avg {_avg_of('victim_err'):.2f} max {_ud['victim_err_max']:.2f} (n={_ud['victim_err_n']})")
+        w("  NOTE: units = voxels. Errors of a few voxels = visible mismatch.")
 
     w("")
     w("--- Particle Counts ---")
@@ -5322,21 +5350,28 @@ def net_guest_ufo_abduct(payload):
         return
     code, dx, dz, sx, sz = struct.unpack('>Bffff', payload[:17])
     victim = _ufo_victim_from_code(code)
+    ufo_net_diag['abduct_events'] += 1
     if victim is None:
+        ufo_net_diag['abduct_unknown_victim'] += 1
         return
+    # The host's saucer has kept carrying for ~one-way latency since it sent
+    # this — start the guest's carry that far along so the two don't trail
+    _lat = _net_one_way_s()
     ufo_abduct_victim = victim
     ufo_abduct_state = 2
-    ufo_abduct_timer = 0.0
+    ufo_abduct_timer = _lat
     ufo_abduct_dir = (dx, dz)
-    ufo_x, ufo_z = sx, sz
-    ufo_prev_x, ufo_prev_z = sx, sz
-    print(f"[UFO] Abduction from host: victim {code}")
+    ufo_x = sx + dx * UFO_ABDUCT_CARRY_SPEED * _lat
+    ufo_z = sz + dz * UFO_ABDUCT_CARRY_SPEED * _lat
+    ufo_prev_x, ufo_prev_z = ufo_x, ufo_z
+    print(f"[UFO] Abduction from host: victim {code} (latency comp {_lat * 1000:.0f}ms)")
 
 
 def net_guest_ufo_release(payload):
     """v7 guest: the host ended the abduction — end here and resume the cycle
     from the host's clock + saucer position."""
     global ufo_time, ufo_x, ufo_z, ufo_prev_x, ufo_prev_z
+    ufo_net_diag['release_events'] += 1
     if ufo_abduct_state != 0:
         end_ufo_abduction()
     if len(payload) >= 12:
@@ -5355,9 +5390,29 @@ def net_guest_ufo_state(payload):
     if len(payload) < 17:
         return
     _ht, _hx, _hz, _hstate, _htimer = struct.unpack('>fffBf', payload[:17])
+    # DIAGNOSTICS (perf log "UFO Net Sync"): how far the guest's saucer is
+    # from the host's at each snapshot, and whether the states agree
+    _err = math.sqrt((_hx - ufo_x) ** 2 + (_hz - ufo_z) ** 2)
+    _d = ufo_net_diag
+    _d['snapshots'] += 1
+    if _hstate == ufo_abduct_state:
+        _key = 'carry_err' if _hstate == 2 else 'cruise_err'
+        _d[_key + '_sum'] += _err
+        _d[_key + '_n'] += 1
+        _d[_key + '_max'] = max(_d[_key + '_max'], _err)
+    else:
+        _d['state_mismatch'] += 1
     if _hstate == 0 and ufo_abduct_state != 0 and ufo_abduct_timer > 1.0:
         end_ufo_abduction()  # Missed release: host is long done
+        _d['missed_release_recovered'] += 1
     if _hstate == ufo_abduct_state:
+        # Snapshot is ~one-way latency old: during a carry the host saucer has
+        # moved on along the heading since — project it forward before
+        # blending, or every snapshot tugs the guest saucer BACKWARD
+        if _hstate == 2:
+            _lat = _net_one_way_s()
+            _hx += ufo_abduct_dir[0] * UFO_ABDUCT_CARRY_SPEED * _lat
+            _hz += ufo_abduct_dir[1] * UFO_ABDUCT_CARRY_SPEED * _lat
         if abs(_ht - ufo_time) > 0.25:
             ufo_time = _ht
         else:
@@ -24065,6 +24120,14 @@ try:
             net_hud['corr_blue'] = sync_errors[0]
             net_hud['corr_red'] = sync_errors[1]
             net_hud_record_correction(max(sync_errors))
+            # UFO carry diagnostics: how far the CARRIED beetle (as this guest
+            # shows it) is from the host's truth at each sync
+            if ufo_abduct_state == 2 and ufo_abduct_victim is not None:
+                for _vi in range(min(active_player_count, len(sync_errors))):
+                    if beetles[_vi] is ufo_abduct_victim:
+                        ufo_net_diag['victim_err_sum'] += sync_errors[_vi]
+                        ufo_net_diag['victim_err_n'] += 1
+                        ufo_net_diag['victim_err_max'] = max(ufo_net_diag['victim_err_max'], sync_errors[_vi])
 
             # Remote beetles: store targets for EVERY non-own slot -
             # corrections happen continuously below (A3: was single-opponent)
