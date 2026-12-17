@@ -141,6 +141,18 @@ _cache_opts = dict(
 if _ti_cache_dir:
     _cache_opts['offline_cache_file_path'] = _ti_cache_dir
 
+# Compile parallelism (plans/boot_time_plan.md, 2026-12-17): tried 4 -> 8
+# threads on the laptop = NO-MOVE (fresh 68.5 -> 69.0s, warm 19.3 -> 19.6s;
+# per-kernel compile is serial). Kept at Taichi's default 4; flag for A/B.
+COMPILE_THREADS = 4
+if '--compilethreads' in sys.argv:
+    try:
+        COMPILE_THREADS = max(1, int(sys.argv[sys.argv.index('--compilethreads') + 1]))
+    except (IndexError, ValueError):
+        pass
+_cache_opts['num_compile_threads'] = COMPILE_THREADS
+print(f"[Timing] compile threads: {COMPILE_THREADS}")
+
 _t_init = _time.perf_counter()
 if BACKEND == 'cpu':
     # Pin thread count to reduce variance from Windows thread scheduling

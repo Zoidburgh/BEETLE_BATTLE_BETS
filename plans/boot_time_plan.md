@@ -82,3 +82,25 @@ warmups that are only needed AT MATCH TIME (hazards, weapons, ball modes,
 | Date | Change | Laptop boot | Mini boot | Verdict |
 |---|---|---|---|---|
 | 2026-12-17 | (baseline, Arena Watch clock, partial) | 18.9s | 90.1s | Phase 0 needed |
+| 2026-12-17 | Phase 0 tracker, laptop to first title frame | warm 19.1-19.7s, fresh 67.8-68.5s | (pending) | cache stable (5347 files / 90MB, no growth) |
+
+**Laptop findings (2026-12-17):** WARM: P2 death/explosion 8.35s (!! — half
+its cold 18.0s survives the cache, so ~8s there is NOT cache-served),
+pre-warmup module code + ti.init ~3.6s, P0 renderer 1.7s, P1 1.2s, rest <1s
+each. COLD: P0 renderer 19.2s + P2 18.0s + late warmups 9.5s + P4 5.0s + P1
+4.4s. Loading-bar stall at 10-30% = P0 (bar moves 5%->25% around one 19s
+compile on cold runs). Next: P2 sub-marks (P2a-k) to find the uncached 8s.
+
+**P2 sub-marks result:** NO single culprit — the warm 8.4s is spread over
+every group (dirty-region extract 2.3s, per-slot families 1.3s, dust/UFO
+1.0s, field copies 0.9s, comets 0.8s ...), each ~40-50% of its cold cost.
+Consistent with the CPU-backend offline cache storing LLVM IR and still
+running machine-code generation per kernel on every launch: the warm cost
+is per-KERNEL, so the levers are (a) faster codegen and (b) fewer kernels
+up front (Phase 2 title-screen drain). Cold P0 = extract_voxels alone 15.1s
+(one giant kernel) = the loading-bar stall.
+- Experiment A (2026-12-17): `num_compile_threads` 4 (Taichi default) ->
+  os.cpu_count() (8 on laptop). Compile speed only, identical generated
+  code. `--compilethreads 4` = old default for A/B. **RESULT: NO-MOVE**
+  (fresh 68.5 -> 69.0s, warm 19.3 -> 19.6s). Each kernel compiles serially;
+  reverted to the default 4 (flag kept). Do-not-retry.

@@ -69,7 +69,8 @@ def boot_timeline_lines():
     out.append(f"  python startup before script: {pre}")
     _cf, _cm = _boot_cache_at_start
     out.append(f"  kernel cache at boot: {_cf if _cf is not None else '?'} files, "
-               f"{(_cm or 0):.1f} MB | --fresh: {'YES (cold compile)' if '--fresh' in sys.argv else 'no'}")
+               f"{(_cm or 0):.1f} MB | --fresh: {'YES (cold compile)' if '--fresh' in sys.argv else 'no'}"
+               f" | compile threads: {getattr(sys.modules.get('simulation'), 'COMPILE_THREADS', '?')}")
     out.append(f"  waiting for LAN/Steam lobby (excluded from load): {_boot_wait_s:.1f}s")
     out.append(f"  {'stage':58s} {'step':>7s} {'total':>7s}")
     prev = 0.0
@@ -23513,12 +23514,14 @@ for x in range(50, 78):
         for z in range(LOADING_TEXT_Z, LOADING_TEXT_Z + 2):
             simulation.voxel_type[x, y, z] = simulation.TITLE_BLUE
 print(f"[Timing] Phase 0a: Place temp voxels: {time.perf_counter() - _t0:.2f}s")
+boot_mark("  P0a place temp voxels")
 
 # Explode them to warm up the kernel with actual particle spawning
 _t0 = time.perf_counter()
 pump_messages()
 explode_loading_screen()
 print(f"[Timing] Phase 0b: explode_loading_screen(): {time.perf_counter() - _t0:.2f}s")
+boot_mark("  P0b explode loading screen")
 show_imgui_loading("Compiling voxel engine...", 0.10)
 
 # Warm up extract kernels individually to see compilation breakdown
@@ -23527,11 +23530,13 @@ _t0 = time.perf_counter()
 pump_messages()
 renderer.extract_voxels(simulation.voxel_type, 128, 1, 0)
 print(f"[Timing] Phase 0c-1: extract_voxels compile: {time.perf_counter() - _t0:.2f}s")
+boot_mark("  P0c-1 extract_voxels")
 show_imgui_loading("Compiling render pipeline...", 0.15)
 _t0 = time.perf_counter()
 pump_messages()
 renderer.extract_particles()
 print(f"[Timing] Phase 0c-2: extract_particles compile: {time.perf_counter() - _t0:.2f}s")
+boot_mark("  P0c-2 extract_particles")
 show_imgui_loading("First render pass...", 0.20)
 # Now do full render (kernels already compiled, should be fast)
 _t0 = time.perf_counter()
@@ -23544,12 +23549,14 @@ renderer.render(
     base_light_brightness=1.5
 )
 print(f"[Timing] Phase 0c-3: First renderer.render() (cached): {time.perf_counter() - _t0:.2f}s")
+boot_mark("  P0c-3 first render")
 
 _t0 = time.perf_counter()
 canvas.scene(scene)
 safe_window_show(window)
 ti.sync()
 print(f"[Timing] Phase 0d: First window.show() + sync: {time.perf_counter() - _t0:.2f}s")
+boot_mark("  P0d first window.show")
 
 # Clear warmup debris
 simulation.num_debris[None] = 0
@@ -23562,6 +23569,7 @@ show_imgui_loading("Preparing loading screen...", 0.25)
 _t0 = time.perf_counter()
 render_loading_screen()
 print(f"[Timing] Phase 0e: render_loading_screen(): {time.perf_counter() - _t0:.2f}s")
+boot_mark("  P0e voxel loading screen")
 
 canvas.set_background_color(LOADING_BG_COLOR)
 
@@ -23575,12 +23583,14 @@ renderer.render(
     base_light_brightness=1.5
 )
 print(f"[Timing] Phase 0f: Second renderer.render(): {time.perf_counter() - _t0:.2f}s")
+boot_mark("  P0f second render")
 
 _t0 = time.perf_counter()
 canvas.scene(scene)
 safe_window_show(window)
 ti.sync()
 print(f"[Timing] Phase 0g: Second window.show() + sync: {time.perf_counter() - _t0:.2f}s")
+boot_mark("  P0g second window.show")
 
 print(f"[Timing] Phase 0 TOTAL: {time.perf_counter() - _t_warmup_start:.2f}s")
 
@@ -23633,6 +23643,7 @@ spawn_ball_roll_dust(0.0, -100.0, 0.0, 10.0, 4.0)
 # them until the first bomb launch — they JIT-compiled mid-match = lag spike)
 render_ball_fast(64, 2, 64, 0.0, 0.0, 0.0, 0, simulation.BALL)
 clear_ball_fast(64, 2, 64, 0, simulation.BALL)
+boot_mark("  P2a death/ball explosions + ball stamp")
 # Round 2 (2026-12-16, spike log frame 673: physics +73.7ms / ball_render
 # +28.2ms at first bomb launch): the rest of the ball-path kernels that only
 # fire once a ball EXISTS — in combat mode that's the first bomb. All no-op
@@ -23645,6 +23656,7 @@ count_floor_silk_under_ball(0.0, 0.0)
 check_silk_ball_collision(0.0, -100.0, 0.0, 4.0, 0.0, 0.0, 0.0)
 bomb_fuse_field.from_numpy(np.zeros((9, 3), dtype=np.float32))  # first-upload JIT
 render_ball_assembly_fast(0.0, -100.0, 0.0, 0.5)  # ball-mode match start pays this otherwise
+boot_mark("  P2b ball path + silk-ball + fuse upload")
 
 # Round 3 (2026-12-16, 2-PC test on the weak mini PC): one-off mid-match
 # spikes that repeated at the same size across runs (floor_collision ~315ms
@@ -23660,6 +23672,7 @@ for _ws in range(4):
     stuck_silk_update_kernels[_ws](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                                    0, 12, 6, 0.0, 0.0, 0.0)
 renderer.num_assembly_particles[None] = 0  # drop the assembly warmup motes
+boot_mark("  P2c per-slot families x4")
 # - Grid-scan cleanups (nothing of theirs exists yet — real ones restamp per frame)
 clear_ball()
 clear_ladybug_voxels()
@@ -23672,6 +23685,7 @@ for _wf in (cluster_batch_pack, collision_pack, comet_batch_hit, comet_batch_dat
             renderer.board_break_mask, ladybug_stamp_bounds):
     _wf.from_numpy(_wf.to_numpy())
 
+boot_mark("  P2d grid cleanups + 10 field copies")
 # Round 4 (2-PC test, spike probes): MATCH-START FREEZE = renderer
 # extract_all 6652ms on the mini PC's first gameplay frame (~300ms on the
 # laptop). Menus use the full-scan extract; the first gameplay frame switches
@@ -23683,6 +23697,7 @@ renderer.build_static_index(simulation.voxel_type)
 renderer.emit_static_index(simulation.voxel_type, simulation.n_grid, -1)
 renderer.emit_dynamic_windows(simulation.voxel_type, simulation.n_grid, 0, 0, -1)
 renderer.num_voxels[None] = 0  # discard the warmup emits
+boot_mark("  P2e dirty-region extract kernels")
 # FIRST-DEATH spike = fl_tipping 141ms: the edge-tipping kernel was warm, but
 # Python-scope field access compiles a small accessor kernel PER FIELD on
 # first touch — these four are only touched when a beetle hangs off an edge
@@ -23716,6 +23731,7 @@ _ = (simulation.num_spray[None], simulation.num_silk[None], simulation.num_debri
 # the hitting particle with a Python-scope ELEMENT write to spray_lifetime —
 # its writer accessor compiled on the first hit of the session
 simulation.spray_lifetime[0] = simulation.spray_lifetime[0]
+boot_mark("  P2f field accessors (tip/ball/bomb/spray)")
 # BEETLE REBUILD UPLOAD KERNELS (2026-12-17): warm all 4 by uploading each
 # slot's CURRENT geometry (state-preserving): slots 0/1 from their geometry
 # lists, empty slots 2/3 with empty geometry (all-zero = what they hold).
@@ -23731,6 +23747,7 @@ for _gs in range(4):
             continue  # holds geometry we have no lists for — don't overwrite it
         _gl = ([], [], [], [], [], [], [])
     geo_upload_kernels[_gs](*stage_geometry_arrays(*_gl)[:5])
+boot_mark("  P2g geometry upload kernels x4")
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
 spawn_tornado_dust(0.0, -100.0, 0.0)
@@ -23742,6 +23759,7 @@ expire_buoyant_debris()
 check_mine_contact(64, 2, 64)  # Warm the landmine contact kernel (read-only scan)
 renderer.copy_voxels_to_small(0)  # Warm the particle small-tier copy kernel
 spawn_sandstorm_dust(1.0, 0.0, 1.0, 0.0, 1)
+boot_mark("  P2h downwash/tornado/portal/bomb/mine/sandstorm")
 spawn_leg_dust_staggered(0.0, -100.0, 0.0, 1.0, 0.0, 10.0, 0.45, 0.40, 0.35, 0.0, 0.0, 1.0, 1, 1.0)
 spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 1.0)
 check_floor_collision(0.0, 0.0)
@@ -23756,9 +23774,11 @@ clear_ufo_beam_bounded(0.0, 0.0, 30.0)  # Clean up beam voxels (arena floor clea
 spawn_ufo_telegraph(0.0, -100.0, 0.0)
 spawn_ufo_beam_impact(0.0, -100.0, 0.0)
 spawn_ufo_beam_sparks(0.0, -100.0, 0.0)
+boot_mark("  P2i dust/floor/lowest-point/UFO")
 renderer.merge_interior_floor(simulation.voxel_type, 128, int(RENDER_Y_OFFSET))  # Merge floor kernel warmup
 simulation.update_ice_patches(0.0, 0.0, 0.0, 0.0, 16.0)  # Ice patches warmup
 simulation.clear_ice_patches()  # Ice patches cleanup warmup
+boot_mark("  P2j floor merge + ice")
 # Moving hole hazard warmup (set and clear GPU fields)
 hole_hazard_active[None] = 1
 hole_center_x[None] = 0.0
@@ -23775,6 +23795,7 @@ check_comet_collision(0.0, -100.0, 0.0)
 check_comet_collision_batch(0)  # warm the batched comet kernels (perf_bigwins B)
 spawn_comet_fx_batch(0)
 spawn_comet_telegraph_batch(0, 4.0, 0.0)
+boot_mark("  P2k hole + comets")
 # Board break hazard warmup (debris-based kernels)
 spawn_board_break_telegraph(0.0, -100.0, 0.0)
 spawn_board_break_vibrate(0.0, -100.0)
