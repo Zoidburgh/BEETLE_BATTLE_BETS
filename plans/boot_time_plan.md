@@ -96,6 +96,29 @@ P2e 6.8s, P2c 6.5s, P1 6.5s.
 |---|---|---|---|---|
 | 2026-12-17 | (baseline, Arena Watch clock, partial) | 18.9s | 90.1s | Phase 0 needed |
 | 2026-12-17 | Phase 0 tracker, laptop to first title frame | warm 19.1-19.7s, fresh 67.8-68.5s | (pending) | cache stable (5347 files / 90MB, no growth) |
+| 2026-12-17 | Explicit cache save at exit (`830b446`) | unchanged | **96.1s -> 19.2s** (cache 0 -> 443 files / 8.2MB; prev exit CLEAN) | **WIN** — mini now matches the laptop warm |
+| 2026-12-17 | Dead-warmup sweep + first laptop run WITH the exit save | **19.6s -> 12.7s** (cache 5347 -> 5425 files: the laptop had ALSO stopped saving — cache frozen at 5347 since the newer kernels; they recompiled every launch) | (pending) | **WIN**, mostly the exit save; sweep's share small (P6+P9 ~0.6s) |
+
+Remaining warm boot (both PCs ~19s): spread per-kernel cache-load cost; mini
+top: per-slot families 1.7s, late warmups 1.5s, P4 1.3s, ti.init 1.3s, P1
+1.2s, extract_voxels 1.1s. Next levers per the 2026-12-17 direction (user:
+a second wait after pressing start feels bad -> NO title-screen deferral):
+fewer/merged warmups (dead/duplicate first), smoother loading bar on cold
+runs, ship a pre-warmed cache for first launches (cache_plan.md Phase 2).
+
+**Dead-warmup sweep (2026-12-17, uncommitted):** AST audit (scratchpad
+warmup_audit.py: warmup-region calls whose callee has zero call sites outside
+the warmup in any module) -> removed warmups of: check_floor_collision
+(numpy probe replaced it), calculate_beetle_lowest_point (alias of the
+already-warmed lowest_point_kernels[0]), spawn_comet_telegraph /
+spawn_comet_trail / check_comet_collision (batched comets replaced them),
+clear_beetles_bounded, clear_shadow_layer + place_shadow_kernel (voxel
+shadows -> mesh discs); gated behind `not SPRAY_BATCH` (= --oldspray only):
+check_spray_voxel_collision_kernel + 7 per-field spray readbacks. ~15 kernel
+first-calls fewer. KEPT on purpose: clear_beetles() (grid hygiene — arena
+inits only clear floor layers), the numpy-float32 spawn_spray_explosion
+variant (mine/bomb callers may pass numpy floats). Expected: modest
+(sub-second to ~1s); the remaining time is kernels the game really uses.
 
 **Laptop findings (2026-12-17):** WARM: P2 death/explosion 8.35s (!! — half
 its cold 18.0s survives the cache, so ~8s there is NOT cache-served),

@@ -23824,8 +23824,9 @@ spawn_sandstorm_dust(1.0, 0.0, 1.0, 0.0, 1)
 boot_mark("  P2h downwash/tornado/portal/bomb/mine/sandstorm")
 spawn_leg_dust_staggered(0.0, -100.0, 0.0, 1.0, 0.0, 10.0, 0.45, 0.40, 0.35, 0.0, 0.0, 1.0, 1, 1.0)
 spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 1.0)
-check_floor_collision(0.0, 0.0)
-calculate_beetle_lowest_point(0.0, 0.0, 0.0, 0.0, 0.0)
+# (boot_time_plan.md 2026-12-17: dropped check_floor_collision — replaced by the
+# numpy probe_floor_height, never called — and calculate_beetle_lowest_point,
+# an alias of lowest_point_kernels[0] already warmed in the per-slot loop)
 lowest_point_batch_kernel(0, *([0.0] * 16))
 clear_ufo_bounded(0.0, -100.0, 0.0)
 place_ufo_kernel(0.0, -100.0, 0.0, 0.0)
@@ -23849,11 +23850,11 @@ hole_hazard_active[None] = 0
 hole_center_x[None] = 0.0
 hole_center_z[None] = 0.0
 # Comet rain hazard warmup (debris-based kernels)
-spawn_comet_telegraph(0.0, -100.0, float(COMET_SPOT_RADIUS), 0.0)
+# (dropped 2026-12-17: spawn_comet_telegraph / spawn_comet_trail /
+# check_comet_collision — the per-comet kernels the batched comet path
+# replaced; nothing calls them any more)
 spawn_comet_body(0.0, -100.0, 0.0, 0.0, 0.0, 0.0)
-spawn_comet_trail(0.0, -100.0, 0.0)
 spawn_comet_impact(0.0, -100.0, 0.0)
-check_comet_collision(0.0, -100.0, 0.0)
 check_comet_collision_batch(0)  # warm the batched comet kernels (perf_bigwins B)
 spawn_comet_fx_batch(0)
 spawn_comet_telegraph_batch(0, 4.0, 0.0)
@@ -23896,15 +23897,14 @@ calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_RED, 0.016, 1.0, 1.0)
 for _wslot in range(4):
     _wbody, _wlegs, _wtip = simulation.PLAYER_VOXEL_IDS[_wslot][:3]
     place_beetle_kernels[_wslot](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, _wbody, _wlegs, _wtip, 0.0, 0, 0.0, 12, 6, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0)
-clear_beetles()
-clear_beetles_bounded(0.0, 0.0, 0.0, 10.0, 10.0, 10.0)
+clear_beetles()  # kept: grid hygiene after the placement warmups
+# (dropped 2026-12-17: clear_beetles_bounded — never called in the game)
 update_loading(4)
 
 boot_mark("warmup P4: edge tipping/placement")
 # PHASE 5: Shadow, assembly, and misc render kernels
-clear_shadow_layer(int(RENDER_Y_OFFSET), 0)
-place_shadow_kernel(0.0, 0.0, 3.0, int(RENDER_Y_OFFSET))
-clear_shadow_layer(int(RENDER_Y_OFFSET), 0)
+# (dropped 2026-12-17: clear_shadow_layer / place_shadow_kernel — the old
+# voxel shadows, replaced by mesh shadow discs; never called in the game)
 # Warm up shadow disc mesh kernel (compiles lazily on first frame with beetles otherwise)
 renderer.num_shadow_discs[None] = 1
 renderer.shadow_disc_params[0] = [0.0, 0.0, 5.0]
@@ -23942,11 +23942,11 @@ _t6a = time.perf_counter()
 update_spray_particles(0.016)
 print(f"[Timing]   6c update_spray_particles: {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
-check_spray_voxel_collision_kernel(0, 0)
-print(f"[Timing]   6d check_spray_collision(1): {time.perf_counter() - _t6a:.2f}s")
-_t6a = time.perf_counter()
-check_spray_voxel_collision_kernel(1, 1)
-print(f"[Timing]   6e check_spray_collision(2): {time.perf_counter() - _t6a:.2f}s")
+if not SPRAY_BATCH:
+    # Legacy per-slot spray hit kernel: only the --oldspray path uses it now
+    # (the batched check_spray_hits_all is warmed in Phase 9)
+    check_spray_voxel_collision_kernel(0, 0)
+    print(f"[Timing]   6d check_spray_collision: {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
 cleanup_dead_spray()
 print(f"[Timing]   6f cleanup_dead_spray: {time.perf_counter() - _t6a:.2f}s")
@@ -23990,18 +23990,20 @@ update_loading(8)
 boot_mark("warmup P8: referee/digits/ladybug")
 # PHASE 9: GPU sync and .to_numpy() warmup
 ti.sync()
-_ = simulation.spray_hit.to_numpy()
+if not SPRAY_BATCH:  # legacy --oldspray readbacks
+    _ = simulation.spray_hit.to_numpy()
+    _ = simulation.spray_hit_pos.to_numpy()
 # Batched spray-hit path (2026-12-17): detection kernel (mask 0 = no targets,
 # just packs), the pack readback, and the FX kernel with n = 0 (no-op)
 check_spray_hits_all(0, 4)
 _ = spray_pack.to_numpy()
 spray_hits_fx_batch(np.zeros((1, 8), dtype=np.float32), 0)
-_ = simulation.spray_hit_pos.to_numpy()
-_ = simulation.spray_active.to_numpy()
-_ = simulation.spray_lifetime.to_numpy()
-_ = simulation.spray_pos.to_numpy()
-_ = simulation.spray_vel.to_numpy()
-_ = simulation.spray_color.to_numpy()
+if not SPRAY_BATCH:  # per-field spray readbacks: only the --oldspray path reads these now
+    _ = simulation.spray_active.to_numpy()
+    _ = simulation.spray_lifetime.to_numpy()
+    _ = simulation.spray_pos.to_numpy()
+    _ = simulation.spray_vel.to_numpy()
+    _ = simulation.spray_color.to_numpy()
 _ = simulation.silk_counts_batched.to_numpy()
 update_loading(9)
 
