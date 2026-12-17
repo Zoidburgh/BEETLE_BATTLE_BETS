@@ -668,6 +668,43 @@ def _own_hist_at(t):
     return None
 
 
+# Yaw deadzone (2026-12-17 follow-up): position had a 0.75 deadzone but yaw
+# corrected EVERY packet, so sub-degree mismatches nudged the beetle right
+# after a stop. Below this compensated yaw error, no yaw correction.
+SYNC_OWN_YAW_DEADZONE = math.radians(2.5)
+
+# Guest turn-stop diagnostics (perf log "Guest Turn-Stop Drift"): for 0.5s
+# after releasing a turn key, split the beetle's further yaw into what
+# physics did on its own (angular momentum — identical offline) vs what net
+# corrections added, and what the screen showed (incl. the visual glide)
+turnstop_diag = {'held': False, 'active': False, 'end_frame': 0, 'yaw0': 0.0,
+                 'vis0': 0.0, 'corr': 0.0, 'n': 0, 'nat_sum': 0.0,
+                 'corr_sum': 0.0, 'disp_sum': 0.0, 'disp_max': 0.0,
+                 'yerr_sum': 0.0, 'yerr_max': 0.0, 'yerr_n': 0, 'yerr_dead': 0}
+
+
+def _turnstop_update(b, slot, inputs, frame):
+    d = turnstop_diag
+    held = bool(inputs & (INPUT_LEFT | INPUT_RIGHT))
+    if d['active'] and (frame >= d['end_frame'] or held):
+        drift = (b.rotation - d['yaw0'] + math.pi) % (2.0 * math.pi) - math.pi
+        vis_change = net_vis_rot_offset[slot][0] - d['vis0']
+        d['n'] += 1
+        d['nat_sum'] += abs(drift - d['corr'])
+        d['corr_sum'] += abs(d['corr'])
+        disp = abs(drift - vis_change)
+        d['disp_sum'] += disp
+        d['disp_max'] = max(d['disp_max'], disp)
+        d['active'] = False
+    if d['held'] and not held:
+        d['active'] = True
+        d['end_frame'] = frame + 30
+        d['yaw0'] = b.rotation
+        d['vis0'] = net_vis_rot_offset[slot][0]
+        d['corr'] = 0.0
+    d['held'] = held
+
+
 def _own_hist_shift(dx, dy, dz, dyaw, dvx, dvy, dvz):
     """A correction was applied to the present: apply it to the remembered
     past too, so the next sync measures only what's still wrong."""
@@ -1275,6 +1312,23 @@ def save_perf_log():
         for _ctype, (_cs, _cn, _cm, _csn) in sorted(own_corr_by_type.items()):
             w(f"  {_ctype:10s}: avg {(_cs / _cn) if _cn else 0.0:.2f} | max {_cm:.2f} | snaps(>6) {_csn} | samples {_cn}")
         w("  NOTE: one type much higher than the rest = host and guest simulate it differently (rubber-band)")
+    _td = turnstop_diag
+    if _td['yerr_n'] or _td['n']:
+        _dg = math.degrees
+        w("")
+        w("--- Guest Turn-Stop Drift (own beetle, 0.5s after releasing a turn key; degrees) ---")
+        w(f"  lag comp: {'ON' if OWN_LAGCOMP else 'OFF (--nolagcomp)'}"
+          f" | yaw deadzone {_dg(SYNC_OWN_YAW_DEADZONE):.1f}")
+        if _td['yerr_n']:
+            w(f"  yaw error at sync: avg {_dg(_td['yerr_sum'] / _td['yerr_n']):.2f} | max {_dg(_td['yerr_max']):.1f}"
+              f" | inside deadzone {100.0 * _td['yerr_dead'] / _td['yerr_n']:.0f}% of {_td['yerr_n']} syncs")
+        if _td['n']:
+            _n = _td['n']
+            w(f"  turn stops: {_n} | avg drift: physics-own {_dg(_td['nat_sum'] / _n):.1f}"
+              f" | net-correction {_dg(_td['corr_sum'] / _n):.1f}"
+              f" | on screen {_dg(_td['disp_sum'] / _n):.1f} (max {_dg(_td['disp_max']):.1f})")
+        w("  NOTE: physics-own = angular momentum after release (same offline). net-correction big"
+          " = host disagreement still steering us; on screen >> physics = visual glide")
 
     _ud = ufo_net_diag
     if _ud['snapshots'] or _ud['abduct_events']:
@@ -24408,6 +24462,9 @@ try:
         if (not network_manager.is_host and OWN_LAGCOMP
                 and 0 <= local_player_id < active_player_count):
             _own_hist_record(beetles[local_player_id], physics_frame)
+        if not network_manager.is_host and 0 <= local_player_id < active_player_count:
+            _turnstop_update(beetles[local_player_id], local_player_id,
+                             globals().get('current_local_inputs', 0) or 0, physics_frame)
 
         # === HOST STATE SYNC (send authoritative state periodically) ===
         # v6: 30Hz (was 20) + angular rates so guests extrapolate rotation
@@ -24597,15 +24654,23 @@ try:
                         if beetle.y < floor_surface:
                             beetle.y = floor_surface
 
-                # Rotation: shortest-path lerp, snap on big divergence
+                # Rotation: shortest-path lerp, snap on big divergence;
+                # small (compensated) mismatches are left alone (deadzone)
+                turnstop_diag['yerr_sum'] += abs(rot_diff)
+                turnstop_diag['yerr_max'] = max(turnstop_diag['yerr_max'], abs(rot_diff))
+                turnstop_diag['yerr_n'] += 1
                 if abs(rot_diff) > SYNC_SNAP_ANGLE:
                     beetle.rotation = host_b['rot']
                     _own_snapped = True
+                elif abs(rot_diff) < SYNC_OWN_YAW_DEADZONE:
+                    turnstop_diag['yerr_dead'] += 1
                 else:
                     beetle.rotation += rot_diff * SYNC_OWN_LERP
 
             # Bank whatever the ladder applied into the visual offset
             _dyaw = (beetle.rotation - _pre_own[3] + math.pi) % TWO_PI - math.pi
+            if turnstop_diag['active']:
+                turnstop_diag['corr'] += _dyaw
             # Lag comp bookkeeping: carry the applied correction into our
             # remembered past (or forget it after a snap — new baseline)
             if _own_snapped:
