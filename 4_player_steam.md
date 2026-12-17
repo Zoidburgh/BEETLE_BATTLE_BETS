@@ -582,6 +582,15 @@ doesn't act on them until Phases 2-3.
 5. GATE: offline --local4 canary unchanged; 2-PC 1-ball run still passes.
 
 ### Phase 2 — bomb
+STATUS 2026-12-17: IMPLEMENTED, awaiting 2-PC test. Host: begin_bomb_portal
+sends HZ_BOMB_PORTAL (portal xyz, launch v, ring normal); explode_bomb sends
+HZ_BOMB_EXPLODE (xyz). Guest (_is_net_guest gates): never opens a portal or
+self-detonates (fuse held at 0 until the event); bomb_mode follows the host;
+replays portal -> launch from the event; in flight follows the id-3 ball
+block (lerp + glide + host fuse). Fallback: adopts a live host bomb it never
+saw launch (mid-flight join), BLOCKED 1.5s after each explode event —
+unreliable sync vs reliable events are separate channels, so a pre-boom sync
+packet can arrive after the boom and would resurrect a ghost bomb.
 - Host: begin_bomb_portal() unchanged (picks portal + landing, solves launch)
   → sends BOMB_PORTAL(portal x/z, launch vx/vy/vz). Guest: on event, runs
   the same portal phase with those params (skips its own random picks).

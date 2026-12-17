@@ -587,6 +587,24 @@ net_catchup_debt = 0
 net_host_bomb_mode = False
 net_host_mine_mode = False
 NET_BALL_ID_BOMB = 3  # mirrors network.BALL_ID_BOMB (state-sync ball id of the bomb)
+# Mirrors of network.HZ_* hazard-event subtypes (kept local so this module
+# doesn't depend on the network import succeeding)
+NET_HZ_BOMB_PORTAL = 1
+NET_HZ_BOMB_EXPLODE = 2
+_net_bomb_adopt_block_until = 0.0  # guest: no bomb adoption until this perf_counter time
+
+
+def _is_net_guest():
+    """True only for an ONLINE GUEST. Hazard DECISIONS (random picks,
+    detonations) must never run there — the host decides and sends events
+    (4_player_steam.md HAZARD SYNC v7). Offline and host: False."""
+    return (game_state == GAME_STATE_ONLINE_PLAY and network_manager is not None
+            and not network_manager.is_host)
+
+
+def _is_net_host():
+    return (game_state == GAME_STATE_ONLINE_PLAY and network_manager is not None
+            and network_manager.is_host)
 print(f"[Display] Refresh rate: {DISPLAY_REFRESH_HZ or 'unknown'} Hz | VSync: {'ON' if VSYNC_ENABLED else 'OFF'}"
       f" | FPS cap: {FPS_CAP if FPS_CAP else 'off'}")
 STEAM_CONNECT_LOBBY = get_steam_connect_lobby()
@@ -4973,6 +4991,68 @@ def begin_bomb_portal():
     bomb_portal_spin = 0.0
     bomb_portal_phase = 1
     bomb_portal_timer = BOMB_PORTAL_WARNING
+    # v7 Phase 2: the host's random portal + landing picks become the guest's.
+    # Guest replays the same portal warning -> launch from these numbers
+    if _is_net_host():
+        network_manager.send_hazard_event(NET_HZ_BOMB_PORTAL, struct.pack(
+            '>fffffffff', bomb_portal_x, bomb_portal_y, bomb_portal_z,
+            bomb_portal_vx, bomb_portal_vy, bomb_portal_vz,
+            bomb_portal_nx, bomb_portal_ny, bomb_portal_nz))
+
+
+def net_guest_bomb_portal(payload):
+    """v7 guest: start the portal warning from the host's numbers (no local
+    random picks). The regular bomb lifecycle then launches at the end of the
+    warning exactly as on the host; state sync corrects the flight."""
+    global bomb_portal_phase, bomb_portal_timer, bomb_portal_x, bomb_portal_y, bomb_portal_z
+    global bomb_portal_nx, bomb_portal_ny, bomb_portal_nz, bomb_portal_spin
+    global bomb_portal_vx, bomb_portal_vy, bomb_portal_vz
+    if len(payload) < 36:
+        return
+    (bomb_portal_x, bomb_portal_y, bomb_portal_z,
+     bomb_portal_vx, bomb_portal_vy, bomb_portal_vz,
+     bomb_portal_nx, bomb_portal_ny, bomb_portal_nz) = struct.unpack('>fffffffff', payload[:36])
+    if bomb_ball.active:
+        deactivate_bomb()  # Stale local bomb (shouldn't happen) — host's word wins
+    bomb_portal_spin = 0.0
+    bomb_portal_phase = 1
+    bomb_portal_timer = BOMB_PORTAL_WARNING
+    print(f"[Bomb] Portal from host at ({bomb_portal_x:.1f}, {bomb_portal_z:.1f})")
+
+
+def net_guest_adopt_bomb(hb):
+    """v7 guest fallback: the host has a live bomb this guest never saw launch
+    (mid-flight join, or bomb toggled on mid-flight). Launch locally, then
+    overwrite with the host's state. Portal rings spawn at the bomb itself."""
+    global bomb_portal_x, bomb_portal_y, bomb_portal_z
+    global bomb_portal_nx, bomb_portal_ny, bomb_portal_nz
+    global bomb_portal_vx, bomb_portal_vy, bomb_portal_vz, bomb_fuse_timer
+    bomb_portal_x, bomb_portal_y, bomb_portal_z = hb['x'], hb['y'], hb['z']
+    bomb_portal_nx, bomb_portal_ny, bomb_portal_nz = 0.0, 1.0, 0.0
+    bomb_portal_vx, bomb_portal_vy, bomb_portal_vz = hb['vx'], hb['vy'], hb['vz']
+    launch_bomb()
+    bomb_ball.x, bomb_ball.y, bomb_ball.z = hb['x'], hb['y'], hb['z']
+    bomb_ball.save_previous_state()
+    bomb_fuse_timer = hb['fuse'] * BOMB_FUSE_TIME
+    print("[Bomb] Adopted host's live bomb (missed launch)")
+
+
+def net_guest_bomb_explode(payload):
+    """v7 guest: detonate at the HOST's coordinates (the guest's own fuse
+    never triggers). Visuals + local blast forces; the guest's own beetle is
+    then reconciled by the usual state-sync correction."""
+    global _net_bomb_adopt_block_until
+    if len(payload) < 12:
+        return
+    bx, by, bz = struct.unpack('>fff', payload[:12])
+    bomb_ball.x, bomb_ball.y, bomb_ball.z = bx, by, bz
+    explode_bomb()
+    # State sync is UNRELIABLE and events are RELIABLE — separate channels, so
+    # a sync packet sent just BEFORE the boom can land just AFTER this event
+    # and claim a live bomb. Block the adopt fallback briefly so it can't
+    # resurrect a ghost bomb that would never explode
+    _net_bomb_adopt_block_until = time.perf_counter() + 1.5
+    print(f"[Bomb] Exploded (from host) at ({bx:.1f}, {by:.1f}, {bz:.1f})")
 
 
 def launch_bomb():
@@ -5035,6 +5115,10 @@ def explode_bomb():
     player slots (4P-correct) AND the game balls. All channels ÷ hazard_weight."""
     global bomb_cooldown_timer, bomb_blast_cx, bomb_blast_cz
     bx, by, bz = bomb_ball.x, bomb_ball.y, bomb_ball.z
+    # v7 Phase 2: the host announces the exact spot + moment; the guest
+    # detonates only on this event (its own fuse never triggers)
+    if _is_net_host():
+        network_manager.send_hazard_event(NET_HZ_BOMB_EXPLODE, struct.pack('>fff', bx, by, bz))
     bomb_blast_cx, bomb_blast_cz = bx, bz  # Vortex center for the spiral smoke
     by_render = by + RENDER_Y_OFFSET
     # Visuals: core flash + a true shockwave radiating FROM the center out to
@@ -23118,23 +23202,16 @@ hover_target_rot[1] = 0.0
 
 # === AUTO-JOIN FROM STEAM FRIEND INVITE ===
 # When friend clicks "Join Game" in Steam, game launches with +connect_lobby <id>
-if STEAM_CONNECT_LOBBY and NETWORK_AVAILABLE:
-    print(f"[Steam] Auto-joining lobby from friend invite: {STEAM_CONNECT_LOBBY}")
-    network_manager = NetworkManager()
-    if network_manager.init():
-        try:
-            lobby_id = int(STEAM_CONNECT_LOBBY)
-            network_manager.join_lobby(lobby_id)
-            game_state = GAME_STATE_LOBBY_CONNECTING
-            local_player_id = 1  # Provisional (UI label only) - the real slot
-            # comes from MSG_SLOT_ASSIGN and is applied at the START handler
-            print(f"[Steam] Joining lobby {lobby_id}...")
-        except ValueError:
-            print(f"[Steam] Invalid lobby ID: {STEAM_CONNECT_LOBBY}")
-            network_manager = None
-    else:
-        print("[Steam] Failed to init network for auto-join")
-        network_manager = None
+# AUTO-JOIN (+connect_lobby friend join, --lanjoin): DEFERRED until the title
+# sequence finishes (2026-12-17). It used to join right here at boot and jump
+# straight to LOBBY_CONNECTING, skipping the title entirely — the title words
+# never exploded (left stamped in the arena), the settings panel never opened,
+# and the arena lights never faded in. Now the title auto-starts (like
+# --canary) and the join runs at the end of the pan, exactly like clicking
+# CONNECT from local play.
+_auto_join_pending = STEAM_CONNECT_LOBBY if (STEAM_CONNECT_LOBBY and NETWORK_AVAILABLE) else None
+if _auto_join_pending:
+    print(f"[Steam] Auto-join queued for lobby {_auto_join_pending} (after the title sequence)")
 
 # Enable stars theme by default for better visuals
 simulation.toggle_theme(simulation.THEME_STARS)
@@ -23224,9 +23301,9 @@ try:
                 except:
                     pass
 
-        if space_pressed or a_button_pressed or CANARY_MODE:
+        if space_pressed or a_button_pressed or CANARY_MODE or _auto_join_pending:
             # Start transition to game - explode title immediately
-            # (--canary auto-starts without input)
+            # (--canary and auto-join start without input)
             explode_title_screen()
             game_state = GAME_STATE_TITLE_TRANSITION
             title_transition_timer = 0.0
@@ -23278,6 +23355,27 @@ try:
             show_settings_panel = True
             arena_lights_timer = 0.0  # Start dramatic lights fade-in
             print("Game started!")
+            # Deferred auto-join (see _auto_join_pending): same as clicking
+            # CONNECT from local play, now that the title has played out
+            if _auto_join_pending:
+                _aj_id = _auto_join_pending
+                _auto_join_pending = None
+                print(f"[Steam] Auto-joining lobby {_aj_id}")
+                network_manager = NetworkManager()
+                if network_manager.init():
+                    try:
+                        network_manager.join_lobby(int(_aj_id))
+                        game_state = GAME_STATE_LOBBY_CONNECTING
+                        local_player_id = 1  # Provisional (UI label only) - the real slot
+                        # comes from MSG_SLOT_ASSIGN and is applied at the START handler
+                        network_error_msg = ""
+                        print(f"[Steam] Joining lobby {_aj_id}...")
+                    except ValueError:
+                        print(f"[Steam] Invalid lobby ID: {_aj_id}")
+                        network_manager = None
+                else:
+                    print("[Steam] Failed to init network for auto-join")
+                    network_manager = None
 
     # === CAMERA TIMING ===
     perf_monitor.start('camera')
@@ -23873,7 +23971,34 @@ try:
             for host_ball in sync['balls']:
                 _bid = host_ball['id']
                 if _bid == NET_BALL_ID_BOMB:
-                    continue  # bomb consumption lands in HAZARD SYNC v7 Phase 2
+                    # v7 Phase 2: the bomb is a ball with a timer — same
+                    # lerp + glide correction as the game balls, plus the
+                    # host's fuse (keeps the red pulse/sparks in step)
+                    if bomb_mode and host_ball['active']:
+                        if (not bomb_ball.active and bomb_portal_phase == 0
+                                and host_ball['fuse'] > 0.05
+                                and time.perf_counter() > _net_bomb_adopt_block_until):
+                            # Missed the launch (joined mid-flight / toggled
+                            # on late): adopt the host's live bomb directly
+                            net_guest_adopt_bomb(host_ball)
+                        elif bomb_ball.active:
+                            _bdx = (host_ball['x'] - bomb_ball.x) * SYNC_BALL_LERP
+                            _bdy = (host_ball['y'] - bomb_ball.y) * SYNC_BALL_LERP
+                            _bdz = (host_ball['z'] - bomb_ball.z) * SYNC_BALL_LERP
+                            bomb_ball.x += _bdx
+                            bomb_ball.y += _bdy
+                            bomb_ball.z += _bdz
+                            bomb_ball.net_vis_offset[0] = max(-NET_VIS_MAX, min(NET_VIS_MAX, bomb_ball.net_vis_offset[0] + _bdx))
+                            bomb_ball.net_vis_offset[1] = max(-NET_VIS_MAX, min(NET_VIS_MAX, bomb_ball.net_vis_offset[1] + _bdy))
+                            bomb_ball.net_vis_offset[2] = max(-NET_VIS_MAX, min(NET_VIS_MAX, bomb_ball.net_vis_offset[2] + _bdz))
+                            bomb_ball.vx = host_ball['vx']
+                            bomb_ball.vy = host_ball['vy']
+                            bomb_ball.vz = host_ball['vz']
+                            bomb_ball.angular_velocity = host_ball['avel']
+                            bomb_ball.pitch_velocity = host_ball['pvel']
+                            bomb_ball.roll_velocity = host_ball['rvel']
+                            bomb_fuse_timer = host_ball['fuse'] * BOMB_FUSE_TIME
+                    continue
                 if _bid == 0:
                     # Ball-mode toggle: full setup shared with the game-options
                     # path (arena rebuild + snap + bowl rim). BEFORE the
@@ -25902,12 +26027,30 @@ try:
                 # v7: game-ball count (multi-ball sync). After the ball-mode
                 # apply above so ball 0 is already active
                 apply_network_ball_count(opts.get('ball_count', 1))
-                # v7: bomb / mine toggles are RECORDED but not acted on yet —
-                # their host-decided event handling lands in Phases 2-3
-                # (4_player_steam.md "HAZARD SYNC v7"). Enabling them on the
-                # guest now would make it roll its own random bombs/mines
+                # v7: bomb is LIVE (Phase 2) — every bomb DECISION is gated
+                # off on guests (_is_net_guest), so enabling it here only runs
+                # the visuals/physics driven by host events + state sync.
+                # Turning it off cleans up via the bomb section's off-branch.
                 net_host_bomb_mode = opts.get('bomb_mode', False)
+                if net_host_bomb_mode != bomb_mode:
+                    bomb_mode = net_host_bomb_mode
+                    print(f"Bomb hazard {'ENABLED' if bomb_mode else 'disabled'} (from host)")
+                # Mines: recorded only until Phase 3 (enabling now would make
+                # the guest spawn its own random mines)
                 net_host_mine_mode = opts.get('mine_mode', False)
+
+            # v7: host-decided hazard events (reliable + ordered)
+            if network_manager.pending_hazard_events:
+                _hz_events = network_manager.pending_hazard_events
+                network_manager.pending_hazard_events = []
+                for _hz_sub, _hz_payload in _hz_events:
+                    if _hz_sub == NET_HZ_BOMB_PORTAL:
+                        if bomb_mode:
+                            net_guest_bomb_portal(_hz_payload)
+                    elif _hz_sub == NET_HZ_BOMB_EXPLODE:
+                        if bomb_mode:
+                            net_guest_bomb_explode(_hz_payload)
+                    # Other subtypes (mines, UFO) land in Phases 3-4
 
         # Determine if we should detect deaths locally
         # Network mode: only host detects, then sends to guest
@@ -27446,8 +27589,12 @@ try:
                 # Detonate on fuse end wherever it is (board, air, or below the
                 # lip after being knocked off — the harmless dud boom). The y
                 # guard catches a bomb lost far below the world.
-                if bomb_fuse_timer <= 0.0 or bomb_ball.y < -120.0:
+                # v7: online guests NEVER self-detonate — the host's
+                # HZ_BOMB_EXPLODE event does it at the host's coordinates
+                if (bomb_fuse_timer <= 0.0 or bomb_ball.y < -120.0) and not _is_net_guest():
                     explode_bomb()
+                elif _is_net_guest() and bomb_fuse_timer < 0.0:
+                    bomb_fuse_timer = 0.0  # Hold at max urgency until the host's boom arrives
                 if bomb_portal_phase == 2:
                     # Close-down: after the launch pulse the ring SHRINKS away,
                     # spinning faster as it collapses to a point (wink-out).
@@ -27483,7 +27630,10 @@ try:
                     launch_bomb()
                     bomb_portal_phase = 2
                     bomb_portal_timer = BOMB_PORTAL_FADE
-            else:
+            elif not _is_net_guest():
+                # Cooldown -> next portal. Host/offline only: an online guest
+                # waits for the host's HZ_BOMB_PORTAL event instead of rolling
+                # its own random portal + landing spot
                 bomb_cooldown_timer -= PHYSICS_TIMESTEP
                 if bomb_cooldown_timer <= 0.0:
                     begin_bomb_portal()
