@@ -1553,9 +1553,17 @@ def save_perf_log():
     if not _arena_vanish_log:
         w("  no vanishes this session")
     for _av in _arena_vanish_log:
-        w(f"  VANISH at {_av['t']:.1f}s in {_av['state']} -> auto-rebuilt render floor. Events before it:")
+        w(f"  {_av.get('reason', 'VANISH')} at {_av['t']:.1f}s in {_av['state']} -> render floor rebuilt")
+        if 'drawn_quads' in _av:
+            w(f"      drawn floor quads {_av['drawn_quads']} | physics floor columns {_av['phys_cols']}"
+              f" | cache valid {_av['cache_valid']} cached {_av['cached']} tier {'SMALL' if _av['tier_small'] else 'BIG'}")
+            w("      floor bakes before it: " + (" | ".join(f"{_bt:.1f}s {_bq}q {_btier}"
+                                                         for _bt, _bq, _btier in _av['bakes']) or "none"))
+        w("      events before it:")
         for _et, _etxt in _av['events']:
             w(f"      {_et:7.1f}s  {_etxt}")
+    w("  all floor bakes this session (time, quads, tier): " + (" | ".join(
+        f"{_bt - _arena_boot_t:.1f}s {_bq}q {_btier}" for _bt, _bq, _btier in renderer.floor_bake_log[-12:]) or "none"))
     w("  recent arena events: " + (" | ".join(f"{_et:.1f}s {_etxt}" for _et, _etxt in _arena_events[-6:]) or "none"))
     w("")
     w("--- Boot Timeline (plans/boot_time_plan.md; seconds since script start) ---")
@@ -1673,6 +1681,7 @@ def save_perf_log():
         except OSError:
             pass
     print(f"Performance log saved to {archive_path}")
+    write_startup_trace()  # startup_render_trace.csv (arena-flicker diagnosis)
 
 # OPTIMIZATION: Pre-computed constants to avoid repeated calculations
 TWO_PI = 2.0 * math.pi  # Avoids ~20 multiplications per frame
@@ -6756,25 +6765,44 @@ def _arena_event(text):
         _arena_events.pop(0)
 
 
+def _arena_snapshot(state_name, reason):
+    """Record the full floor state at a vanish (auto or user-reported)."""
+    state_name = next((n for n, v in globals().items()
+                       if n.startswith('GAME_STATE_') and v == state_name), str(state_name))
+    t = time.perf_counter() - _arena_boot_t
+    rq = renderer._render_timing.get('floor_quads', -1) if renderer._render_timing else -1
+    cols = int((floor_height_np > -100.0).sum())
+    _arena_vanish_log.append({
+        't': t, 'state': state_name, 'reason': reason, 'drawn_quads': rq,
+        'phys_cols': cols, 'cache_valid': renderer.floor_cache_valid,
+        'cached': renderer.cached_floor_count, 'tier_small': renderer.floor_tier_small,
+        'events': list(_arena_events[-6:]),
+        'bakes': [(bt - _arena_boot_t, bq, btier) for bt, bq, btier in renderer.floor_bake_log[-6:]]})
+    print(f"[ArenaWatch] {reason} at {t:.1f}s ({state_name}) - drawn floor quads {rq}, "
+          f"physics floor columns {cols} -> rebuilding render floor")
+    renderer.invalidate_floor_cache()
+    renderer.invalidate_static_extract()
+    _arena_event(f"ARENA WATCH heal ({reason})")
+
+
 def _arena_watch_tick(state_name):
-    """Per frame: render floor quads (last frame) vs physics floor."""
+    """Per frame: drawn floor quads (last frame) vs the physics floor. A
+    normal arena draws ~0.3 quads per floor column (merged); under 5% of the
+    columns for ~30 frames = invisible/near-invisible arena -> heal + log.
+    (Was: exactly 0 quads only — missed partial/near-empty bakes.)"""
     global _arena_vanish_frames
     rq = renderer._render_timing.get('floor_quads', -1) if renderer._render_timing else -1
-    if rq != 0 or not renderer.mesh_floor_enabled or float(floor_height_np.max()) <= -100.0:
+    if (rq < 0 or not renderer.mesh_floor_enabled
+            or renderer.board_break_active or renderer.hole_active):
+        _arena_vanish_frames = 0
+        return
+    cols = int((floor_height_np > -100.0).sum())
+    if cols < 50 or rq >= 0.05 * cols:
         _arena_vanish_frames = 0
         return
     _arena_vanish_frames += 1
     if _arena_vanish_frames == 30:  # ~0.5-1s of an invisible-but-solid floor
-        state_name = next((n for n, v in globals().items()
-                           if n.startswith('GAME_STATE_') and v == state_name), str(state_name))
-        t = time.perf_counter() - _arena_boot_t
-        _arena_vanish_log.append({'t': t, 'state': state_name,
-                                  'events': list(_arena_events[-6:])})
-        print(f"[ArenaWatch] VANISH at {t:.1f}s ({state_name}) - render floor 0 quads, "
-              f"physics floor present -> rebuilding render floor")
-        renderer.invalidate_floor_cache()
-        renderer.invalidate_static_extract()
-        _arena_event("ARENA WATCH heal (floor cache rebuilt)")
+        _arena_snapshot(state_name, "AUTO VANISH")
         _arena_vanish_frames = 0
 
 
@@ -14863,6 +14891,15 @@ def spawn_bomb_blast(cx: ti.f32, cy: ti.f32, cz: ti.f32, blast_r: ti.f32):
     White-hot fast front + orange body (glow-flagged), then lingering voxel
     SMOKE puffs (NOT glow-flagged — the renderer's dust grey-fade dissolves
     them like real smoke for free) and a few falling embers."""
+    # Smoke/ember distances were tuned for the BOMB (blast_r = 32 x 1.2 =
+    # 38.4) and used to be fixed — a mine (r 17) got bomb-sized smoke
+    # (user report 2026-12-17). Scale them with the blast; the bomb's
+    # own blast stays exactly as tuned (scale 1.0).
+    fx_s = ti.min(1.5, ti.max(0.3, blast_r / 38.4))
+    # Bomb-only smoke spread boost (user 2026-12-17: "bomb smoke a bit more
+    # radius, mine is fine"): ramps 1.0 at the mine's blast (r 17) -> 1.3 at
+    # the bomb's (r 38.4), so mines are untouched
+    smoke_s = fx_s * (1.0 + 0.3 * ti.min(1.0, ti.max(0.0, (blast_r - 17.0) / 21.4)))
     for i in range(272):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
@@ -14904,18 +14941,18 @@ def spawn_bomb_blast(cx: ti.f32, cy: ti.f32, cz: ti.f32, blast_r: ti.f32):
                 # SMOKE: dark puffs that burst outward WITH the wave and
                 # scatter apart as they fade (air drag bleeds the speed off
                 # over their life; grey-fade dissolve does the dissipation)
-                _sr = 3.0 + ti.random() * 9.0
+                _sr = (3.0 + ti.random() * 9.0) * smoke_s
                 simulation.debris_pos[idx] = ti.math.vec3(cx + ti.cos(ang) * _sr,
-                                                          cy + 1.0 + ti.random() * 2.5,
+                                                          cy + 1.0 + ti.random() * 2.5 * fx_s,
                                                           cz + ti.sin(ang) * _sr)
                 # Mostly-radial + some tangential launch; the debris_vortex
                 # centripetal pull (centered on the blast) curves each path
                 # into an outward SPIRAL — radial bias keeps the cloud
                 # ESCAPING instead of orbiting tight around the crater
-                _drift = 24.0 + ti.random() * 18.0
+                _drift = (24.0 + ti.random() * 18.0) * smoke_s
                 simulation.debris_vel[idx] = ti.math.vec3(
                     (ti.cos(ang) * 0.88 - ti.sin(ang) * 0.48) * _drift,
-                    4.0 + ti.random() * 5.0,
+                    (4.0 + ti.random() * 5.0) * fx_s,
                     (ti.sin(ang) * 0.88 + ti.cos(ang) * 0.48) * _drift)
                 _g = 0.16 + ti.random() * 0.1
                 simulation.debris_material[idx] = ti.math.vec3(_g, _g, _g * 1.05)
@@ -14925,10 +14962,10 @@ def spawn_bomb_blast(cx: ti.f32, cy: ti.f32, cz: ti.f32, blast_r: ti.f32):
                 simulation.debris_lifetime[idx] = 0.6 + ti.random() * 0.5
             else:
                 # EMBERS: a few glowing cinders arcing out and falling
-                _espd = 14.0 + ti.random() * 12.0
+                _espd = (14.0 + ti.random() * 12.0) * fx_s
                 simulation.debris_pos[idx] = ti.math.vec3(cx, cy + 1.5, cz)
                 simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * _espd,
-                                                          12.0 + ti.random() * 10.0,
+                                                          (12.0 + ti.random() * 10.0) * ti.sqrt(fx_s),
                                                           ti.sin(ang) * _espd)
                 simulation.debris_material[idx] = ti.math.vec3(1.0, 0.3 + ti.random() * 0.15, 0.05)
                 simulation.debris_glow[idx] = 1
@@ -24347,7 +24384,35 @@ if '--biome' in sys.argv:
 boot_mark("biome/theme + enter main loop")
 _boot_title_marked = False
 _boot_playable_marked = False
+# Game-state value -> short name for the startup render trace
+_GAME_STATE_TRACE_NAMES = {v: n.replace('GAME_STATE_', '') for n, v in list(globals().items())
+                           if n.startswith('GAME_STATE_') and isinstance(v, int)}
+
+
+def write_startup_trace():
+    """startup_render_trace.csv in the logs folder: one row per rendered frame
+    from the first loading frame (t = seconds since script start), plus the
+    boot stages / arena events as MARKER rows for lining up 'when it vanished'."""
+    try:
+        rows = []
+        for r in renderer.startup_trace:
+            rows.append((r[0] - _BOOT_T0, ",".join(
+                [f"{r[0] - _BOOT_T0:.3f}"] + [f"{v:.2f}" if isinstance(v, float) else str(v) for v in r[1:]])))
+        for name, t in _boot_marks:
+            rows.append((t, f"{t:.3f},MARKER: {name}"))
+        _aoff = _arena_boot_t - _BOOT_T0
+        for t, txt in _arena_events:
+            rows.append((t + _aoff, f"{t + _aoff:.3f},MARKER: {txt}"))
+        rows.sort(key=lambda x: x[0])
+        with open(log_path("startup_render_trace.csv"), "w", encoding="utf-8") as fh:
+            fh.write(",".join(renderer.STARTUP_TRACE_COLS) + "\n")
+            for _t, line in rows:
+                fh.write(line + "\n")
+        print(f"[Trace] startup render trace -> {log_path('startup_render_trace.csv')} ({len(renderer.startup_trace)} frames)")
+    except Exception as e:
+        print(f"[Trace] write failed: {e}")
 _prewarm_exit = False  # --prewarm-seed: leave the main loop after the first title frame
+_startup_trace_written = False  # startup_render_trace.csv auto-written once when the trace fills
 try:
   while window.running:
     if _prewarm_exit:
@@ -24395,8 +24460,9 @@ try:
         network_manager.poll_messages(None)  # No input buffer during lobby/sync
         # --lanhost: auto-start countdown once the guest is in (no-op otherwise)
         _lan_autostart_left = _lan_autostart_tick()
-    if game_state not in (GAME_STATE_TITLE, GAME_STATE_TITLE_TRANSITION):
-        _arena_watch_tick(game_state)
+    # Arena Watch runs in every state now (user: the arena also vanished at
+    # the title/enter screen)
+    _arena_watch_tick(game_state)
 
     # === PROCESS PENDING ARENA TRANSITION (before rendering) ===
     # This ensures the first debris ring spawns at frame start, not after rendering
@@ -24408,6 +24474,7 @@ try:
             _boot_title_marked = True
             boot_mark("first title frame")
             boot_write_logs()
+            _arena_event("PRESS-START screen showing")
             if getattr(simulation, 'PREWARM_SEED', False):
                 # Build step (BUILD_PLAYTEST.bat): every boot warmup has now
                 # compiled into kernel_cache_seed/ — exit cleanly so the
@@ -24439,6 +24506,7 @@ try:
             # Start transition to game - explode title immediately
             # (--canary and auto-join start without input)
             explode_title_screen()
+            _arena_event("START pressed (title explode, transition begins)")
             game_state = GAME_STATE_TITLE_TRANSITION
             title_transition_timer = 0.0
             simulation.title_flash[None] = 1.0  # Reset flash
@@ -31215,6 +31283,11 @@ try:
     # Dirty-region extract windows: one box per dynamic stamper this frame;
     # [] = full-scan fallback (title/menus, referee beam, overflow)
     perf_monitor.start('sr_render')
+    if len(renderer.startup_trace) < renderer.STARTUP_TRACE_MAX:
+        renderer.trace_state = _GAME_STATE_TRACE_NAMES.get(game_state, str(game_state))
+    elif not _startup_trace_written:
+        _startup_trace_written = True
+        write_startup_trace()
     renderer.set_dynamic_boxes(_build_extract_boxes())
     renderer.render(camera, canvas, scene, simulation.voxel_type, simulation.n_grid,
                     dynamic_lighting=dynamic_lighting_enabled,
@@ -31954,6 +32027,10 @@ try:
             window.GUI.text(f"  saved {_perf_saved_label}")
         if window.GUI.button("OPEN LOGS FOLDER"):
             open_logs_folder()  # Documents\BeetleBattle Logs
+        # Press when the arena is invisible: snapshots the floor state into
+        # the perf log (Arena Watch) and forces a render-floor rebuild
+        if window.GUI.button("FIX ARENA (report)"):
+            _arena_snapshot(game_state, "USER REPORT")
 
         # Collapse the panel (perf: skips the whole widget forest below)
         if window.GUI.button("HIDE PANEL (+FPS)"):

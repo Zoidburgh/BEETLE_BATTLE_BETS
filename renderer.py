@@ -242,6 +242,13 @@ def copy_floor_block_to_small(quad_count: ti.i32):
         floor_small_normals[v] = floor_normals[v]
         floor_small_colors[v] = floor_colors[v]
 
+floor_bake_log = []            # (perf_counter, cached quads, tier) per floor-cache bake (Arena Watch)
+startup_trace = []             # per-render() rows for the first frames (see render())
+STARTUP_TRACE_MAX = 3000       # ~50s at 60 FPS — loading + title + first seconds of play
+trace_state = "LOADING"        # set by beetle_physics each main-loop frame (game state name)
+STARTUP_TRACE_COLS = ("t", "state", "floor_quads", "skip_floor", "floor_cache_valid", "small_tier",
+                      "sky_dome", "voxels", "base_bright", "spotlight", "dyn_light",
+                      "cam_x", "cam_y", "cam_z", "cam_pitch", "cam_yaw")
 floor_tier_small = False       # picked at floor-cache bake
 _small_copy_dirty = True       # BIG floor block newer than the SMALL copy
 force_big_floor = False        # --bigfloor kill-switch / A/B instrument
@@ -2334,6 +2341,12 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
         # quad count is now known — draw from the small fields if it fits
         floor_tier_small = (not force_big_floor
                             and cached_floor_count <= SMALL_FLOOR_QUADS)
+        # Arena Watch: every floor bake (time, quads, tier) — a bake with a
+        # suspiciously low count = the "invisible arena" smoking gun
+        floor_bake_log.append((time.perf_counter(), int(cached_floor_count),
+                               'SMALL' if floor_tier_small else 'BIG'))
+        if len(floor_bake_log) > 20:
+            floor_bake_log.pop(0)
 
     # Any frame that rebuilt floor quads wrote the BIG fields — the SMALL
     # copy is stale until re-copied on the next cached (skip_floor) frame.
@@ -2502,6 +2515,17 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
         'floor_quads': floor_count,
         'particles_tier': 'SMALL' if _particles_small else 'FULL',
     }
+    # STARTUP RENDER TRACE (2026-12-17, arena flicker at startup): one row per
+    # render() for the first STARTUP_TRACE_MAX frames — what was drawn + the
+    # lighting/camera that drew it. Written by beetle_physics to
+    # startup_render_trace.csv; ~zero cost (Python tuple append, capped).
+    if len(startup_trace) < STARTUP_TRACE_MAX:
+        startup_trace.append((
+            time.perf_counter(), trace_state, int(floor_count), int(skip_floor), int(floor_cache_valid),
+            int(draw_small_tier), int(sky_dome_enabled), int(count),
+            float(base_light_brightness), 0 if spotlight_pos is None else 1, int(dynamic_lighting),
+            float(camera.pos_x), float(camera.pos_y), float(camera.pos_z),
+            float(camera.pitch), float(camera.yaw)))
     # Session peak watermarks (perf_bigwins_plan.md A0): size tiers from REAL
     # peaks, not guesses. Piggybacks on counts already read this frame.
     global _peak_voxel_count, _peak_floor_quads
