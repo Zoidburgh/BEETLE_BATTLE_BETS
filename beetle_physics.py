@@ -591,6 +591,10 @@ NET_BALL_ID_BOMB = 3  # mirrors network.BALL_ID_BOMB (state-sync ball id of the 
 # doesn't depend on the network import succeeding)
 NET_HZ_BOMB_PORTAL = 1
 NET_HZ_BOMB_EXPLODE = 2
+NET_HZ_MINE_SPAWN = 3
+NET_HZ_MINE_DETONATE = 4
+NET_HZ_MINE_DEFUSE = 5
+_mine_next_id = 0  # host-assigned mine ids (wraps at 65536)
 _net_bomb_adopt_block_until = 0.0  # guest: no bomb adoption until this perf_counter time
 
 
@@ -4849,7 +4853,7 @@ def spawn_mine():
     """Place a mine on a floor-validated spot AWAY from everyone: >=12 voxels
     from beetles, >=8 from other mines, >=6 from balls/bomb. Stamps ONE voxel
     one cell above the floor (sits proud -> visible over floor silk)."""
-    global bomb_landing_spots
+    global bomb_landing_spots, _mine_next_id
     if bomb_landing_spots is None:
         bomb_landing_spots = _build_bomb_landing_spots()
     if not bomb_landing_spots:
@@ -4880,17 +4884,82 @@ def spawn_mine():
             continue
         _gy = int(_fl + RENDER_Y_OFFSET) + 1  # One voxel above the floor top
         if 0 <= _gy < 127 and simulation.voxel_type[_gx, _gy, _gz] == 0:
-            for _mdx, _mdy, _mdz, _mty in MINE_SHAPE:
-                if simulation.voxel_type[_gx + _mdx, _gy + _mdy, _gz + _mdz] == 0:
-                    simulation.voxel_type[_gx + _mdx, _gy + _mdy, _gz + _mdz] = \
-                        simulation.MINE_CORE if _mty == 'eye' else simulation.MINE
-            mines.append({'x': float(_sx), 'z': float(_sz),
-                          'gx': _gx, 'gy': _gy, 'gz': _gz,
-                          'age': 0.0, 'chain': None, 'spark_t': 0.0})
-            # Materialize puff: small red ring pop
-            spawn_portal_ring(float(_sx), float(_gy), float(_sz), 0.0, 1.0, 0.0,
-                              0.0, 2.5, 10, 1, 1.0, 0.25, 0.15, 0.0, 0.0)
+            _mid = _mine_next_id
+            _mine_next_id = (_mine_next_id + 1) % 65536
+            _place_mine(_mid, float(_sx), float(_sz), _gx, _gy, _gz)
+            # v7 Phase 3: the host's random placement becomes the guest's
+            if _is_net_host():
+                network_manager.send_hazard_event(NET_HZ_MINE_SPAWN, _mine_spawn_payload(mines[-1]))
         return
+
+
+def _place_mine(mid, sx, sz, gx, gy, gz):
+    """Stamp a mine's voxels + register it + materialize puff. Shared by the
+    host's spawn_mine and the guest's HZ_MINE_SPAWN handler."""
+    for _mdx, _mdy, _mdz, _mty in MINE_SHAPE:
+        if simulation.voxel_type[gx + _mdx, gy + _mdy, gz + _mdz] == 0:
+            simulation.voxel_type[gx + _mdx, gy + _mdy, gz + _mdz] = \
+                simulation.MINE_CORE if _mty == 'eye' else simulation.MINE
+    mines.append({'id': mid, 'x': sx, 'z': sz,
+                  'gx': gx, 'gy': gy, 'gz': gz,
+                  'age': 0.0, 'chain': None, 'spark_t': 0.0})
+    # Materialize puff: small red ring pop
+    spawn_portal_ring(sx, float(gy), sz, 0.0, 1.0, 0.0,
+                      0.0, 2.5, 10, 1, 1.0, 0.25, 0.15, 0.0, 0.0)
+
+
+def _mine_spawn_payload(m):
+    return struct.pack('>Hffhhh', m['id'], m['x'], m['z'], m['gx'], m['gy'], m['gz'])
+
+
+def _mine_by_id(mid):
+    for _m in mines:
+        if _m.get('id') == mid:
+            return _m
+    return None
+
+
+def net_guest_mine_spawn(payload):
+    """v7 guest: stamp the host's mine (no local placement roll). Duplicate
+    ids are ignored — the host periodically re-announces live mines so a
+    late-joining guest gets the full field."""
+    if len(payload) < 16:
+        return
+    mid, sx, sz, gx, gy, gz = struct.unpack('>Hffhhh', payload[:16])
+    if _mine_by_id(mid) is not None:
+        return
+    _place_mine(mid, sx, sz, gx, gy, gz)
+
+
+def net_guest_mine_detonate(payload):
+    """v7 guest: explode the host-named mine (visual + local blast forces;
+    the guest's own beetle is reconciled by state sync). If the spawn was
+    somehow missed, the blast still plays at the host's coordinates."""
+    global mines
+    if len(payload) < 14:
+        return
+    mid, sx, sy, sz = struct.unpack('>Hfff', payload[:14])
+    _m = _mine_by_id(mid)
+    if _m is None:
+        _m = {'id': mid, 'x': sx, 'z': sz, 'gx': int(sx + 64.0), 'gy': int(sy),
+              'gz': int(sz + 64.0), 'age': MINE_ARM_DELAY, 'chain': None}
+    detonate_mine(_m)
+    mines = [m for m in mines if m is not _m]
+
+
+def net_guest_mine_defuse(payload):
+    """v7 guest: the host's mine timed out — quiet grey puff, no boom."""
+    global mines
+    if len(payload) < 2:
+        return
+    mid = struct.unpack('>H', payload[:2])[0]
+    _m = _mine_by_id(mid)
+    if _m is None:
+        return
+    clear_mine_voxel(_m)
+    spawn_portal_ring(_m['x'], float(_m['gy']), _m['z'], 0.0, 1.0, 0.0,
+                      0.0, 2.0, 8, 1, 0.6, 0.6, 0.6, 0.0, 0.0)
+    mines = [m for m in mines if m is not _m]
 
 
 def clear_all_mines():
@@ -4911,6 +4980,10 @@ def clear_mine_voxel(_m):
 def detonate_mine(_m):
     """Boom: mine-scale radial blast + visuals, chain nearby mines (staggered).
     The bomb in range gets LAUNCHED but its fuse keeps burning normally."""
+    # v7 Phase 3: the host names the mine; guests detonate only on this event
+    if _is_net_host() and 'id' in _m:
+        network_manager.send_hazard_event(NET_HZ_MINE_DETONATE, struct.pack(
+            '>Hfff', _m['id'], _m['x'], float(_m['gy']), _m['z']))
     clear_mine_voxel(_m)
     _my_render = float(_m['gy'])
     spawn_bomb_blast(_m['x'], _my_render, _m['z'], MINE_BLAST_RADIUS)
@@ -4918,8 +4991,10 @@ def detonate_mine(_m):
     apply_radial_blast(_m['x'], 0.5, _m['z'], MINE_BLAST_RADIUS,
                        MINE_BLAST_PUSH, MINE_BLAST_LIFT, MINE_BLAST_POP,
                        MINE_BLAST_TIP, MINE_SHOVE_FORCE)
-    # Chain: arm a short fuse on other live mines inside the blast radius
-    for _om in mines:
+    # Chain: arm a short fuse on other live mines inside the blast radius.
+    # Host/offline only — a guest's chained mines arrive as their own host
+    # detonate events (already staggered)
+    for _om in ([] if _is_net_guest() else mines):
         if _om is not _m and _om.get('chain') is None:
             _cdx = _om['x'] - _m['x']
             _cdz = _om['z'] - _m['z']
@@ -22902,6 +22977,24 @@ renderer.num_voxels[None] = 0  # discard the warmup emits
 # first touch — these four are only touched when a beetle hangs off an edge
 bb_tip_immune[None] = bb_tip_immune[None]
 _ = (edge_tipping_vy[None], edge_tipping_pitch_vel[None], edge_tipping_roll_vel[None])
+# FIRST-BOMB spike (2-PC test 2026-12-17: hz_bomb ~130ms + ball_render ~340ms
+# over 2 frames on the mini PC): in a combat match the bomb is the FIRST
+# ball-like entity, so its launch/render made the first Python-scope touches
+# of the ball bookkeeping fields -> accessor compiles. Same family as the
+# edge-tipping fix above: read-then-write-back each once (no state change).
+ball_cache_size[None] = ball_cache_size[None]
+for _wi in range(4):
+    ball_last_rendered[_wi] = ball_last_rendered[_wi]
+    ball_last_grid_x[_wi] = ball_last_grid_x[_wi]
+    ball_last_grid_y[_wi] = ball_last_grid_y[_wi]
+    ball_last_grid_z[_wi] = ball_last_grid_z[_wi]
+for _wo in (4, 6, 7, 8):  # ball owner slots + bomb
+    renderer.owner_squash[_wo] = renderer.owner_squash[_wo]
+    renderer.owner_squash_yaw[_wo] = renderer.owner_squash_yaw[_wo]
+    renderer.owner_squash_pivot_y[_wo] = renderer.owner_squash_pivot_y[_wo]
+simulation.bomb_pulse[None] = simulation.bomb_pulse[None]
+simulation.mine_pulse[None] = simulation.mine_pulse[None]
+mine_hit_flag[None] = mine_hit_flag[None]
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
 spawn_tornado_dust(0.0, -100.0, 0.0)
@@ -23806,6 +23899,13 @@ try:
         # so repeats are free. Self-heals late joins and missed toggles.
         if network_manager.is_host and physics_frame % 120 == 0:
             network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+        # v7 Phase 3: re-announce live mines every ~4s (guests ignore ids they
+        # already have) — a late joiner or a guest that enabled mines after
+        # they spawned still gets the full field. <=4 mines x 18 bytes
+        if network_manager.is_host and mine_mode and mines and physics_frame % 240 == 60:
+            for _am in mines:
+                if 'id' in _am and not _am.get('dead'):
+                    network_manager.send_hazard_event(NET_HZ_MINE_SPAWN, _mine_spawn_payload(_am))
 
         # === HOST STATE SYNC (send authoritative state periodically) ===
         # v6: 30Hz (was 20) + angular rates so guests extrapolate rotation
@@ -26035,9 +26135,14 @@ try:
                 if net_host_bomb_mode != bomb_mode:
                     bomb_mode = net_host_bomb_mode
                     print(f"Bomb hazard {'ENABLED' if bomb_mode else 'disabled'} (from host)")
-                # Mines: recorded only until Phase 3 (enabling now would make
-                # the guest spawn its own random mines)
+                # v7 Phase 3: mines LIVE — spawning/triggers/chains/defuse are
+                # gated off on guests, so enabling here only runs the blink +
+                # the HZ_MINE_* event handlers. Off: the lifecycle's off-branch
+                # sweeps the field
                 net_host_mine_mode = opts.get('mine_mode', False)
+                if net_host_mine_mode != mine_mode:
+                    mine_mode = net_host_mine_mode
+                    print(f"Mines {'ENABLED' if mine_mode else 'disabled'} (from host)")
 
             # v7: host-decided hazard events (reliable + ordered)
             if network_manager.pending_hazard_events:
@@ -26050,7 +26155,16 @@ try:
                     elif _hz_sub == NET_HZ_BOMB_EXPLODE:
                         if bomb_mode:
                             net_guest_bomb_explode(_hz_payload)
-                    # Other subtypes (mines, UFO) land in Phases 3-4
+                    elif _hz_sub == NET_HZ_MINE_SPAWN:
+                        if mine_mode:
+                            net_guest_mine_spawn(_hz_payload)
+                    elif _hz_sub == NET_HZ_MINE_DETONATE:
+                        # Even if mines just got toggled off: the boom still
+                        # plays (forces matter), there's just no voxel to clear
+                        net_guest_mine_detonate(_hz_payload)
+                    elif _hz_sub == NET_HZ_MINE_DEFUSE:
+                        net_guest_mine_defuse(_hz_payload)
+                    # UFO subtypes land in Phase 4
 
         # Determine if we should detect deaths locally
         # Network mode: only host detects, then sends to guest
@@ -27649,15 +27763,20 @@ try:
             mine_pulse_phase += PHYSICS_TIMESTEP * 1.1
             if physics_iterations_this_frame == 0:
                 simulation.mine_pulse[None] = 0.2 + 0.8 * (0.5 + 0.5 * math.sin(mine_pulse_phase * 6.28318))
+            # v7 Phase 3: an ONLINE GUEST stops here — spawning, triggers,
+            # chains and lifetime defuse are host-decided and arrive as
+            # HZ_MINE_* events (the blink above is the guest's only local job)
+            _mine_guest = _is_net_guest()
             # Spawn up to the cap, never on top of anyone
-            mine_spawn_timer += PHYSICS_TIMESTEP
-            if mine_spawn_timer >= MINE_SPAWN_INTERVAL and len(mines) < MINE_MAX:
+            if not _mine_guest:
+                mine_spawn_timer += PHYSICS_TIMESTEP
+            if not _mine_guest and mine_spawn_timer >= MINE_SPAWN_INTERVAL and len(mines) < MINE_MAX:
                 mine_spawn_timer = 0.0
                 _t_hzm = time.perf_counter()
                 spawn_mine()
                 _physics_timing['hzm_spawn'] += (time.perf_counter() - _t_hzm) * 1000
             _mine_boom = []
-            for _m in mines:
+            for _m in ([] if _mine_guest else mines):
                 _m['age'] += PHYSICS_TIMESTEP
                 if _m.get('chain') is not None:
                     # Staggered chain detonation
@@ -27667,6 +27786,8 @@ try:
                     continue
                 if _m['age'] > MINE_LIFETIME:
                     # Timed out: defuse quietly (puff, no boom)
+                    if _is_net_host():
+                        network_manager.send_hazard_event(NET_HZ_MINE_DEFUSE, struct.pack('>H', _m['id']))
                     clear_mine_voxel(_m)
                     _m['dead'] = True
                     spawn_portal_ring(_m['x'], float(_m['gy']), _m['z'], 0.0, 1.0, 0.0,

@@ -603,6 +603,16 @@ packet can arrive after the boom and would resurrect a ghost bomb.
   fuse timer never detonates.
 
 ### Phase 3 — mines
+STATUS 2026-12-17: IMPLEMENTED, awaiting 2-PC test (Phase 2 bomb PASSED the
+2-PC test same day: guest 100.5% speed, frame_diff -2, same arc + boom).
+Host-assigned mine ids (_mine_next_id). Host: spawn_mine -> HZ_MINE_SPAWN
+(id, x, z, gx, gy, gz); detonate_mine -> HZ_MINE_DETONATE (id, x, gy, z);
+lifetime -> HZ_MINE_DEFUSE (id); live mines re-announced every ~4s (late
+join / enabled-after-spawn; guest ignores known ids). Guest: mine_mode
+follows host; ONLY the blink runs locally — spawn timer, trigger checks
+(capsule + voxel contact), chains, lifetime, spray/venom arming are all
+skipped; it stamps/explodes/clears on events (unknown-id detonate still
+plays the blast at the host's coordinates).
 - Host-only spawn: spawn_mine() → MINE_SPAWN(mine_id:2, gx,gy,gz). Guest
   stamps voxels from the event (no local placement roll).
 - Host-only triggers: capsule footprint, voxel-contact kernel, spray/venom
