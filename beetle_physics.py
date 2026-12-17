@@ -612,6 +612,8 @@ ufo_net_diag = {'snapshots': 0, 'abduct_events': 0, 'abduct_unknown_victim': 0,
 weapon_diag = {'spray_hits': [0, 0, 0, 0], 'venom_hits': [0, 0, 0, 0],
                'silk_slowed_s': [0.0, 0.0, 0.0, 0.0],
                'rebuilds': 0, 'rebuild_ms_max': 0.0, 'rebuild_ms_sum': 0.0}
+# Guest: own-beetle correction error per horn type -> [sum, n, max, snaps]
+own_corr_by_type = {}
 
 
 def _net_one_way_s():
@@ -1214,6 +1216,12 @@ def save_perf_log():
       f" | max {_wd['rebuild_ms_max']:.1f}ms (type/geometry changes; incl. startup builds)")
     w("  NOTE: per-slot numbers close on both machines = weapons agree online. A big gap"
       " (e.g. host 12 hits, guest 4) = that weapon needs host-decided hits like the hazards.")
+    if own_corr_by_type:
+        w("")
+        w("--- Guest Own-Beetle Corrections by type (error vs host at each sync, voxels) ---")
+        for _ctype, (_cs, _cn, _cm, _csn) in sorted(own_corr_by_type.items()):
+            w(f"  {_ctype:10s}: avg {(_cs / _cn) if _cn else 0.0:.2f} | max {_cm:.2f} | snaps(>6) {_csn} | samples {_cn}")
+        w("  NOTE: one type much higher than the rest = host and guest simulate it differently (rubber-band)")
 
     _ud = ufo_net_diag
     if _ud['snapshots'] or _ud['abduct_events']:
@@ -8801,6 +8809,95 @@ for leg_id, leg_tip_voxels in enumerate(RED_LEG_TIPS):
 # legacy BLUE_*/RED_* globals for existing consumers.
 beetle_geo_lists = [None, None, None, None]
 
+
+def make_geo_upload_kernel(slot):
+    """ONE kernel per slot that writes ALL of the slot's geometry caches from
+    staged numpy arrays (2026-12-17). Replaces per-field from_numpy — Taichi
+    compiles a copy kernel per FIELD on first use, so a slot's first rebuild
+    compiled ~20 of them (262-335ms avg, 1.2s worst on the weak mini PC; the
+    lag when switching type mid-match). Four kernels total, warmed at boot."""
+    geo = beetle_geo[slot]
+    bx, by, bz = geo['body_cache_x'], geo['body_cache_y'], geo['body_cache_z']
+    f_stripe, f_htip = geo['body_stripe_flags'], geo['body_horn_tip_flags']
+    f_vtip, f_hook = geo['body_very_tip_flags'], geo['body_hook_flags']
+    lx, ly, lz = geo['leg_cache_x'], geo['leg_cache_y'], geo['leg_cache_z']
+    ls, le = geo['leg_start_idx'], geo['leg_end_idx']
+    tx, ty, tz = geo['leg_tip_cache_x'], geo['leg_tip_cache_y'], geo['leg_tip_cache_z']
+    ts, te = geo['leg_tip_start_idx'], geo['leg_tip_end_idx']
+
+    @ti.kernel
+    def upload(body: ti.types.ndarray(dtype=ti.i32, ndim=2),
+               flags: ti.types.ndarray(dtype=ti.i32, ndim=2),
+               legs: ti.types.ndarray(dtype=ti.i32, ndim=2),
+               tips: ti.types.ndarray(dtype=ti.i32, ndim=2),
+               idx: ti.types.ndarray(dtype=ti.i32, ndim=2)):
+        for i in range(MAX_BODY_VOXELS):
+            bx[i] = body[i, 0]
+            by[i] = body[i, 1]
+            bz[i] = body[i, 2]
+            f_stripe[i] = flags[i, 0]
+            f_htip[i] = flags[i, 1]
+            f_vtip[i] = flags[i, 2]
+            f_hook[i] = flags[i, 3]
+        for i in range(MAX_LEG_VOXELS):
+            lx[i] = legs[i, 0]
+            ly[i] = legs[i, 1]
+            lz[i] = legs[i, 2]
+        for i in range(MAX_LEG_TIP_VOXELS):
+            tx[i] = tips[i, 0]
+            ty[i] = tips[i, 1]
+            tz[i] = tips[i, 2]
+        for i in range(8):  # idx columns: leg start, leg end, tip start, tip end
+            ls[i] = idx[i, 0]
+            le[i] = idx[i, 1]
+            ts[i] = idx[i, 2]
+            te[i] = idx[i, 3]
+
+    return upload
+
+
+geo_upload_kernels = [make_geo_upload_kernel(_s) for _s in range(4)]
+
+
+def _stage_leg_arrays(groups, capacity):
+    """Flatten per-leg voxel lists into a full-capacity (capacity, 3) array plus
+    8-slot start/end index arrays (unused legs 6/7 stay 0/0 — the old
+    scorpion->6-leg clear). Over-capacity voxels are dropped, not crashed."""
+    _xyz = np.zeros((capacity, 3), dtype=np.int32)
+    _start = np.zeros(8, dtype=np.int32)
+    _end = np.zeros(8, dtype=np.int32)
+    _off = 0
+    for _lid, _vox in enumerate(groups[:8]):
+        _start[_lid] = _off
+        _take = min(len(_vox), capacity - _off)
+        if _take > 0:
+            _xyz[_off:_off + _take] = np.asarray(_vox[:_take], dtype=np.int32).reshape(-1, 3)
+        _off += _take
+        _end[_lid] = _off
+    return _xyz, _start, _end
+
+
+def stage_geometry_arrays(g_body, g_legs, g_leg_tips, g_hook, g_stripe, g_horn_tip, g_very_tip):
+    """Build the geo_upload_kernels arguments from geometry lists. Returns
+    (body, flags, legs, tips, idx, body_size). Full-capacity arrays: zeros
+    beyond the geometry replace the old element-wise "zero leftovers" loops
+    (verified identical to those loops on 9 consecutive rebuilds)."""
+    new_size = len(g_body)
+    n_flags = min(new_size, len(g_stripe), len(g_horn_tip), len(g_very_tip), len(g_hook))
+    body = np.zeros((MAX_BODY_VOXELS, 3), dtype=np.int32)
+    if new_size:
+        body[:new_size] = np.asarray(g_body, dtype=np.int32).reshape(-1, 3)
+    flags = np.zeros((MAX_BODY_VOXELS, 4), dtype=np.int32)  # stripe, horn tip, very tip, hook
+    if n_flags:
+        flags[:n_flags, 0] = np.asarray(g_stripe[:n_flags], dtype=np.int32)
+        flags[:n_flags, 1] = np.asarray(g_horn_tip[:n_flags], dtype=np.int32)
+        flags[:n_flags, 2] = np.asarray(g_very_tip[:n_flags], dtype=np.int32)
+        flags[:n_flags, 3] = np.asarray(g_hook[:n_flags], dtype=np.int32)
+    lxyz, lstart, lend = _stage_leg_arrays(g_legs, MAX_LEG_VOXELS)
+    txyz, tstart, tend = _stage_leg_arrays(g_leg_tips, MAX_LEG_TIP_VOXELS)
+    idx = np.ascontiguousarray(np.stack([lstart, lend, tstart, tend], axis=1))
+    return body, flags, lxyz, txyz, idx, new_size
+
 def rebuild_beetle(slot, *args, **kwargs):
     """Timed wrapper (weapon_diag rebuild stats) around _rebuild_beetle_impl."""
     _t_rb = time.perf_counter()
@@ -8856,69 +8953,16 @@ def _rebuild_beetle_impl(slot, shaft_len, prong_len, front_body_height=4, back_b
         print(f"WARNING: Blue beetle body voxels ({len(g_body)}) exceeds max ({MAX_BODY_VOXELS})!")
         return
 
-    # NUMPY-STAGED UPLOAD (2026-12-17): the old loops wrote every cache
-    # element from Python one at a time (~26us EACH — ~7 writes per body
-    # voxel plus element-wise zeroing of the leg tails) = ~150ms per rebuild
-    # on the weak mini PC, which spiked every type change mid-match. Build the
-    # FULL-capacity arrays in numpy (zeros beyond the new geometry replace the
-    # old "zero leftovers" loops) and upload each field with one from_numpy.
-    new_size = len(g_body)
-    _n_flags = min(new_size, len(g_stripe), len(g_horn_tip), len(g_very_tip), len(g_hook))
-    _body = np.zeros((MAX_BODY_VOXELS, 3), dtype=np.int32)
-    if new_size:
-        _body[:new_size] = np.asarray(g_body, dtype=np.int32).reshape(-1, 3)
-    _fl_stripe = np.zeros(MAX_BODY_VOXELS, dtype=np.int32)
-    _fl_htip = np.zeros(MAX_BODY_VOXELS, dtype=np.int32)
-    _fl_vtip = np.zeros(MAX_BODY_VOXELS, dtype=np.int32)
-    _fl_hook = np.zeros(MAX_BODY_VOXELS, dtype=np.int32)
-    if _n_flags:
-        _fl_stripe[:_n_flags] = np.asarray(g_stripe[:_n_flags], dtype=np.int32)
-        _fl_htip[:_n_flags] = np.asarray(g_horn_tip[:_n_flags], dtype=np.int32)
-        _fl_vtip[:_n_flags] = np.asarray(g_very_tip[:_n_flags], dtype=np.int32)
-        _fl_hook[:_n_flags] = np.asarray(g_hook[:_n_flags], dtype=np.int32)
-    body_cache_x.from_numpy(np.ascontiguousarray(_body[:, 0]))
-    body_cache_y.from_numpy(np.ascontiguousarray(_body[:, 1]))
-    body_cache_z.from_numpy(np.ascontiguousarray(_body[:, 2]))
-    body_stripe_flags.from_numpy(_fl_stripe)
-    body_horn_tip_flags.from_numpy(_fl_htip)
-    body_very_tip_flags.from_numpy(_fl_vtip)
-    body_hook_flags.from_numpy(_fl_hook)
+    # NUMPY-STAGED, ONE-KERNEL UPLOAD (2026-12-17): the old loops wrote every
+    # cache element from Python one at a time (~26us each, ~150ms per
+    # rebuild on the weak mini PC); per-field from_numpy then compiled ~20
+    # copy kernels on each slot's FIRST rebuild (262-335ms avg, 1.2s worst).
+    # Stage everything in numpy, ONE pre-warmed kernel launch writes it all
+    _staged = stage_geometry_arrays(g_body, g_legs, g_leg_tips, g_hook, g_stripe, g_horn_tip, g_very_tip)
+    geo_upload_kernels[slot](*_staged[:5])
 
-    # Update size LAST to prevent race conditions
-    body_cache_size[None] = new_size
-
-    def _stage_legs(groups, capacity):
-        """Flatten per-leg voxel lists into full-capacity x/y/z arrays plus
-        8-slot start/end index arrays (unused legs 6/7 stay 0/0 — the old
-        scorpion->6-leg clear)."""
-        _xyz = np.zeros((capacity, 3), dtype=np.int32)
-        _start = np.zeros(8, dtype=np.int32)
-        _end = np.zeros(8, dtype=np.int32)
-        _off = 0
-        for _lid, _vox in enumerate(groups[:8]):
-            _start[_lid] = _off
-            _take = min(len(_vox), capacity - _off)
-            if _take > 0:
-                _xyz[_off:_off + _take] = np.asarray(_vox[:_take], dtype=np.int32).reshape(-1, 3)
-            _off += _take
-            _end[_lid] = _off
-        return _xyz, _start, _end
-
-    # Update leg cache
-    _lxyz, _lstart, _lend = _stage_legs(g_legs, MAX_LEG_VOXELS)
-    leg_cache_x.from_numpy(np.ascontiguousarray(_lxyz[:, 0]))
-    leg_cache_y.from_numpy(np.ascontiguousarray(_lxyz[:, 1]))
-    leg_cache_z.from_numpy(np.ascontiguousarray(_lxyz[:, 2]))
-    leg_start_idx.from_numpy(_lstart)
-    leg_end_idx.from_numpy(_lend)
-
-    # Update leg tip cache
-    _txyz, _tstart, _tend = _stage_legs(g_leg_tips, MAX_LEG_TIP_VOXELS)
-    leg_tip_cache_x.from_numpy(np.ascontiguousarray(_txyz[:, 0]))
-    leg_tip_cache_y.from_numpy(np.ascontiguousarray(_txyz[:, 1]))
-    leg_tip_cache_z.from_numpy(np.ascontiguousarray(_txyz[:, 2]))
-    leg_tip_start_idx.from_numpy(_tstart)
-    leg_tip_end_idx.from_numpy(_tend)
+    # Update size LAST (after the caches it describes are written)
+    body_cache_size[None] = _staged[5]
 
     # Update blue beetle horn dimensions for accurate collision detection
     horn_length = calculate_horn_length(shaft_len, prong_len, horn_type)
@@ -23172,6 +23216,21 @@ for _wo in (4, 6, 7, 8):  # ball owner slots + bomb
 simulation.bomb_pulse[None] = simulation.bomb_pulse[None]
 simulation.mine_pulse[None] = simulation.mine_pulse[None]
 mine_hit_flag[None] = mine_hit_flag[None]
+# BEETLE REBUILD UPLOAD KERNELS (2026-12-17): warm all 4 by uploading each
+# slot's CURRENT geometry (state-preserving): slots 0/1 from their geometry
+# lists, empty slots 2/3 with empty geometry (all-zero = what they hold).
+# Without this, each slot's first mid-match type change compiled its kernel
+_legacy_geo = {0: (BLUE_BODY, BLUE_LEGS, BLUE_LEG_TIPS, BLUE_HOOK_FLAGS, BLUE_STRIPE_FLAGS,
+                   BLUE_HORN_TIP_FLAGS, BLUE_VERY_TIP_FLAGS),
+               1: (RED_BODY, RED_LEGS, RED_LEG_TIPS, RED_HOOK_FLAGS, RED_STRIPE_FLAGS,
+                   RED_HORN_TIP_FLAGS, RED_VERY_TIP_FLAGS)}
+for _gs in range(4):
+    _gl = beetle_geo_lists[_gs] or _legacy_geo.get(_gs)
+    if _gl is None:
+        if beetle_geo[_gs]['body_cache_size'][None] != 0:
+            continue  # holds geometry we have no lists for — don't overwrite it
+        _gl = ([], [], [], [], [], [], [])
+    geo_upload_kernels[_gs](*stage_geometry_arrays(*_gl)[:5])
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
 spawn_tornado_dust(0.0, -100.0, 0.0)
@@ -24157,6 +24216,18 @@ try:
             net_hud['corr_blue'] = sync_errors[0]
             net_hud['corr_red'] = sync_errors[1]
             net_hud_record_correction(max(sync_errors))
+            # OWN-BEETLE correction per horn type (perf log "Guest Own-Beetle
+            # Corrections"): if one type rubber-bands (host and guest simulate
+            # it differently) its error stands out from the others
+            if local_player_id < len(sync_errors):
+                _ot = beetles[local_player_id].horn_type
+                _oc = own_corr_by_type.setdefault(_ot, [0.0, 0, 0.0, 0])  # sum, n, max, >snap count
+                _oe = sync_errors[local_player_id]
+                _oc[0] += _oe
+                _oc[1] += 1
+                _oc[2] = max(_oc[2], _oe)
+                if _oe > 6.0:  # SYNC_SNAP_DIST
+                    _oc[3] += 1
             # UFO carry diagnostics: how far the CARRIED beetle (as this guest
             # shows it) is from the host's truth at each sync
             if ufo_abduct_state == 2 and ufo_abduct_victim is not None:
