@@ -23227,6 +23227,19 @@ def _bank_vis_delta(slot_idx, dx, dy, dz, dyaw=0.0, dpitch=0.0, droll=0.0):
 vis_tilt_last = [[0.0, 0.0] for _ in range(4)]
 vis_tilt_init = [False, False, False, False]
 
+def _vis_pose(b):
+    """(x, z, rotation) of a beetle AS DRAWN on a guest: the physics pose
+    minus the still-gliding net-correction offset. The camera follows this
+    (2026-12-17): it used to follow the raw physics pose, so every correction
+    or snap the beetle visibly glided through still jerked the camera
+    instantly. Host/offline: offsets are zero = physics pose."""
+    for _s in range(4):
+        if beetles[_s] is b:
+            _vo = net_vis_offset[_s]
+            return b.x - _vo[0], b.z - _vo[2], b.rotation - net_vis_rot_offset[_s][0]
+    return b.x, b.z, b.rotation
+
+
 def _reset_vis_offsets():
     for _v in net_vis_offset:
         _v[0] = _v[1] = _v[2] = 0.0
@@ -24345,10 +24358,12 @@ try:
                 yaw_diff += 360.0
             camera.yaw += yaw_diff * lerp_factor
         else:
-            # Smoothly follow behind beetle (lerp, not instant)
-            angle = target_beetle.rotation + math.pi / 2  # Offset 90 deg to be behind
-            target_x = target_beetle.x - math.sin(angle) * THIRD_PERSON_DISTANCE
-            target_z = target_beetle.z + math.cos(angle) * THIRD_PERSON_DISTANCE
+            # Smoothly follow behind beetle (lerp, not instant) — the DRAWN
+            # pose (net-correction glide included), not the raw physics pose
+            _tvx, _tvz, _tvrot = _vis_pose(target_beetle)
+            angle = _tvrot + math.pi / 2  # Offset 90 deg to be behind
+            target_x = _tvx - math.sin(angle) * THIRD_PERSON_DISTANCE
+            target_z = _tvz + math.cos(angle) * THIRD_PERSON_DISTANCE
 
             # Reduce camera lerp when beetle is being shoved by comet (smooths jitter)
             comet_shove_damping = False
@@ -24387,8 +24402,8 @@ try:
                 base_yaw_lerp = 0.55
             yaw_lerp = base_yaw_lerp * frame_dt * 60.0
             yaw_lerp = min(1.0, yaw_lerp)
-            dx = target_beetle.x - camera.pos_x
-            dz = target_beetle.z - camera.pos_z
+            dx = _tvx - camera.pos_x
+            dz = _tvz - camera.pos_z
             target_yaw = math.degrees(math.atan2(dx, dz))
             yaw_diff = target_yaw - camera.yaw
             while yaw_diff > 180.0:
@@ -24427,9 +24442,9 @@ try:
         # goal shots vanished off-screen before the score explosion
         _pts = []
         if blue_on_platform:
-            _pts.append((beetles[0].x, beetles[0].z))
+            _pts.append(_vis_pose(beetles[0])[:2])  # drawn pose (net glide)
         if red_on_platform:
-            _pts.append((beetles[1].x, beetles[1].z))
+            _pts.append(_vis_pose(beetles[1])[:2])
         if beetle_ball.active:
             for _fb in balls:
                 if _fb.active and _in_goal_lane(_fb.x, _fb.z) and _fb.y > -3.0:
