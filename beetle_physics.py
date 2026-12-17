@@ -605,6 +605,15 @@ ufo_net_diag = {'snapshots': 0, 'abduct_events': 0, 'abduct_unknown_victim': 0,
                 'victim_err_sum': 0.0, 'victim_err_n': 0, 'victim_err_max': 0.0}
 
 
+# Weapon + rebuild diagnostics (perf log "Weapons & Rebuilds"). Written on
+# EVERY machine — compare the host's and the guest's logs: weapon hits are
+# still decided locally on each machine (simulate-and-correct), so matching
+# counts = the machines agree; big gaps = hits need host-deciding like hazards
+weapon_diag = {'spray_hits': [0, 0, 0, 0], 'venom_hits': [0, 0, 0, 0],
+               'silk_slowed_s': [0.0, 0.0, 0.0, 0.0],
+               'rebuilds': 0, 'rebuild_ms_max': 0.0, 'rebuild_ms_sum': 0.0}
+
+
 def _net_one_way_s():
     """Half the measured round trip, in seconds (clamped 0-150ms)."""
     try:
@@ -1192,6 +1201,19 @@ def save_perf_log():
             w("  --perfsync ON: midtick stamp ms include ti.sync (true GPU cost)")
         else:
             w("  --perfsync OFF: midtick stamp ms are LAUNCH cost only — GPU cost lands at the NEXT sync (batch readbacks/render). Rerun with --perfsync before trusting the stamp ranking")
+
+    _wd = weapon_diag
+    w("")
+    w("--- Weapons & Rebuilds (COMPARE host vs guest logs — weapon hits are decided locally on each machine) ---")
+    _np = max(2, active_player_count)
+    w(f"  bombardier spray hits taken, per slot: {_wd['spray_hits'][:_np]}")
+    w(f"  scorpion venom hits taken, per slot:   {_wd['venom_hits'][:_np]}")
+    w(f"  seconds with body silk stuck, per slot: {[round(s, 1) for s in _wd['silk_slowed_s'][:_np]]}")
+    _rbn = _wd['rebuilds']
+    w(f"  beetle rebuilds: {_rbn} | avg {(_wd['rebuild_ms_sum'] / _rbn) if _rbn else 0.0:.1f}ms"
+      f" | max {_wd['rebuild_ms_max']:.1f}ms (type/geometry changes; incl. startup builds)")
+    w("  NOTE: per-slot numbers close on both machines = weapons agree online. A big gap"
+      " (e.g. host 12 hits, guest 4) = that weapon needs host-decided hits like the hazards.")
 
     _ud = ufo_net_diag
     if _ud['snapshots'] or _ud['abduct_events']:
@@ -4544,6 +4566,10 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
 
     # Detect venom (yellow: R > G) vs bombardier spray (green: G > R)
     is_venom = color_r > color_g
+    for _ws_i in range(active_player_count):
+        if beetles[_ws_i] is target_beetle:
+            weapon_diag['venom_hits' if is_venom else 'spray_hits'][_ws_i] += 1
+            break
 
     # Calculate push direction (spray velocity direction)
     speed = math.sqrt(spray_vx*spray_vx + spray_vz*spray_vz)
@@ -8775,7 +8801,18 @@ for leg_id, leg_tip_voxels in enumerate(RED_LEG_TIPS):
 # legacy BLUE_*/RED_* globals for existing consumers.
 beetle_geo_lists = [None, None, None, None]
 
-def rebuild_beetle(slot, shaft_len, prong_len, front_body_height=4, back_body_height=6, body_length=12, body_width=7, leg_length=8, horn_type="rhino", stinger_curvature=0.0, tail_rotation_angle=0.0):
+def rebuild_beetle(slot, *args, **kwargs):
+    """Timed wrapper (weapon_diag rebuild stats) around _rebuild_beetle_impl."""
+    _t_rb = time.perf_counter()
+    _r = _rebuild_beetle_impl(slot, *args, **kwargs)
+    _ms = (time.perf_counter() - _t_rb) * 1000
+    weapon_diag['rebuilds'] += 1
+    weapon_diag['rebuild_ms_sum'] += _ms
+    weapon_diag['rebuild_ms_max'] = max(weapon_diag['rebuild_ms_max'], _ms)
+    return _r
+
+
+def _rebuild_beetle_impl(slot, shaft_len, prong_len, front_body_height=4, back_body_height=6, body_length=12, body_width=7, leg_length=8, horn_type="rhino", stinger_curvature=0.0, tail_rotation_angle=0.0):
     """Rebuild one player slot's beetle geometry into its GPU caches."""
     geo = beetle_geo[slot]
     body_cache_size = geo['body_cache_size']
@@ -24736,6 +24773,8 @@ try:
                 # silk_counts fetched once per frame before physics loop (GPU sync optimization)
                 if silk_might_exist and silk_counts is not None:
                     silk_slowdown[slot] = max(0.0, 1.0 - 0.01 * silk_counts[slot * 2])  # Body silk: applies at any height
+                    if silk_counts[slot * 2] > 0:
+                        weapon_diag['silk_slowed_s'][slot] += PHYSICS_TIMESTEP  # host-vs-guest comparison metric
                     # Floor silk only grips while on/near the board. Popped up =
                     # off the board: no floor slow for others AND no boost for spiders
                     floor_silk_count = silk_counts[slot * 2 + 1]
