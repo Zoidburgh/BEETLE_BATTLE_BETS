@@ -1329,6 +1329,15 @@ def save_perf_log():
               f" | on screen {_dg(_td['disp_sum'] / _n):.1f} (max {_dg(_td['disp_max']):.1f})")
         w("  NOTE: physics-own = angular momentum after release (same offline). net-correction big"
           " = host disagreement still steering us; on screen >> physics = visual glide")
+    w("")
+    w("--- Arena Watch (render floor vanished while physics floor exists) ---")
+    if not _arena_vanish_log:
+        w("  no vanishes this session")
+    for _av in _arena_vanish_log:
+        w(f"  VANISH at {_av['t']:.1f}s in {_av['state']} -> auto-rebuilt render floor. Events before it:")
+        for _et, _etxt in _av['events']:
+            w(f"      {_et:7.1f}s  {_etxt}")
+    w("  recent arena events: " + (" | ".join(f"{_et:.1f}s {_etxt}" for _et, _etxt in _arena_events[-6:]) or "none"))
 
     _ud = ufo_net_diag
     if _ud['snapshots'] or _ud['abduct_events']:
@@ -6493,6 +6502,48 @@ def probe_floor_height(world_x, world_z):
     cz = int(world_z + 64.0)
     return float(floor_height_np[max(0, min(127, cx - 3)):max(1, min(128, cx + 4)),
                                  max(0, min(127, cz - 3)):max(1, min(128, cz + 4))].max())
+
+# ===== ARENA WATCH (2026-12-17) =====
+# Mini-PC guest report: the arena sometimes VANISHES during loading / when
+# loading ends (not every time); the host's START used to bring it back. Both
+# logs showed the physics floor intact, so the suspect is the RENDER floor
+# cache (renderer.floor_cache_valid) getting baked while the floor was empty
+# or mid-rebuild and never invalidated. Watch: recent arena-touching events +
+# every vanish (render floor 0 quads while the physics floor exists). Heal:
+# after 0.5s of that, invalidate the render caches (one rebuild) and log it.
+_arena_events = []      # (seconds since boot, text), last 12
+_arena_vanish_log = []  # one entry per vanish: time, state, events before it
+_arena_vanish_frames = 0
+_arena_boot_t = time.perf_counter()
+
+
+def _arena_event(text):
+    _arena_events.append((time.perf_counter() - _arena_boot_t, text))
+    if len(_arena_events) > 12:
+        _arena_events.pop(0)
+
+
+def _arena_watch_tick(state_name):
+    """Per frame: render floor quads (last frame) vs physics floor."""
+    global _arena_vanish_frames
+    rq = renderer._render_timing.get('floor_quads', -1) if renderer._render_timing else -1
+    if rq != 0 or not renderer.mesh_floor_enabled or float(floor_height_np.max()) <= -100.0:
+        _arena_vanish_frames = 0
+        return
+    _arena_vanish_frames += 1
+    if _arena_vanish_frames == 30:  # ~0.5-1s of an invisible-but-solid floor
+        state_name = next((n for n, v in globals().items()
+                           if n.startswith('GAME_STATE_') and v == state_name), str(state_name))
+        t = time.perf_counter() - _arena_boot_t
+        _arena_vanish_log.append({'t': t, 'state': state_name,
+                                  'events': list(_arena_events[-6:])})
+        print(f"[ArenaWatch] VANISH at {t:.1f}s ({state_name}) - render floor 0 quads, "
+              f"physics floor present -> rebuilding render floor")
+        renderer.invalidate_floor_cache()
+        renderer.invalidate_static_extract()
+        _arena_event("ARENA WATCH heal (floor cache rebuilt)")
+        _arena_vanish_frames = 0
+
 
 def build_floor_height_cache():
     """Build/rebuild the floor height cache (call after arena init or ball mode toggle)"""
@@ -15062,6 +15113,7 @@ def update_pending_arena_switch(dt):
     if delay_remaining <= 0:
         # Execute the arena switch now
         pending_arena_switch = None
+        _arena_event(f"arena switch EXECUTED: {mode_name}")
 
         if mode_name == 'normal':
             simulation.init_beetle_arena()
@@ -15154,6 +15206,7 @@ def update_pending_arena_switch(dt):
 def queue_arena_switch(mode_name):
     """Queue an arena switch with delay. Animation starts immediately."""
     global pending_arena_switch
+    _arena_event(f"arena switch queued: {mode_name}")
     start_arena_transition()  # Start animation immediately
     pending_arena_switch = (mode_name, ARENA_SWITCH_DELAY)
 
@@ -23906,6 +23959,7 @@ def _host_start_online_match():
     _roll_bot_types()  # pick bot types BEFORE reset (its tail applies them)
     reset_match()
     print(f"[Game] Host sent START, waiting for guest sync... Delay: 8 frames")
+    _arena_event("host START (arena re-init)")
 
 
 # --lanhost dev flow (2026-12-17): the host opens its lobby by itself after
@@ -23915,6 +23969,10 @@ def _host_start_online_match():
 # loading). Without --lanhost nothing here runs (solo bot tests unchanged).
 LAN_HOST_MODE = '--lanhost' in sys.argv
 LAN_AUTOSTART_DELAY = 3.0
+# Countdown auto-start is OFF (user call 2026-12-17: "let them connect then i
+# press to start" — and the early START skipped the guest arena rebuild).
+# --lanautostart turns it back on.
+LAN_AUTOSTART = '--lanautostart' in sys.argv
 _lan_autohost_pending = LAN_HOST_MODE
 _lan_autostart_at = None      # perf_counter deadline once a guest is ready
 _lan_autostart_cancelled = False  # host hit CANCEL AUTO-START: manual from then on
@@ -23950,6 +24008,8 @@ def _lan_autostart_tick():
     if not _lan_guest_ready():
         _lan_autostart_at = None
         return None
+    if not LAN_AUTOSTART:
+        return None  # manual START (user call 2026-12-17) — no countdown
     now = time.perf_counter()
     if _lan_autostart_at is None:
         _lan_autostart_at = now + LAN_AUTOSTART_DELAY
@@ -24029,6 +24089,8 @@ try:
         network_manager.poll_messages(None)  # No input buffer during lobby/sync
         # --lanhost: auto-start countdown once the guest is in (no-op otherwise)
         _lan_autostart_left = _lan_autostart_tick()
+    if game_state not in (GAME_STATE_TITLE, GAME_STATE_TITLE_TRANSITION):
+        _arena_watch_tick(game_state)
 
     # === PROCESS PENDING ARENA TRANSITION (before rendering) ===
     # This ensures the first debris ring spawns at frame start, not after rendering
@@ -24111,6 +24173,7 @@ try:
             show_settings_panel = True
             arena_lights_timer = 0.0  # Start dramatic lights fade-in
             print("Game started!")
+            _arena_event("title transition done")
             # Deferred auto-join (see _auto_join_pending): same as clicking
             # CONNECT from local play, now that the title has played out
             if _auto_join_pending:
@@ -31653,7 +31716,15 @@ try:
                 apply_remote_beetle_config(network_manager)
 
             # --lanhost auto-start status (countdown / waiting / cancelled)
-            if LAN_HOST_MODE and not _lan_autostart_cancelled:
+            if LAN_HOST_MODE and not LAN_AUTOSTART:
+                if not (network_manager and network_manager.connected):
+                    window.GUI.text("Waiting for guest..."
+                                    + (f" (+{NET_BOTS_COUNT} bots join at START)" if NET_BOTS_REQUESTED else ""))
+                elif not _lan_guest_config_seen:
+                    window.GUI.text("Guest connecting... (waiting for its beetle setup)")
+                else:
+                    window.GUI.text("Guest READY - press START MATCH")
+            elif LAN_HOST_MODE and not _lan_autostart_cancelled:
                 if _lan_autostart_left is not None:
                     window.GUI.text(f"AUTO-START in {max(0.0, _lan_autostart_left):.1f}s"
                                     + (f" (+{NET_BOTS_COUNT} bots)" if NET_BOTS_REQUESTED else ""))
@@ -31823,6 +31894,7 @@ try:
                 # Tell host we're ready to sync
                 network_manager.send_sync_ready()
                 print(f"[Game] Guest received START, sent SYNC_READY. Delay: {GUEST_INPUT_DELAY_FRAMES} frames")
+                _arena_event("guest START (arena re-init)")
 
             if window.GUI.button("LEAVE"):
                 if network_manager:
