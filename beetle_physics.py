@@ -131,6 +131,9 @@ def boot_timeline_lines():
                f"{(_cm or 0):.1f} MB | --fresh: {'YES (cold compile)' if '--fresh' in sys.argv else 'no'}"
                f" | compile threads: {getattr(sys.modules.get('simulation'), 'COMPILE_THREADS', '?')}")
     out.append(f"  previous run's exit: {_boot_prev_exit}")
+    _bsim = sys.modules.get('simulation')
+    out.append(f"  shipped cache seed: {getattr(_bsim, 'SEED_STATUS', '?')}"
+               f" | cache dir: {getattr(_bsim, '_ti_cache_dir', '?')}")
     out.append(f"  waiting for LAN/Steam lobby (excluded from load): {_boot_wait_s:.1f}s")
     out.append(f"  {'stage':58s} {'step':>7s} {'total':>7s}")
     prev = 0.0
@@ -24284,8 +24287,11 @@ if '--biome' in sys.argv:
 boot_mark("biome/theme + enter main loop")
 _boot_title_marked = False
 _boot_playable_marked = False
+_prewarm_exit = False  # --prewarm-seed: leave the main loop after the first title frame
 try:
   while window.running:
+    if _prewarm_exit:
+        break  # --prewarm-seed build step: clean exit -> kernel cache saved
     # === START FRAME TIMING ===
     perf_monitor.start('frame_total')
 
@@ -24342,6 +24348,12 @@ try:
             _boot_title_marked = True
             boot_mark("first title frame")
             boot_write_logs()
+            if getattr(simulation, 'PREWARM_SEED', False):
+                # Build step (BUILD_PLAYTEST.bat): every boot warmup has now
+                # compiled into kernel_cache_seed/ — exit cleanly so the
+                # cache is written (save_kernel_cache_and_exit_marker)
+                print("[Seed] --prewarm-seed: boot warmups compiled, exiting to save the seed")
+                _prewarm_exit = True
         # Animate title flash (pulsing glow)
         flash_speed = 1.0  # Pulses per second
         flash_min = 1.1

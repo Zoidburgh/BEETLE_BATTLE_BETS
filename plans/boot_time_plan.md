@@ -91,13 +91,33 @@ warm boot after one clean exit: roughly laptop-like ratio (~1/3 of cold).
 Mini cold breakdown: extract_voxels 21.7s, late warmups 13.7s, P4 7.2s,
 P2e 6.8s, P2c 6.5s, P1 6.5s.
 
+## SHIPPED CACHE SEED (built 2026-12-17, uncommitted, untested in a real build)
+- `BUILD_PLAYTEST.bat`: PyInstaller release build -> launches the BUILT exe
+  with `--prewarm-seed` (compiles into dist\BeetleBattle\kernel_cache_seed,
+  exits itself at the first title frame = cache saved) -> cleans dev files ->
+  optional TEST_SEED -> uploads to the Playtest app (4318480).
+- simulation.py `_apply_cache_seed()`: empty player cache + shipped seed ->
+  copy before ti.init. Crash guard via seed_state.txt + last_exit.txt: the
+  run after seeding must exit cleanly, else the next boot wipes the cache and
+  disables seeding for good (normal compile path). Logic tested headless
+  (6 scenarios incl. crash -> wipe -> disabled).
+- `TEST_SEED.bat`: copies the build to %TEMP% (different install path) and
+  runs it with an EMPTY `--cachedir`; boot log must say "SEEDED this launch"
+  with a warm-like time. Writes TEST_SEED_HERE.bat into the copy to repeat
+  the check on the mini (different CPU).
+- OPEN RISKS to verify with TEST_SEED: (1) cache keys might include the
+  install path -> seed silently unused (safe, just no speedup); (2) LLVM IR
+  from the build CPU on an older player CPU -> the crash guard limits it to
+  one crash, then normal compiles. Build the seed on the OLDEST machine if (2)
+  ever shows up.
+
 ## Ledger
 | Date | Change | Laptop boot | Mini boot | Verdict |
 |---|---|---|---|---|
 | 2026-12-17 | (baseline, Arena Watch clock, partial) | 18.9s | 90.1s | Phase 0 needed |
 | 2026-12-17 | Phase 0 tracker, laptop to first title frame | warm 19.1-19.7s, fresh 67.8-68.5s | (pending) | cache stable (5347 files / 90MB, no growth) |
 | 2026-12-17 | Explicit cache save at exit (`830b446`) | unchanged | **96.1s -> 19.2s** (cache 0 -> 443 files / 8.2MB; prev exit CLEAN) | **WIN** — mini now matches the laptop warm |
-| 2026-12-17 | Dead-warmup sweep + first laptop run WITH the exit save | **19.6s -> 12.7s** (cache 5347 -> 5425 files: the laptop had ALSO stopped saving — cache frozen at 5347 since the newer kernels; they recompiled every launch) | (pending) | **WIN**, mostly the exit save; sweep's share small (P6+P9 ~0.6s) |
+| 2026-12-17 | Dead-warmup sweep + first laptop run WITH the exit save | **19.6s -> 12.7s** (cache 5347 -> 5425 files: the laptop had ALSO stopped saving — cache frozen at 5347 since the newer kernels; they recompiled every launch) | mini **19.2s -> 16.1s** (same 443-file cache = the sweep's own share on the slow PC) | **WIN**, mostly the exit save; sweep's share ~0.6s laptop / ~3s mini |
 
 Remaining warm boot (both PCs ~19s): spread per-kernel cache-load cost; mini
 top: per-slot families 1.7s, late warmups 1.5s, P4 1.3s, ti.init 1.3s, P1

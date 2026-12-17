@@ -111,11 +111,108 @@ FRESH_COMPILE = '--fresh' in sys.argv
 # writable without admin. Falls back to the home dir, then Taichi's default.
 _ti_cache_base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
 _ti_cache_dir = os.path.join(_ti_cache_base, 'BeetleBattle', 'taichi_cache')
+
+# ===== SHIPPED KERNEL CACHE SEED (plans/boot_time_plan.md, 2026-12-17) =====
+# Release builds carry kernel_cache_seed/ next to the exe: a cache produced by
+# launching THE BUILT EXE once on the build machine (--prewarm-seed). On a
+# player's first launch (empty cache) it is copied in, so the first launch
+# loads like a warm one instead of compiling everything (~70-95s).
+#   --prewarm-seed       build step: compile into <app>/kernel_cache_seed,
+#                        exit at the first title frame (cache saved on exit)
+#   --cachedir <path>    use a different cache folder (seed testing)
+#   --noseed             never copy the seed
+# CRASH GUARD: if the run right after seeding never exited cleanly, the next
+# boot wipes the seeded cache and never seeds again (normal compile path).
+APP_DIR = (os.path.dirname(sys.executable) if getattr(sys, 'frozen', False)
+           else os.path.dirname(os.path.abspath(__file__)))
+SEED_DIR = os.path.join(APP_DIR, 'kernel_cache_seed')
+PREWARM_SEED = '--prewarm-seed' in sys.argv
+if PREWARM_SEED:
+    import shutil as _sh
+    _sh.rmtree(SEED_DIR, ignore_errors=True)  # a seed is always built from empty
+    _ti_cache_dir = SEED_DIR
+elif '--cachedir' in sys.argv:
+    try:
+        _ti_cache_dir = os.path.abspath(sys.argv[sys.argv.index('--cachedir') + 1])
+    except IndexError:
+        pass
 try:
     os.makedirs(_ti_cache_dir, exist_ok=True)
 except Exception as _mk_err:
     print(f'[Cache] Could not create cache dir ({_mk_err}) — using Taichi default')
     _ti_cache_dir = None
+
+SEED_STATUS = "not applicable"
+
+
+def _dir_file_count(d):
+    try:
+        return sum(len(fs) for _r, _d, fs in os.walk(d))
+    except Exception:
+        return 0
+
+
+def _apply_cache_seed():
+    """Copy the shipped seed into an EMPTY cache dir (first launch), with the
+    crash guard. Returns a short status string for the boot log."""
+    if PREWARM_SEED or FRESH_COMPILE or '--noseed' in sys.argv or not _ti_cache_dir:
+        return "off (prewarm/fresh/noseed)"
+    if not os.path.isdir(SEED_DIR) or _dir_file_count(SEED_DIR) == 0:
+        return "no seed shipped with this build"
+    state_path = os.path.join(os.path.dirname(_ti_cache_dir), 'seed_state.txt')
+    exit_path = os.path.join(os.path.dirname(_ti_cache_dir), 'last_exit.txt')
+    state = ''
+    try:
+        if os.path.exists(state_path):
+            state = open(state_path, encoding='utf-8').read().strip()
+    except Exception:
+        pass
+    if state.startswith('DISABLED'):
+        return "disabled (a seeded run crashed earlier)"
+    if state.startswith('SEEDED'):
+        # First run after seeding: did it exit cleanly?
+        last = ''
+        try:
+            last = open(exit_path, encoding='utf-8').read()
+        except Exception:
+            pass
+        if 'CLEAN EXIT' in last:
+            try:
+                with open(state_path, 'w', encoding='utf-8') as fh:
+                    fh.write('VERIFIED - seeded cache ran and exited cleanly\n')
+            except Exception:
+                pass
+            return "seeded earlier, verified"
+        if 'RUNNING' in last or 'SAVING' in last:
+            import shutil as _sh
+            _sh.rmtree(_ti_cache_dir, ignore_errors=True)
+            os.makedirs(_ti_cache_dir, exist_ok=True)
+            try:
+                with open(state_path, 'w', encoding='utf-8') as fh:
+                    fh.write('DISABLED - the run after seeding did not exit cleanly; cache wiped\n')
+            except Exception:
+                pass
+            return "WIPED: the run after seeding crashed - compiling normally from now on"
+        return "seeded earlier"
+    if state.startswith('VERIFIED'):
+        return "seeded earlier, verified"
+    if _dir_file_count(_ti_cache_dir) > 0:
+        return "cache already populated - seed not needed"
+    try:
+        import shutil as _sh
+        _sh.copytree(SEED_DIR, _ti_cache_dir, dirs_exist_ok=True)
+        with open(state_path, 'w', encoding='utf-8') as fh:
+            fh.write(f'SEEDED - copied {_dir_file_count(SEED_DIR)} files from the shipped seed\n')
+        return f"SEEDED this launch ({_dir_file_count(SEED_DIR)} files)"
+    except Exception as e:
+        return f"seed copy failed ({e})"
+
+
+try:
+    SEED_STATUS = _apply_cache_seed()
+except Exception as _seed_err:
+    SEED_STATUS = f"seed step error ({_seed_err})"
+print(f"[Cache] dir: {_ti_cache_dir} | seed: {SEED_STATUS}")
 
 # STALE-LOCK GUARD: if a previous run was force-killed or crashed while holding
 # the offline-cache lock, the orphaned ticache.lock blocks ALL future cache

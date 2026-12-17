@@ -28,3 +28,10 @@ nul
 
 # Taichi/ImGui
 imgui.ini
+
+# Boot timing + shipped kernel cache seed (plans/boot_time_plan.md)
+kernel_cache_seed/
+boot_log.txt
+boot_log_fresh.txt
+boot_history.csv
+last_exit.txt
