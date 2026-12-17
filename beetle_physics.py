@@ -624,6 +624,58 @@ def _net_one_way_s():
         return 0.0
 
 
+# ===== GUEST OWN-BEETLE LAG COMPENSATION (2026-12-17) =====
+# A host sync shows our own beetle as it was after inputs we sent ~one RTT
+# ago. Comparing it to our CURRENT state made every turn look like an error:
+# mid-turn the host lags behind -> correction dragged us back (camera felt
+# laggy); after releasing, the host's final yaw is ahead of our dragged-back
+# yaw -> correction kept turning us (the "extra momentum" on stop). Fix:
+# compare the host state to OUR OWN state from one RTT ago (recorded
+# history), apply that genuine disagreement to the present, and shift the
+# history by the applied delta so the next packet doesn't re-apply it.
+# Ping-based, so it adapts per connection / per machine. --nolagcomp = old.
+OWN_LAGCOMP = '--nolagcomp' not in sys.argv
+# Keyed by PHYSICS FRAME, not wall clock: a slow guest runs catch-up steps in
+# bursts, and simulated time is what the host's state actually reflects
+_own_hist = []  # (physics frame, x, y, z, rotation, vx, vy, vz), oldest first
+OWN_HIST_FRAMES = 60
+
+
+def _own_hist_record(b, frame):
+    if _own_hist and frame < _own_hist[-1][0]:
+        _own_hist.clear()  # frame counter restarted (new match / resync)
+    if _own_hist and frame == _own_hist[-1][0]:
+        _own_hist.pop()  # same frame recorded twice: keep the latest state
+    _own_hist.append([float(frame), b.x, b.y, b.z, b.rotation, b.vx, b.vy, b.vz])
+    while _own_hist and frame - _own_hist[0][0] > OWN_HIST_FRAMES:
+        _own_hist.pop(0)
+
+
+def _own_hist_at(t):
+    """Own state at physics frame t (fractional ok; linear interp, yaw on the
+    short arc). None if the history doesn't reach back that far."""
+    if len(_own_hist) < 2 or t < _own_hist[0][0]:
+        return None
+    for i in range(len(_own_hist) - 1, 0, -1):
+        a, b = _own_hist[i - 1], _own_hist[i]
+        if a[0] <= t:
+            span = b[0] - a[0]
+            f = 0.0 if span <= 1e-6 else max(0.0, min(1.0, (t - a[0]) / span))
+            out = [a[k] + (b[k] - a[k]) * f for k in range(1, 8)]
+            dyaw = (b[4] - a[4] + math.pi) % (2.0 * math.pi) - math.pi
+            out[3] = a[4] + dyaw * f
+            return out
+    return None
+
+
+def _own_hist_shift(dx, dy, dz, dyaw, dvx, dvy, dvz):
+    """A correction was applied to the present: apply it to the remembered
+    past too, so the next sync measures only what's still wrong."""
+    for h in _own_hist:
+        h[1] += dx; h[2] += dy; h[3] += dz; h[4] += dyaw
+        h[5] += dvx; h[6] += dvy; h[7] += dvz
+
+
 def _ufo_victim_code(obj):
     """Encode an abduction victim for the network: beetle slot 0-3, game ball
     4 + index (4-6), bomb 7, 255 = none."""
@@ -24352,6 +24404,11 @@ try:
                 if 'id' in _am and not _am.get('dead'):
                     network_manager.send_hazard_event(NET_HZ_MINE_SPAWN, _mine_spawn_payload(_am))
 
+        # Guest: remember our own beetle each physics frame (lag compensation)
+        if (not network_manager.is_host and OWN_LAGCOMP
+                and 0 <= local_player_id < active_player_count):
+            _own_hist_record(beetles[local_player_id], physics_frame)
+
         # === HOST STATE SYNC (send authoritative state periodically) ===
         # v6: 30Hz (was 20) + angular rates so guests extrapolate rotation
         if network_manager.is_host and physics_frame % 2 == 0:  # Every ~33ms (30 syncs/sec)
@@ -24423,6 +24480,17 @@ try:
             # OWN-BEETLE correction per horn type (perf log "Guest Own-Beetle
             # Corrections"): if one type rubber-bands (host and guest simulate
             # it differently) its error stands out from the others
+            # LAG COMP: our own state one RTT ago (+1 frame for the host's step
+            # / sync-cadence quantization) is what this packet answers
+            _own_ref = None
+            if OWN_LAGCOMP and own_idx < active_player_count and own_idx < len(sync['beetles']):
+                _lag_frames = (network_manager.ping_ms or 0) * 0.06 + 1.0
+                _own_ref = _own_hist_at(physics_frame - _lag_frames)
+                if _own_ref is not None:
+                    _hb0 = sync['beetles'][own_idx]
+                    sync_errors[own_idx] = math.sqrt((_hb0['x'] - _own_ref[0]) ** 2
+                                                     + (_hb0['y'] - _own_ref[1]) ** 2
+                                                     + (_hb0['z'] - _own_ref[2]) ** 2)
             if local_player_id < len(sync_errors):
                 _ot = beetles[local_player_id].horn_type
                 _oc = own_corr_by_type.setdefault(_ot, [0.0, 0, 0.0, 0])  # sum, n, max, >snap count
@@ -24462,9 +24530,18 @@ try:
             # correction bursts and snaps render as a glide
             _pre_own = (beetle.x, beetle.y, beetle.z,
                         beetle.rotation, beetle.pitch, beetle.roll)
-            rot_diff = (host_b['rot'] - beetle.rotation) % TWO_PI
+            _pre_vel = (beetle.vx, beetle.vy, beetle.vz)
+            # Soft-correction reference: our state one RTT ago (lag comp) or,
+            # without history, our current state (the old behavior)
+            if _own_ref is not None:
+                _rx, _ry, _rz, _rrot, _rvx, _rvy, _rvz = _own_ref
+            else:
+                _rx, _ry, _rz, _rrot = beetle.x, beetle.y, beetle.z, beetle.rotation
+                _rvx, _rvy, _rvz = beetle.vx, beetle.vy, beetle.vz
+            rot_diff = (host_b['rot'] - _rrot) % TWO_PI
             if rot_diff > math.pi:
                 rot_diff -= TWO_PI
+            _own_snapped = False
 
             if host_b['is_falling']:
                 # Host says falling: hands off, let the local fall play
@@ -24483,6 +24560,7 @@ try:
                 beetle.pitch = host_b['pitch']
                 beetle.roll = host_b['roll']
                 net_hud['snap_count'] += 1
+                _own_snapped = True
             elif err > SYNC_SNAP_DIST:
                 # Hard snap on large divergence
                 beetle.x = host_b['x']
@@ -24495,18 +24573,21 @@ try:
                 beetle.pitch = host_b['pitch']
                 beetle.roll = host_b['roll']
                 net_hud['snap_count'] += 1
+                _own_snapped = True
             else:
                 # Soft correction with deadzone. Velocity blend moved INSIDE
                 # the deadzone (S4.2): it used to fire on every packet even
                 # when position was fine — a constant felt "drag" on the
-                # local player that served no correction purpose
+                # local player that served no correction purpose.
+                # Error measured against the lag-compensated reference (_r*),
+                # applied as a delta to the present
                 if err >= SYNC_OWN_DEADZONE:
-                    beetle.x += (host_b['x'] - beetle.x) * SYNC_OWN_LERP
-                    beetle.y += (host_b['y'] - beetle.y) * SYNC_OWN_LERP
-                    beetle.z += (host_b['z'] - beetle.z) * SYNC_OWN_LERP
-                    beetle.vx += (host_b['vx'] - beetle.vx) * SYNC_OWN_VEL_BLEND
-                    beetle.vy += (host_b['vy'] - beetle.vy) * SYNC_OWN_VEL_BLEND
-                    beetle.vz += (host_b['vz'] - beetle.vz) * SYNC_OWN_VEL_BLEND
+                    beetle.x += (host_b['x'] - _rx) * SYNC_OWN_LERP
+                    beetle.y += (host_b['y'] - _ry) * SYNC_OWN_LERP
+                    beetle.z += (host_b['z'] - _rz) * SYNC_OWN_LERP
+                    beetle.vx += (host_b['vx'] - _rvx) * SYNC_OWN_VEL_BLEND
+                    beetle.vy += (host_b['vy'] - _rvy) * SYNC_OWN_VEL_BLEND
+                    beetle.vz += (host_b['vz'] - _rvz) * SYNC_OWN_VEL_BLEND
 
                 # Clamp to floor so corrections never leave us under the arena
                 if beetle.active:
@@ -24519,11 +24600,21 @@ try:
                 # Rotation: shortest-path lerp, snap on big divergence
                 if abs(rot_diff) > SYNC_SNAP_ANGLE:
                     beetle.rotation = host_b['rot']
+                    _own_snapped = True
                 else:
                     beetle.rotation += rot_diff * SYNC_OWN_LERP
 
             # Bank whatever the ladder applied into the visual offset
             _dyaw = (beetle.rotation - _pre_own[3] + math.pi) % TWO_PI - math.pi
+            # Lag comp bookkeeping: carry the applied correction into our
+            # remembered past (or forget it after a snap — new baseline)
+            if _own_snapped:
+                _own_hist.clear()
+            elif OWN_LAGCOMP:
+                _own_hist_shift(beetle.x - _pre_own[0], beetle.y - _pre_own[1],
+                                beetle.z - _pre_own[2], _dyaw,
+                                beetle.vx - _pre_vel[0], beetle.vy - _pre_vel[1],
+                                beetle.vz - _pre_vel[2])
             _bank_vis_delta(own_idx,
                             beetle.x - _pre_own[0],
                             beetle.y - _pre_own[1],
