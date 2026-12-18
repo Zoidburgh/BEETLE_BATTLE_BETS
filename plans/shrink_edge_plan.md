@@ -65,6 +65,31 @@ Already proven by board break (audited 2026-12-18):
   respawns always see a full arena.
 - **Ball mode**: NO (decision 2) — hazard inactive while ball mode is on.
 
+## Phase 1 status: BUILT 2026-12-18 (uncommitted, awaiting play test)
+- Constants SHRINK_GRACE 15 / STEP_INTERVAL 2.5 / MIN_R 10 / WARN 1.5 /
+  REGROW 0.5 + live sliders (legacy panel, shown when the hazard is on).
+- State + helpers: shrink_mask_np, bb_mask_np, SHRINK_DIST (cell->center),
+  upload_removed_floor_mask() (shrink=2 OR board-break=1 while its gap is
+  active), shrink_measure_r0() (max floor-cell distance), shrink_set_radius(),
+  shrink_full_reset().
+- Tick (physics hazards, after board break): offline + not ball mode; any
+  death (respawn_timers rising edge) -> regrow (or grace restart if no step
+  yet); regrow sweeps radius back out over 0.5s (smoothstep), re-baking only
+  when a ring returns, 6-particle shimmer at the edge; steps = 1 voxel per
+  interval after the grace; 18-cell debris on each dropped ring; warning
+  glow on the next ring for 1.5s; mines on a dropped ring defuse; arena
+  rebuilt underneath -> clean restart.
+- Physics: beetles + balls/bomb fall through shrink cells (numpy lookup, NO
+  spawn immunity); edge tipping: mask 2 always edge, mask 1 keeps board
+  break's immunity. Renderer treats any non-zero mask cell as removed (12
+  checks `== 1` -> `!= 0`).
+- Board break routed through the combined upload (telegraph keeps its
+  pattern in bb_mask_np; break/respawn/toggle-off/reset re-upload so shrink
+  cells survive). reset_match restarts the shrink.
+- Bomb + mines pick landing spots inside the remaining radius (-4 margin).
+- Toggle: overlay hazard 'SHRINK EDGE' + legacy button. Offline only until
+  Phase 3 (no game-options byte yet).
+
 ## Phases (each: build -> user plays -> commit)
 1. **Offline rule** — measure R0, grace/step/min timers, 1-voxel steps,
    shrink mask OR'd into board_break_mask, generalized mask-active gating,

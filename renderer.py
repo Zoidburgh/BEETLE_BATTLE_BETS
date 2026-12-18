@@ -1,4 +1,4 @@
-﻿import taichi as ti
+import taichi as ti
 import numpy as np
 import simulation
 
@@ -422,7 +422,9 @@ ice_params = ti.Vector.field(5, dtype=ti.f32, shape=())
 # Moving hole params (cx, cz, radius) — floor voxels inside this circle are skipped
 hole_params = ti.Vector.field(3, dtype=ti.f32, shape=())
 
-# Board break hazard mask — 1 = broken cell, 0 = solid
+# Removed-floor mask — 0 = solid, 1 = board-break cell, 2 = shrinking-edge cell
+# (renderer treats any non-zero as removed; physics gives shrink cells NO spawn
+# immunity — plans/shrink_edge_plan.md)
 board_break_mask = ti.field(ti.i32, shape=(128, 128))
 board_break_mask_active = ti.field(ti.i32, shape=())  # 1 during gap phase
 
@@ -1069,7 +1071,7 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
                 center_on_floor = 0
         if board_break_mask_active[None] == 1:
             if 0 <= ci < 128 and 0 <= ck < 128:
-                if board_break_mask[ci, ck] == 1:
+                if board_break_mask[ci, ck] != 0:
                     center_on_floor = 0
 
         # Edge color: gradient falloff (subtler on sphere floor)
@@ -1115,7 +1117,7 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
                                     in_hole_s = 1
                             if in_hole_s == 0 and board_break_mask_active[None] == 1:
                                 if 0 <= gi < 128 and 0 <= gk < 128:
-                                    if board_break_mask[gi, gk] == 1:
+                                    if board_break_mask[gi, gk] != 0:
                                         in_hole_s = 1
                             if in_hole_s == 0:
                                 tverts[base + 1 + s] = ti.math.vec3(vx, top_y + c_lift, vz)
@@ -1225,10 +1227,10 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
                                     is_interior = 0
                     # Skip interior voxels near board break broken cells
                     if is_interior == 1 and board_break_mask_active[None] == 1:
-                        if board_break_mask[i, k] == 1:
+                        if board_break_mask[i, k] != 0:
                             is_interior = 0
-                        elif board_break_mask[i - 1, k] == 1 or board_break_mask[i + 1, k] == 1 or \
-                             board_break_mask[i, k - 1] == 1 or board_break_mask[i, k + 1] == 1:
+                        elif board_break_mask[i - 1, k] != 0 or board_break_mask[i + 1, k] != 0 or \
+                             board_break_mask[i, k - 1] != 0 or board_break_mask[i, k + 1] != 0:
                             is_interior = 0
 
                 if is_interior:
@@ -1650,14 +1652,14 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                 bb_mz = 0
                 bb_pz = 0
                 if board_break_mask_active[None] == 1:
-                    if board_break_mask[i, k] == 1:
+                    if board_break_mask[i, k] != 0:
                         in_hole = 1
                         is_hole_edge = 0
                     elif in_hole == 0 and is_hole_edge == 0:
-                        if board_break_mask[i - 1, k] == 1: bb_mx = 1
-                        if board_break_mask[i + 1, k] == 1: bb_px = 1
-                        if board_break_mask[i, k - 1] == 1: bb_mz = 1
-                        if board_break_mask[i, k + 1] == 1: bb_pz = 1
+                        if board_break_mask[i - 1, k] != 0: bb_mx = 1
+                        if board_break_mask[i + 1, k] != 0: bb_px = 1
+                        if board_break_mask[i, k - 1] != 0: bb_mz = 1
+                        if board_break_mask[i, k + 1] != 0: bb_pz = 1
                         if bb_mx + bb_px + bb_mz + bb_pz > 0:
                             is_bb_edge = 1
                 if in_hole:

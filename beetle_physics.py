@@ -2904,6 +2904,15 @@ HOLE_FLOOR_DROP_RADIUS = 4.0    # inner radius where floor_y actually drops (bee
 HOLE_WANDER_RANGE = 18.0        # how far hole center wanders from arena center
 HOLE_SPEED = 0.18               # base movement speed for Lissajous path
 
+# Shrinking edge hazard (plans/shrink_edge_plan.md, 2026-12-18): a circle
+# closes in from the arena's measured outer reach, removing floor 1 voxel per
+# step; any death restores the arena (quick reverse-regrow) and restarts.
+SHRINK_GRACE = 15.0             # seconds after a (re)start before the first step
+SHRINK_STEP_INTERVAL = 2.5      # seconds per 1-voxel step (testing pace)
+SHRINK_MIN_R = 10.0             # the shrink holds here — a center always remains
+SHRINK_WARN_TIME = 1.5          # next-ring warning before each step
+SHRINK_REGROW_TIME = 0.75       # reverse-extend back to full after a death (0.5 -> 0.75, 50% slower, user)
+
 # Comet Rain hazard — comets rain down on a rotating strip
 COMET_STRIP_LENGTH = 90.0
 COMET_STRIP_WIDTH = 16.0
@@ -3872,6 +3881,9 @@ def reset_match():
     renderer.board_break_mask_active[None] = 0
     renderer.set_board_break_active(False)
     renderer.clear_board_break_mask()
+    bb_mask_np[:] = 0
+    upload_removed_floor_mask()  # keep any shrinking-edge cells
+    shrink_full_reset()  # new match: full arena, shrink cycle restarts
     renderer.invalidate_floor_cache()
 
     # Reset venom charges for scorpion beetles
@@ -5424,10 +5436,11 @@ def spawn_mine():
     global bomb_landing_spots, _mine_next_id
     if bomb_landing_spots is None:
         bomb_landing_spots = _build_bomb_landing_spots()
-    if not bomb_landing_spots:
+    _mspots = _spots_on_remaining_floor(bomb_landing_spots)
+    if not _mspots:
         return
     for _try in range(25):
-        _sx, _sz = random.choice(bomb_landing_spots)
+        _sx, _sz = random.choice(_mspots)
         _ok = True
         for _s in range(active_player_count):
             if beetles[_s].active and (beetles[_s].x - _sx) ** 2 + (beetles[_s].z - _sz) ** 2 < 144.0:
@@ -5597,6 +5610,15 @@ def _build_bomb_landing_spots():
             for _i, _k in zip(_ii, _kk)]
 
 
+def _spots_on_remaining_floor(spots):
+    """Landing spots minus any cell the shrinking edge has removed (with the
+    bomb/mine footprint margin of 4 — same probes the spot list was built with)."""
+    if shrink_radius is None or not spots:
+        return spots
+    _lim = shrink_radius - 4.0
+    return [(x, z) for x, z in spots if x * x + z * z <= _lim * _lim]
+
+
 def begin_bomb_portal():
     """Open the portal: pick an edge position + a floor-validated landing spot
     (works on every arena shape), solve the launch velocity NOW so the ring
@@ -5614,8 +5636,9 @@ def begin_bomb_portal():
     if bomb_landing_spots is None:
         bomb_landing_spots = _build_bomb_landing_spots()
         print(f"[Bomb] landing spots for this arena: {len(bomb_landing_spots)}")
-    if bomb_landing_spots:
-        _tx, _tz = random.choice(bomb_landing_spots)
+    _bspots = _spots_on_remaining_floor(bomb_landing_spots) if bomb_landing_spots else []
+    if _bspots:
+        _tx, _tz = random.choice(_bspots)
         _tx += random.uniform(-0.5, 0.5)
         _tz += random.uniform(-0.5, 0.5)
     else:
@@ -5947,6 +5970,64 @@ hole_mode = False
 hole_time = 0.0
 hole_x = 0.0
 hole_z = 0.0
+
+# Shrinking edge hazard state (plans/shrink_edge_plan.md)
+shrink_mode = False
+shrink_time = 0.0              # seconds since the (re)start of the current cycle
+shrink_radius = None           # current removal radius (None = full arena)
+shrink_r0 = 0.0                # measured outer reach of the current arena
+shrink_mask_np = np.zeros((128, 128), dtype=np.uint8)   # 1 = removed by the shrink
+bb_mask_np = np.zeros((128, 128), dtype=np.uint8)       # board break's own pattern
+shrink_regrow_t = -1.0         # >= 0 while the reverse-regrow animation plays
+shrink_regrow_from = 0.0       # radius the regrow started from
+shrink_prev_dead = [False, False, False, False]
+shrink_warn_timer = 0.0
+shrink_ring_cells = []         # (gi, gk) of the next ring to go (warning targets)
+_shrink_floor_ref = None       # floor_height_np identity the mask was built on
+_gi_grid, _gk_grid = np.meshgrid(np.arange(128), np.arange(128), indexing='ij')
+SHRINK_DIST = np.sqrt((_gi_grid - 64.0) ** 2 + (_gk_grid - 64.0) ** 2).astype(np.float32)  # cell center -> arena center
+
+
+def upload_removed_floor_mask():
+    """Combine the shrink's removed cells (value 2, NO spawn immunity) with
+    board break's (value 1, only while board break is in its gap) into the
+    renderer's one removed-floor mask, and re-bake the floor once. Called on
+    shrink steps/resets and board-break phase changes — never per frame."""
+    m = np.where(shrink_mask_np > 0, 2, 0).astype(np.int32)
+    if board_break_active:
+        m = np.where((m == 0) & (bb_mask_np > 0), 1, m).astype(np.int32)
+    renderer.board_break_mask.from_numpy(m)
+    renderer.board_break_mask_active[None] = 1 if m.any() else 0
+    renderer.invalidate_floor_cache()
+
+
+def shrink_measure_r0():
+    """Outer reach of the current arena's floor (max cell-center distance)."""
+    _fl = floor_height_np > -500.0
+    return float(SHRINK_DIST[_fl].max()) if _fl.any() else 32.0
+
+
+def shrink_set_radius(r):
+    """Remove every floor cell whose center is farther than r (None = none)."""
+    global shrink_radius, shrink_mask_np, _shrink_floor_ref
+    shrink_radius = r
+    if r is None:
+        shrink_mask_np = np.zeros((128, 128), dtype=np.uint8)
+    else:
+        shrink_mask_np = ((SHRINK_DIST > r) & (floor_height_np > -500.0)).astype(np.uint8)
+    _shrink_floor_ref = floor_height_np
+    upload_removed_floor_mask()
+
+
+def shrink_full_reset():
+    """Instant: no removed floor, cycle restarts (match reset / toggle / arena change)."""
+    global shrink_time, shrink_regrow_t, shrink_warn_timer, shrink_ring_cells
+    shrink_time = 0.0
+    shrink_regrow_t = -1.0
+    shrink_warn_timer = 0.0
+    shrink_ring_cells = []
+    if shrink_radius is not None or shrink_mask_np.any():
+        shrink_set_radius(None)
 
 # Shared hazard seed for deterministic networked hazard patterns
 # Set from network_manager.random_seed at match start; local play uses default
@@ -14314,9 +14395,12 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
                                 is_over_edge = 1
 
                         # Board break: beetle voxel over a broken cell → over edge
-                        if renderer.board_break_mask_active[None] == 1 and is_over_edge == 0 and bb_tip_immune[None] == 0:
+                        # Removed floor: 1 = board break (spawn immunity applies),
+                        # 2 = shrinking edge (normal physics, no immunity)
+                        if renderer.board_break_mask_active[None] == 1 and is_over_edge == 0:
                             if 0 <= i < 128 and 0 <= k < 128:
-                                if renderer.board_break_mask[i, k] == 1:
+                                _rm = renderer.board_break_mask[i, k]
+                                if _rm == 2 or (_rm == 1 and bb_tip_immune[None] == 0):
                                     is_over_edge = 1
 
                         if is_over_edge:
@@ -22294,6 +22378,7 @@ HAZARD_MODES = [
     ('BOARD BREAK', 'board_break'),
     ('BOMB', 'bomb'),
     ('MINES', 'mines'),
+    ('SHRINK EDGE', 'shrink'),
 ]
 
 ARENA_MODES = [
@@ -22867,6 +22952,7 @@ def _overlay_get_state():
             'board_break': board_break_mode,
             'bomb': bomb_mode,
             'mines': mine_mode,
+            'shrink': shrink_mode,
         },
         'bg_states': frozenset(simulation.active_themes),
         # Left panel state
@@ -27423,6 +27509,8 @@ try:
                         renderer.board_break_mask_active[None] = 0
                         renderer.set_board_break_active(False)
                         renderer.clear_board_break_mask()
+                        bb_mask_np[:] = 0
+                        upload_removed_floor_mask()  # keep any shrinking-edge cells
                         renderer.invalidate_floor_cache()
                         print("Board break hazard disabled (from host)")
 
@@ -29220,10 +29308,12 @@ try:
                     board_break_rng.seed(hazard_seed + board_break_cycle_count + 3000)
                     board_break_pattern_spots, board_break_edge_spots, mask_np = generate_board_break_pattern(board_break_rng)
                     # Pre-load mask to GPU (inactive until break phase)
-                    renderer.board_break_mask.from_numpy(mask_np)
+                    # Keep board break's pattern in its own mask; the renderer gets
+                    # it OR'd with the shrinking edge's cells (upload_removed_floor_mask)
+                    bb_mask_np = (np.asarray(mask_np) > 0).astype(np.uint8)
                     board_break_active = False
                     board_break_saws_exploded = False
-                    renderer.board_break_mask_active[None] = 0
+                    upload_removed_floor_mask()  # shrink cells stay; bb pattern inactive until break
                     board_break_dust_timer = 0.0
                     board_break_edge_idx = 0
 
@@ -29295,7 +29385,7 @@ try:
                     board_break_active = True
                     renderer.board_break_mask_active[None] = 1
                     renderer.set_board_break_active(True)
-                    renderer.invalidate_floor_cache()
+                    upload_removed_floor_mask()  # bb pattern + any shrink cells
                     # Burst debris from edge spots
                     num_burst = min(40, len(board_break_edge_spots))
                     burst_spots = board_break_rng.sample(board_break_edge_spots, num_burst) if len(board_break_edge_spots) > num_burst else board_break_edge_spots
@@ -29314,7 +29404,7 @@ try:
                     board_break_active = False
                     renderer.board_break_mask_active[None] = 0
                     renderer.set_board_break_active(False)
-                    renderer.invalidate_floor_cache()
+                    upload_removed_floor_mask()  # bb cells back; shrink cells stay
                     # Upward debris burst
                     num_burst = min(40, len(board_break_edge_spots))
                     burst_spots = board_break_rng.sample(board_break_edge_spots, num_burst) if len(board_break_edge_spots) > num_burst else board_break_edge_spots
@@ -29323,6 +29413,80 @@ try:
                         wz = float(gk) - 64.0
                         spawn_board_break_debris(float(wx), float(wz), 1.0)
             # else: COOLDOWN — nothing happens
+
+        # === SHRINKING EDGE HAZARD (plans/shrink_edge_plan.md Phase 1) ===
+        # Offline only until Phase 3 networking (a guest would not know the
+        # host's removed floor). Never in ball mode (user decision).
+        if (shrink_mode and not beetle_ball.active
+                and game_state != GAME_STATE_ONLINE_PLAY):
+            # Arena rebuilt under us (switch / resize): restart clean
+            if shrink_radius is not None and _shrink_floor_ref is not floor_height_np:
+                shrink_full_reset()
+            # ANY death -> quick reverse-regrow back to full, then restart
+            for _ss in range(active_player_count):
+                _dead = respawn_timers[_ss] > 0
+                if _dead and not shrink_prev_dead[_ss] and shrink_regrow_t < 0.0:
+                    if shrink_radius is not None:
+                        shrink_regrow_t = 0.0
+                        shrink_regrow_from = shrink_radius
+                    else:
+                        shrink_time = 0.0  # died during the grace: grace restarts
+                    shrink_ring_cells = []
+                    shrink_warn_timer = 0.0
+                shrink_prev_dead[_ss] = _dead
+            if shrink_regrow_t >= 0.0:
+                # Reverse-extend: radius sweeps back out to the full reach,
+                # quick and quiet (a light shimmer at the growing edge only)
+                shrink_regrow_t += PHYSICS_TIMESTEP
+                _rf = min(1.0, shrink_regrow_t / SHRINK_REGROW_TIME)
+                _rf = _rf * _rf * (3.0 - 2.0 * _rf)
+                if _rf >= 1.0:
+                    shrink_set_radius(None)
+                    shrink_regrow_t = -1.0
+                    shrink_time = 0.0
+                else:
+                    _new_r = shrink_regrow_from + (shrink_r0 + 1.0 - shrink_regrow_from) * _rf
+                    if int(_new_r) != int(shrink_radius):  # re-bake only when a ring actually returns
+                        shrink_set_radius(_new_r)
+                        _edge = np.argwhere((np.abs(SHRINK_DIST - _new_r) < 0.7) & (floor_height_np > -500.0))
+                        for _gi, _gk in _edge[np.random.choice(len(_edge), min(6, len(_edge)), replace=False)] if len(_edge) else []:
+                            spawn_board_break_telegraph(float(_gi) - 64.0, float(_gk) - 64.0, float(shrink_regrow_t))
+            else:
+                shrink_time += PHYSICS_TIMESTEP
+                if shrink_time >= SHRINK_GRACE:
+                    if shrink_radius is None:
+                        shrink_r0 = shrink_measure_r0()
+                    _steps_due = int((shrink_time - SHRINK_GRACE) / SHRINK_STEP_INTERVAL) + 1
+                    _target = max(SHRINK_MIN_R, shrink_r0 - _steps_due)
+                    _cur = shrink_r0 if shrink_radius is None else shrink_radius
+                    if _target < _cur:
+                        # STEP: the next 1-voxel ring drops (normal physics on it)
+                        shrink_set_radius(_target)
+                        _gone = np.argwhere((SHRINK_DIST > _target) & (SHRINK_DIST <= _cur) & (floor_height_np > -500.0))
+                        for _gi, _gk in _gone[np.random.choice(len(_gone), min(22, len(_gone)), replace=False)] if len(_gone) else []:  # 18 -> 22 (+20%, user)
+                            spawn_board_break_debris(float(_gi) - 64.0, float(_gk) - 64.0, -1.0)
+                        # Mines on the dropped ring quietly defuse (plan default)
+                        for _m in mines:
+                            if not _m.get('dead') and _m['x'] * _m['x'] + _m['z'] * _m['z'] > _target * _target:
+                                clear_mine_voxel(_m)
+                                _m['dead'] = True
+                        shrink_ring_cells = []
+                    # WARNING: the ring that goes next glows for SHRINK_WARN_TIME
+                    _next_t = SHRINK_GRACE + _steps_due * SHRINK_STEP_INTERVAL
+                    _r_now = _target if _target < _cur else _cur
+                    if _next_t - shrink_time <= SHRINK_WARN_TIME and _r_now > SHRINK_MIN_R:
+                        if not shrink_ring_cells:
+                            _rn = max(SHRINK_MIN_R, _r_now - 1.0)
+                            shrink_ring_cells = [tuple(c) for c in np.argwhere(
+                                (SHRINK_DIST > _rn) & (SHRINK_DIST <= _r_now) & (floor_height_np > -500.0))]
+                        shrink_warn_timer += PHYSICS_TIMESTEP
+                        if shrink_warn_timer >= BOARD_BREAK_PARTICLE_INTERVAL and shrink_ring_cells:
+                            shrink_warn_timer = 0.0
+                            for _ci in np.random.choice(len(shrink_ring_cells), min(14, len(shrink_ring_cells)), replace=False):
+                                _gi, _gk = shrink_ring_cells[_ci]
+                                spawn_board_break_telegraph(float(_gi) - 64.0, float(_gk) - 64.0, float(shrink_time))
+        elif shrink_radius is not None or shrink_regrow_t >= 0.0:
+            shrink_full_reset()  # hazard off / ball mode / online: give the floor back
 
         # === HAZARDS TIMING END ===
         _t_hazards_end = time.perf_counter()
@@ -29362,6 +29526,14 @@ try:
                     if 0 <= bb_gi < 128 and 0 <= bb_gk < 128:
                         if renderer.board_break_mask[bb_gi, bb_gk] == 1:
                             floor_y_by_slot[slot] = -1000.0
+                # Shrinking edge: removed floor = NORMAL physics (no spawn
+                # immunity, unlike board break — user decision). numpy lookup,
+                # no Taichi field read.
+                if shrink_radius is not None and floor_y_by_slot[slot] > -100.0:
+                    _sgi = int(beetles[slot].x + 64.0)
+                    _sgk = int(beetles[slot].z + 64.0)
+                    if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
+                        floor_y_by_slot[slot] = -1000.0
                 if floor_y_by_slot[slot] > -100.0:  # Floor detected under beetle (world space, floor is at Y=0)
                     _lp_slots.append(slot)
 
@@ -29596,6 +29768,12 @@ try:
                         _bgk = int(_mb_ball.z + 64.0)
                         if (0 <= _bgi < 128 and 0 <= _bgk < 128
                                 and renderer.board_break_mask[_bgi, _bgk] == 1):
+                            floor_y_ball = -1000.0
+                    # Shrinking edge: balls (incl. the bomb) fall off removed floor too
+                    if shrink_radius is not None and floor_y_ball > -100.0:
+                        _sgi = int(_mb_ball.x + 64.0)
+                        _sgk = int(_mb_ball.z + 64.0)
+                        if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
                             floor_y_ball = -1000.0
                 if floor_y_ball > -100.0:  # Floor detected under ball
                     # Ball's lowest point is center Y minus radius
@@ -31787,6 +31965,8 @@ try:
                                 renderer.board_break_mask_active[None] = 0
                                 renderer.set_board_break_active(False)
                                 renderer.clear_board_break_mask()
+                                bb_mask_np[:] = 0
+                                upload_removed_floor_mask()  # keep any shrinking-edge cells
                                 renderer.invalidate_floor_cache()
                             print(f"Board Break {'ON' if board_break_mode else 'OFF'}")
                         elif haz_id == 'bomb':
@@ -31806,6 +31986,12 @@ try:
                             mine_mode = not mine_mode
                             clear_all_mines()
                             print(f"Mines {'ON' if mine_mode else 'OFF'}")
+                        elif haz_id == 'shrink':
+                            # Offline only until shrink_edge_plan.md Phase 3
+                            shrink_mode = not shrink_mode
+                            shrink_full_reset()
+                            print(f"Shrinking edge {'ON' if shrink_mode else 'OFF'}"
+                                  + (" (offline only for now)" if shrink_mode else ""))
 
                         # Sync to guest
                         if network_manager and network_manager.is_host:
@@ -33562,6 +33748,17 @@ try:
                 if network_manager and network_manager.is_host:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
+            # Shrinking edge (plans/shrink_edge_plan.md) — offline only until Phase 3
+            shrink_button_text = "SHRINK EDGE: ON" if shrink_mode else "SHRINK EDGE: OFF"
+            if window.GUI.button(shrink_button_text):
+                shrink_mode = not shrink_mode
+                shrink_full_reset()
+                print(f"Shrinking edge {'ON' if shrink_mode else 'OFF'}")
+            if shrink_mode:
+                SHRINK_GRACE = window.GUI.slider_float("Shrink Grace (s)", SHRINK_GRACE, 0.0, 60.0)
+                SHRINK_STEP_INTERVAL = window.GUI.slider_float("Shrink Step (s)", SHRINK_STEP_INTERVAL, 0.3, 8.0)
+                SHRINK_MIN_R = window.GUI.slider_float("Shrink Min Radius", SHRINK_MIN_R, 4.0, 30.0)
+
             comet_button_text = "COMET RAIN: ON" if comet_mode else "COMET RAIN: OFF"
             if window.GUI.button(comet_button_text):
                 comet_mode = not comet_mode
@@ -33612,6 +33809,8 @@ try:
                     renderer.board_break_mask_active[None] = 0
                     renderer.set_board_break_active(False)
                     renderer.clear_board_break_mask()
+                    bb_mask_np[:] = 0
+                    upload_removed_floor_mask()  # keep any shrinking-edge cells
                     renderer.invalidate_floor_cache()
                     print("Board break hazard disabled")
                 # Sync to guest
