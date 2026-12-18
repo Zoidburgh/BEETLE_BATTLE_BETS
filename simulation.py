@@ -1030,8 +1030,75 @@ def init_test_building():
 
     print("GOTHIC CATHEDRAL constructed - 85 blocks tall with twin spires, flying buttresses, rose window, and apse")
 
+# ===== ARENA TABLE (plans/arena_sizing_plan.md Phase 1, 2026-12-18) =====
+# THE single source of truth for every arena's dimensions (world voxels,
+# measured from arena center 64,64). Read by: the builder kernels below,
+# renderer.arena_sdf (smooth edge), and beetle_physics (spawns, edge-tipping
+# constants, hazards). To resize an arena: change it HERE only. Values are
+# today's sizes exactly (verified byte-identical floors + SDFs on refactor).
+# Types matter: ints stay ints (loop bounds / historical int comparisons).
+CURRENT_ARENA = 'circle'  # name of the last-built arena (renderer SDF mode 11 needs it)
+ARENAS = {
+    'circle':        dict(r=32),                                  # also ball mode's base disc
+    'donut':         dict(r=32, inner=13),
+    'x_stage':       dict(r=32, arm=12),                          # arm = arm HALF-width
+    'barbell':       dict(center_off=22, circle_r=20, bridge=6),  # lobes at x = +/-center_off
+    'figure8':       dict(center_off=18, circle_r=18.0, half_width=6.0),
+    'yinyang':       dict(outer=38, inner=26, bridge=5, curve_factor=0.8),
+    'hourglass':     dict(half_len=32, waist=6, tip=24),          # waist/tip = HALF-widths
+    'square_bridge': dict(outer_x=38, outer_z=25, inner_x=28, inner_z=15, bridge=5),
+    'square':        dict(half=32),
+    'cut_square':    dict(half=32, inner=22, bridge=5.0),
+    'star':          dict(outer=58.0, inner=23.0, bevel=0.5),
+    'squiggle':      dict(half_width=5.0, spacing=21.0, seg_half_len=20.0),  # 5 segments (fixed)
+}
+
+
+def _arena_extent(name, a):
+    """Rough playable reach of an arena from center (max of x/z extents)."""
+    if name in ('circle', 'donut', 'x_stage'):
+        return float(a['r'])
+    if name == 'barbell':
+        return float(a['center_off'] + a['circle_r'])
+    if name == 'figure8':
+        return float(a['center_off'] + a['circle_r'] + a['half_width'])
+    if name == 'yinyang':
+        return float(a['outer'])
+    if name == 'hourglass':
+        return float(max(a['half_len'], a['tip']))
+    if name == 'square_bridge':
+        return float(max(a['outer_x'], a['outer_z']))
+    if name in ('square', 'cut_square'):
+        return float(a['half'])
+    if name == 'star':
+        return float(a['outer'])
+    if name == 'squiggle':
+        return float(max(2.0 * a['spacing'], a['seg_half_len']) + a['half_width'])
+    return 32.0
+
+
+# Each arena's extent AT TODAY'S SIZES (the hazards were tuned against these).
+# Hazard scale = current extent / this, so every arena is exactly 1.0 until
+# its table entry changes — resizing an arena then stretches hazard ranges
+# (UFO orbit, tornado path, comet field, hole/ice wander, bomb/mine landing
+# zone, board-break ring) with it. Hazard SIZES and counts stay as tuned.
+ARENA_REF_EXTENT = {
+    'circle': 32.0, 'donut': 32.0, 'x_stage': 32.0, 'barbell': 42.0, 'figure8': 42.0,
+    'yinyang': 38.0, 'hourglass': 32.0, 'square_bridge': 38.0, 'square': 32.0,
+    'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0,
+}
+
+
+def arena_hazard_scale(name=None):
+    """Hazard range multiplier for the given (default: current) arena."""
+    name = name or CURRENT_ARENA
+    if name not in ARENAS or name not in ARENA_REF_EXTENT:
+        return 1.0
+    return _arena_extent(name, ARENAS[name]) / ARENA_REF_EXTENT[name]
+
+
 @ti.kernel
-def init_beetle_arena():
+def _build_circle_arena(arena_radius: ti.i32):
     """
     BEETLE BATTLE ARENA - Circular fighting pit
     """
@@ -1044,8 +1111,7 @@ def init_beetle_arena():
     center_y = -2  # Lower floor so beetle legs touch properly
     center_z = 64
 
-    # Arena dimensions (25% smaller for closer combat)
-    arena_radius = 32
+    # Arena dimensions: arena_radius from the ARENAS table
     floor_thickness = 2
     floor_y_offset = 33  # Offset to match RENDER_Y_OFFSET in beetle_physics.py
 
@@ -1067,8 +1133,15 @@ def init_beetle_arena():
     print(f"BEETLE BATTLE ARENA constructed - {arena_radius}m radius circular pit")
     print(f"Two beetles placed: blue (center-west) and red (center-east)")
 
+
+def init_beetle_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'circle'
+    _build_circle_arena(ARENAS['circle']['r'])
+
+
 @ti.kernel
-def init_donut_arena():
+def _build_donut_arena(arena_radius: ti.i32, inner_radius: ti.i32):
     """
     DONUT ARENA - Circular fighting pit with hole in the middle
     """
@@ -1080,9 +1153,6 @@ def init_donut_arena():
     center_x = 64
     center_z = 64
 
-    # Arena dimensions
-    arena_radius = 32
-    inner_radius = 13  # Hole in the middle
     floor_y_offset = 33  # Offset to match RENDER_Y_OFFSET in beetle_physics.py
 
     # Build donut floor - ring shape with hole in middle
@@ -1099,8 +1169,16 @@ def init_donut_arena():
 
     print(f"DONUT ARENA constructed - outer radius {arena_radius}m, inner hole {inner_radius}m")
 
+
+def init_donut_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'donut'
+    _a = ARENAS['donut']
+    _build_donut_arena(_a['r'], _a['inner'])
+
+
 @ti.kernel
-def init_x_stage_arena():
+def _build_x_stage_arena(arena_radius: ti.i32, arm_half_width: ti.i32):
     """
     X STAGE ARENA - Circle with 4 corner wedges cut out (plus shape)
     Arms extend in cardinal directions (N/S/E/W)
@@ -1112,9 +1190,7 @@ def init_x_stage_arena():
 
     center_x = 64
     center_z = 64
-    arena_radius = 32
     floor_y_offset = 33
-    arm_half_width = 12  # Width of each arm (24 voxels total, covers center well)
 
     # Build plus-shaped floor
     for i in range(center_x - arena_radius - 5, center_x + arena_radius + 5):
@@ -1134,8 +1210,16 @@ def init_x_stage_arena():
 
     print(f"X STAGE ARENA constructed - plus shape with {arm_half_width * 2} voxel wide arms")
 
+
+def init_x_stage_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'x_stage'
+    _a = ARENAS['x_stage']
+    _build_x_stage_arena(_a['r'], _a['arm'])
+
+
 @ti.kernel
-def init_barbell_arena():
+def _build_barbell_arena(center_off: ti.i32, circle_radius: ti.i32, bridge_half_width: ti.i32):
     """
     BARBELL ARENA - Two circles connected by a narrow bridge
     Longer than normal arena, beetles can fall off edges or into gaps
@@ -1148,15 +1232,16 @@ def init_barbell_arena():
     # Left circle: center (42, 64), radius 20
     # Right circle: center (86, 64), radius 20
     # Bridge: rectangle connecting them
-    left_center_x = 42
-    right_center_x = 86
+    left_center_x = 64 - center_off
+    right_center_x = 64 + center_off
     center_z = 64
-    circle_radius = 20
-    bridge_half_width = 6  # Bridge is 12 voxels wide
     floor_y_offset = 33
 
-    for i in range(10, 118):  # Extended range for larger arena
-        for k in range(30, 98):
+    # Loop bounds derived from the shape (+2 margin), clamped to the grid
+    for i in range(ti.max(0, left_center_x - circle_radius - 2),
+                   ti.min(n_grid, right_center_x + circle_radius + 2)):
+        for k in range(ti.max(0, center_z - circle_radius - 2),
+                       ti.min(n_grid, center_z + circle_radius + 2)):
             dx_left = float(i - left_center_x)
             dx_right = float(i - right_center_x)
             dz = float(k - center_z)
@@ -1177,8 +1262,16 @@ def init_barbell_arena():
 
     print(f"BARBELL ARENA constructed - two circles (radius {circle_radius}) with bridge")
 
+
+def init_barbell_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'barbell'
+    _a = ARENAS['barbell']
+    _build_barbell_arena(_a['center_off'], _a['circle_r'], _a['bridge'])
+
+
 @ti.kernel
-def init_figure8_arena():
+def _build_figure8_arena(center_off: ti.i32, circle_r: ti.f32, half_width: ti.f32):
     """
     FIGURE 8 ARENA - True infinity symbol (two overlapping circle paths)
     Two circles R=18 at x=+-18, path half-width 6
@@ -1189,15 +1282,14 @@ def init_figure8_arena():
 
     # Two circle paths forming infinity symbol
     # Left circle: center grid (46, 64), Right circle: center grid (82, 64)
-    left_cx = 46
-    right_cx = 82
+    left_cx = 64 - center_off
+    right_cx = 64 + center_off
     center_z = 64
-    circle_r = 18.0
-    half_width = 6.0
     floor_y_offset = 33
+    reach = ti.cast(circle_r + half_width, ti.i32) + 2  # lobe extent + margin
 
-    for i in range(16, 112):
-        for k in range(34, 94):
+    for i in range(ti.max(0, left_cx - reach), ti.min(n_grid, right_cx + reach)):
+        for k in range(ti.max(0, center_z - reach), ti.min(n_grid, center_z + reach)):
             dx_left = float(i - left_cx)
             dx_right = float(i - right_cx)
             dz = float(k - center_z)
@@ -1212,10 +1304,19 @@ def init_figure8_arena():
                 voxel_type[i, floor_y_offset, k] = CONCRETE
                 voxel_type[i, floor_y_offset + 1, k] = EMPTY
 
-    print("FIGURE 8 ARENA constructed - infinity symbol (two circle paths r=18, width=12)")
+    print("FIGURE 8 ARENA constructed - infinity symbol (two circle paths)")
+
+
+def init_figure8_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'figure8'
+    _a = ARENAS['figure8']
+    _build_figure8_arena(_a['center_off'], _a['circle_r'], _a['half_width'])
+
 
 @ti.kernel
-def init_yinyang_arena():
+def _build_yinyang_arena(outer_radius: ti.i32, inner_radius: ti.i32, bridge_half_width: ti.i32,
+                         curve_factor: ti.f32):
     """
     YIN-YANG ARENA - Large hollow ring with S-curved bridge through middle
     The bridge curves like a yin-yang symbol, creating interesting movement paths
@@ -1226,16 +1327,13 @@ def init_yinyang_arena():
 
     center_x = 64
     center_z = 64
-    outer_radius = 38  # Larger than normal arena
-    inner_radius = 26  # Large hole in middle (bigger)
-    bridge_half_width = 5  # Width of the S-curve bridge
     floor_y_offset = 33
 
     # The S-curve is made of two arcs:
     # Left arc: center at (center_x - curve_radius, center_z), bulges toward +z
     # Right arc: center at (center_x + curve_radius, center_z), bulges toward -z
     # Larger curve_radius = gentler/wider angle curves
-    curve_radius = inner_radius * 0.8  # 20.8 - wider, gentler arcs
+    curve_radius = inner_radius * curve_factor  # 26 * 0.8 = 20.8 - wider, gentler arcs
 
     for i in range(center_x - outer_radius - 2, center_x + outer_radius + 2):
         for k in range(center_z - outer_radius - 2, center_z + outer_radius + 2):
@@ -1279,8 +1377,16 @@ def init_yinyang_arena():
 
     print(f"YIN-YANG ARENA constructed - ring (outer {outer_radius}, inner {inner_radius}) with S-curve bridge")
 
+
+def init_yinyang_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'yinyang'
+    _a = ARENAS['yinyang']
+    _build_yinyang_arena(_a['outer'], _a['inner'], _a['bridge'], _a['curve_factor'])
+
+
 @ti.kernel
-def init_hourglass_arena():
+def _build_hourglass_arena(arena_length: ti.i32, waist_width: ti.i32, tip_width: ti.i32):
     """
     HOURGLASS ARENA - Two triangles meeting at a narrow pinch point
     Forces close combat at the center waist, easy to knock off at the sides
@@ -1291,9 +1397,6 @@ def init_hourglass_arena():
 
     center_x = 64
     center_z = 64
-    arena_length = 32  # Half-length from center to tip
-    waist_width = 6  # Half-width at the narrow center
-    tip_width = 24  # Half-width at the wide ends
     floor_y_offset = 33
 
     # Hourglass shape: width increases linearly from center to tips
@@ -1321,8 +1424,17 @@ def init_hourglass_arena():
 
     print(f"HOURGLASS ARENA constructed - waist {waist_width*2}, tips {tip_width*2}")
 
+
+def init_hourglass_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'hourglass'
+    _a = ARENAS['hourglass']
+    _build_hourglass_arena(_a['half_len'], _a['waist'], _a['tip'])
+
+
 @ti.kernel
-def init_square_bridge_arena():
+def _build_square_bridge_arena(outer_half_x: ti.i32, outer_half_z: ti.i32, inner_half_x: ti.i32,
+                               inner_half_z: ti.i32, bridge_half_width: ti.i32):
     """
     SQUARE BRIDGE ARENA - Rectangular ring (perimeter) with long bridge through middle
     Like yin-yang but rectangular shape with straight bridge running the long way
@@ -1333,14 +1445,7 @@ def init_square_bridge_arena():
 
     center_x = 64
     center_z = 64
-    # Outer rectangle (long shape)
-    outer_half_x = 38  # Long dimension (x-axis) - same as yin-yang
-    outer_half_z = 25  # Short dimension (z-axis)
-    # Inner rectangle (the hole)
-    inner_half_x = 28  # Leave 10 voxel perimeter on sides
-    inner_half_z = 15  # Leave 10 voxel perimeter on top/bottom
-    # Bridge through the hole (runs LONG way - along x-axis)
-    bridge_half_width = 5  # Width of bridge (z direction)
+    # Outer rectangle / inner hole / bridge half-sizes: from the ARENAS table
     floor_y_offset = 33
 
     for i in range(center_x - outer_half_x - 2, center_x + outer_half_x + 2):
@@ -1364,8 +1469,16 @@ def init_square_bridge_arena():
 
     print(f"SQUARE BRIDGE ARENA constructed - rectangular ring with long bridge")
 
+
+def init_square_bridge_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'square_bridge'
+    _a = ARENAS['square_bridge']
+    _build_square_bridge_arena(_a['outer_x'], _a['outer_z'], _a['inner_x'], _a['inner_z'], _a['bridge'])
+
+
 @ti.kernel
-def init_square_arena():
+def _build_square_arena(half_size: ti.i32):
     """
     SQUARE ARENA - Solid flat 64x64 square platform
     Simple open platform with no holes or obstacles
@@ -1376,7 +1489,6 @@ def init_square_arena():
 
     center_x = 64
     center_z = 64
-    half_size = 32
     floor_y_offset = 33
 
     for i in range(center_x - half_size, center_x + half_size + 1):
@@ -1384,10 +1496,17 @@ def init_square_arena():
             voxel_type[i, floor_y_offset, k] = CONCRETE
             voxel_type[i, floor_y_offset + 1, k] = EMPTY
 
-    print(f"SQUARE ARENA constructed - 64x64 flat platform")
+    print(f"SQUARE ARENA constructed - flat square platform")
+
+
+def init_square_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'square'
+    _build_square_arena(ARENAS['square']['half'])
+
 
 @ti.kernel
-def init_cut_square_arena():
+def _build_cut_square_arena(half_size: ti.i32, inner_half: ti.i32, bridge_half_width: ti.f32):
     """
     CUT SQUARE ARENA - Square ring with large hole and diagonal bridge
     64x64 outer platform, 44x44 inner hole, diagonal bridge corner-to-corner
@@ -1398,9 +1517,6 @@ def init_cut_square_arena():
 
     center_x = 64
     center_z = 64
-    half_size = 32
-    inner_half = 22
-    bridge_half_width = 5.0
     floor_y_offset = 33
 
     for i in range(center_x - half_size, center_x + half_size + 1):
@@ -1419,8 +1535,16 @@ def init_cut_square_arena():
 
     print(f"CUT SQUARE ARENA constructed - ring with hole and diagonal bridge")
 
+
+def init_cut_square_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'cut_square'
+    _a = ARENAS['cut_square']
+    _build_cut_square_arena(_a['half'], _a['inner'], _a['bridge'])
+
+
 @ti.kernel
-def init_star_arena():
+def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32):
     """
     STAR ARENA - 5-pointed star platform with smooth beveled edges.
     Uses SDF blending: outer star radius ~44, inner radius ~18.
@@ -1433,11 +1557,9 @@ def init_star_arena():
     center_z = 64.0
     floor_y_offset = 33
 
-    # Star geometry
-    outer_r = 58.0   # Tip radius (maximized for 128 grid, center 64, range 4-124)
-    inner_r = 23.0   # Valley radius (between points)
+    # Star geometry (outer_r = tip radius, inner_r = valley radius, bevel =
+    # SDF edge offset — from the ARENAS table)
     num_points = 5
-    bevel = 0.5       # Tight SDF offset for clean edges
     sector_angle = 6.2831853 / (num_points * 2)  # pi/5
     # Precompute sin of sector angle for straight-edge formula
     sin_sa = ti.sin(sector_angle)
@@ -1485,8 +1607,16 @@ def init_star_arena():
 
     print("STAR ARENA constructed - 5-pointed star platform")
 
+
+def init_star_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'star'
+    _a = ARENAS['star']
+    _build_star_arena(_a['outer'], _a['inner'], _a['bevel'])
+
+
 @ti.kernel
-def init_squiggle_arena():
+def _build_squiggle_arena(half_width: ti.f32, spacing: ti.f32, seg_half_len: ti.f32):
     """
     SQUIGGLE ARENA - Serpentine/snake path with 5 parallel vertical segments
     connected by 4 horizontal turns. Beetles spawn on opposite ends.
@@ -1498,31 +1628,31 @@ def init_squiggle_arena():
 
     center_x = 64
     center_z = 64
-    half_width = 5.0  # Path is 10 voxels wide
     floor_y_offset = 33
 
-    # 5 vertical segment centers at x offsets: -42, -21, 0, +21, +42
-    # Grid coords: 22, 43, 64, 85, 106
-    # Each segment runs from z = -20 to +20 (grid 44 to 84)
-    # 4 horizontal connectors alternate top/bottom:
-    #   seg0->seg1 at z=+20 (top), seg1->seg2 at z=-20 (bot),
-    #   seg2->seg3 at z=+20 (top), seg3->seg4 at z=-20 (bot)
+    # 5 vertical segment centers at x = -2s, -s, 0, +s, +2s (s = spacing;
+    # today 21 -> -42, -21, 0, +21, +42). Each runs z = -L..+L (L =
+    # seg_half_len, today 20). 4 horizontal connectors alternate top/bottom:
+    #   seg0->seg1 at z=+L (top), seg1->seg2 at z=-L (bot),
+    #   seg2->seg3 at z=+L (top), seg3->seg4 at z=-L (bot)
+    x_reach = ti.cast(2.0 * spacing + half_width, ti.i32) + 3    # today 50
+    z_reach = ti.cast(seg_half_len + half_width, ti.i32) + 2     # today 27
 
-    for i in range(center_x - 50, center_x + 50):
-        for k in range(center_z - 27, center_z + 27):
+    for i in range(ti.max(0, center_x - x_reach), ti.min(n_grid, center_x + x_reach)):
+        for k in range(ti.max(0, center_z - z_reach), ti.min(n_grid, center_z + z_reach)):
             dx = float(i - center_x)
             dz = float(k - center_z)
 
             # Compute min distance to all 9 line segments
             min_dist = 999.0
 
-            # 5 vertical segments: x = -34, -17, 0, +17, +34; z from -20 to +20
+            # 5 vertical segments
             for seg_idx in ti.static(range(5)):
-                sx = -42.0 + seg_idx * 21.0
-                # Distance to vertical segment at (sx, z:-20..+20)
+                sx = -2.0 * spacing + seg_idx * spacing
+                # Distance to vertical segment at (sx, z:-L..+L)
                 d_x = dx - sx
-                d_z_below = -20.0 - dz  # how far below segment start
-                d_z_above = dz - 20.0   # how far above segment end
+                d_z_below = -seg_half_len - dz  # how far below segment start
+                d_z_above = dz - seg_half_len   # how far above segment end
                 clamped_z = ti.max(0.0, ti.max(d_z_below, d_z_above))
                 dist = ti.sqrt(d_x * d_x + clamped_z * clamped_z)
                 min_dist = ti.min(min_dist, dist)
@@ -1533,9 +1663,9 @@ def init_squiggle_arena():
             # Connector 2: seg2(0) to seg3(+21) at z=+20
             # Connector 3: seg3(+21) to seg4(+42) at z=-20
             for conn_idx in ti.static(range(4)):
-                cx_left = -42.0 + conn_idx * 21.0
-                cx_right = cx_left + 21.0
-                cz = 20.0 if conn_idx % 2 == 0 else -20.0
+                cx_left = -2.0 * spacing + conn_idx * spacing
+                cx_right = cx_left + spacing
+                cz = seg_half_len if conn_idx % 2 == 0 else -seg_half_len
                 # Distance to horizontal segment
                 d_z2 = dz - cz
                 d_x_left = cx_left - dx
@@ -1549,6 +1679,13 @@ def init_squiggle_arena():
                 voxel_type[i, floor_y_offset + 1, k] = EMPTY
 
     print(f"SQUIGGLE ARENA constructed - serpentine path with 5 segments")
+
+
+def init_squiggle_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'squiggle'
+    _a = ARENAS['squiggle']
+    _build_squiggle_arena(_a['half_width'], _a['spacing'], _a['seg_half_len'])
 
 # ============================================================
 # BACKGROUND VOXEL ANIMATION SYSTEM

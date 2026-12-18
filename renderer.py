@@ -342,9 +342,40 @@ arena_shape_mode = ti.field(ti.i32, shape=())
 # Voxel (i, k) corner v0 maps to ci=2*i-1, ck=2*k-1 etc.
 sdf_cache = ti.field(dtype=ti.f32, shape=(257, 257))
 
+# Arena SDF dimensions per snap mode (row = mode, 8 params), filled from
+# simulation.ARENAS (the single source of truth) before every precompute.
+sdf_params = ti.field(dtype=ti.f32, shape=(16, 8))
+
+
+def load_sdf_params():
+    """simulation.ARENAS -> sdf_params rows (layout documented in arena_sdf)."""
+    A = simulation.ARENAS
+    p = np.zeros((16, 8), dtype=np.float32)
+    p[1, :1] = [A['circle']['r']]
+    p[2, :2] = [A['donut']['r'], A['donut']['inner']]
+    p[3, :2] = [A['x_stage']['r'], A['x_stage']['arm']]
+    p[4, :3] = [A['barbell']['center_off'], A['barbell']['circle_r'], A['barbell']['bridge']]
+    yy = A['yinyang']
+    p[5, :4] = [yy['outer'], yy['inner'], yy['bridge'], yy['inner'] * yy['curve_factor']]
+    hg = A['hourglass']
+    p[6, :3] = [hg['half_len'], hg['waist'], (hg['tip'] - hg['waist']) / hg['half_len']]
+    sb = A['square_bridge']
+    p[7, :5] = [sb['outer_x'], sb['outer_z'], sb['inner_x'], sb['inner_z'], sb['bridge']]
+    f8 = A['figure8']
+    p[9, :3] = [f8['center_off'], f8['circle_r'], f8['half_width']]
+    sq = A['squiggle']
+    p[10, :3] = [sq['half_width'], sq['spacing'], sq['seg_half_len']]
+    # Mode 11 is shared by square and cut square: use whichever is active
+    _sq_name = 'cut_square' if getattr(simulation, 'CURRENT_ARENA', '') == 'cut_square' else 'square'
+    p[11, :1] = [A[_sq_name]['half']]
+    p[12, :2] = [A['star']['outer'], A['star']['inner']]
+    sdf_params.from_numpy(p)
+
+
 def set_arena_snap(mode):
     arena_shape_mode[None] = mode
     if mode > 0:
+        load_sdf_params()
         precompute_sdf(mode)
     invalidate_floor_cache()
 
@@ -744,51 +775,61 @@ def stone_texture_color(color: ti.math.vec3, ci: ti.i32, ck: ti.i32) -> ti.math.
 
 @ti.func
 def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
-    """Signed distance function for arena shapes. Negative=inside, positive=outside."""
+    """Signed distance function for arena shapes. Negative=inside, positive=outside.
+    Dimensions come from sdf_params (filled from simulation.ARENAS by
+    load_sdf_params before every precompute — the arena table is the single
+    source of truth). Comments give today's values. Mode 8 (ball bowl) keeps
+    its literals (ball mode is not resized)."""
     d = 999.0
+    p0 = sdf_params[mode, 0]
+    p1 = sdf_params[mode, 1]
+    p2 = sdf_params[mode, 2]
+    p3 = sdf_params[mode, 3]
+    p4 = sdf_params[mode, 4]
     if mode == 1:
-        # Circle: radius 32
-        d = ti.sqrt(x * x + z * z) - 32.0
+        # Circle: radius p0 (32)
+        d = ti.sqrt(x * x + z * z) - p0
     elif mode == 2:
-        # Donut: outer r=32, inner r=13
+        # Donut: outer r=p0 (32), inner r=p1 (13)
         dist = ti.sqrt(x * x + z * z)
-        d = ti.max(dist - 32.0, 13.0 - dist)
+        d = ti.max(dist - p0, p1 - dist)
     elif mode == 3:
-        # X Stage: circle r=32 intersected with cross (arm half-width=12)
+        # X Stage: circle r=p0 (32) intersected with cross (arm half-width p1=12)
         dist = ti.sqrt(x * x + z * z)
-        d = ti.max(dist - 32.0, ti.min(ti.abs(x) - 12.0, ti.abs(z) - 12.0))
+        d = ti.max(dist - p0, ti.min(ti.abs(x) - p1, ti.abs(z) - p1))
     elif mode == 4:
-        # Barbell: two circles r=20 at x=+/-22, plus bridge |x|<=22 |z|<=6
-        dx_l = x + 22.0
+        # Barbell: two circles r=p1 (20) at x=+/-p0 (22), bridge |x|<=p0 |z|<=p2 (6)
+        dx_l = x + p0
         dist_left = ti.sqrt(dx_l * dx_l + z * z)
-        dx_r = x - 22.0
+        dx_r = x - p0
         dist_right = ti.sqrt(dx_r * dx_r + z * z)
-        bridge = ti.max(ti.abs(x) - 22.0, ti.abs(z) - 6.0)
-        d = ti.min(ti.min(dist_left - 20.0, dist_right - 20.0), bridge)
+        bridge = ti.max(ti.abs(x) - p0, ti.abs(z) - p2)
+        d = ti.min(ti.min(dist_left - p1, dist_right - p1), bridge)
     elif mode == 5:
-        # Yin Yang: ring (inner=26, outer=38) + S-curve bridge
+        # Yin Yang: ring (inner=p1 26, outer=p0 38) + S-curve bridge
+        # (half-width p2=5, arc radius p3=20.8)
         dist = ti.sqrt(x * x + z * z)
-        ring = ti.max(dist - 38.0, 26.0 - dist)
-        # Upper arc: center (0, 20.8), radius 20.8, half-width 5
-        # Restricted to z>=-5, x>=-5, and inside inner circle (dist<=26)
-        arc_dz_u = z - 20.8
+        ring = ti.max(dist - p0, p1 - dist)
+        # Upper arc: center (0, p3), radius p3, half-width p2
+        # Restricted to z>=-p2, x>=-p2, and inside inner circle (dist<=p1)
+        arc_dz_u = z - p3
         arc_dist_u = ti.sqrt(x * x + arc_dz_u * arc_dz_u)
-        upper_arc = ti.max(ti.abs(arc_dist_u - 20.8) - 5.0, ti.max(-z - 5.0, ti.max(-x - 5.0, dist - 26.0)))
-        # Lower arc: center (0, -20.8), radius 20.8, half-width 5
-        # Restricted to z<=5, x<=5, and inside inner circle (dist<=26)
-        arc_dz_l = z + 20.8
+        upper_arc = ti.max(ti.abs(arc_dist_u - p3) - p2, ti.max(-z - p2, ti.max(-x - p2, dist - p1)))
+        # Lower arc: center (0, -p3), radius p3, half-width p2
+        # Restricted to z<=p2, x<=p2, and inside inner circle (dist<=p1)
+        arc_dz_l = z + p3
         arc_dist_l = ti.sqrt(x * x + arc_dz_l * arc_dz_l)
-        lower_arc = ti.max(ti.abs(arc_dist_l - 20.8) - 5.0, ti.max(z - 5.0, ti.max(x - 5.0, dist - 26.0)))
+        lower_arc = ti.max(ti.abs(arc_dist_l - p3) - p2, ti.max(z - p2, ti.max(x - p2, dist - p1)))
         d = ti.min(ring, ti.min(upper_arc, lower_arc))
     elif mode == 6:
-        # Hourglass: |x|<=32, |z|<=6+0.5625*|x|
-        d = ti.max(ti.abs(x) - 32.0, ti.abs(z) - 6.0 - 0.5625 * ti.abs(x))
+        # Hourglass: |x|<=p0 (32), |z|<=p1 (6) + p2 (0.5625 slope)*|x|
+        d = ti.max(ti.abs(x) - p0, ti.abs(z) - p1 - p2 * ti.abs(x))
     elif mode == 7:
-        # Square Bridge: outer 38x25, hole 28x15, bridge |x|<=28 |z|<=5
-        outer = ti.max(ti.abs(x) - 38.0, ti.abs(z) - 25.0)
-        hole_interior = ti.min(28.0 - ti.abs(x), 15.0 - ti.abs(z))
+        # Square Bridge: outer p0 x p1 (38x25), hole p2 x p3 (28x15), bridge |x|<=p2 |z|<=p4 (5)
+        outer = ti.max(ti.abs(x) - p0, ti.abs(z) - p1)
+        hole_interior = ti.min(p2 - ti.abs(x), p3 - ti.abs(z))
         ring = ti.max(outer, hole_interior)
-        bridge = ti.max(ti.abs(x) - 28.0, ti.abs(z) - 5.0)
+        bridge = ti.max(ti.abs(x) - p2, ti.abs(z) - p4)
         d = ti.min(ring, bridge)
     elif mode == 8:
         # Circle with bowl perimeter (beetle ball): radius 44 minus goal pits with rounded corners
@@ -830,36 +871,37 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
 
         d = ti.max(d_circ, ti.max(d_sub_b, d_sub_r))
     elif mode == 9:
-        # True figure 8: two circles r=18 at x=+-18, path half-width 6
-        dx_l = x + 18.0
+        # True figure 8: two circles r=p1 (18) at x=+-p0 (18), path half-width p2 (6)
+        dx_l = x + p0
         dist_left = ti.sqrt(dx_l * dx_l + z * z)
-        dx_r = x - 18.0
+        dx_r = x - p0
         dist_right = ti.sqrt(dx_r * dx_r + z * z)
-        d = ti.min(ti.abs(dist_left - 18.0), ti.abs(dist_right - 18.0)) - 6.0
+        d = ti.min(ti.abs(dist_left - p1), ti.abs(dist_right - p1)) - p2
     elif mode == 10:
         # Squiggle: serpentine with 5 vertical segments + 4 horizontal connectors
-        hw = ti.static(5.0)  # path half-width
+        # half-width p0 (5), segment spacing p1 (21), segment half-length p2 (20)
+        hw = p0  # path half-width
         min_d = ti.cast(999.0, ti.f32)
-        # 5 vertical segments at x = -42, -21, 0, +21, +42; z from -20 to +20
+        # 5 vertical segments at x = -2s, -s, 0, +s, +2s; z from -L to +L
         for seg_i in ti.static(range(5)):
-            sx = -42.0 + seg_i * 21.0
+            sx = -2.0 * p1 + seg_i * p1
             dx_s = x - sx
-            cz_s = ti.max(0.0, ti.max(-20.0 - z, z - 20.0))
+            cz_s = ti.max(0.0, ti.max(-p2 - z, z - p2))
             seg_d = ti.sqrt(dx_s * dx_s + cz_s * cz_s)
             min_d = ti.min(min_d, seg_d)
         # 4 horizontal connectors
         for conn_i in ti.static(range(4)):
-            cx_l = -42.0 + conn_i * 21.0
-            cx_r = cx_l + 21.0
-            conn_z = 20.0 if conn_i % 2 == 0 else -20.0
+            cx_l = -2.0 * p1 + conn_i * p1
+            cx_r = cx_l + p1
+            conn_z = p2 if conn_i % 2 == 0 else -p2
             dz_c = z - conn_z
             cx_c = ti.max(0.0, ti.max(cx_l - x, x - cx_r))
             conn_d = ti.sqrt(cx_c * cx_c + dz_c * dz_c)
             min_d = ti.min(min_d, conn_d)
         d = min_d - hw
     elif mode == 11:
-        # Square: half-size 32
-        d = ti.max(ti.abs(x) - 32.0, ti.abs(z) - 32.0)
+        # Square (also cut square's outer edge): half-size p0 (32)
+        d = ti.max(ti.abs(x) - p0, ti.abs(z) - p0)
     elif mode == 12:
         # Star: 5-pointed star with straight edges (tip points up +Z)
         dist = ti.sqrt(x * x + z * z)
@@ -870,18 +912,19 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
         sin_sa = ti.sin(sector_angle)
         sector_pos = shifted - ti.floor(shifted / sector_angle) * sector_angle
         sector_idx = ti.cast(ti.floor(shifted / sector_angle), ti.i32) % 10
-        r1 = ti.cast(58.0, ti.f32)
-        r2 = ti.cast(23.0, ti.f32)
+        # Tip radius p0 (58), valley radius p1 (23)
+        r1 = p0
+        r2 = p1
         if sector_idx % 2 == 0:
-            r1 = 58.0
-            r2 = 23.0
+            r1 = p0
+            r2 = p1
         else:
-            r1 = 23.0
-            r2 = 58.0
+            r1 = p1
+            r2 = p0
         sin_alpha = ti.sin(sector_pos)
         sin_rem = ti.sin(sector_angle - sector_pos)
         denom = r2 * sin_alpha + r1 * sin_rem
-        r_boundary = ti.cast(58.0, ti.f32)
+        r_boundary = p0
         if denom > 0.001:
             r_boundary = r1 * r2 * sin_sa / denom
         else:

@@ -4351,43 +4351,43 @@ pending_arena_switch = None  # Tuple: (mode_name, delay_remaining) or None
 ARENA_SWITCH_DELAY = 0.05  # seconds - delay before actual arena geometry changes
 
 # Donut arena constants
-DONUT_INNER_RADIUS = 13  # Must match simulation.py
-DONUT_OUTER_RADIUS = 32  # Arena radius
+DONUT_INNER_RADIUS = simulation.ARENAS['donut']['inner']  # from the arena table (13)
+DONUT_OUTER_RADIUS = simulation.ARENAS['donut']['r']  # (32)
 
 # X stage arena constants
-X_STAGE_ARM_HALF_WIDTH = 12.0  # Half-width of each arm (must match simulation.py)
+X_STAGE_ARM_HALF_WIDTH = float(simulation.ARENAS['x_stage']['arm'])  # (12.0)
 
 # Barbell arena constants (must match simulation.py)
-BARBELL_LEFT_CENTER_X = 42.0 - 64.0  # Offset from world center (-22)
-BARBELL_RIGHT_CENTER_X = 86.0 - 64.0  # Offset from world center (+22)
-BARBELL_CIRCLE_RADIUS = 20.0
-BARBELL_BRIDGE_HALF_WIDTH = 6.0
+BARBELL_LEFT_CENTER_X = -float(simulation.ARENAS['barbell']['center_off'])  # (-22)
+BARBELL_RIGHT_CENTER_X = float(simulation.ARENAS['barbell']['center_off'])  # (+22)
+BARBELL_CIRCLE_RADIUS = float(simulation.ARENAS['barbell']['circle_r'])  # (20.0)
+BARBELL_BRIDGE_HALF_WIDTH = float(simulation.ARENAS['barbell']['bridge'])  # (6.0)
 
 # Figure 8 arena constants (must match simulation.py)
-FIGURE8_LEFT_CENTER_X = -18.0    # World coords
-FIGURE8_RIGHT_CENTER_X = 18.0
-FIGURE8_CIRCLE_RADIUS = 18.0
-FIGURE8_PATH_HALF_WIDTH = 6.0
+FIGURE8_LEFT_CENTER_X = -float(simulation.ARENAS['figure8']['center_off'])  # (-18.0)
+FIGURE8_RIGHT_CENTER_X = float(simulation.ARENAS['figure8']['center_off'])  # (18.0)
+FIGURE8_CIRCLE_RADIUS = float(simulation.ARENAS['figure8']['circle_r'])  # (18.0)
+FIGURE8_PATH_HALF_WIDTH = float(simulation.ARENAS['figure8']['half_width'])  # (6.0)
 
 # Yin-Yang arena constants (must match simulation.py)
-YINYANG_OUTER_RADIUS = 38.0
-YINYANG_INNER_RADIUS = 26.0
-YINYANG_BRIDGE_HALF_WIDTH = 5.0
-YINYANG_CURVE_RADIUS = YINYANG_INNER_RADIUS * 0.8  # 20.8 - wider, gentler arcs
+YINYANG_OUTER_RADIUS = float(simulation.ARENAS['yinyang']['outer'])  # (38.0)
+YINYANG_INNER_RADIUS = float(simulation.ARENAS['yinyang']['inner'])  # (26.0)
+YINYANG_BRIDGE_HALF_WIDTH = float(simulation.ARENAS['yinyang']['bridge'])  # (5.0)
+YINYANG_CURVE_RADIUS = YINYANG_INNER_RADIUS * simulation.ARENAS['yinyang']['curve_factor']  # 20.8 - wider, gentler arcs
 
 # Square Bridge arena constants (must match simulation.py)
-SQUARE_BRIDGE_OUTER_X = 38.0  # Outer rectangle half-length (x-axis)
-SQUARE_BRIDGE_OUTER_Z = 25.0  # Outer rectangle half-width (z-axis)
-SQUARE_BRIDGE_INNER_X = 28.0  # Inner hole half-length
-SQUARE_BRIDGE_INNER_Z = 15.0  # Inner hole half-width
-SQUARE_BRIDGE_BRIDGE_HALF = 5.0  # Bridge half-width (z direction)
+SQUARE_BRIDGE_OUTER_X = float(simulation.ARENAS['square_bridge']['outer_x'])  # (38.0) outer half-length (x)
+SQUARE_BRIDGE_OUTER_Z = float(simulation.ARENAS['square_bridge']['outer_z'])  # (25.0) outer half-width (z)
+SQUARE_BRIDGE_INNER_X = float(simulation.ARENAS['square_bridge']['inner_x'])  # (28.0) hole half-length
+SQUARE_BRIDGE_INNER_Z = float(simulation.ARENAS['square_bridge']['inner_z'])  # (15.0) hole half-width
+SQUARE_BRIDGE_BRIDGE_HALF = float(simulation.ARENAS['square_bridge']['bridge'])  # (5.0) bridge half-width
 
 # Squiggle arena constants (must match simulation.py)
-SQUIGGLE_HALF_WIDTH = 5.0  # Path half-width (10 voxels wide)
-SQUIGGLE_SEG_SPACING = 21.0  # Center-to-center spacing between vertical segments (11 voxel gap)
-SQUIGGLE_SEG_HALF_LEN = 20.0  # Half-length of each vertical segment (z direction)
+SQUIGGLE_HALF_WIDTH = float(simulation.ARENAS['squiggle']['half_width'])  # (5.0) path half-width
+SQUIGGLE_SEG_SPACING = float(simulation.ARENAS['squiggle']['spacing'])  # (21.0) segment center spacing
+SQUIGGLE_SEG_HALF_LEN = float(simulation.ARENAS['squiggle']['seg_half_len'])  # (20.0) segment half-length
 SQUIGGLE_NUM_SEGS = 5  # Number of vertical segments
-SQUIGGLE_SPAWN_X = 42.0  # Spawn distance from center (on outermost segments)
+SQUIGGLE_SPAWN_X = 2.0 * SQUIGGLE_SEG_SPACING  # (42.0) spawn on the outermost segments
 
 # Ring-spawn tuning for players 3/4 (fractions/distances are the ONLY thing
 # to edit when tuning arenas for more players later)
@@ -5568,12 +5568,18 @@ def _build_bomb_landing_spots():
     # floor numpy mirror — no GPU sync at all now.
     _fh = floor_height_np
     _has = _fh > -500.0
-    _ok = (_has[38:91, 38:91]
-           & _has[34:87, 38:91] & _has[42:95, 38:91]
-           & _has[38:91, 34:87] & _has[38:91, 42:95])
-    _gx_grid, _gz_grid = np.meshgrid(np.arange(38, 91) - 64,
-                                     np.arange(38, 91) - 64, indexing='ij')
-    _ok &= (_gx_grid * _gx_grid + _gz_grid * _gz_grid) <= 26 * 26
+    # Landing zone radius follows the arena size (26 at today's sizes ->
+    # window 38..90, identical to the old hard-coded slices). Clamped so the
+    # +-4 footprint probes stay inside the 128 grid.
+    _R = int(round(26 * simulation.arena_hazard_scale()))
+    _lo = max(4, 64 - _R)
+    _hi = min(124, 64 + _R + 1)
+    _ok = (_has[_lo:_hi, _lo:_hi]
+           & _has[_lo - 4:_hi - 4, _lo:_hi] & _has[_lo + 4:_hi + 4, _lo:_hi]
+           & _has[_lo:_hi, _lo - 4:_hi - 4] & _has[_lo:_hi, _lo + 4:_hi + 4])
+    _gx_grid, _gz_grid = np.meshgrid(np.arange(_lo, _hi) - 64,
+                                     np.arange(_lo, _hi) - 64, indexing='ij')
+    _ok &= (_gx_grid * _gx_grid + _gz_grid * _gz_grid) <= _R * _R
     _ii, _kk = np.nonzero(_ok)
     return [(float(_gx_grid[_i, _k]), float(_gz_grid[_i, _k]))
             for _i, _k in zip(_ii, _kk)]
@@ -5587,8 +5593,9 @@ def begin_bomb_portal():
     global bomb_portal_nx, bomb_portal_ny, bomb_portal_nz, bomb_portal_spin
     global bomb_portal_vx, bomb_portal_vy, bomb_portal_vz, bomb_landing_spots
     _a = random.uniform(0.0, 6.28318)
-    bomb_portal_x = math.cos(_a) * BOMB_PORTAL_R
-    bomb_portal_z = math.sin(_a) * BOMB_PORTAL_R
+    _pr = BOMB_PORTAL_R * simulation.arena_hazard_scale()  # stays at the board edge on resized arenas
+    bomb_portal_x = math.cos(_a) * _pr
+    bomb_portal_z = math.sin(_a) * _pr
     bomb_portal_y = BOMB_PORTAL_HEIGHT
     # Landing spot from the arena's precomputed valid-cell list (guaranteed
     # floor under the bomb's whole footprint on ANY board shape)
@@ -9159,74 +9166,74 @@ bb_tip_immune = ti.field(ti.i32, shape=())  # 1 = skip board break tipping for c
 
 # Donut mode state for GPU kernels (inner edge tipping)
 donut_mode_active = ti.field(ti.i32, shape=())  # 1 if donut mode, 0 otherwise
-DONUT_INNER_EDGE_RADIUS = 13.0  # Inner pit radius for tipping detection
+DONUT_INNER_EDGE_RADIUS = float(simulation.ARENAS['donut']['inner'])  # (13.0) inner pit radius for tipping
 
 # X stage mode state for GPU kernels (corner tipping)
 x_stage_mode_active = ti.field(ti.i32, shape=())  # 1 if x stage mode, 0 otherwise
-X_STAGE_ARM_HALF_WIDTH_GPU = 12.0  # Half-width of each arm for edge detection
+X_STAGE_ARM_HALF_WIDTH_GPU = X_STAGE_ARM_HALF_WIDTH  # (12.0) arm half-width for edge detection
 
 # Barbell mode state for GPU kernels
 barbell_mode_active = ti.field(ti.i32, shape=())  # 1 if barbell mode, 0 otherwise
-BARBELL_LEFT_CENTER_X_GPU = 42.0 - 64.0  # -22 (world coords)
-BARBELL_RIGHT_CENTER_X_GPU = 86.0 - 64.0  # +22 (world coords)
-BARBELL_CIRCLE_RADIUS_GPU = 20.0
-BARBELL_BRIDGE_HALF_WIDTH_GPU = 6.0
+BARBELL_LEFT_CENTER_X_GPU = BARBELL_LEFT_CENTER_X  # (-22)
+BARBELL_RIGHT_CENTER_X_GPU = BARBELL_RIGHT_CENTER_X  # (+22)
+BARBELL_CIRCLE_RADIUS_GPU = BARBELL_CIRCLE_RADIUS  # (20.0)
+BARBELL_BRIDGE_HALF_WIDTH_GPU = BARBELL_BRIDGE_HALF_WIDTH  # (6.0)
 
 # Figure 8 mode state for GPU kernels
 figure8_mode_active = ti.field(ti.i32, shape=())  # 1 if figure 8 mode, 0 otherwise
-FIGURE8_LEFT_CENTER_X_GPU = -18.0
-FIGURE8_RIGHT_CENTER_X_GPU = 18.0
-FIGURE8_CIRCLE_RADIUS_GPU = 18.0
-FIGURE8_PATH_HALF_WIDTH_GPU = 6.0
+FIGURE8_LEFT_CENTER_X_GPU = FIGURE8_LEFT_CENTER_X  # (-18.0)
+FIGURE8_RIGHT_CENTER_X_GPU = FIGURE8_RIGHT_CENTER_X  # (18.0)
+FIGURE8_CIRCLE_RADIUS_GPU = FIGURE8_CIRCLE_RADIUS  # (18.0)
+FIGURE8_PATH_HALF_WIDTH_GPU = FIGURE8_PATH_HALF_WIDTH  # (6.0)
 
 # Yin-Yang mode state for GPU kernels
 yinyang_mode_active = ti.field(ti.i32, shape=())  # 1 if yin-yang mode, 0 otherwise
-YINYANG_OUTER_RADIUS_GPU = 38.0
-YINYANG_INNER_RADIUS_GPU = 26.0
-YINYANG_BRIDGE_HALF_WIDTH_GPU = 5.0
-YINYANG_CURVE_RADIUS_GPU = YINYANG_INNER_RADIUS_GPU * 0.8  # 20.8 - wider, gentler arcs
+YINYANG_OUTER_RADIUS_GPU = YINYANG_OUTER_RADIUS  # (38.0)
+YINYANG_INNER_RADIUS_GPU = YINYANG_INNER_RADIUS  # (26.0)
+YINYANG_BRIDGE_HALF_WIDTH_GPU = YINYANG_BRIDGE_HALF_WIDTH  # (5.0)
+YINYANG_CURVE_RADIUS_GPU = YINYANG_CURVE_RADIUS  # (20.8)
 
 # Hourglass mode state for GPU kernels
 hourglass_mode_active = ti.field(ti.i32, shape=())  # 1 if hourglass mode, 0 otherwise
-HOURGLASS_LENGTH_GPU = 32.0  # Half-length from center to tip
-HOURGLASS_WAIST_GPU = 6.0  # Half-width at the narrow center
+HOURGLASS_LENGTH_GPU = float(simulation.ARENAS['hourglass']['half_len'])  # (32.0) half-length center to tip
+HOURGLASS_WAIST_GPU = float(simulation.ARENAS['hourglass']['waist'])  # (6.0) half-width at the waist
 
 # Square Bridge mode state for GPU kernels
 square_bridge_mode_active = ti.field(ti.i32, shape=())  # 1 if square bridge mode, 0 otherwise
-SQUARE_BRIDGE_OUTER_X_GPU = 38.0  # Outer rectangle half-length (x-axis)
-SQUARE_BRIDGE_OUTER_Z_GPU = 25.0  # Outer rectangle half-width (z-axis)
-SQUARE_BRIDGE_INNER_X_GPU = 28.0  # Inner hole half-length
-SQUARE_BRIDGE_INNER_Z_GPU = 15.0  # Inner hole half-width
-SQUARE_BRIDGE_BRIDGE_HALF_GPU = 5.0  # Bridge half-width (z direction)
+SQUARE_BRIDGE_OUTER_X_GPU = SQUARE_BRIDGE_OUTER_X  # (38.0)
+SQUARE_BRIDGE_OUTER_Z_GPU = SQUARE_BRIDGE_OUTER_Z  # (25.0)
+SQUARE_BRIDGE_INNER_X_GPU = SQUARE_BRIDGE_INNER_X  # (28.0)
+SQUARE_BRIDGE_INNER_Z_GPU = SQUARE_BRIDGE_INNER_Z  # (15.0)
+SQUARE_BRIDGE_BRIDGE_HALF_GPU = SQUARE_BRIDGE_BRIDGE_HALF  # (5.0)
 
 # Square mode state for GPU kernels
 square_mode_active = ti.field(ti.i32, shape=())  # 1 if square mode, 0 otherwise
-SQUARE_HALF_SIZE_GPU = 32.0  # Half-size of the square platform
+SQUARE_HALF_SIZE_GPU = float(simulation.ARENAS['square']['half'])  # (32.0) half-size of the square
 
 # Cut Square mode state for GPU kernels
 cut_square_mode_active = ti.field(ti.i32, shape=())  # 1 if cut square mode, 0 otherwise
-CUT_SQUARE_HALF_SIZE_GPU = 32.0  # Outer half-size (same 64x64 footprint)
-CUT_SQUARE_INNER_HALF_GPU = 22.0  # Inner hole half-size (44x44 hole)
-CUT_SQUARE_BRIDGE_HALF_GPU = 5.0  # Diagonal bridge half-width
+CUT_SQUARE_HALF_SIZE_GPU = float(simulation.ARENAS['cut_square']['half'])  # (32.0) outer half-size
+CUT_SQUARE_INNER_HALF_GPU = float(simulation.ARENAS['cut_square']['inner'])  # (22.0) hole half-size
+CUT_SQUARE_BRIDGE_HALF_GPU = float(simulation.ARENAS['cut_square']['bridge'])  # (5.0) diagonal bridge half-width
 
 # Squiggle mode state for GPU kernels
 squiggle_mode_active = ti.field(ti.i32, shape=())  # 1 if squiggle mode, 0 otherwise
-SQUIGGLE_HALF_WIDTH_GPU = 5.0  # Path half-width
-SQUIGGLE_SEG_SPACING_GPU = 21.0  # Center-to-center spacing (11 voxel gap)
-SQUIGGLE_SEG_HALF_LEN_GPU = 20.0  # Half-length of vertical segments
+SQUIGGLE_HALF_WIDTH_GPU = SQUIGGLE_HALF_WIDTH  # (5.0)
+SQUIGGLE_SEG_SPACING_GPU = SQUIGGLE_SEG_SPACING  # (21.0)
+SQUIGGLE_SEG_HALF_LEN_GPU = SQUIGGLE_SEG_HALF_LEN  # (20.0)
 
 # Star mode state for GPU kernels
 star_mode_active = ti.field(ti.i32, shape=())  # 1 if star mode, 0 otherwise
-STAR_OUTER_R_GPU = 58.0   # Outer star radius (tip of points, maximized for grid)
-STAR_INNER_R_GPU = 23.0   # Inner star radius (valley between points)
-STAR_BEVEL_GPU = 0.5      # Smooth edge bevel width
+STAR_OUTER_R_GPU = float(simulation.ARENAS['star']['outer'])  # (58.0) tip radius
+STAR_INNER_R_GPU = float(simulation.ARENAS['star']['inner'])  # (23.0) valley radius
+STAR_BEVEL_GPU = float(simulation.ARENAS['star']['bevel'])  # (0.5) edge bevel
 
 # Moving hole hazard GPU fields
 hole_hazard_active = ti.field(ti.i32, shape=())  # 1 if hole active this frame, 0 otherwise
 hole_center_x = ti.field(ti.f32, shape=())       # current hole center X (world space)
 hole_center_z = ti.field(ti.f32, shape=())       # current hole center Z (world space)
 
-HOURGLASS_TIP_GPU = 24.0  # Half-width at the wide ends
+HOURGLASS_TIP_GPU = float(simulation.ARENAS['hourglass']['tip'])  # (24.0) half-width at the wide ends
 HOURGLASS_SLOPE_GPU = (HOURGLASS_TIP_GPU - HOURGLASS_WAIST_GPU) / HOURGLASS_LENGTH_GPU
 
 # Dirty voxel tracking for efficient clearing
@@ -17311,7 +17318,8 @@ def generate_board_break_pattern(rng=None):
 
     elif pattern == 'ring':
         dist = np.sqrt(DI * DI + DK * DK)
-        broken = np.logical_and(dist > BOARD_BREAK_RING_INNER, dist < BOARD_BREAK_RING_OUTER)
+        _bb_hs = simulation.arena_hazard_scale()  # ring radii follow arena size (1.0 today)
+        broken = np.logical_and(dist > BOARD_BREAK_RING_INNER * _bb_hs, dist < BOARD_BREAK_RING_OUTER * _bb_hs)
 
     elif pattern == 'circles':
         # Two random circles, same radius as the hole hazard, guaranteed spacing
@@ -26195,10 +26203,11 @@ try:
         if ice_mode:
             # Two circles on independent Lissajous paths
             t = ice_time * ICE_CIRCLE_SPEED
-            ice1_x = ICE_CIRCLE_BOUNDS * math.sin(t * 1.0)
-            ice1_z = ICE_CIRCLE_BOUNDS * math.cos(t * 0.73)
-            ice2_x = ICE_CIRCLE_BOUNDS * math.sin(t * 1.3 + math.pi)
-            ice2_z = ICE_CIRCLE_BOUNDS * math.cos(t * 0.53 + math.pi)
+            _ice_b = ICE_CIRCLE_BOUNDS * simulation.arena_hazard_scale()  # wander range follows arena size
+            ice1_x = _ice_b * math.sin(t * 1.0)
+            ice1_z = _ice_b * math.cos(t * 0.73)
+            ice2_x = _ice_b * math.sin(t * 1.3 + math.pi)
+            ice2_z = _ice_b * math.cos(t * 0.53 + math.pi)
             r2 = ICE_CIRCLE_RADIUS * ICE_CIRCLE_RADIUS
             for _slot in range(active_player_count):
                 beetle = beetles[_slot]
@@ -27957,19 +27966,22 @@ try:
             # released — steady movement makes the capture->lift->eject cycle reliable
             tornado_phase += PHYSICS_TIMESTEP * TORNADO_MOVE_SPEED
             # Primary sweep: incommensurate frequencies for full arena coverage
-            tx = TORNADO_BOUNDS * math.sin(tornado_phase * 1.0)
-            tz = TORNADO_BOUNDS * math.cos(tornado_phase * 0.7)
+            # Path range follows the arena size (1.0 at today's sizes)
+            _hs = simulation.arena_hazard_scale()
+            _tb = TORNADO_BOUNDS * _hs
+            tx = _tb * math.sin(tornado_phase * 1.0)
+            tz = _tb * math.cos(tornado_phase * 0.7)
             # Secondary wobble: unpredictable direction changes
-            tx += 10.0 * math.sin(tornado_phase * 2.3 + 1.7)
-            tz += 10.0 * math.cos(tornado_phase * 1.9 + 0.8)
+            tx += 10.0 * _hs * math.sin(tornado_phase * 2.3 + 1.7)
+            tz += 10.0 * _hs * math.cos(tornado_phase * 1.9 + 0.8)
             # Tertiary micro-wobble: breaks remaining visual pattern
-            tx += 4.0 * math.sin(tornado_phase * 5.1)
-            tz += 4.0 * math.cos(tornado_phase * 4.3)
+            tx += 4.0 * _hs * math.sin(tornado_phase * 5.1)
+            tz += 4.0 * _hs * math.cos(tornado_phase * 4.3)
             # Clamp to bounds
             tdist = math.sqrt(tx * tx + tz * tz)
-            if tdist > TORNADO_BOUNDS:
-                tx = tx * TORNADO_BOUNDS / tdist
-                tz = tz * TORNADO_BOUNDS / tdist
+            if tdist > _tb:
+                tx = tx * _tb / tdist
+                tz = tz * _tb / tdist
             tornado_x = tx
             tornado_z = tz
 
@@ -28296,7 +28308,10 @@ try:
             # Computed early so cruise can fly toward it
             golden = 1.6180339887
             target_angle = (cycle_count * golden) * 6.2832
-            target_radius = UFO_ORBIT_BOUNDS * 0.6 * (0.5 + 0.5 * math.sin(cycle_count * golden * 2.3))
+            # Orbit/target range follows the arena size (1.0 at today's sizes)
+            _ufo_hs = simulation.arena_hazard_scale()
+            _ufo_ob = UFO_ORBIT_BOUNDS * _ufo_hs
+            target_radius = _ufo_ob * 0.6 * (0.5 + 0.5 * math.sin(cycle_count * golden * 2.3))
             ufo_target_x = math.cos(target_angle) * target_radius
             ufo_target_z = math.sin(target_angle) * target_radius
 
@@ -28310,14 +28325,14 @@ try:
             ufo_phase += PHYSICS_TIMESTEP * UFO_ORBIT_SPEED * speed_mod
 
             # Orbit position (always computed so phase stays in sync)
-            orbit_x = UFO_ORBIT_BOUNDS * math.sin(ufo_phase * 1.0)
-            orbit_z = UFO_ORBIT_BOUNDS * math.cos(ufo_phase * 0.73)
-            orbit_x += 8.0 * math.sin(ufo_phase * 2.1 + 1.3)
-            orbit_z += 8.0 * math.cos(ufo_phase * 1.7 + 0.6)
+            orbit_x = _ufo_ob * math.sin(ufo_phase * 1.0)
+            orbit_z = _ufo_ob * math.cos(ufo_phase * 0.73)
+            orbit_x += 8.0 * _ufo_hs * math.sin(ufo_phase * 2.1 + 1.3)
+            orbit_z += 8.0 * _ufo_hs * math.cos(ufo_phase * 1.7 + 0.6)
             udist = math.sqrt(orbit_x * orbit_x + orbit_z * orbit_z)
-            if udist > UFO_ORBIT_BOUNDS:
-                orbit_x = orbit_x * UFO_ORBIT_BOUNDS / udist
-                orbit_z = orbit_z * UFO_ORBIT_BOUNDS / udist
+            if udist > _ufo_ob:
+                orbit_x = orbit_x * _ufo_ob / udist
+                orbit_z = orbit_z * _ufo_ob / udist
 
             if current_phase == 0:
                 # Cruise: free orbit first half, steer toward target second half
@@ -28502,10 +28517,11 @@ try:
         if ice_mode:
             ice_time += PHYSICS_TIMESTEP
             t = ice_time * ICE_CIRCLE_SPEED
-            ic1_x = ICE_CIRCLE_BOUNDS * math.sin(t * 1.0)
-            ic1_z = ICE_CIRCLE_BOUNDS * math.cos(t * 0.73)
-            ic2_x = ICE_CIRCLE_BOUNDS * math.sin(t * 1.3 + math.pi)
-            ic2_z = ICE_CIRCLE_BOUNDS * math.cos(t * 0.53 + math.pi)
+            _ice_b = ICE_CIRCLE_BOUNDS * simulation.arena_hazard_scale()  # wander range follows arena size
+            ic1_x = _ice_b * math.sin(t * 1.0)
+            ic1_z = _ice_b * math.cos(t * 0.73)
+            ic2_x = _ice_b * math.sin(t * 1.3 + math.pi)
+            ic2_z = _ice_b * math.cos(t * 0.53 + math.pi)
             simulation.update_ice_patches(ic1_x, ic1_z, ic2_x, ic2_z, ICE_CIRCLE_RADIUS)
             renderer.ice_params[None] = [ic1_x, ic1_z, ic2_x, ic2_z, ICE_CIRCLE_RADIUS]
 
@@ -28514,8 +28530,9 @@ try:
             hole_time += PHYSICS_TIMESTEP
             if not beetle_ball.active:
                 t = hole_time * HOLE_SPEED
-                hole_x = HOLE_WANDER_RANGE * math.sin(t * 1.0)
-                hole_z = HOLE_WANDER_RANGE * math.cos(t * 0.73)
+                _hole_w = HOLE_WANDER_RANGE * simulation.arena_hazard_scale()  # wander follows arena size
+                hole_x = _hole_w * math.sin(t * 1.0)
+                hole_z = _hole_w * math.cos(t * 0.73)
                 hole_hazard_active[None] = 1
                 hole_center_x[None] = float(hole_x)
                 hole_center_z[None] = float(hole_z)
@@ -28552,7 +28569,9 @@ try:
                     golden = 1.6180339887
                     comet_strip_angle = (comet_cycle_count * golden) * 6.2832
                     wander_angle = comet_cycle_count * golden * 2.3
-                    wander_r = COMET_WANDER_RANGE * 0.4 * (0.5 + 0.5 * math.sin(wander_angle))
+                    # Comet field spread follows the arena size (1.0 at today's sizes)
+                    _cm_hs = simulation.arena_hazard_scale()
+                    wander_r = COMET_WANDER_RANGE * _cm_hs * 0.4 * (0.5 + 0.5 * math.sin(wander_angle))
                     comet_strip_cx = math.cos(wander_angle) * wander_r
                     comet_strip_cz = math.sin(wander_angle) * wander_r
                     comet_impacts.clear()
@@ -28569,11 +28588,11 @@ try:
                         if pattern == 0:
                             # LINE — comets along a rotated strip (original)
                             t_along = (i + 0.5) / COMET_COUNT - 0.5
-                            local_x = t_along * COMET_STRIP_LENGTH
-                            local_z = (comet_rng.random() - 0.5) * COMET_STAGGER_RANGE * 2.0
+                            local_x = t_along * COMET_STRIP_LENGTH * _cm_hs
+                            local_z = (comet_rng.random() - 0.5) * COMET_STAGGER_RANGE * 2.0 * _cm_hs
                         elif pattern == 1:
                             # CIRCLE — ring of comets
-                            ring_radius = 26.0 + comet_rng.uniform(-3.0, 3.0)
+                            ring_radius = (26.0 + comet_rng.uniform(-3.0, 3.0)) * _cm_hs
                             angle_i = (i / COMET_COUNT) * 6.2832 + comet_rng.uniform(-0.15, 0.15)
                             local_x = math.cos(angle_i) * ring_radius
                             local_z = math.sin(angle_i) * ring_radius
@@ -28581,7 +28600,7 @@ try:
                             # CLUSTER — tight group around center, with minimum spacing
                             min_spacing_sq = (COMET_SPOT_RADIUS * 2.0) ** 2
                             for _attempt in range(20):
-                                cluster_r = comet_rng.uniform(2.0, 14.0)
+                                cluster_r = comet_rng.uniform(2.0, 14.0) * _cm_hs
                                 cluster_a = comet_rng.uniform(0, 6.2832)
                                 local_x = math.cos(cluster_a) * cluster_r
                                 local_z = math.sin(cluster_a) * cluster_r
