@@ -137,12 +137,42 @@ Data model per arena:
    user keeps those), hazard SIZES (tornado/ice/hole radius).
 3. **Spawn system** — per-arena spawn sets (auto-generated + hand-tuned),
    4P start, team start, scored respawn. Fixes the donut-hole 4P respawn.
+   **ATTEMPTED + REVERTED 2026-12-18** (user: "not what we need, figure out 4P
+   spawns later"). The attempt (per-arena hand-placed 3-4P layouts x hazard scale,
+   2P kept identical) is NOT in the code. Revisit with the user's own spawn ideas.
 4. **Validator** (dev tool, user-triggered only): for every arena, every
    spawn has floor + margin; every hazard range stays on the floor; prints
    a report. Run after any size change.
 5. **Resize pass** (user's ask): hourglass, donut, other small arenas — tune
    numbers in the table, validator, bot matches, feel check.
+   **FIRST PASS APPLIED 2026-12-18 (uncommitted, awaiting feel test):**
+   floor voxels (circle reference 3209): hourglass 1973 -> 3105
+   (half_len 32->40, waist 6->8, tip 24->30), figure8 2457 -> 3197
+   (center_off/circle_r 18->20, half_width 6->7), x_stage 2481 -> 3209
+   (r 32->36, arm 12->14), barbell 2577 -> 3369 (center_off 22->25,
+   circle_r 20->23), donut 2680 -> 3524 (r 32->36, inner 13 kept).
+   Hazard scales 1.12-1.25. Figure-8 2P spawn now derived (loop center +
+   radius = 40; was hard-coded 36 = only 3 voxels inside the new path).
+   All resized arenas' 2P spawns verified on floor (+-4 voxels, 100%).
+   Unchanged: circle, ball, yinyang, square, square bridge, cut square,
+   star, squiggle.
 6. Optional: ARENA SCALE dev slider; new arenas via the recipe.
+
+## New arena: TRI-PAD (2026-12-18, uncommitted, awaiting play test)
+Three round pads (r16) at 90/210/330 deg, 32 from center, joined pairwise by
+bridges (half-width 5); pit in the middle. Floor 3132 voxels (~circle).
+Wired via the old per-arena pattern (tripad_mode / tripad_mode_active,
+mirroring star_mode): builder + SDF mode 13 + edge-tipping block, overlay
+menu entry 'TRI-PAD' + legacy imgui button, every other arena turns it off,
+network game options byte (PROTOCOL v8, 27 bytes, all 25 send sites),
+guest apply block, 2P spawns on the two south pads facing each other,
+respawn hover (pit), boot warmup. Hazard ref extent 36 -> scale 1.33 so
+hazards roam out over the pads. Headless checks: SDF sign matches floor
+10914/10914; spawns 100% floor +-4; edge-tipping analytic vs built floor:
+38 boundary-cell differences (float rounding at the rim). Shape picture:
+scratchpad tripad.png. LESSON: adding an arena via the per-mode-boolean
+pattern touches ~40 sites (wired by a counted-regex patch script) — a
+single `arena_mode` selector refactor would make the next one trivial.
 
 ## Decisions (user, 2026-12-18)
 - **Circle + ball mode: KEEP as they are** (user: "great"). A bigger circle

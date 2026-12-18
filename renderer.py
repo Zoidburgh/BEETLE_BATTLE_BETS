@@ -369,6 +369,8 @@ def load_sdf_params():
     _sq_name = 'cut_square' if getattr(simulation, 'CURRENT_ARENA', '') == 'cut_square' else 'square'
     p[11, :1] = [A[_sq_name]['half']]
     p[12, :2] = [A['star']['outer'], A['star']['inner']]
+    tp = A['tripad']
+    p[13, :3] = [tp['pad_r'], tp['pad_dist'], tp['bridge']]
     sdf_params.from_numpy(p)
 
 
@@ -774,6 +776,18 @@ def stone_texture_color(color: ti.math.vec3, ci: ti.i32, ck: ti.i32) -> ti.math.
     return color * (1.0 + q_shift + fine) + warm
 
 @ti.func
+def _seg_dist_r(px, pz, ax, az, bx, bz):
+    """Distance from point p to segment a-b (Tri-Pad bridges)."""
+    abx = bx - ax
+    abz = bz - az
+    t = ((px - ax) * abx + (pz - az) * abz) / (abx * abx + abz * abz)
+    t = ti.max(0.0, ti.min(1.0, t))
+    dx = px - (ax + t * abx)
+    dz = pz - (az + t * abz)
+    return ti.sqrt(dx * dx + dz * dz)
+
+
+@ti.func
 def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
     """Signed distance function for arena shapes. Negative=inside, positive=outside.
     Dimensions come from sdf_params (filled from simulation.ARENAS by
@@ -902,6 +916,22 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
     elif mode == 11:
         # Square (also cut square's outer edge): half-size p0 (32)
         d = ti.max(ti.abs(x) - p0, ti.abs(z) - p0)
+    elif mode == 13:
+        # Tri-Pad: pads r=p0 (18) at distance p1 (26), angles 90/210/330 deg,
+        # joined pairwise by bridges of half-width p2 (5)
+        c0x = p1 * ti.cos(1.5707963)
+        c0z = p1 * ti.sin(1.5707963)
+        c1x = p1 * ti.cos(3.6651914)
+        c1z = p1 * ti.sin(3.6651914)
+        c2x = p1 * ti.cos(5.7595865)
+        c2z = p1 * ti.sin(5.7595865)
+        d_pads = ti.min(ti.sqrt((x - c0x) ** 2 + (z - c0z) ** 2),
+                        ti.min(ti.sqrt((x - c1x) ** 2 + (z - c1z) ** 2),
+                               ti.sqrt((x - c2x) ** 2 + (z - c2z) ** 2))) - p0
+        d_br = ti.min(_seg_dist_r(x, z, c0x, c0z, c1x, c1z),
+                      ti.min(_seg_dist_r(x, z, c1x, c1z, c2x, c2z),
+                             _seg_dist_r(x, z, c2x, c2z, c0x, c0z))) - p2
+        d = ti.min(d_pads, d_br)
     elif mode == 12:
         # Star: 5-pointed star with straight edges (tip points up +Z)
         dist = ti.sqrt(x * x + z * z)

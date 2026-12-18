@@ -40,7 +40,10 @@ except Exception as e:
 # Protocol version - bump whenever a packet format changes incompatibly.
 # Carried in MSG_READY (guest->host) and MSG_START (host->guest); a mismatch
 # refuses the match with a clear message instead of desyncing silently.
-PROTOCOL_VERSION = 7  # v7 (2026-12-16, HAZARD SYNC v7 Phase 1): state sync
+PROTOCOL_VERSION = 8  # v8 (2026-12-18): game options +tripad_mode (27 bytes);
+                      # arena table resize (donut/x-stage/barbell/figure8/
+                      # hourglass) — mixed builds would build different floors.
+                      # v7 (2026-12-16, HAZARD SYNC v7 Phase 1): state sync
                       # carries N ball blocks (game balls 0-2 + bomb id 3,
                       # with fuse); game options +bomb_mode/mine_mode/
                       # ball_count; MSG_BALL_EXPLODE carries the ball index;
@@ -942,12 +945,13 @@ class NetworkManager:
 
     def send_game_options(self, referee_enabled, ball_active, donut_mode=False, x_stage_mode=False, barbell_mode=False, yinyang_mode=False, hourglass_mode=False, tornado_mode=False, sandstorm_mode=False, ufo_mode=False, ice_mode=False, figure8_mode=False, squiggle_mode=False, hole_mode=False, comet_mode=False, square_mode=False, cut_square_mode=False, board_break_mode=False, star_mode=False,
                           game_mode=0, team_of_slot=(0, 0, 0, 0), lives_per_player=0,
-                          bomb_mode=False, mine_mode=False, ball_count=1):
+                          bomb_mode=False, mine_mode=False, ball_count=1, tripad_mode=False):
         """
         Host sends game options to guest.
-        Packet (v7, 26 bytes): [type:1] + 19 mode flags + [game_mode:1]
+        Packet (v8, 27 bytes): [type:1] + 19 mode flags + [game_mode:1]
         [team_of_slot packed 2 bits/slot:1] [lives_per_player:1]
         [bomb_mode:1] [mine_mode:1] [ball_count:1]  (v7 additions)
+        [tripad_mode:1]  (v8)
         game_mode: 0=FFA-score (reserved: 1=FFA-lives, 2=2v2-score, 3=2v2-ball)
         The trailing 3 fields are parsed/stored but only mode 0 ships today —
         they exist so 2v2/lives modes are handler work, not a protocol bump.
@@ -962,7 +966,7 @@ class NetworkManager:
                 lives_per_player = 3
         teams_packed = ((team_of_slot[0] & 3) | ((team_of_slot[1] & 3) << 2) |
                         ((team_of_slot[2] & 3) << 4) | ((team_of_slot[3] & 3) << 6))
-        data = struct.pack('>BBBBBBBBBBBBBBBBBBBBBBBBBB', MSG_GAME_OPTIONS,
+        data = struct.pack('>BBBBBBBBBBBBBBBBBBBBBBBBBBB', MSG_GAME_OPTIONS,
                           1 if referee_enabled else 0,
                           1 if ball_active else 0,
                           1 if donut_mode else 0,
@@ -987,7 +991,8 @@ class NetworkManager:
                           lives_per_player & 0xFF,
                           1 if bomb_mode else 0,
                           1 if mine_mode else 0,
-                          max(1, min(3, int(ball_count))))
+                          max(1, min(3, int(ball_count))),
+                          1 if tripad_mode else 0)  # v8
         self._broadcast(data, reliable=True)
 
     def send_ball_explode(self, pos_x, pos_y, pos_z, ball_index=0):
@@ -1494,7 +1499,7 @@ class NetworkManager:
             # Host sends game options (guest receives). v5: 23 bytes with
             # trailing game_mode / packed teams / lives (stored for future
             # 2v2 and lives modes; only mode 0 exists today)
-            if len(data) >= 26 and not self.is_host:
+            if len(data) >= 27 and not self.is_host:
                 _, referee_enabled, ball_active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode = struct.unpack('>BBBBBBBBBBBBBBBBBBBB', data[:20])
                 game_mode = data[20]
                 teams_packed = data[21]
@@ -1502,6 +1507,7 @@ class NetworkManager:
                 bomb_mode = data[23]      # v7
                 mine_mode = data[24]      # v7
                 ball_count = max(1, min(3, data[25]))  # v7
+                tripad_mode = data[26]    # v8
                 self.game_mode = game_mode
                 self.team_of_slot = tuple((teams_packed >> (2 * s)) & 3 for s in range(4))
                 self.lives_per_player = lives_per_player
@@ -1531,6 +1537,7 @@ class NetworkManager:
                     'bomb_mode': bomb_mode == 1,
                     'mine_mode': mine_mode == 1,
                     'ball_count': ball_count,
+                    'tripad_mode': tripad_mode == 1,
                 }
                 print(f"[Network] Received game options: referee={referee_enabled}, ball={ball_active}, donut={donut_mode}, x_stage={x_stage_mode}, barbell={barbell_mode}, yinyang={yinyang_mode}, hourglass={hourglass_mode}, tornado={tornado_mode}, sandstorm={sandstorm_mode}, ufo={ufo_mode}, ice={ice_mode}, figure8={figure8_mode}, squiggle={squiggle_mode}, hole={hole_mode}, comet={comet_mode}, square={square_mode}, cut_square={cut_square_mode}, board_break={board_break_mode}, star={star_mode}")
 

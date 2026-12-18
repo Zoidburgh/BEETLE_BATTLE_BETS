@@ -3657,7 +3657,7 @@ def reset_match():
     global bomb_mode, bomb_cooldown_timer, bomb_fuse_timer, bomb_portal_phase, bomb_portal_timer
     global physics_frame
     global opponent_disconnected, opponent_left_gracefully, disconnect_timer, reconnect_banner_timer
-    global donut_mode, x_stage_mode, barbell_mode, figure8_mode, yinyang_mode, square_bridge_mode, square_mode, cut_square_mode, squiggle_mode, star_mode
+    global donut_mode, x_stage_mode, barbell_mode, figure8_mode, yinyang_mode, square_bridge_mode, square_mode, cut_square_mode, squiggle_mode, star_mode, tripad_mode
     global tornado_mode, tornado_time, tornado_x, tornado_z, tornado_dust_timer, tornado_phase
     global sandstorm_mode, sandstorm_time, sandstorm_dust_timer, sandstorm_force_intensity, debris_cleanup_was_high
     global ufo_mode, ufo_time, ufo_phase, ufo_x, ufo_z, ufo_target_x, ufo_target_z, ufo_dust_timer, ufo_prev_x, ufo_prev_z
@@ -4337,6 +4337,7 @@ squiggle_mode = False
 
 # Star arena mode (5-pointed star platform)
 star_mode = False
+tripad_mode = False  # TRI-PAD arena (2026-12-18)
 
 # Arena transition effect
 arena_transition_active = False
@@ -4442,10 +4443,13 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
             return (BARBELL_RIGHT_CENTER_X, 0.0, math.pi)  # Right circle, face left
     elif figure8_mode:
         # Spawn on tips (outermost points of each loop)
+        # Outer tip of each loop = loop center + loop radius (from the arena
+        # table: 18+18 = 36 originally, 20+20 = 40 after the 2026-12-18 resize)
+        _f8_tip = FIGURE8_RIGHT_CENTER_X + FIGURE8_CIRCLE_RADIUS
         if for_blue:
-            return (-36.0, 0.0, 0.0)   # Left tip of left loop, face right
+            return (-_f8_tip, 0.0, 0.0)   # Left tip of left loop, face right
         else:
-            return (36.0, 0.0, math.pi) # Right tip of right loop, face left
+            return (_f8_tip, 0.0, math.pi) # Right tip of right loop, face left
     elif yinyang_mode:
         # Spawn on opposite sides of the ring
         ring_spawn_radius = (YINYANG_INNER_RADIUS + YINYANG_OUTER_RADIUS) / 2  # Middle of ring
@@ -4486,6 +4490,14 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
             return (-SQUIGGLE_SPAWN_X, 0.0, 0.0)  # Left end, face right
         else:
             return (SQUIGGLE_SPAWN_X, 0.0, math.pi)  # Right end, face left
+    elif tripad_mode:
+        # Tri-Pad: the two south pads (210 / 330 deg), facing each other;
+        # the north pad is the contested third territory
+        _tp = simulation.tripad_pad_centers()
+        if for_blue:
+            return (_tp[1][0], _tp[1][1], 0.0)        # SW pad, face +x
+        else:
+            return (_tp[2][0], _tp[2][1], math.pi)    # SE pad, face -x
     elif star_mode:
         # Spawn in center like default circle arena
         if is_initial:
@@ -9167,6 +9179,9 @@ bb_tip_immune = ti.field(ti.i32, shape=())  # 1 = skip board break tipping for c
 # Donut mode state for GPU kernels (inner edge tipping)
 donut_mode_active = ti.field(ti.i32, shape=())  # 1 if donut mode, 0 otherwise
 DONUT_INNER_EDGE_RADIUS = float(simulation.ARENAS['donut']['inner'])  # (13.0) inner pit radius for tipping
+# Outer tipping edge = radius - 2 (same inset as the circle's 32 -> ARENA_EDGE_RADIUS 30)
+DONUT_OUTER_EDGE_GPU = float(simulation.ARENAS['donut']['r']) - 2.0
+X_STAGE_OUTER_EDGE_GPU = float(simulation.ARENAS['x_stage']['r']) - 2.0
 
 # X stage mode state for GPU kernels (corner tipping)
 x_stage_mode_active = ti.field(ti.i32, shape=())  # 1 if x stage mode, 0 otherwise
@@ -9224,6 +9239,15 @@ SQUIGGLE_SEG_HALF_LEN_GPU = SQUIGGLE_SEG_HALF_LEN  # (20.0)
 
 # Star mode state for GPU kernels
 star_mode_active = ti.field(ti.i32, shape=())  # 1 if star mode, 0 otherwise
+
+# Tri-Pad mode state for GPU kernels (edge tipping) — from the arena table
+tripad_mode_active = ti.field(ti.i32, shape=())  # 1 if tri-pad mode, 0 otherwise
+TRIPAD_PAD_R_GPU = float(simulation.ARENAS['tripad']['pad_r'])
+TRIPAD_BRIDGE_GPU = float(simulation.ARENAS['tripad']['bridge'])
+_tp_c = simulation.tripad_pad_centers()
+TRIPAD_C0X_GPU, TRIPAD_C0Z_GPU = float(_tp_c[0][0]), float(_tp_c[0][1])
+TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU = float(_tp_c[1][0]), float(_tp_c[1][1])
+TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU = float(_tp_c[2][0]), float(_tp_c[2][1])
 STAR_OUTER_R_GPU = float(simulation.ARENAS['star']['outer'])  # (58.0) tip radius
 STAR_INNER_R_GPU = float(simulation.ARENAS['star']['inner'])  # (23.0) valley radius
 STAR_BEVEL_GPU = float(simulation.ARENAS['star']['bevel'])  # (0.5) edge bevel
@@ -14071,7 +14095,15 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
                         dist_from_center = ti.sqrt((world_x_v - arena_center_x)**2 + (world_z_v - arena_center_z)**2)
 
                         # Check outer edge OR inner edge (donut pit) OR corner (X stage)
-                        is_over_edge = dist_from_center > ARENA_EDGE_RADIUS
+                        # Outer edge radius per arena (2-voxel inset, as the
+                        # circle's 32 -> 30): donut / X stage were resized
+                        # 2026-12-18 and used to share the circle's 30
+                        _edge_r = ARENA_EDGE_RADIUS
+                        if donut_mode_active[None] == 1:
+                            _edge_r = DONUT_OUTER_EDGE_GPU
+                        elif x_stage_mode_active[None] == 1:
+                            _edge_r = X_STAGE_OUTER_EDGE_GPU
+                        is_over_edge = dist_from_center > _edge_r
                         if donut_mode_active[None] == 1 and dist_from_center < DONUT_INNER_EDGE_RADIUS:
                             is_over_edge = 1
                         # X stage: check if in corner (not in N/S or E/W arm)
@@ -14081,7 +14113,7 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
                             in_ns_arm = ti.abs(rel_x) <= X_STAGE_ARM_HALF_WIDTH_GPU
                             in_ew_arm = ti.abs(rel_z) <= X_STAGE_ARM_HALF_WIDTH_GPU
                             # In corner if within arena radius but NOT in either arm
-                            if dist_from_center <= ARENA_EDGE_RADIUS and not in_ns_arm and not in_ew_arm:
+                            if dist_from_center <= _edge_r and not in_ns_arm and not in_ew_arm:
                                 is_over_edge = 1
                         # Barbell: check if in left circle, right circle, or bridge
                         if barbell_mode_active[None] == 1:
@@ -14252,6 +14284,24 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
                                 r_boundary = r1
                             sdf = dist - r_boundary
                             if sdf <= STAR_BEVEL_GPU:
+                                is_over_edge = 0
+                            else:
+                                is_over_edge = 1
+
+                        # Tri-Pad: three pads + three bridges (from the arena table)
+                        if tripad_mode_active[None] == 1:
+                            rel_x = world_x_v - arena_center_x
+                            rel_z = world_z_v - arena_center_z
+                            on_tp = 0
+                            if ((rel_x - TRIPAD_C0X_GPU) ** 2 + (rel_z - TRIPAD_C0Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2 or
+                                    (rel_x - TRIPAD_C1X_GPU) ** 2 + (rel_z - TRIPAD_C1Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2 or
+                                    (rel_x - TRIPAD_C2X_GPU) ** 2 + (rel_z - TRIPAD_C2Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2):
+                                on_tp = 1
+                            elif (simulation._seg_dist(rel_x, rel_z, TRIPAD_C0X_GPU, TRIPAD_C0Z_GPU, TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU) <= TRIPAD_BRIDGE_GPU or
+                                  simulation._seg_dist(rel_x, rel_z, TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU, TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU) <= TRIPAD_BRIDGE_GPU or
+                                  simulation._seg_dist(rel_x, rel_z, TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU, TRIPAD_C0X_GPU, TRIPAD_C0Z_GPU) <= TRIPAD_BRIDGE_GPU):
+                                on_tp = 1
+                            if on_tp == 1:
                                 is_over_edge = 0
                             else:
                                 is_over_edge = 1
@@ -15430,6 +15480,9 @@ def update_pending_arena_switch(dt):
         elif mode_name == 'star':
             simulation.init_star_arena()
             renderer.set_arena_snap(12)
+        elif mode_name == 'tripad':
+            simulation.init_tripad_arena()
+            renderer.set_arena_snap(13)
         elif mode_name == 'ball':
             simulation.init_beetle_arena()
             renderer.set_arena_snap(8)
@@ -15468,6 +15521,9 @@ def update_pending_arena_switch(dt):
             elif star_mode:
                 simulation.init_star_arena()
                 renderer.set_arena_snap(12)
+            elif tripad_mode:
+                simulation.init_tripad_arena()
+                renderer.set_arena_snap(13)
             else:
                 simulation.init_beetle_arena()
                 renderer.set_arena_snap(1)
@@ -22254,6 +22310,7 @@ ARENA_MODES = [
     ('CUT SQ', 'cut_square'),
     ('SQUIGGLE', 'squiggle'),
     ('STAR', 'star'),
+    ('TRI-PAD', 'tripad'),
 ]
 
 # Background theme definitions
@@ -22788,6 +22845,7 @@ def _overlay_get_state():
     elif cut_square_mode: active_arena = 'cut_square'
     elif squiggle_mode: active_arena = 'squiggle'
     elif star_mode: active_arena = 'star'
+    elif tripad_mode: active_arena = 'tripad'
     # Beetle genetics
     blue_stats = tuple(getattr(window, f'blue_{s[1]}') for s in BEETLE_STATS)
     red_stats = tuple(getattr(window, f'red_{s[1]}') for s in BEETLE_STATS)
@@ -24154,6 +24212,7 @@ simulation.init_yinyang_arena()
 simulation.init_square_bridge_arena()
 simulation.init_square_arena()
 simulation.init_cut_square_arena()
+simulation.init_tripad_arena()
 simulation.init_beetle_arena()  # Restore normal arena
 _t_sdf = time.perf_counter()
 renderer.set_arena_snap(1)
@@ -25039,7 +25098,7 @@ try:
         # every ~2s: 26 bytes, and the guest's apply acts only on CHANGES,
         # so repeats are free. Self-heals late joins and missed toggles.
         if network_manager.is_host and physics_frame % 120 == 0:
-            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
         # v7 Phase 3: re-announce live mines every ~4s (guests ignore ids they
         # already have) — a late joiner or a guest that enabled mines after
         # they spawned still gets the full field. <=4 mines x 18 bytes
@@ -27204,6 +27263,17 @@ try:
                         if not opts.get('donut_mode', False) and not opts.get('x_stage_mode', False) and not opts.get('barbell_mode', False) and not opts.get('figure8_mode', False) and not opts.get('yinyang_mode', False) and not opts.get('hourglass_mode', False) and not opts.get('squiggle_mode', False) and not opts.get('square_mode', False) and not opts.get('cut_square_mode', False) and not opts.get('star_mode', False):
                             queue_arena_switch('normal')
                             print("Normal arena restored (from host)")
+                if opts.get('tripad_mode', False) != tripad_mode:
+                    tripad_mode = opts.get('tripad_mode', False)
+                    tripad_mode_active[None] = 1 if tripad_mode else 0
+                    if tripad_mode:
+                        queue_arena_switch('tripad')
+                        print("TRI-PAD ARENA ENABLED (from host)")
+                    else:
+                        # Only restore normal if no other arena mode is on
+                        if not any(opts.get(_k, False) for _k in ('donut_mode', 'x_stage_mode', 'barbell_mode', 'figure8_mode', 'yinyang_mode', 'hourglass_mode', 'square_bridge_mode', 'square_mode', 'cut_square_mode', 'squiggle_mode', 'star_mode')):
+                            queue_arena_switch('normal')
+                            print("Normal arena restored (from host)")
 
                 # Apply tornado mode state (hazard, independent of arena)
                 if opts.get('tornado_mode', False) != tornado_mode:
@@ -27731,7 +27801,7 @@ try:
                     else:
                         spawn_x, spawn_z, spawn_rot = get_spawn_position(slot)
 
-                    if donut_mode or barbell_mode or figure8_mode or yinyang_mode or hourglass_mode or square_bridge_mode or square_mode or squiggle_mode or cut_square_mode:
+                    if donut_mode or barbell_mode or figure8_mode or yinyang_mode or hourglass_mode or square_bridge_mode or square_mode or squiggle_mode or cut_square_mode or tripad_mode:
                         # Start hover phase - beetle flies from center to spawn point
                         hovering[slot] = True
                         hover_timer[slot] = 0.0
@@ -31542,6 +31612,7 @@ try:
                         cut_square_mode = False; cut_square_mode_active[None] = 0
                         squiggle_mode = False; squiggle_mode_active[None] = 0
                         star_mode = False; star_mode_active[None] = 0
+                        tripad_mode = False; tripad_mode_active[None] = 0
 
                         # Enable selected mode
                         if mode_id == 'circle':
@@ -31614,10 +31685,13 @@ try:
                         elif mode_id == 'star':
                             star_mode = True; star_mode_active[None] = 1
                             queue_arena_switch('star')
+                        elif mode_id == 'tripad':
+                            tripad_mode = True; tripad_mode_active[None] = 1
+                            queue_arena_switch('tripad')
 
                         print(f"Arena -> {label}")
                         if network_manager and network_manager.is_host:
-                            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
                         break  # Only handle one button click
 
             elif overlay_active_tab == 'world' and OVR_CONTENT_Y0 <= my <= OVR_TAB_Y0 and OVR_X0 <= mx <= OVR_X1:
@@ -31735,7 +31809,7 @@ try:
 
                         # Sync to guest
                         if network_manager and network_manager.is_host:
-                            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
                         break
 
                 # --- Biome buttons ---
@@ -32528,11 +32602,14 @@ try:
                 if star_mode:
                     star_mode = False
                     star_mode_active[None] = 0
+                if tripad_mode:
+                    tripad_mode = False
+                    tripad_mode_active[None] = 0
                 queue_arena_switch('normal')
                 print("CIRCLE ARENA - classic ring!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === BALL MODE ===
             ball_button_text = "BEETLE BALL: ON" if beetle_ball.active else "BEETLE BALL: OFF"
@@ -32626,7 +32703,7 @@ try:
                     queue_arena_switch('ball')
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === DONUT MODE ===
             donut_button_text = "DONUT: ON" if donut_mode else "DONUT: OFF"
@@ -32678,13 +32755,16 @@ try:
                     if star_mode:
                         star_mode = False
                         star_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     donut_mode = True
                     donut_mode_active[None] = 1
                     queue_arena_switch('donut')
                     print("DONUT ARENA ENABLED - watch the center pit!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === X STAGE MODE ===
             x_stage_button_text = "X STAGE: ON" if x_stage_mode else "X STAGE: OFF"
@@ -32736,13 +32816,16 @@ try:
                     if star_mode:
                         star_mode = False
                         star_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     x_stage_mode = True
                     x_stage_mode_active[None] = 1
                     queue_arena_switch('x_stage')
                     print("X STAGE ARENA ENABLED - watch the corners!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === BARBELL MODE ===
             barbell_button_text = "BARBELL: ON" if barbell_mode else "BARBELL: OFF"
@@ -32794,13 +32877,16 @@ try:
                     if star_mode:
                         star_mode = False
                         star_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     barbell_mode = True
                     barbell_mode_active[None] = 1
                     queue_arena_switch('barbell')
                     print("BARBELL ARENA ENABLED - watch the bridge!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === FIGURE 8 MODE ===
             figure8_button_text = "FIGURE 8: ON" if figure8_mode else "FIGURE 8: OFF"
@@ -32852,13 +32938,16 @@ try:
                     if star_mode:
                         star_mode = False
                         star_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     figure8_mode = True
                     figure8_mode_active[None] = 1
                     queue_arena_switch('figure8')
                     print("FIGURE 8 ARENA ENABLED - infinity symbol!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === YIN-YANG MODE ===
             yinyang_button_text = "YIN-YANG: ON" if yinyang_mode else "YIN-YANG: OFF"
@@ -32910,13 +32999,16 @@ try:
                     if star_mode:
                         star_mode = False
                         star_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     yinyang_mode = True
                     yinyang_mode_active[None] = 1
                     queue_arena_switch('yinyang')
                     print("YIN-YANG ARENA ENABLED - mind the curves!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === HOURGLASS MODE ===
             hourglass_button_text = "HOURGLASS: ON" if hourglass_mode else "HOURGLASS: OFF"
@@ -32968,13 +33060,16 @@ try:
                     if star_mode:
                         star_mode = False
                         star_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     hourglass_mode = True
                     hourglass_mode_active[None] = 1
                     queue_arena_switch('hourglass')
                     print("HOURGLASS ARENA ENABLED - fight at the waist!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === SQUARE BRIDGE MODE ===
             square_bridge_button_text = "SQUARE BRIDGE: ON" if square_bridge_mode else "SQUARE BRIDGE: OFF"
@@ -33027,13 +33122,16 @@ try:
                     if star_mode:
                         star_mode = False
                         star_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     square_bridge_mode = True
                     square_bridge_mode_active[None] = 1
                     queue_arena_switch('square_bridge')
                     print("SQUARE BRIDGE ARENA ENABLED - fight for the bridge!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === SQUARE MODE ===
             square_button_text = "SQUARE: ON" if square_mode else "SQUARE: OFF"
@@ -33086,13 +33184,16 @@ try:
                     if star_mode:
                         star_mode = False
                         star_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     square_mode = True
                     square_mode_active[None] = 1
                     queue_arena_switch('square')
                     print("SQUARE ARENA ENABLED - flat platform!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === CUT SQUARE MODE ===
             cut_square_button_text = "CUT SQUARE: ON" if cut_square_mode else "CUT SQUARE: OFF"
@@ -33148,13 +33249,16 @@ try:
                     if star_mode:
                         star_mode = False
                         star_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     cut_square_mode = True
                     cut_square_mode_active[None] = 1
                     queue_arena_switch('cut_square')
                     print("CUT SQUARE ARENA ENABLED - ring with diagonal bridge!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === SQUIGGLE MODE ===
             squiggle_button_text = "SQUIGGLE: ON" if squiggle_mode else "SQUIGGLE: OFF"
@@ -33204,13 +33308,16 @@ try:
                     if star_mode:
                         star_mode = False
                         star_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     squiggle_mode = True
                     squiggle_mode_active[None] = 1
                     queue_arena_switch('squiggle')
                     print("SQUIGGLE ARENA ENABLED - navigate the serpentine!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === STAR MODE ===
             star_button_text = "STAR: ON" if star_mode else "STAR: OFF"
@@ -33263,13 +33370,77 @@ try:
                     if squiggle_mode:
                         squiggle_mode = False
                         squiggle_mode_active[None] = 0
+                    if tripad_mode:
+                        tripad_mode = False
+                        tripad_mode_active[None] = 0
                     star_mode = True
                     star_mode_active[None] = 1
                     queue_arena_switch('star')
                     print("STAR ARENA ENABLED - 5-pointed star platform!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+            # === TRI-PAD MODE ===
+            tripad_button_text = "TRI-PAD: ON" if tripad_mode else "TRI-PAD: OFF"
+            if window.GUI.button(tripad_button_text):
+                if tripad_mode:
+                    # Disabling tri-pad
+                    tripad_mode = False
+                    tripad_mode_active[None] = 0
+                    queue_arena_switch('normal')
+                    print("Normal arena restored")
+                else:
+                    # Enabling tri-pad - disable other arena modes first
+                    if beetle_ball.active:
+                        if ball_last_rendered[0] == 1:
+                            num_voxels = ball_cache_size[None]
+                            if num_voxels > 0:
+                                clear_ball_fast(ball_last_grid_x[0], ball_last_grid_y[0], ball_last_grid_z[0], num_voxels, beetle_ball.color)
+                            ball_last_rendered[0] = 0
+                        else:
+                            clear_ball()
+                        simulation.clear_bowl_perimeter()
+                        beetle_ball.active = False
+                    if donut_mode:
+                        donut_mode = False
+                        donut_mode_active[None] = 0
+                    if x_stage_mode:
+                        x_stage_mode = False
+                        x_stage_mode_active[None] = 0
+                    if barbell_mode:
+                        barbell_mode = False
+                        barbell_mode_active[None] = 0
+                    if figure8_mode:
+                        figure8_mode = False
+                        figure8_mode_active[None] = 0
+                    if yinyang_mode:
+                        yinyang_mode = False
+                        yinyang_mode_active[None] = 0
+                    if hourglass_mode:
+                        hourglass_mode = False
+                        hourglass_mode_active[None] = 0
+                    if square_bridge_mode:
+                        square_bridge_mode = False
+                        square_bridge_mode_active[None] = 0
+                    if square_mode:
+                        square_mode = False
+                        square_mode_active[None] = 0
+                    if cut_square_mode:
+                        cut_square_mode = False
+                        cut_square_mode_active[None] = 0
+                    if squiggle_mode:
+                        squiggle_mode = False
+                        squiggle_mode_active[None] = 0
+                    if star_mode:
+                        star_mode = False
+                        star_mode_active[None] = 0
+                    tripad_mode = True
+                    tripad_mode_active[None] = 1
+                    queue_arena_switch('tripad')
+                    print("TRI-PAD ARENA ENABLED - three pads + bridges!")
+                # Sync to guest
+                if network_manager and network_manager.is_host:
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === HAZARDS ===
             window.GUI.text("")
@@ -33294,7 +33465,7 @@ try:
                     print("Tornado hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             sandstorm_button_text = "SANDSTORM: ON" if sandstorm_mode else "SANDSTORM: OFF"
             if window.GUI.button(sandstorm_button_text):
@@ -33311,7 +33482,7 @@ try:
                     print("Sandstorm hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             ufo_button_text = "UFO LASER: ON" if ufo_mode else "UFO LASER: OFF"
             if window.GUI.button(ufo_button_text):
@@ -33345,7 +33516,7 @@ try:
                     print("UFO laser hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             ice_button_text = "ICE PATCHES: ON" if ice_mode else "ICE PATCHES: OFF"
             if window.GUI.button(ice_button_text):
@@ -33364,7 +33535,7 @@ try:
                     print("Ice patches hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             hole_button_text = "MOVING HOLE: ON" if hole_mode else "MOVING HOLE: OFF"
             if window.GUI.button(hole_button_text):
@@ -33389,7 +33560,7 @@ try:
                     print("Moving hole hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             comet_button_text = "COMET RAIN: ON" if comet_mode else "COMET RAIN: OFF"
             if window.GUI.button(comet_button_text):
@@ -33419,7 +33590,7 @@ try:
                     print("Comet rain hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             board_break_button_text = "BOARD BREAK: ON" if board_break_mode else "BOARD BREAK: OFF"
             if window.GUI.button(board_break_button_text):
@@ -33445,7 +33616,7 @@ try:
                     print("Board break hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
         # === ARENA COLORS (personal settings, not networked) ===
         window.GUI.text("")
@@ -34025,7 +34196,7 @@ try:
                             _xb.active = True
                     # v7: guests mirror the live count (options carry it)
                     if network_manager and network_manager.is_host and game_state == GAME_STATE_ONLINE_PLAY:
-                        network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT)
+                        network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, star_mode, bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
                 new_ball_radius = window.GUI.slider_int("Ball Radius", int(beetle_ball.radius), 3, 10)
                 if new_ball_radius != int(beetle_ball.radius):
                     # Clear the OLD stamped ball with the OLD cache FIRST —

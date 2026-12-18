@@ -1040,18 +1040,35 @@ def init_test_building():
 CURRENT_ARENA = 'circle'  # name of the last-built arena (renderer SDF mode 11 needs it)
 ARENAS = {
     'circle':        dict(r=32),                                  # also ball mode's base disc
-    'donut':         dict(r=32, inner=13),
-    'x_stage':       dict(r=32, arm=12),                          # arm = arm HALF-width
-    'barbell':       dict(center_off=22, circle_r=20, bridge=6),  # lobes at x = +/-center_off
-    'figure8':       dict(center_off=18, circle_r=18.0, half_width=6.0),
+    # 2026-12-18 first resize pass (user: "make the smaller ones bigger") —
+    # was: donut r32/inner13, x_stage r32/arm12, barbell 22/20/6,
+    # figure8 18/18.0/6.0, hourglass 32/6/24
+    'donut':         dict(r=36, inner=14),                        # thicker ring; hole 13->14 (user 2026-12-18)
+    'x_stage':       dict(r=36, arm=14),                          # arm = arm HALF-width
+    'barbell':       dict(center_off=25, circle_r=23, bridge=6),  # lobes at x = +/-center_off
+    'figure8':       dict(center_off=20, circle_r=20.0, half_width=7.0),
     'yinyang':       dict(outer=38, inner=26, bridge=5, curve_factor=0.8),
-    'hourglass':     dict(half_len=32, waist=6, tip=24),          # waist/tip = HALF-widths
+    'hourglass':     dict(half_len=40, waist=8, tip=30),          # waist/tip = HALF-widths
     'square_bridge': dict(outer_x=38, outer_z=25, inner_x=28, inner_z=15, bridge=5),
     'square':        dict(half=32),
     'cut_square':    dict(half=32, inner=22, bridge=5.0),
     'star':          dict(outer=58.0, inner=23.0, bevel=0.5),
     'squiggle':      dict(half_width=5.0, spacing=21.0, seg_half_len=20.0),  # 5 segments (fixed)
+    # TRI-PAD (2026-12-18): three round pads at 90/210/330 deg, pad_dist from
+    # center, joined pairwise by straight bridges (half-width `bridge`). The
+    # middle between the pads is a pit.
+    'tripad':        dict(pad_r=16.0, pad_dist=32.0, bridge=5.0),
 }
+
+TRIPAD_PAD_ANGLES = (90.0, 210.0, 330.0)  # degrees; one pad north (+z), two south
+
+
+def tripad_pad_centers(a=None):
+    """World (x, z) of the three Tri-Pad pad centers."""
+    import math as _m
+    a = a or ARENAS['tripad']
+    return [(a['pad_dist'] * _m.cos(_m.radians(d)), a['pad_dist'] * _m.sin(_m.radians(d)))
+            for d in TRIPAD_PAD_ANGLES]
 
 
 def _arena_extent(name, a):
@@ -1074,6 +1091,8 @@ def _arena_extent(name, a):
         return float(a['outer'])
     if name == 'squiggle':
         return float(max(2.0 * a['spacing'], a['seg_half_len']) + a['half_width'])
+    if name == 'tripad':
+        return float(a['pad_dist'] + a['pad_r'])
     return 32.0
 
 
@@ -1086,6 +1105,7 @@ ARENA_REF_EXTENT = {
     'circle': 32.0, 'donut': 32.0, 'x_stage': 32.0, 'barbell': 42.0, 'figure8': 42.0,
     'yinyang': 38.0, 'hourglass': 32.0, 'square_bridge': 38.0, 'square': 32.0,
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0,
+    'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
 
@@ -1679,6 +1699,70 @@ def _build_squiggle_arena(half_width: ti.f32, spacing: ti.f32, seg_half_len: ti.
                 voxel_type[i, floor_y_offset + 1, k] = EMPTY
 
     print(f"SQUIGGLE ARENA constructed - serpentine path with 5 segments")
+
+
+@ti.kernel
+def _build_tripad_arena(pad_r: ti.f32, pad_dist: ti.f32, bridge_half: ti.f32):
+    """
+    TRI-PAD ARENA - three round pads in a triangle, joined pairwise by narrow
+    bridges, with a pit in the middle. Built for 3-4 player brawls: fights
+    spill across the bridges; three pads = no "my side / your side".
+    """
+    for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
+        voxel_type[i, j, k] = EMPTY
+
+    floor_y_offset = 33
+    # Pad centers (world) at 90 / 210 / 330 degrees
+    c0x = pad_dist * ti.cos(1.5707963)
+    c0z = pad_dist * ti.sin(1.5707963)
+    c1x = pad_dist * ti.cos(3.6651914)
+    c1z = pad_dist * ti.sin(3.6651914)
+    c2x = pad_dist * ti.cos(5.7595865)
+    c2z = pad_dist * ti.sin(5.7595865)
+    reach = ti.cast(pad_dist + pad_r, ti.i32) + 2
+
+    for i in range(ti.max(0, 64 - reach), ti.min(n_grid, 64 + reach)):
+        for k in range(ti.max(0, 64 - reach), ti.min(n_grid, 64 + reach)):
+            x = float(i - 64)
+            z = float(k - 64)
+            if _tripad_inside(x, z, c0x, c0z, c1x, c1z, c2x, c2z, pad_r, bridge_half) == 1:
+                voxel_type[i, floor_y_offset, k] = CONCRETE
+                voxel_type[i, floor_y_offset + 1, k] = EMPTY
+
+    print("TRI-PAD ARENA constructed - three pads joined by bridges")
+
+
+@ti.func
+def _seg_dist(px, pz, ax, az, bx, bz):
+    """Distance from point p to segment a-b."""
+    abx = bx - ax
+    abz = bz - az
+    t = ((px - ax) * abx + (pz - az) * abz) / (abx * abx + abz * abz)
+    t = ti.max(0.0, ti.min(1.0, t))
+    dx = px - (ax + t * abx)
+    dz = pz - (az + t * abz)
+    return ti.sqrt(dx * dx + dz * dz)
+
+
+@ti.func
+def _tripad_inside(x, z, c0x, c0z, c1x, c1z, c2x, c2z, pad_r, bridge_half) -> ti.i32:
+    inside = 0
+    if ((x - c0x) ** 2 + (z - c0z) ** 2 <= pad_r * pad_r or
+            (x - c1x) ** 2 + (z - c1z) ** 2 <= pad_r * pad_r or
+            (x - c2x) ** 2 + (z - c2z) ** 2 <= pad_r * pad_r):
+        inside = 1
+    elif (_seg_dist(x, z, c0x, c0z, c1x, c1z) <= bridge_half or
+          _seg_dist(x, z, c1x, c1z, c2x, c2z) <= bridge_half or
+          _seg_dist(x, z, c2x, c2z, c0x, c0z) <= bridge_half):
+        inside = 1
+    return inside
+
+
+def init_tripad_arena():
+    global CURRENT_ARENA
+    CURRENT_ARENA = 'tripad'
+    _a = ARENAS['tripad']
+    _build_tripad_arena(_a['pad_r'], _a['pad_dist'], _a['bridge'])
 
 
 def init_squiggle_arena():
