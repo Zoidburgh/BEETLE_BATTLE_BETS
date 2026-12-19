@@ -90,6 +90,94 @@ Already proven by board break (audited 2026-12-18):
 - Toggle: overlay hazard 'SHRINK EDGE' + legacy button. Offline only until
   Phase 3 (no game-options byte yet).
 
+## Regrow v2 (2026-12-18, uncommitted, awaiting play test)
+User: more satisfying + smooth, good perf; concern = two near-simultaneous
+deaths (restored floor hitting a beetle still falling).
+- PENDING: a death only flags the regrow; it STARTS once no beetle is in a
+  death fall / below the floor (alive edge beetles don't block it).
+- On start the PHYSICS floor is back instantly (fair, zero physics risk
+  during the animation); the removed cells become mask value 3 = hidden but
+  solid (renderer hides any non-zero; tipping only acts on 1/2; fall-through
+  reads shrink_mask_np, which is cleared).
+- 6 BANDS over SHRINK_REGROW_TIME (0.75s): stage k reveals band k-1 and
+  launches band k's tiles -> 7 floor re-bakes total (was ~22, one per ring).
+- TILES: spawn_floor_tiles_batch (one launch per band, <=36 tiles) — floor-
+  colored, no glow burst, rise from 3 below and land exactly as their band
+  appears (flight time = band time, v solved for debris gravity 10). One soft
+  10-puff dust ring at the end. Kernel + board_color accessor warmed at boot.
+
+## Regrow v3 (2026-12-18) — replaces v2's bands
+User: v2 (6 bands) "more choppy, less smooth"; and physics SHOULD match the
+visual rebuild ("feels more fair"). So:
+- Ring-by-ring again (smoothstep sweep, ~22 rings in 0.75s, each ring solid
+  the moment it appears — physics + visual together). Value-3 "hidden but
+  solid" path no longer used (machinery left in place, always empty).
+- KEPT from v2: the PENDING wait (no regrow while a beetle is mid death-fall)
+  and the rising tiles — now a continuous wave: tiles launch
+  SHRINK_TILE_LEAD (0.15s) ahead of the expanding edge, <=10 per frame, so
+  each ring's tiles land as it appears.
+- Perf: ~22 floor re-bakes per regrow again (as v1). If the mini hitches,
+  make the re-bake cheaper (partial floor rebuild) rather than going back to
+  bands.
+
+## Regrow v3.1 (2026-12-18): REVERSE RUBBLE instead of flat tiles
+User: "we need the reverse of the rubble falling off animation". The break
+rubble (spawn_board_break_debris, upward=-1: 5 grey chunks/cell, +-4
+sideways, falling 3-9, gravity 10) is played backwards by
+spawn_rubble_rebuild_batch: time-reversed ballistic motion under constant
+gravity is ballistic under the SAME gravity, so each chunk starts where a
+falling chunk would be after T with its velocity flipped and arcs back onto
+its cell. T = SHRINK_TILE_LEAD 0.3s (launched that far ahead of the edge),
+5 cells/frame x 4 chunks (~20 particles/frame). Simulated landing miss with
+the real drag + 60Hz stepping: <= 0.35 voxel over 2000 chunks.
+
+## Regrow v3.2 (2026-12-18): RUBBLE LEADS, per-cell timing
+User: v3.1 chunks "floated outside", didn't go INTO the board. Cause: the
+floor sweep and the launches started together, so early cells appeared
+before their rubble could arrive; 5 cells/frame was patchy. Now the chunks
+launch from t=0 and the floor sweep starts SHRINK_TILE_LEAD (0.3s) later;
+each cell launches exactly LEAD before it re-appears (re-appear radius =
+ceil(distance), matching the whole-voxel re-bakes -> SHRINK_CEIL_DIST);
+40% of each ring's cells (<=24/frame) x 3 chunks. Simulated over 2768
+cells: floor appears on average 9 ms before the chunks land, worst 50 ms
+(3 frames, at the slow end of the ease), never late. Total regrow ~1.05s.
+
+## Regrow v3.3 (2026-12-18): 30% faster + VISIBLE assembly
+User: rebuild ~30% faster; chunks only visible at the very end. Cause: a
+reversed fall starts BELOW the floor with random sideways drift — mostly
+under the already-rebuilt floor, hidden from the camera. Now the reversed
+chunks "fell outward" (radial 6-12 + side +-1.5, down 4-10), so they start
+1.3-2.5 voxels OUTSIDE the edge in open air and fly in + up onto their cell;
+lighter grey (0.48-0.65), radius 0.38, 4 per cell. Timing: SHRINK_REGROW_TIME
+0.75 -> 0.525, SHRINK_TILE_LEAD 0.3 -> 0.21 (total 1.05 -> 0.73s). Simulated
+alignment: floor appears mean 11 ms before the chunks land (worst 43 ms
+early / 7 ms late).
+
+## Regrow v4 (2026-12-18): NEW visual language — seam + settling tiles
+User: reversed rubble still "just outside the edge, not actively moving
+into it" -> asked for a different language. Reversed falls inherently
+start under/beside the floor (hidden, short, detached). v4 puts everything
+ON the floor surface at the growing edge (spawn_rebuild_fx_batch, one
+launch per frame, rows = (x, z, kind)):
+- TILES (kind 0): one floor-colored slab (r0.5) per returning cell (50% of
+  cells, <=60/frame) rising 0.55 voxel straight up on its own cell, settling
+  flush exactly as its ring appears (rise time SHRINK_TILE_LEAD 0.09s =
+  launch lead, same per-cell ceil-distance timing as v3.2).
+- SEAM (kind 1): <=40/frame short-lived (0.08-0.13s) soft glow points on the
+  visible edge, floor color blended 65% toward white, tiny lift.
+Total regrow 0.09 + 0.525 = ~0.62s. Rubble kernel removed.
+
+## Fix 2026-12-18: beetles floating over the removed ring
+User: at rest some beetles hover over the void (angle-dependent), fall when
+tapped. Cause: shrink support checked only the PIVOT cell (b.x, b.z) — the
+body/horn could hang far out while that one cell stayed solid. Now, for
+supported beetles whose pivot is within SHRINK_COG_CHECK_BAND (14) of the
+shrink edge, every 2nd substep the tipping kernel's voxel COG pass runs
+(new output edge_tip_cog); COG cell removed -> shrink_cog_void[slot] ->
+the floor override treats the floor as gone -> normal tipping/fall path.
+Cost: 1 kernel launch + 1 small read per near-edge beetle per 2 substeps,
+only while the shrink is active.
+
 ## Phases (each: build -> user plays -> commit)
 1. **Offline rule** — measure R0, grace/step/min timers, 1-voxel steps,
    shrink mask OR'd into board_break_mask, generalized mask-active gating,

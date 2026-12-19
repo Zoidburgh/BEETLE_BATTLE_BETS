@@ -1559,12 +1559,21 @@ def save_perf_log():
               f" | cache valid {_av['cache_valid']} cached {_av['cached']} tier {'SMALL' if _av['tier_small'] else 'BIG'}")
             w("      floor bakes before it: " + (" | ".join(f"{_bt:.1f}s {_bq}q {_btier}"
                                                          for _bt, _bq, _btier in _av['bakes']) or "none"))
+        for _fk, _fl in (('fp_pre', 'floor mesh data BROKEN (at report)'), ('fp_post', 'floor mesh data HEALED (after re-bake)')):
+            if _av.get(_fk) is not None:
+                w(f"      {_fl}: {_av[_fk]}")
         w("      events before it:")
         for _et, _etxt in _av['events']:
             w(f"      {_et:7.1f}s  {_etxt}")
     w("  all floor bakes this session (time, quads, tier): " + (" | ".join(
         f"{_bt - _arena_boot_t:.1f}s {_bq}q {_btier}" for _bt, _bq, _btier in renderer.floor_bake_log[-12:]) or "none"))
     w("  recent arena events: " + (" | ".join(f"{_et:.1f}s {_etxt}" for _et, _etxt in _arena_events[-6:]) or "none"))
+    w("  floor RE-BAKE probe (GPU-synced ms; frames = [render, canvas.scene, after-scene] for the re-bake frame + next 2):")
+    if not renderer.rebake_probe_log:
+        w("    no one-off re-bakes this session")
+    for _rp in renderer.rebake_probe_log[-12:]:
+        w(f"    {_rp['t'] - _arena_boot_t:7.1f}s  extract_voxels {_rp['extract_voxels']:.1f} | particles {_rp['extract_particles']:.1f}"
+          f" | merge {_rp['merge_floor']:.1f} | frames {_rp.get('frames')}")
     w("")
     w("--- Boot Timeline (plans/boot_time_plan.md; seconds since script start) ---")
     for _bl in boot_timeline_lines():
@@ -2911,7 +2920,11 @@ SHRINK_GRACE = 15.0             # seconds after a (re)start before the first ste
 SHRINK_STEP_INTERVAL = 2.5      # seconds per 1-voxel step (testing pace)
 SHRINK_MIN_R = 10.0             # the shrink holds here — a center always remains
 SHRINK_WARN_TIME = 1.5          # next-ring warning before each step
-SHRINK_REGROW_TIME = 0.75       # reverse-extend back to full after a death (0.5 -> 0.75, 50% slower, user)
+SHRINK_REGROW_TIME = 0.525      # floor sweep back to full after a death (0.5 -> 0.75 -> 0.525: 30% faster, user)
+SHRINK_TILE_LEAD = 0.09         # tile rise time = how far ahead of the edge tiles launch (v4: tiles + seam)
+SHRINK_TILE_FRACTION = 0.5      # share of each returning ring's cells that get a settling tile
+SHRINK_TILES_MAX = 60           # tile cap per frame (perf)
+SHRINK_SEAM_PER_FRAME = 40      # glow points riding the growing edge per frame
 
 # Comet Rain hazard — comets rain down on a rotating strip
 COMET_STRIP_LENGTH = 90.0
@@ -5975,17 +5988,61 @@ hole_z = 0.0
 shrink_mode = False
 shrink_time = 0.0              # seconds since the (re)start of the current cycle
 shrink_radius = None           # current removal radius (None = full arena)
+# EDGE SUPPORT (2026-12-19): who decides "you've lost the floor" near ANY
+# edge (arena rim, pits, holes in the floor table, shrinking ring).
+#   WEIGHT (default): the beetle's real voxel CENTER OF MASS (horns/neck
+#     included) must be over floor, with ~1 voxel of allowance (3x3).
+#     Same rule forward/backward/sideways, every beetle type.
+#   PIVOT (old, --pivotedge or the EDGE SUPPORT button): any floor within
+#     3 voxels of the pivot point (7x7 window) = fully supported. The pivot
+#     sits just behind the front legs, so backing off an edge let all six
+#     legs + some neck hang over before falling (user report).
+# Only decides WHEN support is lost; the tip/fall itself is unchanged.
+EDGE_SUPPORT_WEIGHT = '--pivotedge' not in sys.argv
+EDGE_NEAR_WINDOW = 15          # pivot within this many cells of any void = run the COG check
+cog_floor_y = [None] * 4       # per slot: floor height under the COG (-1000 = void); None = not near an edge
+
+
+def _edge_near(x, z):
+    """Any void (arena rim, pit, shrink ring) within EDGE_NEAR_WINDOW of the pivot."""
+    cx = int(x + 64.0)
+    cz = int(z + 64.0)
+    i0, i1 = max(0, cx - EDGE_NEAR_WINDOW), min(128, cx + EDGE_NEAR_WINDOW + 1)
+    k0, k1 = max(0, cz - EDGE_NEAR_WINDOW), min(128, cz + EDGE_NEAR_WINDOW + 1)
+    if i1 - i0 < 2 * EDGE_NEAR_WINDOW + 1 or k1 - k0 < 2 * EDGE_NEAR_WINDOW + 1:
+        return True  # window clipped by the grid border
+    if (floor_height_np[i0:i1, k0:k1] <= -100.0).any():
+        return True
+    return shrink_radius is not None and bool(shrink_mask_np[i0:i1, k0:k1].any())
+
+
+def _cog_floor_height(cog_x, cog_z):
+    """Floor height under the COG: highest floor in the 3x3 around its cell
+    (the ~1 voxel allowance; shrink-removed cells count as void)."""
+    gi = int(cog_x + 64.0)
+    gk = int(cog_z + 64.0)
+    if not (1 <= gi < 127 and 1 <= gk < 127):
+        return -1000.0
+    h = floor_height_np[gi - 1:gi + 2, gk - 1:gk + 2]
+    if shrink_radius is not None:
+        h = np.where(shrink_mask_np[gi - 1:gi + 2, gk - 1:gk + 2] > 0, -1000.0, h)
+    return float(h.max())
 shrink_r0 = 0.0                # measured outer reach of the current arena
 shrink_mask_np = np.zeros((128, 128), dtype=np.uint8)   # 1 = removed by the shrink
 bb_mask_np = np.zeros((128, 128), dtype=np.uint8)       # board break's own pattern
 shrink_regrow_t = -1.0         # >= 0 while the reverse-regrow animation plays
 shrink_regrow_from = 0.0       # radius the regrow started from
+shrink_regrow_pending = False  # a death happened; waiting for every death-fall to finish
+shrink_regrow_tiles_r = 0.0    # regrow: tiles already launched up to this radius
+shrink_regrow_color = (0.5, 0.5, 0.5)  # floor color for the rising tiles
+shrink_visual_np = np.zeros((128, 128), dtype=np.uint8)  # 1 = solid again but not drawn yet (regrow)
 shrink_prev_dead = [False, False, False, False]
 shrink_warn_timer = 0.0
 shrink_ring_cells = []         # (gi, gk) of the next ring to go (warning targets)
 _shrink_floor_ref = None       # floor_height_np identity the mask was built on
 _gi_grid, _gk_grid = np.meshgrid(np.arange(128), np.arange(128), indexing='ij')
 SHRINK_DIST = np.sqrt((_gi_grid - 64.0) ** 2 + (_gk_grid - 64.0) ** 2).astype(np.float32)  # cell center -> arena center
+SHRINK_CEIL_DIST = np.ceil(SHRINK_DIST)  # radius at which a regrowing cell re-appears (whole-voxel re-bakes)
 
 
 def upload_removed_floor_mask():
@@ -5993,7 +6050,8 @@ def upload_removed_floor_mask():
     board break's (value 1, only while board break is in its gap) into the
     renderer's one removed-floor mask, and re-bake the floor once. Called on
     shrink steps/resets and board-break phase changes — never per frame."""
-    m = np.where(shrink_mask_np > 0, 2, 0).astype(np.int32)
+    # 3 = regrowing: solid for physics/tipping, hidden until its band appears
+    m = np.where(shrink_mask_np > 0, 2, np.where(shrink_visual_np > 0, 3, 0)).astype(np.int32)
     if board_break_active:
         m = np.where((m == 0) & (bb_mask_np > 0), 1, m).astype(np.int32)
     renderer.board_break_mask.from_numpy(m)
@@ -6022,8 +6080,13 @@ def shrink_set_radius(r):
 def shrink_full_reset():
     """Instant: no removed floor, cycle restarts (match reset / toggle / arena change)."""
     global shrink_time, shrink_regrow_t, shrink_warn_timer, shrink_ring_cells
+    global shrink_regrow_pending, shrink_visual_np
     shrink_time = 0.0
     shrink_regrow_t = -1.0
+    shrink_regrow_pending = False
+    if shrink_visual_np.any():
+        shrink_visual_np = np.zeros((128, 128), dtype=np.uint8)
+        upload_removed_floor_mask()
     shrink_warn_timer = 0.0
     shrink_ring_cells = []
     if shrink_radius is not None or shrink_mask_np.any():
@@ -6856,6 +6919,7 @@ def probe_floor_height(world_x, world_z):
 _arena_events = []      # (seconds since boot, text), last 12
 _arena_vanish_log = []  # one entry per vanish: time, state, events before it
 _arena_vanish_frames = 0
+_arena_post_fp_frames = 0  # frames until the post-heal floor fingerprint is taken
 _arena_boot_t = time.perf_counter()
 
 
@@ -6877,7 +6941,13 @@ def _arena_snapshot(state_name, reason):
         'phys_cols': cols, 'cache_valid': renderer.floor_cache_valid,
         'cached': renderer.cached_floor_count, 'tier_small': renderer.floor_tier_small,
         'events': list(_arena_events[-6:]),
-        'bakes': [(bt - _arena_boot_t, bq, btier) for bt, bq, btier in renderer.floor_bake_log[-6:]]})
+        'bakes': [(bt - _arena_boot_t, bq, btier) for bt, bq, btier in renderer.floor_bake_log[-6:]],
+        # floor mesh DATA at the moment of the report (before the heal),
+        # and again a few frames after the re-bake (filled by the watch tick)
+        'fp_pre': renderer.floor_mesh_fingerprint(), 'fp_post': None})
+    global _arena_post_fp_frames
+    _arena_post_fp_frames = 4
+    write_startup_trace()  # rolling last ~20s of frames, captured AT the report
     print(f"[ArenaWatch] {reason} at {t:.1f}s ({state_name}) - drawn floor quads {rq}, "
           f"physics floor columns {cols} -> rebuilding render floor")
     renderer.invalidate_floor_cache()
@@ -6890,7 +6960,16 @@ def _arena_watch_tick(state_name):
     normal arena draws ~0.3 quads per floor column (merged); under 5% of the
     columns for ~30 frames = invisible/near-invisible arena -> heal + log.
     (Was: exactly 0 quads only — missed partial/near-empty bakes.)"""
-    global _arena_vanish_frames
+    global _arena_vanish_frames, _arena_post_fp_frames
+    if _arena_post_fp_frames > 0:
+        # a few frames after a heal: fingerprint the RE-BAKED floor so the
+        # report can diff broken vs healed mesh data
+        _arena_post_fp_frames -= 1
+        if _arena_post_fp_frames == 0 and _arena_vanish_log:
+            try:
+                _arena_vanish_log[-1]['fp_post'] = renderer.floor_mesh_fingerprint()
+            except Exception as e:
+                _arena_vanish_log[-1]['fp_post'] = {'error': str(e)}
     rq = renderer._render_timing.get('floor_quads', -1) if renderer._render_timing else -1
     if (rq < 0 or not renderer.mesh_floor_enabled
             or renderer.board_break_active or renderer.hole_active):
@@ -9256,6 +9335,7 @@ edge_tipping_vy = ti.field(ti.f32, shape=())  # Downward velocity to apply
 edge_tipping_pitch_vel = ti.field(ti.f32, shape=())  # Pitch angular velocity
 edge_tipping_roll_vel = ti.field(ti.f32, shape=())  # Roll angular velocity
 bb_tip_immune = ti.field(ti.i32, shape=())  # 1 = skip board break tipping for current beetle
+edge_tip_cog = ti.Vector.field(3, dtype=ti.f32, shape=())  # last tipping scan's voxel COG (world x, z, found 0/1) — edge support check
 
 # Donut mode state for GPU kernels (inner edge tipping)
 donut_mode_active = ti.field(ti.i32, shape=())  # 1 if donut mode, 0 otherwise
@@ -14096,6 +14176,7 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
     edge_tipping_vy[None] = 0.0
     edge_tipping_pitch_vel[None] = 0.0
     edge_tipping_roll_vel[None] = 0.0
+    edge_tip_cog[None] = ti.Vector([0.0, 0.0, 0.0])  # found=0 unless voxels are in the scan
 
     # Scan beetle voxels to calculate COG (reduced scan area for performance)
     center_x = int(world_x + simulation.n_grid / 2.0)
@@ -14154,6 +14235,7 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
         cog_x = sum_x / float(voxel_count)
         cog_y = sum_y / float(voxel_count)
         cog_z = sum_z / float(voxel_count)
+        edge_tip_cog[None] = ti.Vector([cog_x, cog_z, 1.0])
 
         # Second pass: find over-edge voxels and track top 3 farthest (merged pass 2+3)
         for i in range(x_min, x_max):
@@ -17703,6 +17785,49 @@ def spawn_board_break_vibrate(spot_x: ti.f32, spot_z: ti.f32):
         simulation.debris_material[idx] = ti.math.vec3(grey, grey * 0.95, grey * 0.9)
         simulation.debris_radius[idx] = 0.0  # use default radius (won't corrupt other particles)
         simulation.debris_lifetime[idx] = 0.15 + ti.random() * 0.1
+
+
+@ti.kernel
+def spawn_rebuild_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32,
+                           cr: ti.f32, cg: ti.f32, cb: ti.f32, tile_t: ti.f32):
+    """Shrinking-edge REGROW visuals (plans/shrink_edge_plan.md v4), ON the
+    floor surface where the camera looks (v3 reversed rubble came from under /
+    beside the floor and read as floating junk). One launch per frame.
+    rows[h] = (x, z, kind): kind 0 = TILE — one floor-colored tile per
+    returning cell, rising ~0.55 voxel straight up on its own cell and
+    settling flush exactly as that ring appears (no sideways travel);
+    kind 1 = SEAM — a short-lived soft glow riding the growing edge (floor
+    color blended toward white), like the edge sealing the board back.
+    glow=1 on both: no dust grey-fade."""
+    top = RENDER_Y_OFFSET + 0.47          # floor mesh top surface
+    rise = 0.55
+    g = 10.0
+    v_up = (rise + 0.5 * g * tile_t * tile_t) / tile_t
+    for h in range(n):
+        idx = ti.atomic_add(simulation.num_debris[None], 1)
+        if idx < simulation.MAX_DEBRIS:
+            simulation.debris_active[idx] = 1
+            ti.atomic_add(simulation.debris_active_count[None], 1)
+            simulation.debris_glow[idx] = 1
+            if rows[h, 2] < 0.5:
+                # TILE: center ends ~0.2 under the top so it reads as a slab
+                # settling into the surface, not a ball sitting on it
+                simulation.debris_pos[idx] = ti.math.vec3(rows[h, 0], top - 0.2 - rise, rows[h, 1])
+                simulation.debris_vel[idx] = ti.math.vec3(0.0, v_up, 0.0)
+                shade = 1.02 + ti.random() * 0.1
+                simulation.debris_material[idx] = ti.math.vec3(ti.min(1.0, cr * shade), ti.min(1.0, cg * shade),
+                                                               ti.min(1.0, cb * shade))
+                simulation.debris_radius[idx] = 0.5
+                simulation.debris_lifetime[idx] = tile_t
+            else:
+                # SEAM: hugs the surface at the edge, tiny lift, very short life
+                jx = (ti.random() - 0.5) * 0.6
+                jz = (ti.random() - 0.5) * 0.6
+                simulation.debris_pos[idx] = ti.math.vec3(rows[h, 0] + jx, top + 0.12, rows[h, 1] + jz)
+                simulation.debris_vel[idx] = ti.math.vec3(0.0, 1.2 + ti.random() * 0.8, 0.0)
+                simulation.debris_material[idx] = ti.math.vec3(0.35 * cr + 0.65, 0.35 * cg + 0.65, 0.35 * cb + 0.68)
+                simulation.debris_radius[idx] = 0.22
+                simulation.debris_lifetime[idx] = 0.08 + ti.random() * 0.05
 
 
 @ti.kernel
@@ -24016,6 +24141,7 @@ boot_mark("  P2e dirty-region extract kernels")
 # Python-scope field access compiles a small accessor kernel PER FIELD on
 # first touch — these four are only touched when a beetle hangs off an edge
 bb_tip_immune[None] = bb_tip_immune[None]
+edge_tip_cog[None] = edge_tip_cog[None]  # shrink COG check: first-use accessor compile at boot
 _ = (edge_tipping_vy[None], edge_tipping_pitch_vel[None], edge_tipping_roll_vel[None])
 # FIRST-BOMB spike (2-PC test 2026-12-17: hz_bomb ~130ms + ball_render ~340ms
 # over 2 frames on the mini PC): in a combat match the bomb is the FIRST
@@ -24117,6 +24243,8 @@ spawn_board_break_vibrate(0.0, -100.0)
 spawn_board_break_saw(0.0, -100.0, 1.0, 0.0, 0.0)
 spawn_board_break_saw_explode(0.0, -100.0)
 spawn_board_break_debris(0.0, -100.0, 1.0)
+spawn_rebuild_fx_batch(np.zeros((1, 3), dtype=np.float32), 0, 0.5, 0.5, 0.5, 0.09)  # shrink regrow tiles + seam
+_ = simulation.board_color[None]  # regrow reads the floor color (Python-scope accessor)
 renderer.clear_board_break_mask()
 spawn_arena_transition_ring(0.0, 4.0, 1)  # Arena transition ring warmup
 spawn_arena_transition_rings(0.0, 4.0, 1)  # Arena transition rings warmup
@@ -24551,6 +24679,13 @@ def write_startup_trace():
         for r in renderer.startup_trace:
             rows.append((r[0] - _BOOT_T0, ",".join(
                 [f"{r[0] - _BOOT_T0:.3f}"] + [f"{v:.2f}" if isinstance(v, float) else str(v) for v in r[1:]])))
+        # + the rolling last ~20s (the startup part fills ~50s in, before
+        # most repros) — only rows after the startup part, no duplicates
+        _last = renderer.startup_trace[-1][0] if renderer.startup_trace else -1.0
+        for r in renderer.recent_trace:
+            if r[0] > _last:
+                rows.append((r[0] - _BOOT_T0, ",".join(
+                    [f"{r[0] - _BOOT_T0:.3f}"] + [f"{v:.2f}" if isinstance(v, float) else str(v) for v in r[1:]])))
         for name, t in _boot_marks:
             rows.append((t, f"{t:.3f},MARKER: {name}"))
         _aoff = _arena_boot_t - _BOOT_T0
@@ -24564,6 +24699,8 @@ def write_startup_trace():
         print(f"[Trace] startup render trace -> {log_path('startup_render_trace.csv')} ({len(renderer.startup_trace)} frames)")
     except Exception as e:
         print(f"[Trace] write failed: {e}")
+_rp_follow = 0     # floor re-bake probe: frames left to time (synced) after a re-bake
+_rp_entry = None   # renderer.rebake_probe_log entry being filled
 _prewarm_exit = False  # --prewarm-seed: leave the main loop after the first title frame
 _startup_trace_written = False  # startup_render_trace.csv auto-written once when the trace fills
 try:
@@ -29422,35 +29559,92 @@ try:
             # Arena rebuilt under us (switch / resize): restart clean
             if shrink_radius is not None and _shrink_floor_ref is not floor_height_np:
                 shrink_full_reset()
-            # ANY death -> quick reverse-regrow back to full, then restart
+            # ANY death -> rebuild (pending until every death-fall is over),
+            # or, during the grace, restart the grace
             for _ss in range(active_player_count):
                 _dead = respawn_timers[_ss] > 0
                 if _dead and not shrink_prev_dead[_ss] and shrink_regrow_t < 0.0:
                     if shrink_radius is not None:
-                        shrink_regrow_t = 0.0
-                        shrink_regrow_from = shrink_radius
+                        shrink_regrow_pending = True
                     else:
                         shrink_time = 0.0  # died during the grace: grace restarts
                     shrink_ring_cells = []
                     shrink_warn_timer = 0.0
                 shrink_prev_dead[_ss] = _dead
+            if shrink_regrow_pending:
+                # Don't bring floor back while anyone is still falling through
+                # the gap (a second near-simultaneous death): restored floor
+                # could snag / pop / embed a dying beetle. Alive beetles on the
+                # edge are fine.
+                _falling = False
+                for _ss in range(active_player_count):
+                    _fb = beetles[_ss]
+                    if _fb.active and respawn_timers[_ss] <= 0 and (_fb.is_falling or _fb.y < -2.0):
+                        _falling = True
+                        break
+                if not _falling:
+                    # START: the floor comes back ring by ring — physics AND
+                    # visuals together (user: matching is fairer)
+                    shrink_regrow_pending = False
+                    shrink_regrow_from = shrink_radius
+                    shrink_regrow_t = 0.0
+                    shrink_regrow_tiles_r = shrink_radius
+                    _bc = simulation.board_color[None]
+                    shrink_regrow_color = (float(_bc[0]), float(_bc[1]), float(_bc[2]))
             if shrink_regrow_t >= 0.0:
-                # Reverse-extend: radius sweeps back out to the full reach,
-                # quick and quiet (a light shimmer at the growing edge only)
+                # REGROW v3.2 — RUBBLE LEADS (user: v3.1 chunks "floated
+                # outside", not INTO the board). Timeline: chunks launch from
+                # t = 0; the floor sweep runs LEAD later (t = LEAD ..
+                # LEAD + REGROW_TIME). A cell re-appears when the sweep radius
+                # passes its ROUNDED-UP distance (the floor only re-bakes on
+                # whole-voxel steps), so each cell's chunks launch exactly LEAD
+                # before that moment and land as it becomes floor — they turn
+                # INTO the board instead of arriving beside it.
                 shrink_regrow_t += PHYSICS_TIMESTEP
-                _rf = min(1.0, shrink_regrow_t / SHRINK_REGROW_TIME)
-                _rf = _rf * _rf * (3.0 - 2.0 * _rf)
-                if _rf >= 1.0:
+                _span = (shrink_r0 + 1.0) - shrink_regrow_from
+
+                def _regrow_r(_t):  # sweep radius after _t seconds of SWEEP time
+                    _f = max(0.0, min(1.0, _t / SHRINK_REGROW_TIME))
+                    return shrink_regrow_from + _span * (_f * _f * (3.0 - 2.0 * _f))
+
+                # TILES: cells whose re-appear radius the sweep reaches LEAD
+                # from now launch a tile that settles flush as they appear
+                _fx_rows = []
+                _r_launch = _regrow_r(shrink_regrow_t)
+                if _r_launch > shrink_regrow_tiles_r + 0.01:
+                    _band = np.argwhere((shrink_mask_np > 0) & (SHRINK_CEIL_DIST > shrink_regrow_tiles_r)
+                                        & (SHRINK_CEIL_DIST <= _r_launch))
+                    if len(_band):
+                        _nc = min(SHRINK_TILES_MAX, max(1, int(len(_band) * SHRINK_TILE_FRACTION)))
+                        for _gi, _gk in _band[np.random.choice(len(_band), _nc, replace=False)]:
+                            _fx_rows.append((float(_gi) - 64.0, float(_gk) - 64.0, 0.0))
+                    shrink_regrow_tiles_r = _r_launch
+                # SEAM: a soft glow riding the visible growing edge
+                if shrink_regrow_t > SHRINK_TILE_LEAD:
+                    _edge_r = _regrow_r(shrink_regrow_t - SHRINK_TILE_LEAD)
+                    _seam = np.argwhere((np.abs(SHRINK_DIST - _edge_r) < 0.8) & (floor_height_np > -500.0))
+                    if len(_seam):
+                        for _gi, _gk in _seam[np.random.choice(len(_seam), min(SHRINK_SEAM_PER_FRAME, len(_seam)), replace=False)]:
+                            _fx_rows.append((float(_gi) - 64.0, float(_gk) - 64.0, 1.0))
+                if _fx_rows:
+                    spawn_rebuild_fx_batch(np.asarray(_fx_rows, dtype=np.float32), len(_fx_rows),
+                                           shrink_regrow_color[0], shrink_regrow_color[1], shrink_regrow_color[2],
+                                           float(SHRINK_TILE_LEAD))
+                # Floor: the sweep, LEAD behind the launches
+                if shrink_regrow_t >= SHRINK_TILE_LEAD + SHRINK_REGROW_TIME:
+                    # Done: full floor, one soft dust ring at the outer edge
                     shrink_set_radius(None)
+                    _rim = np.argwhere((np.abs(SHRINK_DIST - shrink_r0) < 1.0) & (floor_height_np > -500.0))
+                    for _gi, _gk in _rim[np.random.choice(len(_rim), min(10, len(_rim)), replace=False)] if len(_rim) else []:
+                        spawn_board_break_debris(float(_gi) - 64.0, float(_gk) - 64.0, 1.0)
                     shrink_regrow_t = -1.0
                     shrink_time = 0.0
-                else:
-                    _new_r = shrink_regrow_from + (shrink_r0 + 1.0 - shrink_regrow_from) * _rf
-                    if int(_new_r) != int(shrink_radius):  # re-bake only when a ring actually returns
-                        shrink_set_radius(_new_r)
-                        _edge = np.argwhere((np.abs(SHRINK_DIST - _new_r) < 0.7) & (floor_height_np > -500.0))
-                        for _gi, _gk in _edge[np.random.choice(len(_edge), min(6, len(_edge)), replace=False)] if len(_edge) else []:
-                            spawn_board_break_telegraph(float(_gi) - 64.0, float(_gk) - 64.0, float(shrink_regrow_t))
+                elif shrink_regrow_t > SHRINK_TILE_LEAD:
+                    _new_r = _regrow_r(shrink_regrow_t - SHRINK_TILE_LEAD)
+                    if int(_new_r) != int(shrink_radius):
+                        shrink_set_radius(_new_r)  # a ring returned: physics + visual together
+            elif shrink_regrow_pending:
+                pass  # waiting for a death-fall to finish: hold the current ring
             else:
                 shrink_time += PHYSICS_TIMESTEP
                 if shrink_time >= SHRINK_GRACE:
@@ -29485,7 +29679,7 @@ try:
                             for _ci in np.random.choice(len(shrink_ring_cells), min(14, len(shrink_ring_cells)), replace=False):
                                 _gi, _gk = shrink_ring_cells[_ci]
                                 spawn_board_break_telegraph(float(_gi) - 64.0, float(_gk) - 64.0, float(shrink_time))
-        elif shrink_radius is not None or shrink_regrow_t >= 0.0:
+        elif shrink_radius is not None or shrink_regrow_t >= 0.0 or shrink_regrow_pending or shrink_visual_np.any():
             shrink_full_reset()  # hazard off / ball mode / online: give the floor back
 
         # === HAZARDS TIMING END ===
@@ -29513,6 +29707,10 @@ try:
                 else:
                     floor_y_by_slot[slot] = probe_floor_height(beetles[slot].x, beetles[slot].z)
                     floor_cache[slot] = (beetles[slot].x, beetles[slot].z, floor_y_by_slot[slot])
+                # EDGE SUPPORT = WEIGHT: near any edge, the COG decides — both
+                # ways (pivot over the void but weight over floor = supported)
+                if EDGE_SUPPORT_WEIGHT and cog_floor_y[slot] is not None:
+                    floor_y_by_slot[slot] = cog_floor_y[slot]
                 # Moving hole override: only drop floor when beetle center is well inside hole
                 if hole_mode and not beetle_ball.active:
                     hdx = beetles[slot].x - hole_x
@@ -29529,7 +29727,11 @@ try:
                 # Shrinking edge: removed floor = NORMAL physics (no spawn
                 # immunity, unlike board break — user decision). numpy lookup,
                 # no Taichi field read.
-                if shrink_radius is not None and floor_y_by_slot[slot] > -100.0:
+                # PIVOT mode (or the one substep before a beetle's first COG
+                # check): the old pivot-cell rule. In WEIGHT mode the COG
+                # lookup above already counts shrink-removed cells as void.
+                if (shrink_radius is not None and floor_y_by_slot[slot] > -100.0
+                        and not (EDGE_SUPPORT_WEIGHT and cog_floor_y[slot] is not None)):
                     _sgi = int(beetles[slot].x + 64.0)
                     _sgk = int(beetles[slot].z + 64.0)
                     if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
@@ -30024,6 +30226,30 @@ try:
                     b.pitch_velocity += edge_tipping_pitch_vel[None]
                     b.roll_velocity += edge_tipping_roll_vel[None]
 
+        # EDGE SUPPORT = WEIGHT: center-of-mass check for beetles near any
+        # edge (rim, pits, shrink ring), every 2nd substep: the tipping
+        # kernel's voxel COG pass (horns/neck included) -> floor height under
+        # the COG (3x3 allowance), used by the floor override next substep.
+        # NOT gated on floor_y: the result itself sets floor_y, and clearing
+        # it on that flickered the floor back under a sinking beetle -> rest
+        # clamp shoved it UP (user: 'weird pop up', shrink v1). It only
+        # changes when the COG really moves.
+        if EDGE_SUPPORT_WEIGHT and physics_frame % 2 == 0:
+            for slot in range(active_player_count):
+                b = beetles[slot]
+                if not b.active or b.is_falling or hovering[slot] or not _edge_near(b.x, b.z):
+                    cog_floor_y[slot] = None
+                    continue
+                bb_tip_immune[None] = 1 if spawn_immunity[slot] > 0 else 0
+                calculate_edge_tipping_kernel(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0],
+                                              PHYSICS_TIMESTEP, float(b.pitch_inertia), float(b.roll_inertia))
+                _cg = edge_tip_cog[None]
+                if float(_cg[2]) < 0.5:
+                    cog_floor_y[slot] = -1000.0  # sunk below the scan band: no support
+                else:
+                    cog_floor_y[slot] = _cog_floor_height(float(_cg[0]), float(_cg[1]))
+        elif not EDGE_SUPPORT_WEIGHT and any(v is not None for v in cog_floor_y):
+            cog_floor_y[:] = [None] * 4  # in place: no global needed
         # === FLOOR COLLISION TIMING END ===
         _t_floor_end = time.perf_counter()
         _physics_timing['fl_tipping'] += (_t_floor_end - _t_fl2) * 1000
@@ -31550,12 +31776,15 @@ try:
     # Dirty-region extract windows: one box per dynamic stamper this frame;
     # [] = full-scan fallback (title/menus, referee beam, overflow)
     perf_monitor.start('sr_render')
-    if len(renderer.startup_trace) < renderer.STARTUP_TRACE_MAX:
-        renderer.trace_state = _GAME_STATE_TRACE_NAMES.get(game_state, str(game_state))
-    elif not _startup_trace_written:
+    renderer.trace_state = _GAME_STATE_TRACE_NAMES.get(game_state, str(game_state))  # also feeds the rolling recent trace
+    if len(renderer.startup_trace) >= renderer.STARTUP_TRACE_MAX and not _startup_trace_written:
         _startup_trace_written = True
         write_startup_trace()
     renderer.set_dynamic_boxes(_build_extract_boxes())
+    _rp_frames_before = len(renderer.rebake_probe_log)
+    if _rp_follow > 0:
+        ti.sync()  # rebake probe: start this frame's render with an idle GPU
+    _rp_r0 = time.perf_counter()
     renderer.render(camera, canvas, scene, simulation.voxel_type, simulation.n_grid,
                     dynamic_lighting=dynamic_lighting_enabled,
                     spotlight_pos=render_spotlight_pos,
@@ -31564,9 +31793,19 @@ try:
                     front_light_strength=render_front_strength,
                     floor_y=int(RENDER_Y_OFFSET))
     perf_monitor.stop('sr_render')
+    if len(renderer.rebake_probe_log) > _rp_frames_before:
+        _rp_follow = 3  # this frame re-baked: probe it + the next 2
+        _rp_entry = renderer.rebake_probe_log[-1]
+        _rp_entry['frames'] = []
+    if _rp_follow > 0:
+        ti.sync()
+        _rp_r1 = time.perf_counter()
     perf_monitor.start('sr_canvas')
     canvas.scene(scene)
     perf_monitor.stop('sr_canvas')
+    if _rp_follow > 0:
+        ti.sync()
+        _rp_r2 = time.perf_counter()
     _t_sr_post = time.perf_counter()  # sr_post: everything after canvas.scene in this bucket
 
     # === CANVAS OVERLAY MENU (drawn after scene, before GUI) ===
@@ -32271,6 +32510,13 @@ try:
     # change), overlay menu, hazard toggles — everything in this bucket after
     # canvas.scene. Match-start freeze hunt (mini PC: 6.6s in scene_render)
     perf_monitor.current['sr_post'] += (time.perf_counter() - _t_sr_post) * 1000
+    if _rp_follow > 0:
+        ti.sync()
+        _rp_r3 = time.perf_counter()
+        if _rp_entry is not None:
+            _rp_entry['frames'].append((round((_rp_r1 - _rp_r0) * 1000, 1), round((_rp_r2 - _rp_r1) * 1000, 1),
+                                        round((_rp_r3 - _rp_r2) * 1000, 1)))
+        _rp_follow -= 1
     perf_monitor.stop('scene_render')
 
     # === GUI TIMING ===
@@ -34599,6 +34845,9 @@ try:
             physics_params["CAMERA_PITCH"] = window.GUI.slider_float("Camera Angle", physics_params["CAMERA_PITCH"], -90.0, -30.0)
             physics_params["CAMERA_BASE_HEIGHT"] = window.GUI.slider_float("Camera Height", physics_params["CAMERA_BASE_HEIGHT"], 20.0, 120.0)
             physics_params["CAMERA_DISTANCE"] = window.GUI.slider_float("Camera Distance", physics_params["CAMERA_DISTANCE"], 10.0, 80.0)
+            if window.GUI.button(f"EDGE SUPPORT: {'WEIGHT' if EDGE_SUPPORT_WEIGHT else 'PIVOT (old)'}"):
+                EDGE_SUPPORT_WEIGHT = not EDGE_SUPPORT_WEIGHT
+                print(f"Edge support: {'WEIGHT (center of mass)' if EDGE_SUPPORT_WEIGHT else 'PIVOT (old)'}")
             if window.GUI.button(f"MOVING LIGHT: {'ON' if spotlight_enabled else 'OFF'}"):
                 spotlight_enabled = not spotlight_enabled
             spotlight_strength = window.GUI.slider_float("Spotlight Strength", spotlight_strength, 0.0, 1.5)

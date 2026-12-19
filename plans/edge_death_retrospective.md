@@ -68,6 +68,20 @@ TRUE of the code we reverted to. Any rework starts from these facts:
    part of the old "snap", but it races the rotation (inconsistent
    tip sizes). Needs a dial, not a constant.
 
+## 2026-12-19: bug 5 addressed (support decision only) — EDGE SUPPORT = WEIGHT
+User report: walking forward off an edge = fall after 4 legs off; backing
+off = all 6 legs + some neck hang over first. Cause = bug 5: the 7x7 window
+around the pivot, which sits just behind the front legs (rhino legs at
++3 / -1 / -5 along the body). New default: near any void (pivot within 15
+cells), every 2nd substep the tipping kernel's voxel COG pass runs
+(edge_tip_cog = x, z, found) and the floor under the COG (3x3 allowance,
+shrink cells = void) becomes the support height — BOTH ways (pivot over
+the void but COG over floor = supported). Button EDGE SUPPORT
+WEIGHT/PIVOT (old) in the physics panel; --pivotedge = old at boot.
+Moving hole + board break keep their pivot overrides. The TIP/FALL itself
+(bugs 1-4, 6, 7) is untouched. Lesson carried over from the shrink: never
+gate the COG check on floor_y (the result sets floor_y -> flicker -> pop).
+
 ## Why the attempt failed anyway (process lessons)
 - **Patch-sequencing a coupled system doesn't converge.** Five writers
   of pitch/roll in three phases; every local fix shifted the blame.

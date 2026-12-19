@@ -232,6 +232,37 @@ _dome_init_small_np[SMALL_FLOOR_VERTS:SHADOW_VERT_BASE_SMALL] = _dome_verts_np /
 floor_small_normals.from_numpy(_dome_init_small_np)
 del _dome_init_small_np
 
+def floor_mesh_fingerprint():
+    """Arena-flicker forensics (FIX ARENA report): what the CACHED floor mesh
+    actually holds. 2026-12-18 repro showed an invisible arena with a normal
+    quad count + valid cache, fixed by a re-bake — so the DATA (positions /
+    colors / normals / SMALL-tier copy) is the suspect. Debug-only: a few
+    field->numpy copies when the user presses the button."""
+    n4 = int(cached_floor_count) * 4
+    out = {'quads': int(cached_floor_count), 'cache_valid': bool(floor_cache_valid),
+           'tier_small': bool(floor_tier_small), 'small_copy_dirty': bool(_small_copy_dirty)}
+    if n4 <= 0:
+        return out
+    bv = floor_vertices.to_numpy()[:n4]
+    bc = floor_colors.to_numpy()[:n4]
+    bn = floor_normals.to_numpy()[:n4]
+    sm = min(n4, SMALL_FLOOR_QUADS * 4)
+    sv = floor_small_vertices.to_numpy()[:sm]
+    sc = floor_small_colors.to_numpy()[:sm]
+    sn = floor_small_normals.to_numpy()[:sm]
+    def _stats(v, c, nrm):
+        return {'y_min': float(v[:, 1].min()), 'y_max': float(v[:, 1].max()),
+                'x_span': float(v[:, 0].max() - v[:, 0].min()),
+                'col_mean': [round(float(x), 3) for x in c.mean(axis=0)],
+                'col_zero_pct': round(float((np.abs(c).sum(axis=1) < 1e-4).mean() * 100), 1),
+                'norm_y_mean': round(float(nrm[:, 1].mean()), 3),
+                'nan': int(np.isnan(v).sum() + np.isnan(c).sum())}
+    out['big'] = _stats(bv, bc, bn)
+    out['small'] = _stats(sv, sc, sn)
+    out['small_matches_big'] = bool(np.allclose(sv, bv[:sm]) and np.allclose(sc, bc[:sm]))
+    return out
+
+
 @ti.kernel
 def copy_floor_block_to_small(quad_count: ti.i32):
     """Copy the baked floor quads BIG -> SMALL (verts+normals+colors).
@@ -245,6 +276,10 @@ def copy_floor_block_to_small(quad_count: ti.i32):
 floor_bake_log = []            # (perf_counter, cached quads, tier) per floor-cache bake (Arena Watch)
 startup_trace = []             # per-render() rows for the first frames (see render())
 STARTUP_TRACE_MAX = 3000       # ~50s at 60 FPS — loading + title + first seconds of play
+from collections import deque as _deque
+recent_trace = _deque(maxlen=1200)  # rolling last ~20s of render() rows (same columns)
+rebake_probe_active = False    # this render() is a one-off floor re-bake (see render())
+rebake_probe_log = []          # per re-bake: synced stage costs (ms); beetle_physics adds the rest
 trace_state = "LOADING"        # set by beetle_physics each main-loop frame (game state name)
 STARTUP_TRACE_COLS = ("t", "state", "floor_quads", "skip_floor", "floor_cache_valid", "small_tier",
                       "sky_dome", "voxels", "base_bright", "spotlight", "dyn_light",
@@ -2326,6 +2361,16 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     global static_index_valid, static_index_overflow, _static_index_count
     global _audit_frame_no, _audit_mismatch_count
     global floor_tier_small, _small_copy_dirty
+    # REBAKE PROBE (2026-12-18, ~100ms hitch per shrink step): on a one-off
+    # floor re-bake frame (cache invalidated, no per-frame floor hazard),
+    # sync the GPU between stages so each one's REAL cost is measured.
+    # Rare frames only — never during board break / ice / hole.
+    global rebake_probe_active
+    rebake_probe_active = (not floor_cache_valid and mesh_floor_enabled and not ice_active
+                           and not hole_active and not board_break_active)
+    if rebake_probe_active:
+        ti.sync()
+        _rp_t0 = time.perf_counter()
     num_voxels[None] = 0  # Reset counter
     use_mesh = 1 if mesh_floor_enabled else 0
     skip_floor = 0
@@ -2401,10 +2446,24 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
                                      _dyn_box_total_cells, -1)
     else:
         extract_voxels(voxel_field, n_grid, use_mesh, skip_floor)
+    if rebake_probe_active:
+        ti.sync()
+        _rp_t1 = time.perf_counter()
     extract_particles()
+    if rebake_probe_active:
+        ti.sync()
+        _rp_t2 = time.perf_counter()
     _t_merge0 = time.perf_counter()
     if use_mesh and not skip_floor:
         merge_interior_floor(voxel_field, n_grid, 33)
+    if rebake_probe_active:
+        ti.sync()
+        _rp_t3 = time.perf_counter()
+        rebake_probe_log.append({'t': _rp_t0, 'extract_voxels': (_rp_t1 - _rp_t0) * 1000,
+                                 'extract_particles': (_rp_t2 - _rp_t1) * 1000,
+                                 'merge_floor': (_rp_t3 - _rp_t2) * 1000})
+        if len(rebake_probe_log) > 40:
+            rebake_probe_log.pop(0)
     _t_merge1 = time.perf_counter()
     if use_mesh and not floor_cache_valid:
         # Cache the freshly-built floor mesh count (fill + edge + bevel + merged quads)
@@ -2594,6 +2653,14 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     # render() for the first STARTUP_TRACE_MAX frames — what was drawn + the
     # lighting/camera that drew it. Written by beetle_physics to
     # startup_render_trace.csv; ~zero cost (Python tuple append, capped).
+    # Rolling LAST ~20s too (the first-3000-frame trace filled up on the
+    # title screen and missed the 2026-12-18 repro)
+    recent_trace.append((
+        time.perf_counter(), trace_state, int(floor_count), int(skip_floor), int(floor_cache_valid),
+        int(draw_small_tier), int(sky_dome_enabled), int(count),
+        float(base_light_brightness), 0 if spotlight_pos is None else 1, int(dynamic_lighting),
+        float(camera.pos_x), float(camera.pos_y), float(camera.pos_z),
+        float(camera.pitch), float(camera.yaw)))
     if len(startup_trace) < STARTUP_TRACE_MAX:
         startup_trace.append((
             time.perf_counter(), trace_state, int(floor_count), int(skip_floor), int(floor_cache_valid),
