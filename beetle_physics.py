@@ -3622,6 +3622,10 @@ class Beetle:
             MAX_TILT_SPEED = physics_params.get("GROUND_TILT_SPEED", 8.0)
         else:
             MAX_TILT_SPEED = physics_params.get("AIRBORNE_TILT_SPEED", 14.0)
+        _vst = getattr(self, 'venom_stagger_timer', 0.0)
+        if _vst > 0.0:  # venom stagger window: the hit's topple isn't clipped
+            self.venom_stagger_timer = _vst - dt
+            MAX_TILT_SPEED = max(MAX_TILT_SPEED, physics_params.get("GROUND_TILT_SPEED", 8.0) * VENOM_HIT_MULT)
 
         if abs(self.pitch_velocity) > MAX_TILT_SPEED:
             self.pitch_velocity = MAX_TILT_SPEED if self.pitch_velocity > 0 else -MAX_TILT_SPEED
@@ -3809,10 +3813,12 @@ def reset_match():
     reconnect_banner_timer = 0.0
 
     # Reset spray charges for bombardier beetles
-    spray_charges[0] = SPRAY_MAX_CHARGES
-    spray_charges[1] = SPRAY_MAX_CHARGES
-    spray_recharge_timer[0] = 0.0
-    spray_recharge_timer[1] = 0.0
+    for _ws in range(4):
+        spray_charges[_ws] = SPRAY_MAX_CHARGES
+        spray_recharge_timer[_ws] = 0.0
+        spray_ready_flash[_ws] = 0.0
+        spray_drain[_ws] = 0.0
+        spray_pop_pending[_ws] = False
     # Reset stripe colors to full charge (neon green)
     stripe_color[0] = [0.5, 1.0, 0.3]
     stripe_color[1] = [0.5, 1.0, 0.3]
@@ -3977,6 +3983,9 @@ def reset_match():
     for _ws in range(4):
         venom_charges[_ws] = VENOM_MAX_CHARGES
         venom_recharge_timer[_ws] = 0.0
+        venom_ready_flash[_ws] = 0.0
+        venom_drain[_ws] = 0.0
+        venom_pop_pending[_ws] = False
     venom_cooldown[0] = 0.0
     venom_cooldown[1] = 0.0
     venom_burst_remaining[0] = 0
@@ -4668,8 +4677,11 @@ spray_burst_dir = [(0.0, 0.0)] * 4
 spray_burst_angle = [0.0, 0.0, 0.0, 0.0]
 butt_wiggle = [0.0, 0.0, 0.0, 0.0]
 butt_wiggle_dir = [1.0, 1.0, 1.0, 1.0]
-spray_charges = [3, 3, 3, 3]
+spray_charges = [1, 1, 1, 1]
 spray_recharge_timer = [0.0, 0.0, 0.0, 0.0]
+spray_ready_flash = [0.0, 0.0, 0.0, 0.0]   # >0 = the "ready!" flash is playing (s left)
+spray_drain = [0.0, 0.0, 0.0, 0.0]         # >0 = fired: ready color draining to gray (s left)
+spray_pop_pending = [False] * 4            # ready pop queued for the RENDER pass (exact drawn spot)
 stripe_color = [[0.5, 1.0, 0.3], [0.5, 1.0, 0.3], [0.5, 1.0, 0.3], [0.5, 1.0, 0.3]]
 spray_aim = [0.0, 0.0, 0.0, 0.0]
 spray_aim_y = [0.0, 0.0, 0.0, 0.0]
@@ -4679,7 +4691,10 @@ silk_speed = [0.0, 0.0, 0.0, 0.0]
 venom_cooldown = [0.0, 0.0, 0.0, 0.0]
 venom_burst_remaining = [0, 0, 0, 0]
 venom_burst_dir = [(0.0, 0.0)] * 4
-venom_charges = [3, 3, 3, 3]
+venom_charges = [1, 1, 1, 1]
+venom_ready_flash = [0.0, 0.0, 0.0, 0.0]
+venom_drain = [0.0, 0.0, 0.0, 0.0]
+venom_pop_pending = [False] * 4
 speed_mult = [1.0, 1.0, 1.0, 1.0]
 floor_modifier = [1.0, 1.0, 1.0, 1.0]
 silk_slowdown = [1.0, 1.0, 1.0, 1.0]
@@ -4718,15 +4733,60 @@ SPRAY_PUSH_FORCE = 25.0  # Force applied to beetle when hit by spray
 SPRAY_KNOCKBACK_CAP = 12.0  # speed a spray shove may carry (walk clamp is 7/5; collisions use 12)
 SPRAY_CENTER_FLOOR = 1.5  # min push multiplier for bombardier hits (center hits were 1.0x, edge ~2x)
 
-# Bombardier charge system
-SPRAY_MAX_CHARGES = 3  # Maximum charges that can be stored
-SPRAY_RECHARGE_TIME = 4.0  # Seconds to recharge 1 charge
-spray_charges[0] = 3  # Current charges for blue (start full)
-spray_charges[1] = 3   # Current charges for red (start full)
+# Bombardier charge system — ONE HIT, NO BANKING (2026-12-19): fire, then
+# the single charge refills over SPRAY_RECHARGE_TIME (the clock starts when
+# the burst has finished). Visual language: charging = flat dull fill (never
+# the ready color, never moves); ready = white flash + spark pop, then a
+# pulsing vivid stripe for as long as the shot is held.
+SPRAY_MAX_CHARGES = 1  # (was 3 banked)
+SPRAY_RECHARGE_TIME = 3.0  # Seconds to recharge the shot (was 4.0 per banked charge)
+WEAPON_READY_FLASH = 0.22  # s of white flash when a shot becomes ready
+WEAPON_FIRE_DRAIN = 0.16  # s the stripe/tip takes to drain from ready color to gray on fire
+SPRAY_POP_RAISE = 3.0  # ready pop sits this many voxels above the spray nozzle
+spray_charges[0] = 1  # start ready
+spray_charges[1] = 1
 spray_recharge_timer[0] = 0.0  # Time until next charge
 spray_recharge_timer[1] = 0.0   # Time until next charge
 
 # Stripe color interpolation for smooth transitions
+def _weapon_charge_color(ready, prog, flash, t, gray, muted, lo, hi, drain=0.0):
+    """Charge visual (2026-12-19). NOT ready: flat fill gray -> MUTED (never the
+    vivid color, no motion) by refill progress. READY: pulsing vivid lo<->hi,
+    with a white flash for the first WEAPON_READY_FLASH s. Motion = ready."""
+    if not ready:
+        if drain > 0.0:
+            # just fired: FAST smooth drain hi -> gray (ease-out, WEAPON_FIRE_DRAIN s)
+            w = min(1.0, drain / WEAPON_FIRE_DRAIN)
+            w = w * w
+            return [gray[0] + (hi[0] - gray[0]) * w, gray[1] + (hi[1] - gray[1]) * w,
+                    gray[2] + (hi[2] - gray[2]) * w]
+        return [gray[0], gray[1], gray[2]]   # flat "spent" until the ready pop (user: no gradual grow)
+    pulse = (math.sin(t * 6.0) + 1.0) * 0.5
+    c = [lo[0] + (hi[0] - lo[0]) * pulse, lo[1] + (hi[1] - lo[1]) * pulse, lo[2] + (hi[2] - lo[2]) * pulse]
+    if flash > 0.0:
+        w = min(1.0, flash / WEAPON_READY_FLASH)
+        c = [c[0] + (1.0 - c[0]) * w, c[1] + (1.0 - c[1]) * w, c[2] + (1.0 - c[2]) * w]
+    return c
+
+
+_SPRAY_VIS = ((0.33, 0.33, 0.33), (0.36, 0.50, 0.30), (0.58, 0.93, 0.33), (0.7, 1.0, 0.4))  # ready pulse: subtle, stays bright (user 2026-12-19)
+_VENOM_VIS = ((0.2, 0.15, 0.2), (0.32, 0.22, 0.38), (0.6, 0.21, 0.79), (0.7, 0.25, 0.9))
+
+
+def _spray_stripe(slot, t):
+    g, m, lo, hi = _SPRAY_VIS
+    return _weapon_charge_color(spray_charges[slot] > 0,
+                                spray_recharge_timer[slot] / SPRAY_RECHARGE_TIME,
+                                spray_ready_flash[slot], t, g, m, lo, hi, spray_drain[slot])
+
+
+def _venom_tip(slot, t):
+    g, m, lo, hi = _VENOM_VIS
+    return _weapon_charge_color(venom_charges[slot] > 0,
+                                venom_recharge_timer[slot] / VENOM_RECHARGE_TIME,
+                                venom_ready_flash[slot], t, g, m, lo, hi, venom_drain[slot])
+
+
 STRIPE_LERP_SPEED = 8.0  # How fast stripe color transitions (higher = faster)
 stripe_color[0] = [0.5, 1.0, 0.3]  # Current displayed stripe color (starts at full charge)
 stripe_color[1] = [0.5, 1.0, 0.3]   # Current displayed stripe color (starts at full charge)
@@ -4812,8 +4872,17 @@ VENOM_SPEED = 42.0  # Venom particle velocity (was 28 — +50% 2026-12-11; verti
 VENOM_FAN_HALF = 0.2    # Cone half-angle (rad, ≈11.5°) — the fan fills exactly this
 VENOM_FLIP_STRENGTH = 180.0  # Topple-away-from-shot torque per particle hit (÷ victim inertia)
 VENOM_FAN_JITTER = 0.15 # Residual randomness so the fan reads organic, not laser-etched
-VENOM_MAX_CHARGES = 3  # Maximum venom charges
-VENOM_RECHARGE_TIME = 4.0  # Seconds to recharge 1 charge
+VENOM_HIT_MULT = 1.95  # scorpion venom hit strength, ALL channels (push, lift, topple, spin, balls) — +50% then +30% user 2026-12-19
+# VENOM STAGGER WINDOW (2026-12-19, same idea as the spray's knockback
+# window): every venom hit was ALREADY pinned at the 8 rad/s ground tilt-speed
+# cap (one particle at 1.0x ~ 12) and its push clipped by the walk clamp, so
+# raising VENOM_HIT_MULT changed nothing. For VENOM_STAGGER_TIME after a hit the
+# victim may tilt at up to 8 x VENOM_HIT_MULT and carry the push at
+# VENOM_KNOCKBACK_CAP. The 60 deg ground tilt limit is unchanged.
+VENOM_STAGGER_TIME = 0.4
+VENOM_KNOCKBACK_CAP = 12.0
+VENOM_MAX_CHARGES = 1  # ONE HIT, no banking (2026-12-19; was 3)
+VENOM_RECHARGE_TIME = 3.0  # Seconds to recharge the shot (own knob; was 4.0 per charge)
 
 venom_cooldown[0] = 0.0  # Time until blue scorpion can shoot again
 venom_cooldown[1] = 0.0   # Time until red scorpion can shoot again
@@ -4821,8 +4890,8 @@ venom_burst_remaining[0] = 0  # Particles left in blue's current burst
 venom_burst_remaining[1] = 0   # Particles left in red's current burst
 venom_burst_dir[0] = (0.0, 0.0)  # Blue's venom direction (x, z)
 venom_burst_dir[1] = (0.0, 0.0)   # Red's venom direction (x, z)
-venom_charges[0] = 3  # Current venom charges for blue
-venom_charges[1] = 3   # Current venom charges for red
+venom_charges[0] = 1  # start ready
+venom_charges[1] = 1
 venom_recharge_timer = [0.0, 0.0, 0.0, 0.0]  # Time until next charge (per slot)
 
 def get_bombardier_rear_position(beetle):
@@ -5117,12 +5186,12 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
     if is_venom:
         # === VENOM: Low push, high topple AWAY FROM THE SHOT ===
         # Minimal horizontal push (venom destabilizes, doesn't push)
-        push_force = SPRAY_PUSH_FORCE * 0.15 * leverage_mult
+        push_force = SPRAY_PUSH_FORCE * 0.15 * leverage_mult * VENOM_HIT_MULT
         target_beetle.vx += push_dir_x * push_force / _hw
         target_beetle.vz += push_dir_z * push_force / _hw
 
         # Minimal vertical lift
-        target_beetle.vy += 0.05 * leverage_mult / _hw
+        target_beetle.vy += 0.05 * leverage_mult * VENOM_HIT_MULT / _hw
 
         # Topple away from the venom's travel direction, rotated into the
         # victim's body frame (same proven idiom as the hazard tip torques —
@@ -5130,7 +5199,7 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         # center hits did nothing and the tip direction ignored the shooter).
         # High hits on the body topple harder than shin hits.
         height_mult = max(0.4, min(1.6, 1.0 + lever_y * 0.15))
-        tip_mag = VENOM_FLIP_STRENGTH * leverage_mult * height_mult
+        tip_mag = VENOM_FLIP_STRENGTH * leverage_mult * height_mult * VENOM_HIT_MULT
         cos_r = math.cos(target_beetle.rotation)
         sin_r = math.sin(target_beetle.rotation)
         local_x = push_dir_x * cos_r + push_dir_z * sin_r
@@ -5139,8 +5208,16 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         target_beetle.pitch_velocity += local_z * tip_mag / max(target_beetle.pitch_inertia, 0.1)
 
         # Moderate yaw spin for off-center hits (unchanged flavor)
-        yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * leverage_mult * 0.8
+        yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * leverage_mult * 0.8 * VENOM_HIT_MULT
         target_beetle.angular_velocity += yaw_torque / target_beetle.moment_of_inertia
+
+        # STAGGER WINDOW: tilt-speed cap raised + knockback carry (see VENOM_STAGGER_TIME)
+        target_beetle.venom_stagger_timer = VENOM_STAGGER_TIME
+        _prev_vkb = getattr(target_beetle, 'knockback_cap_hit', 0.0) \
+            if getattr(target_beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
+        target_beetle.knockback_cap_hit = max(VENOM_KNOCKBACK_CAP, _prev_vkb)
+        target_beetle.knockback_timer = max(getattr(target_beetle, 'knockback_timer', 0.0),
+                                            VENOM_STAGGER_TIME)
     else:
         # === BOMBARDIER SPRAY: Strong push, moderate flip ===
         # Strong horizontal push. Center-of-body hits get a FLOOR of 1.5x (user
@@ -5262,6 +5339,8 @@ def check_spray_ball_collision():
 
         # Apply push to the ball this particle hit
         push_force = SPRAY_PUSH_FORCE * 0.8  # Slightly less than beetle push
+        if color[0] > color[1]:
+            push_force *= VENOM_HIT_MULT  # venom
         _ball.vx += push_x * push_force
         _ball.vy += push_y * push_force * 0.3  # Less vertical
         _ball.vz += push_z * push_force
@@ -5362,6 +5441,8 @@ def _spray_ball_and_mines_batched(pack, fx_out):
         else:
             push_x, push_y, push_z = 1.0, 0.0, 0.0
         push_force = SPRAY_PUSH_FORCE * 0.8  # Slightly less than beetle push
+        if float(_r[7]) > float(_r[8]):
+            push_force *= VENOM_HIT_MULT  # venom (yellow: R > G)
         _ball.vx += push_x * push_force
         _ball.vy += push_y * push_force * 0.3  # Less vertical
         _ball.vz += push_z * push_force
@@ -19511,6 +19592,74 @@ def spawn_spray_explosion(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
     _spray_explosion_fx(pos_x, pos_y, pos_z, color_r, color_g, color_b, scale)
 
 
+@ti.kernel
+def spawn_ready_sparks(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
+                       color_r: ti.f32, color_g: ti.f32, color_b: ti.f32,
+                       inh_x: ti.f32, inh_y: ti.f32, inh_z: ti.f32):
+    """WEAPON READY pop (2026-12-19): 28 glow sparks in three layers —
+    a white-hot core blink, a crisp ring of 12 spokes flaring out (every other
+    one white-tipped), and a 10-spark fountain arcing up and falling back
+    under gravity. One launch per refill (~every 3s per weapon)."""
+    for i in range(28):
+        idx = ti.atomic_add(simulation.num_debris[None], 1)
+        if idx < simulation.MAX_DEBRIS:
+            simulation.debris_active[idx] = 1
+            ti.atomic_add(simulation.debris_active_count[None], 1)
+            vx = 0.0
+            vy = 0.0
+            vz = 0.0
+            r = color_r
+            g = color_g
+            b = color_b
+            life = 0.2
+            rad = 0.2
+            if i < 6:
+                # core blink: white-hot, tight, very short
+                a = i * 1.0472 + ti.random() * 0.5
+                spd = 3.0 + ti.random() * 4.0
+                vx = ti.cos(a) * spd
+                vz = ti.sin(a) * spd
+                vy = 4.0 + ti.random() * 4.0
+                r = 0.85 + color_r * 0.15
+                g = 0.85 + color_g * 0.15
+                b = 0.85 + color_b * 0.15
+                life = 0.10 + ti.random() * 0.06
+                rad = 0.34
+            elif i < 18:
+                # ring: 12 even spokes, nearly flat, snappy
+                k = i - 6
+                a = k * 0.5236 + (ti.random() - 0.5) * 0.12
+                spd = 17.0 + ti.random() * 4.0
+                vx = ti.cos(a) * spd
+                vz = ti.sin(a) * spd
+                vy = 3.0 + ti.random() * 2.0
+                if k % 2 == 0:
+                    r = color_r + (1.0 - color_r) * 0.55
+                    g = color_g + (1.0 - color_g) * 0.55
+                    b = color_b + (1.0 - color_b) * 0.55
+                life = 0.24 + ti.random() * 0.08
+                rad = 0.2
+            else:
+                # fountain: steep arcs that hang and fall back
+                a = ti.random() * 6.2832
+                el = 1.05 + ti.random() * 0.35
+                spd = 16.0 + ti.random() * 8.0
+                ce = ti.cos(el)
+                vx = ti.cos(a) * spd * ce
+                vz = ti.sin(a) * spd * ce
+                vy = ti.sin(el) * spd
+                life = 0.42 + ti.random() * 0.18
+                rad = 0.17
+            simulation.debris_pos[idx] = ti.math.vec3(pos_x, pos_y, pos_z)
+            # + the beetle's own velocity, so the pop rides along with it
+            simulation.debris_vel[idx] = ti.math.vec3(vx + inh_x, vy + inh_y, vz + inh_z)
+            simulation.debris_material[idx] = ti.math.vec3(ti.min(r, 1.0), ti.min(g, 1.0), ti.min(b, 1.0))
+            simulation.debris_lifetime[idx] = life
+            simulation.debris_radius[idx] = rad
+            simulation.debris_glow[idx] = 1
+            simulation.debris_vortex[idx] = 0
+
+
 @ti.func
 def _spray_explosion_fx(pos_x, pos_y, pos_z, color_r, color_g, color_b, scale):
     """Body of spawn_spray_explosion — shared with the batched hit-FX kernel
@@ -25033,6 +25182,7 @@ cleanup_dead_spray()
 print(f"[Timing]   6f cleanup_dead_spray: {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
 spawn_spray_explosion(0.0, 0.0, -100.0, 0.2, 1.0, 0.3, 1.0)
+spawn_ready_sparks(0.0, -100.0, 0.0, 0.35, 1.0, 0.3, 0.0, 0.0, 0.0)  # warmup: weapon-ready pop
 # Also warm with numpy float32 args — Taichi recompiles for different arg types
 import numpy as _np32
 spawn_spray_explosion(_np32.float32(0.0), _np32.float32(0.0), _np32.float32(-100.0), _np32.float32(0.2), _np32.float32(1.0), _np32.float32(0.3), 1.0)
@@ -26875,9 +27025,18 @@ try:
                     forward_x = math.cos(beetle.rotation)
                     forward_z = math.sin(beetle.rotation)
 
-                    # Only fire if cooldown ready AND have charges
-                    if spray_cooldown[slot] <= 0 and spray_charges[slot] > 0:
-                        if p_inputs & INPUT_HORN_UP:  # Forward spray
+                    _sp_ready = spray_cooldown[slot] <= 0 and spray_charges[slot] > 0
+                    if p_inputs & INPUT_HORN_UP:
+                        _sp_fire = 1
+                    elif p_inputs & INPUT_HORN_DOWN:
+                        _sp_fire = -1
+                    else:
+                        _sp_fire = 0
+                    # Only fire if cooldown ready AND have charges (no early-press buffer)
+                    if _sp_ready and _sp_fire != 0:
+                        spray_ready_flash[slot] = 0.0
+                        spray_drain[slot] = WEAPON_FIRE_DRAIN
+                        if _sp_fire > 0:  # Forward spray
                             spray_burst_remaining[slot] = SPRAY_BURST_PARTICLES
                             spray_burst_dir[slot] = (forward_x, forward_z)
                             spray_burst_back[slot] = False  # Live aim: burst tracks the turn
@@ -26888,7 +27047,7 @@ try:
                             spray_charges[slot] -= 1  # Consume charge
                             # Forward spray: positive aim = spray goes UP (matches tilt direction)
                             spray_aim_y[slot] = spray_aim[slot] * 14.0
-                        elif p_inputs & INPUT_HORN_DOWN:  # Backward spray
+                        else:  # Backward spray
                             spray_burst_remaining[slot] = SPRAY_BURST_PARTICLES
                             spray_burst_dir[slot] = (-forward_x, -forward_z)
                             spray_burst_back[slot] = True
@@ -27017,7 +27176,10 @@ try:
                     beetle.tail_vel = math.radians(beetle.tail_rotation_angle - _tail_before) / PHYSICS_TIMESTEP
 
                     # B = Venom shot from tail tip
-                    if (p_inputs & INPUT_HORN_RIGHT) and venom_cooldown[slot] <= 0 and venom_charges[slot] > 0:
+                    _vn_ready = venom_cooldown[slot] <= 0 and venom_charges[slot] > 0
+                    if (p_inputs & INPUT_HORN_RIGHT) and _vn_ready:
+                        venom_ready_flash[slot] = 0.0
+                        venom_drain[slot] = WEAPON_FIRE_DRAIN
                         # Get direction for venom shot
                         dir_x, dir_z = get_scorpion_venom_direction(beetle)
 
@@ -27680,12 +27842,18 @@ try:
             # --- BOMBARDIER SPRAY ---
             spray_cooldown[_ws] = max(0.0, spray_cooldown[_ws] - PHYSICS_TIMESTEP)
             butt_wiggle[_ws] = max(0.0, butt_wiggle[_ws] - PHYSICS_TIMESTEP)
-            # Recharge spray charges over time (1 charge every SPRAY_RECHARGE_TIME seconds)
+            spray_drain[_ws] = max(0.0, spray_drain[_ws] - PHYSICS_TIMESTEP)
+            spray_ready_flash[_ws] = max(0.0, spray_ready_flash[_ws] - PHYSICS_TIMESTEP)
+            # Recharge the one shot; the clock runs only once the burst is done
             if spray_charges[_ws] < SPRAY_MAX_CHARGES:
-                spray_recharge_timer[_ws] += PHYSICS_TIMESTEP
+                if spray_burst_remaining[_ws] <= 0:
+                    spray_recharge_timer[_ws] += PHYSICS_TIMESTEP
                 if spray_recharge_timer[_ws] >= SPRAY_RECHARGE_TIME:
                     spray_charges[_ws] += 1
                     spray_recharge_timer[_ws] = 0.0
+                    spray_ready_flash[_ws] = WEAPON_READY_FLASH
+                    # READY POP is spawned in the render pass (exact drawn spot)
+                    spray_pop_pending[_ws] = True
             else:
                 spray_recharge_timer[_ws] = 0.0  # Reset timer when full
             if spray_burst_remaining[_ws] > 0 and _wb.active and _wb.horn_type_id == 5:
@@ -27734,11 +27902,16 @@ try:
 
             # --- SCORPION VENOM ---
             venom_cooldown[_ws] = max(0.0, venom_cooldown[_ws] - PHYSICS_TIMESTEP)
+            venom_drain[_ws] = max(0.0, venom_drain[_ws] - PHYSICS_TIMESTEP)
+            venom_ready_flash[_ws] = max(0.0, venom_ready_flash[_ws] - PHYSICS_TIMESTEP)
             if venom_charges[_ws] < VENOM_MAX_CHARGES:
-                venom_recharge_timer[_ws] += PHYSICS_TIMESTEP
+                if venom_burst_remaining[_ws] <= 0:
+                    venom_recharge_timer[_ws] += PHYSICS_TIMESTEP
                 if venom_recharge_timer[_ws] >= VENOM_RECHARGE_TIME:
                     venom_charges[_ws] += 1
                     venom_recharge_timer[_ws] = 0.0
+                    venom_ready_flash[_ws] = WEAPON_READY_FLASH
+                    venom_pop_pending[_ws] = True
             else:
                 venom_recharge_timer[_ws] = 0.0
             if venom_burst_remaining[_ws] > 0 and _wb.active and _wb.horn_type_id == 3:
@@ -31483,12 +31656,12 @@ try:
         _set_color_field(simulation.blue_leg_color, min(b[0] * blue_pulse, 1.0), min(b[1] * blue_pulse, 1.0), min(b[2] * blue_pulse, 1.0), 'bl')
         b = window.blue_leg_tip_color
         _set_color_field(simulation.blue_leg_tip_color, min(b[0] * blue_pulse, 1.0), min(b[1] * blue_pulse, 1.0), min(b[2] * blue_pulse, 1.0), 'blt')
-        b = window.blue_stripe_color
-        _set_color_field(simulation.blue_stripe_color, min(b[0] * blue_pulse, 1.0), min(b[1] * blue_pulse, 1.0), min(b[2] * blue_pulse, 1.0), 'bs')
+        if blue_horn_type_id != 5:  # bombardier stripe = weapon readiness, never victory-pulsed
+            b = window.blue_stripe_color
+            _set_color_field(simulation.blue_stripe_color, min(b[0] * blue_pulse, 1.0), min(b[1] * blue_pulse, 1.0), min(b[2] * blue_pulse, 1.0), 'bs')
         b = window.blue_horn_tip_color
         _set_color_field(simulation.blue_horn_tip_color, min(b[0] * blue_pulse, 1.0), min(b[1] * blue_pulse, 1.0), min(b[2] * blue_pulse, 1.0), 'bht')
-        if blue_horn_type_id == 3:
-            _set_color_field(simulation.blue_venom_tip_color, min(0.6 * blue_pulse, 1.0), min(0.2 * blue_pulse, 1.0), min(0.8 * blue_pulse, 1.0), 'bvt')
+        # (scorpion venom tip = weapon readiness: NOT victory-pulsed, 2026-12-19)
 
     # RED's independent celebration
     if red_celebrating and red_pulse_timer < VICTORY_PULSE_DURATION:
@@ -31507,12 +31680,12 @@ try:
         _set_color_field(simulation.red_leg_color, min(r[0] * red_pulse, 1.0), min(r[1] * red_pulse, 1.0), min(r[2] * red_pulse, 1.0), 'rl')
         r = window.red_leg_tip_color
         _set_color_field(simulation.red_leg_tip_color, min(r[0] * red_pulse, 1.0), min(r[1] * red_pulse, 1.0), min(r[2] * red_pulse, 1.0), 'rlt')
-        r = window.red_stripe_color
-        _set_color_field(simulation.red_stripe_color, min(r[0] * red_pulse, 1.0), min(r[1] * red_pulse, 1.0), min(r[2] * red_pulse, 1.0), 'rs')
+        if red_horn_type_id != 5:  # bombardier stripe = weapon readiness, never victory-pulsed
+            r = window.red_stripe_color
+            _set_color_field(simulation.red_stripe_color, min(r[0] * red_pulse, 1.0), min(r[1] * red_pulse, 1.0), min(r[2] * red_pulse, 1.0), 'rs')
         r = window.red_horn_tip_color
         _set_color_field(simulation.red_horn_tip_color, min(r[0] * red_pulse, 1.0), min(r[1] * red_pulse, 1.0), min(r[2] * red_pulse, 1.0), 'rht')
-        if red_horn_type_id == 3:
-            _set_color_field(simulation.red_venom_tip_color, min(0.6 * red_pulse, 1.0), min(0.2 * red_pulse, 1.0), min(0.8 * red_pulse, 1.0), 'rvt')
+        # (scorpion venom tip = weapon readiness: NOT victory-pulsed, 2026-12-19)
 
     # Reset colors after pulse ends - each independently
     if blue_celebrating and blue_pulse_timer >= VICTORY_PULSE_DURATION:
@@ -31657,32 +31830,15 @@ try:
             _set_color_field(simulation.blue_body_color, b[0], b[1], b[2], 'bb')
 
     elif blue_horn_type_id == 5:  # Blue is bombardier
-        # Determine target stripe color based on charge level
-        if spray_charges[0] == 0:
-            target_r, target_g, target_b = 0.4, 0.4, 0.4  # Gray - depleted
-        elif spray_charges[0] == 1:
-            target_r, target_g, target_b = 0.2, 0.5, 0.2  # Dark green
-        elif spray_charges[0] == 2:
-            target_r, target_g, target_b = 0.3, 0.8, 0.2  # Bright green
-        else:
-            # Full charge: pulse effect (no lerp, direct pulse)
-            pulse = (math.sin(current_time * 6.0) + 1.0) * 0.5
-            target_r = 0.2 + pulse * 0.5
-            target_g = 0.7 + pulse * 0.3
-            target_b = 0.1 + pulse * 0.3
+        # One-hit charge visual: set DIRECTLY (no lerp) so firing drops to
+        # gray instantly and the ready flash is crisp
+        stripe_color[0] = _spray_stripe(0, current_time)
 
-        # Smooth lerp toward target color
-        lerp_factor = min(1.0, STRIPE_LERP_SPEED * frame_dt)
-        stripe_color[0][0] += (target_r - stripe_color[0][0]) * lerp_factor
-        stripe_color[0][1] += (target_g - stripe_color[0][1]) * lerp_factor
-        stripe_color[0][2] += (target_b - stripe_color[0][2]) * lerp_factor
-
-        # Only update colors if not in victory pulse (victory pulse controls colors)
+        _set_color_field(simulation.blue_stripe_color, stripe_color[0][0], stripe_color[0][1], stripe_color[0][2], 'bs')  # readiness: always shown
         if not blue_celebrating or blue_pulse_timer >= VICTORY_PULSE_DURATION:
-            _set_color_field(simulation.blue_stripe_color, stripe_color[0][0], stripe_color[0][1], stripe_color[0][2], 'bs')
             b = window.blue_body_color
             _set_color_field(simulation.blue_body_color, b[0], b[1], b[2], 'bb')
-        blue_charge_glow = spray_charges[0] / float(SPRAY_MAX_CHARGES)
+        blue_charge_glow = 1.0 if spray_charges[0] > 0 else 0.0
     else:
         # Non-bombardier: use normal colors (skip during victory pulse)
         if not blue_celebrating or blue_pulse_timer >= VICTORY_PULSE_DURATION:
@@ -31721,32 +31877,15 @@ try:
             _set_color_field(simulation.red_body_color, r[0], r[1], r[2], 'rb')
 
     elif red_horn_type_id == 5:  # Red is bombardier
-        # Determine target stripe color based on charge level
-        if spray_charges[1] == 0:
-            target_r, target_g, target_b = 0.4, 0.4, 0.4  # Gray - depleted
-        elif spray_charges[1] == 1:
-            target_r, target_g, target_b = 0.2, 0.5, 0.2  # Dark green
-        elif spray_charges[1] == 2:
-            target_r, target_g, target_b = 0.3, 0.8, 0.2  # Bright green
-        else:
-            # Full charge: pulse effect (no lerp, direct pulse)
-            pulse = (math.sin(current_time * 6.0) + 1.0) * 0.5
-            target_r = 0.2 + pulse * 0.5
-            target_g = 0.7 + pulse * 0.3
-            target_b = 0.1 + pulse * 0.3
+        # One-hit charge visual: set DIRECTLY (no lerp) so firing drops to
+        # gray instantly and the ready flash is crisp
+        stripe_color[1] = _spray_stripe(1, current_time)
 
-        # Smooth lerp toward target color
-        lerp_factor = min(1.0, STRIPE_LERP_SPEED * frame_dt)
-        stripe_color[1][0] += (target_r - stripe_color[1][0]) * lerp_factor
-        stripe_color[1][1] += (target_g - stripe_color[1][1]) * lerp_factor
-        stripe_color[1][2] += (target_b - stripe_color[1][2]) * lerp_factor
-
-        # Only update colors if not in victory pulse (victory pulse controls colors)
+        _set_color_field(simulation.red_stripe_color, stripe_color[1][0], stripe_color[1][1], stripe_color[1][2], 'rs')  # readiness: always shown
         if not red_celebrating or red_pulse_timer >= VICTORY_PULSE_DURATION:
-            _set_color_field(simulation.red_stripe_color, stripe_color[1][0], stripe_color[1][1], stripe_color[1][2], 'rs')
             r = window.red_body_color
             _set_color_field(simulation.red_body_color, r[0], r[1], r[2], 'rb')
-        red_charge_glow = spray_charges[1] / float(SPRAY_MAX_CHARGES)
+        red_charge_glow = 1.0 if spray_charges[1] > 0 else 0.0
     else:
         # Non-bombardier: use normal colors (skip during victory pulse)
         if not red_celebrating or red_pulse_timer >= VICTORY_PULSE_DURATION:
@@ -31758,54 +31897,45 @@ try:
     # === SCORPION VENOM TIP GLOW EFFECT ===
     # Update venom tip color based on charges (smooth lerp like bombardier stripes)
     if blue_horn_type_id == 3:  # Blue is scorpion
-        # Determine target venom tip color based on charge level (dark purple shades)
-        if venom_charges[0] == 0:
-            target_r, target_g, target_b = 0.2, 0.15, 0.2  # Dark gray-purple - depleted
-        elif venom_charges[0] == 1:
-            target_r, target_g, target_b = 0.3, 0.1, 0.4  # Dark purple
-        elif venom_charges[0] == 2:
-            target_r, target_g, target_b = 0.5, 0.15, 0.65  # Medium purple
-        else:
-            # Full charge: pulse effect (intense like bombardier)
-            pulse = (math.sin(current_time * 6.0) + 1.0) * 0.5
-            target_r = 0.35 + pulse * 0.35
-            target_g = 0.1 + pulse * 0.15
-            target_b = 0.45 + pulse * 0.45
+        # One-hit charge visual (same language as the bombardier stripe)
+        venom_tip_color_blue[:] = _venom_tip(0, current_time)
 
-        # Smooth lerp toward target color
-        lerp_factor = min(1.0, STRIPE_LERP_SPEED * frame_dt)
-        venom_tip_color_blue[0] += (target_r - venom_tip_color_blue[0]) * lerp_factor
-        venom_tip_color_blue[1] += (target_g - venom_tip_color_blue[1]) * lerp_factor
-        venom_tip_color_blue[2] += (target_b - venom_tip_color_blue[2]) * lerp_factor
-
-        # Only update colors if not in victory pulse (victory pulse controls colors)
-        if not blue_celebrating or blue_pulse_timer >= VICTORY_PULSE_DURATION:
-            _set_color_field(simulation.blue_venom_tip_color, venom_tip_color_blue[0], venom_tip_color_blue[1], venom_tip_color_blue[2], 'bvt')
+        # Readiness tip: ALWAYS shown (victory pulse no longer overrides it)
+        _set_color_field(simulation.blue_venom_tip_color, venom_tip_color_blue[0], venom_tip_color_blue[1], venom_tip_color_blue[2], 'bvt')
 
     if red_horn_type_id == 3:  # Red is scorpion
-        # Determine target venom tip color based on charge level (dark purple shades)
-        if venom_charges[1] == 0:
-            target_r, target_g, target_b = 0.2, 0.15, 0.2  # Dark gray-purple - depleted
-        elif venom_charges[1] == 1:
-            target_r, target_g, target_b = 0.3, 0.1, 0.4  # Dark purple
-        elif venom_charges[1] == 2:
-            target_r, target_g, target_b = 0.5, 0.15, 0.65  # Medium purple
-        else:
-            # Full charge: pulse effect (intense like bombardier)
-            pulse = (math.sin(current_time * 6.0) + 1.0) * 0.5
-            target_r = 0.35 + pulse * 0.35
-            target_g = 0.1 + pulse * 0.15
-            target_b = 0.45 + pulse * 0.45
+        # One-hit charge visual (same language as the bombardier stripe)
+        venom_tip_color_red[:] = _venom_tip(1, current_time)
 
-        # Smooth lerp toward target color
-        lerp_factor = min(1.0, STRIPE_LERP_SPEED * frame_dt)
-        venom_tip_color_red[0] += (target_r - venom_tip_color_red[0]) * lerp_factor
-        venom_tip_color_red[1] += (target_g - venom_tip_color_red[1]) * lerp_factor
-        venom_tip_color_red[2] += (target_b - venom_tip_color_red[2]) * lerp_factor
+        # Readiness tip: ALWAYS shown (victory pulse no longer overrides it)
+        _set_color_field(simulation.red_venom_tip_color, venom_tip_color_red[0], venom_tip_color_red[1], venom_tip_color_red[2], 'rvt')
 
-        # Only update colors if not in victory pulse (victory pulse controls colors)
-        if not red_celebrating or red_pulse_timer >= VICTORY_PULSE_DURATION:
-            _set_color_field(simulation.red_venom_tip_color, venom_tip_color_red[0], venom_tip_color_red[1], venom_tip_color_red[2], 'rvt')
+    # === WEAPON READY POPS (2026-12-19): spawned HERE, at the beetle's drawn
+    # (render-smoothed) position this frame, using the same rear/tail-tip
+    # geometry the weapons fire from — shifted by (render - physics) so the
+    # pop lands on the butt/stinger you SEE while moving/turning; sparks
+    # inherit the beetle's velocity so the burst travels with it
+    for _ps in range(active_player_count):
+        if not (spray_pop_pending[_ps] or venom_pop_pending[_ps]):
+            continue
+        _pb = beetles[_ps]
+        _ok = _pb.active and not _pb.is_falling
+        _ox = render_x[_ps] - _pb.x
+        _oy = render_y[_ps] - _pb.y
+        _oz = render_z[_ps] - _pb.z
+        if spray_pop_pending[_ps]:
+            spray_pop_pending[_ps] = False
+            if _ok and _pb.horn_type_id == 5:
+                _rx, _ry, _rz = get_bombardier_rear_position(_pb)
+                spawn_ready_sparks(float(_rx + _ox), float(_ry + _oy + SPRAY_POP_RAISE), float(_rz + _oz),
+                                   0.35, 1.0, 0.3, float(_pb.vx), float(_pb.vy), float(_pb.vz))
+        if venom_pop_pending[_ps]:
+            venom_pop_pending[_ps] = False
+            if _ok and _pb.horn_type_id == 3:
+                _pbl, _pbb = _slot_body_dims(_ps)
+                _px, _py, _pz = get_scorpion_tail_tip_position(_pb, _pbl, _pbb)
+                spawn_ready_sparks(float(_px + _ox), float(_py + _oy), float(_pz + _oz),
+                                   0.75, 0.3, 1.0, float(_pb.vx), float(_pb.vy), float(_pb.vz))
 
     # === BEETLE RENDER TIMING ===
     perf_monitor.start('beetle_render')
