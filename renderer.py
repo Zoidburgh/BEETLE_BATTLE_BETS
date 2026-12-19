@@ -387,7 +387,7 @@ def load_sdf_params():
     sb = A['square_bridge']
     p[7, :5] = [sb['outer_x'], sb['outer_z'], sb['inner_x'], sb['inner_z'], sb['bridge']]
     f8 = A['figure8']
-    p[9, :3] = [f8['center_off'], f8['circle_r'], f8['half_width']]
+    p[9, :4] = [f8['center_off'], f8['circle_r'], f8['half_width'], np.radians(f8.get('angle', 0.0))]
     sq = A['squiggle']
     p[10, :3] = [sq['half_width'], sq['spacing'], sq['seg_half_len']]
     # Mode 11 is shared by square and cut square: use whichever is active
@@ -912,11 +912,16 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
 
         d = ti.max(d_circ, ti.max(d_sub_b, d_sub_r))
     elif mode == 9:
-        # True figure 8: two circles r=p1 (18) at x=+-p0 (18), path half-width p2 (6)
-        dx_l = x + p0
-        dist_left = ti.sqrt(dx_l * dx_l + z * z)
-        dx_r = x - p0
-        dist_right = ti.sqrt(dx_r * dx_r + z * z)
+        # True figure 8: two circles r=p1 at +-p0 along an axis rotated p3
+        # (radians, 45 deg = diagonal), path half-width p2
+        _ca = ti.cos(p3)
+        _sa = ti.sin(p3)
+        _lx = x * _ca + z * _sa
+        _lz = -x * _sa + z * _ca
+        dx_l = _lx + p0
+        dist_left = ti.sqrt(dx_l * dx_l + _lz * _lz)
+        dx_r = _lx - p0
+        dist_right = ti.sqrt(dx_r * dx_r + _lz * _lz)
         d = ti.min(ti.abs(dist_left - p1), ti.abs(dist_right - p1)) - p2
     elif mode == 10:
         # Squiggle: serpentine with 5 vertical segments + 4 horizontal connectors

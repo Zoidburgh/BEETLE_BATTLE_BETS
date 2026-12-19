@@ -2802,7 +2802,7 @@ def cleanup_network():
 atexit.register(cleanup_network)
 
 # Edge tipping constants
-EDGE_TIPPING_STRENGTH = 0.65  # Force multiplier per over-edge voxel (0.45 -> 0.65, user 2026-12-19)
+EDGE_TIPPING_STRENGTH = 0.51  # Force multiplier per over-edge voxel (0.45 -> 0.65 -> 0.51, user 2026-12-19)
 ARENA_CENTER_X = 64.0  # Arena center X coordinate
 ARENA_CENTER_Z = 64.0  # Arena center Z coordinate
 ARENA_EDGE_RADIUS = 30.0  # Arena edge radius (voxels beyond this trigger tipping)
@@ -2900,8 +2900,8 @@ ICE_LINEAR_FRICTION = 1.0        # vs normal 0.88 — zero friction, no slowdown
 ICE_BALL_FRICTION = 1.0         # vs normal BALL_ROLLING_FRICTION (0.99) — ball doesn't slow on ice
 
 # Moving Hole hazard — circular gap that wanders the arena on a Lissajous path
-HOLE_RADIUS = 11.0              # visual/tipping radius of the hole in floor voxels
-HOLE_FLOOR_DROP_RADIUS = 4.0    # inner radius where floor_y actually drops (beetle must be well inside)
+HOLE_RADIUS = 16.0              # visual/tipping radius (11 -> 16 = 32 across, 2026-12-19 'no tiny holes')
+HOLE_FLOOR_DROP_RADIUS = 6.0    # inner radius where floor_y actually drops (4 -> 6, scaled with the hole)
 HOLE_WANDER_RANGE = 18.0        # how far hole center wanders from arena center
 HOLE_SPEED = 0.18               # base movement speed for Lissajous path
 
@@ -4394,6 +4394,17 @@ FIGURE8_LEFT_CENTER_X = -float(simulation.ARENAS['figure8']['center_off'])  # (-
 FIGURE8_RIGHT_CENTER_X = float(simulation.ARENAS['figure8']['center_off'])  # (18.0)
 FIGURE8_CIRCLE_RADIUS = float(simulation.ARENAS['figure8']['circle_r'])  # (18.0)
 FIGURE8_PATH_HALF_WIDTH = float(simulation.ARENAS['figure8']['half_width'])  # (6.0)
+FIGURE8_ANGLE = math.radians(float(simulation.ARENAS['figure8'].get('angle', 0.0)))  # loop axis from +X (45 deg = diagonal)
+
+
+def figure8_spawn(for_blue):
+    """2P spawn on the outer tip of each loop, facing in — along the
+    figure-8's (possibly diagonal) axis."""
+    tip = FIGURE8_RIGHT_CENTER_X + FIGURE8_CIRCLE_RADIUS
+    ca, sa = math.cos(FIGURE8_ANGLE), math.sin(FIGURE8_ANGLE)
+    if for_blue:
+        return (-tip * ca, -tip * sa, FIGURE8_ANGLE)            # far tip of the first loop, face in
+    return (tip * ca, tip * sa, FIGURE8_ANGLE + math.pi)        # far tip of the second loop, face in
 
 # Yin-Yang arena constants (must match simulation.py)
 YINYANG_OUTER_RADIUS = float(simulation.ARENAS['yinyang']['outer'])  # (38.0)
@@ -4443,6 +4454,18 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         # (4P: slot 2 = north, slot 3 = south).
         angle = math.pi + slot * (2.0 * math.pi / max(2, player_count))
         dist = SPAWN_RING_DIST_INITIAL if is_initial else SPAWN_RING_DIST_RESPAWN
+        # 2026-12-19 bigger holes: the fixed ring (16 / 8) lands INSIDE the
+        # reworked donut hole (r 20) — slide outward along the same direction
+        # until a 5x5 patch of solid floor is under the spawn point
+        _d = dist
+        while _d < 60.0:
+            _gi = int(math.cos(angle) * _d + 64.0)
+            _gk = int(math.sin(angle) * _d + 64.0)
+            if 2 <= _gi < 126 and 2 <= _gk < 126 and (floor_height_np[_gi - 2:_gi + 3, _gk - 2:_gk + 3] > -100.0).all():
+                break
+            _d += 1.0
+        if _d < 60.0:
+            dist = _d
         x = math.cos(angle) * dist
         z = math.sin(angle) * dist
         rotation = (angle + math.pi) % (2.0 * math.pi)  # Face inward
@@ -4470,11 +4493,7 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         # Spawn on tips (outermost points of each loop)
         # Outer tip of each loop = loop center + loop radius (from the arena
         # table: 18+18 = 36 originally, 20+20 = 40 after the 2026-12-18 resize)
-        _f8_tip = FIGURE8_RIGHT_CENTER_X + FIGURE8_CIRCLE_RADIUS
-        if for_blue:
-            return (-_f8_tip, 0.0, 0.0)   # Left tip of left loop, face right
-        else:
-            return (_f8_tip, 0.0, math.pi) # Right tip of right loop, face left
+        return figure8_spawn(for_blue)  # outer loop tips along the (diagonal) axis
     elif yinyang_mode:
         # Spawn on opposite sides of the ring
         ring_spawn_radius = (YINYANG_INNER_RADIUS + YINYANG_OUTER_RADIUS) / 2  # Middle of ring
@@ -6013,6 +6032,9 @@ def _edge_near(x, z):
         return True  # window clipped by the grid border
     if (floor_height_np[i0:i1, k0:k1] <= -100.0).any():
         return True
+    if hole_mode and not beetle_ball.active and \
+            (x - hole_x) ** 2 + (z - hole_z) ** 2 < (HOLE_RADIUS + EDGE_NEAR_WINDOW) ** 2:
+        return True  # the moving hole is near: run the weight check
     return shrink_radius is not None and bool(shrink_mask_np[i0:i1, k0:k1].any())
 
 
@@ -6049,6 +6071,27 @@ EDGE_RESUPPORT_MIN_Y = 0.5      # rest height ~1.0-1.5; below this = sunk, no re
 # 3 EDGE_FALL_SLIDE — during the final fall (past the point of no return),
 #   any voxel inside the floor slab nudges the beetle sideways off the board.
 EDGE_REAL_HORN = True
+# BRIDGE SUPPORT (2026-12-19, user: walked into the inner corner of the X and
+# sank INTO the board). tip_trace: all 6 legs on the floor around the COG
+# (straddle 0.67-1.0) but the COG itself over the corner's void wedge -> the
+# weight rule said 'no support', the hinge held 0.35s, then it sank through.
+# Legs touching on all sides of the COG = bridging = supported.
+EDGE_BRIDGE_SUPPORT = True
+# HARD FLOOR WHILE TIPPING (2026-12-19, user: a beetle fell THROUGH the board
+# on tri-pad). tip_trace: support lost at the edge with 3 legs on the board,
+# the body sank at full fall speed (vy -28) and those legs went 1.5 into the
+# floor (the hinge only turns part of a drop into rotation + 0.15/step push),
+# then it sat ~5 deep, then the hinge timed out and it sank through with 6
+# legs on the floor. Now: any part above solid floor may not go more than
+# EDGE_HARD_FLOOR_PEN below its surface (position fix, <= 1 voxel/step, no
+# launch), downward speed stopped — the beetle can only ROTATE off the edge.
+# Past EDGE_HARD_FLOOR_TILT the floor lets go (commit) so nothing hangs.
+EDGE_HARD_FLOOR = True
+EDGE_HARD_FLOOR_PEN = 0.3
+EDGE_HARD_FLOOR_TILT = 40.0
+EDGE_BRIDGE_SCORE = 0.6         # straddle score (legs around the COG) needed to count as bridging
+EDGE_BRIDGE_LEGS = 4            # ...and at least this many legs touching the floor
+edge_bridged = [False] * 4      # per slot: last COG check found the beetle BRIDGING (exempt from the re-support latch)
 EDGE_FALL_KEEP_TILT = True      # over the void: no leveling springs / ground spin damping (falls keep their tip)
 EDGE_NO_ENTER = True
 EDGE_FALL_SLIDE = True
@@ -6071,9 +6114,11 @@ EDGE_TUNING_KEYS = ('EDGE_LIP_HOLD', 'EDGE_LIP_ROT_SHARE', 'EDGE_LIP_MAX_TIME', 
                     'EDGE_SCRAMBLE_FULL_LEGS', 'EDGE_SUPPORT_WEIGHT',
                     'EDGE_RESUPPORT_MIN_Y', 'EDGE_RESUPPORT_MAX_TILT',
                     'EDGE_REAL_HORN', 'EDGE_NO_ENTER', 'EDGE_FALL_SLIDE', 'EDGE_SLIDE_SPEED',
+                    'EDGE_BRIDGE_SUPPORT', 'EDGE_BRIDGE_SCORE', 'EDGE_BRIDGE_LEGS',
+                    'EDGE_HARD_FLOOR', 'EDGE_HARD_FLOOR_TILT',
                     'EDGE_FALL_KEEP_TILT')
 EDGE_TUNING_DEFAULTS = {k: globals()[k] for k in EDGE_TUNING_KEYS}
-EDGE_TUNING_DEFAULTS['tip_strength'] = 0.65
+EDGE_TUNING_DEFAULTS['tip_strength'] = 0.51
 EDGE_TUNING_DEFAULTS['tip_axis_fix'] = 1
 
 
@@ -6160,8 +6205,6 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
     _tilt = math.degrees(math.hypot(b.pitch, b.roll))
     if hovering[slot] or board_break_active:
         state = 'skip_bb_hover'
-    elif hole_mode and (b.x - hole_x) ** 2 + (b.z - hole_z) ** 2 < (HOLE_RADIUS + 12.0) ** 2:
-        state = 'skip_hole'
     else:  # always measure: hinge, straddle AND scramble grip all read it
         _cg = edge_tip_cog[None]  # this beetle's COG (tipping kernel just ran)
         _cdx = float(_cg[0]) - float(b.x) if float(_cg[2]) > 0.5 else 0.0
@@ -6230,6 +6273,17 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
                     dv += -v_rot * EDGE_LIP_HOLD
                 if pen > 0.0 and b.vy <= 0.5:
                     b.y += min(pen, 0.15) * EDGE_LIP_HOLD  # gentle push-out (was 0.5/substep: stair-stepped up)
+    # HARD FLOOR (before the no-enter / slide rules): while not yet committed
+    # (tilt under EDGE_HARD_FLOOR_TILT), nothing above solid floor sinks in
+    if (EDGE_HARD_FLOOR and out is not None and _tilt < EDGE_HARD_FLOOR_TILT
+            and edge_lip_time[slot] < 1.0  # never hang: lets go after 1s regardless
+            and state not in ('skip_bb_hover', 'skip_hole')):
+        _penh = float(out[3]) + 0.5 - float(out[0])
+        if _penh > EDGE_HARD_FLOOR_PEN:
+            b.y += min(_penh - EDGE_HARD_FLOOR_PEN, 1.0)
+            if b.vy < 0.0:
+                b.vy = 0.0
+            state = state + '+hardfloor'
     # NO-ENTER after the hinge let go: a part over the board still may not sink
     # into it — capped position push-out (no rotation, no launch) + slide toward
     # the void (the COG side) so the beetle passes the edge instead of resting
@@ -6272,6 +6326,10 @@ def _cog_floor_height(cog_x, cog_z):
     h = floor_height_np[i0:i1, k0:k1]
     if shrink_radius is not None:
         h = np.where(shrink_mask_np[i0:i1, k0:k1] > 0, -1000.0, h)
+    if hole_mode and not beetle_ball.active:
+        _hx = np.arange(i0, i1, dtype=np.float32)[:, None] - 64.0 - hole_x
+        _hz = np.arange(k0, k1, dtype=np.float32)[None, :] - 64.0 - hole_z
+        h = np.where(_hx * _hx + _hz * _hz < HOLE_RADIUS * HOLE_RADIUS, -1000.0, h)
     return float(h.max())
 shrink_r0 = 0.0                # measured outer reach of the current arena
 shrink_mask_np = np.zeros((128, 128), dtype=np.uint8)   # 1 = removed by the shrink
@@ -9595,6 +9653,8 @@ FIGURE8_LEFT_CENTER_X_GPU = FIGURE8_LEFT_CENTER_X  # (-18.0)
 FIGURE8_RIGHT_CENTER_X_GPU = FIGURE8_RIGHT_CENTER_X  # (18.0)
 FIGURE8_CIRCLE_RADIUS_GPU = FIGURE8_CIRCLE_RADIUS  # (18.0)
 FIGURE8_PATH_HALF_WIDTH_GPU = FIGURE8_PATH_HALF_WIDTH  # (6.0)
+FIGURE8_COS_GPU = math.cos(FIGURE8_ANGLE)
+FIGURE8_SIN_GPU = math.sin(FIGURE8_ANGLE)
 
 # Yin-Yang mode state for GPU kernels
 yinyang_mode_active = ti.field(ti.i32, shape=())  # 1 if yin-yang mode, 0 otherwise
@@ -10989,6 +11049,11 @@ def make_lip_point_kernel(slot):
             solid = fh > -100.0
             if solid and renderer.board_break_mask_active[None] == 1:
                 if renderer.board_break_mask[gi, gk] != 0:
+                    solid = False
+            if solid and hole_hazard_active[None] == 1:   # the moving hole is void too
+                _hx = (bx + t2x) - hole_center_x[None]
+                _hz = (bz + fz) - hole_center_z[None]
+                if _hx * _hx + _hz * _hz < HOLE_RADIUS * HOLE_RADIUS:
                     solid = False
             if solid:
                 wy = base_y + fy
@@ -14629,8 +14694,13 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
                                 is_over_edge = 0  # Override normal arena check for barbell
                         # Figure 8: two overlapping circle paths (infinity symbol)
                         if figure8_mode_active[None] == 1:
-                            dist_left = ti.sqrt((world_x_v - FIGURE8_LEFT_CENTER_X_GPU)**2 + (world_z_v - arena_center_z)**2)
-                            dist_right = ti.sqrt((world_x_v - FIGURE8_RIGHT_CENTER_X_GPU)**2 + (world_z_v - arena_center_z)**2)
+                            # into the figure-8's own frame (its loop axis may be diagonal)
+                            _f8x = world_x_v - arena_center_x
+                            _f8z = world_z_v - arena_center_z
+                            _f8lx = _f8x * FIGURE8_COS_GPU + _f8z * FIGURE8_SIN_GPU
+                            _f8lz = -_f8x * FIGURE8_SIN_GPU + _f8z * FIGURE8_COS_GPU
+                            dist_left = ti.sqrt((_f8lx - FIGURE8_LEFT_CENTER_X_GPU)**2 + _f8lz**2)
+                            dist_right = ti.sqrt((_f8lx - FIGURE8_RIGHT_CENTER_X_GPU)**2 + _f8lz**2)
                             d = ti.min(ti.abs(dist_left - FIGURE8_CIRCLE_RADIUS_GPU), ti.abs(dist_right - FIGURE8_CIRCLE_RADIUS_GPU))
                             if d > FIGURE8_PATH_HALF_WIDTH_GPU:
                                 is_over_edge = 1
@@ -14926,6 +14996,11 @@ def lip_grid_scan(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32):
             solid = fh > -100.0
             if solid and renderer.board_break_mask_active[None] == 1:
                 if renderer.board_break_mask[i, k] != 0:
+                    solid = False
+            if solid and hole_hazard_active[None] == 1:   # the moving hole is void too
+                _hx = (float(i) - 64.0) - hole_center_x[None]
+                _hz = (float(k) - 64.0) - hole_center_z[None]
+                if _hx * _hx + _hz * _hz < HOLE_RADIUS * HOLE_RADIUS:
                     solid = False
             if solid:
                 ti.atomic_add(lip_grid[1], 1)
@@ -22939,10 +23014,9 @@ ARENA_MODES = [
     ('FIGURE 8', 'figure8'),
     ('YIN-YANG', 'yinyang'),
     ('HOURGLASS', 'hourglass'),
-    ('SQ BRIDGE', 'square_bridge'),
+    # SQ BRIDGE / CUT SQ / SQUIGGLE removed 2026-12-19 (plans/arena_rework_plan.md:
+    # their narrow gaps can't work with beetle-sized bodies); code + table kept
     ('SQUARE', 'square'),
-    ('CUT SQ', 'cut_square'),
-    ('SQUIGGLE', 'squiggle'),
     ('STAR', 'star'),
     ('TRI-PAD', 'tripad'),
 ]
@@ -25367,10 +25441,7 @@ try:
                 else:
                     spawn_x, spawn_z, spawn_rot = BARBELL_RIGHT_CENTER_X, 0.0, math.pi
             elif figure8_mode:
-                if is_blue:
-                    spawn_x, spawn_z, spawn_rot = -36.0, 0.0, 0.0
-                else:
-                    spawn_x, spawn_z, spawn_rot = 36.0, 0.0, math.pi
+                spawn_x, spawn_z, spawn_rot = figure8_spawn(is_blue)  # was hard-coded +-36 along X
             elif yinyang_mode:
                 ring_spawn_radius = (YINYANG_INNER_RADIUS + YINYANG_OUTER_RADIUS) / 2
                 if is_blue:
@@ -30152,7 +30223,9 @@ try:
                         floor_y_by_slot[slot] = -1000.0
                 # RE-SUPPORT LATCH: tipping last substep + sunk or steeply tilted
                 # -> the floor can't catch it mid-fall (no clamp yank back up)
-                if floor_y_by_slot[slot] > -100.0 and edge_lip_time[slot] > 0.0:
+                # (bridging = legs planted all around the COG: a REAL catch,
+                # exempt — the trace showed it detected a few frames into the sink)
+                if floor_y_by_slot[slot] > -100.0 and edge_lip_time[slot] > 0.0 and not edge_bridged[slot]:
                     _rb = beetles[slot]
                     _rtilt = math.degrees(math.acos(max(-1.0, min(1.0, math.cos(_rb.pitch) * math.cos(_rb.roll)))))
                     # SUNK = only possible over the void. Steep tilt blocks
@@ -30678,6 +30751,20 @@ try:
                     cog_floor_y[slot] = -1000.0  # sunk below the scan band: no support
                 else:
                     cog_floor_y[slot] = _cog_floor_height(float(_cg[0]), float(_cg[1]))
+                    edge_bridged[slot] = False
+                    if cog_floor_y[slot] <= -100.0 and EDGE_BRIDGE_SUPPORT:
+                        # COG over the void — but BRIDGING? (legs touching the
+                        # floor all around the COG, e.g. an inner corner wedge)
+                        lip_point_kernels[slot](float(b.x), float(b.y), float(b.z),
+                                                float(b.rotation), float(b.pitch), float(b.roll),
+                                                float(_cg[0]) - float(b.x), float(_cg[1]) - float(b.z))
+                        _bo = lip_out.to_numpy()
+                        if _bo[4] >= EDGE_LIP_MIN_VOXELS:
+                            _blegs = int((_bo[22:30] > 0.5).sum())
+                            if _blegs >= EDGE_BRIDGE_LEGS and _straddle_score(_bo) >= EDGE_BRIDGE_SCORE:
+                                _bpf = probe_floor_height(float(b.x), float(b.z))
+                                cog_floor_y[slot] = _bpf if _bpf > -100.0 else float(_bo[3])
+                                edge_bridged[slot] = True
         elif not EDGE_SUPPORT_WEIGHT and any(v is not None for v in cog_floor_y):
             cog_floor_y[:] = [None] * 4  # in place: no global needed
         # === FLOOR COLLISION TIMING END ===
@@ -35322,7 +35409,7 @@ try:
         if _ts_new != _ts_old:
             edge_tip_strength[None] = _ts_new
         window.GUI.text("  push per overhanging voxel. lower = slower")
-        window.GUI.text("  tip = more time to react (default 0.65)")
+        window.GUI.text("  tip = more time to react (default 0.51)")
         window.GUI.text("")
         window.GUI.text("== 3. RECOVERY window ==")
         EDGE_SCRAMBLE_GRIP = window.GUI.slider_float("Scramble Grip", EDGE_SCRAMBLE_GRIP, 0.0, 1.5)
@@ -35344,6 +35431,15 @@ try:
         window.GUI.text("")
         window.GUI.text("== 5. GAPS ==")
         EDGE_STRADDLE_SOFT = window.GUI.slider_float("Straddle Softening", EDGE_STRADDLE_SOFT, 0.0, 1.0)
+        if window.GUI.button(f"Hard floor while tipping: {'ON' if EDGE_HARD_FLOOR else 'OFF'}"):
+            EDGE_HARD_FLOOR = not EDGE_HARD_FLOOR
+        EDGE_HARD_FLOOR_TILT = window.GUI.slider_float("Hard Floor Lets Go At (deg)", EDGE_HARD_FLOOR_TILT, 10.0, 90.0)
+        if window.GUI.button(f"Bridge support: {'ON' if EDGE_BRIDGE_SUPPORT else 'OFF'}"):
+            EDGE_BRIDGE_SUPPORT = not EDGE_BRIDGE_SUPPORT
+        EDGE_BRIDGE_SCORE = window.GUI.slider_float("Bridge Score Needed", EDGE_BRIDGE_SCORE, 0.1, 1.0)
+        EDGE_BRIDGE_LEGS = window.GUI.slider_int("Bridge Legs Needed", int(EDGE_BRIDGE_LEGS), 2, 8)
+        window.GUI.text("  legs on the floor all around you (corner")
+        window.GUI.text("  wedge, narrow gap) hold you up")
         window.GUI.text("== 6. HORN CLIPPING ==")
         if window.GUI.button(f"Real horn check: {'ON' if EDGE_REAL_HORN else 'OFF'}"):
             EDGE_REAL_HORN = not EDGE_REAL_HORN

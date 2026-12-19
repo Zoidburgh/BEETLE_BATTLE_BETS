@@ -1043,11 +1043,19 @@ ARENAS = {
     # 2026-12-18 first resize pass (user: "make the smaller ones bigger") —
     # was: donut r32/inner13, x_stage r32/arm12, barbell 22/20/6,
     # figure8 18/18.0/6.0, hourglass 32/6/24
-    'donut':         dict(r=36, inner=14),                        # thicker ring; hole 13->14 (user 2026-12-18)
-    'x_stage':       dict(r=36, arm=14),                          # arm = arm HALF-width
+    # 2026-12-19 arena rework (plans/arena_rework_plan.md, "no tiny holes"):
+    # donut hole 28 -> 40 across, ring kept ~24 wide; figure-8 holes 32 across,
+    # run DIAGONALLY (angle) so the bigger loops fit the 128 grid
+    'donut':         dict(r=44, inner=20),                        # was r36/inner14
+    'x_stage':       dict(r=46, arm=16),                          # arm = arm HALF-width (was r36/arm14; bigger 2026-12-19)
     'barbell':       dict(center_off=25, circle_r=23, bridge=6),  # lobes at x = +/-center_off
-    'figure8':       dict(center_off=20, circle_r=20.0, half_width=7.0),
-    'yinyang':       dict(outer=38, inner=26, bridge=5, curve_factor=0.8),
+    'figure8':       dict(center_off=24, circle_r=24.0, half_width=8.0, angle=45.0),  # was 20/20.0/7.0, along X
+    # yin-yang: biggest that fits the grid (reach 50). Crescent holes 20 -> 34
+    # across at their widest; their thin TAILS can't reach 32 at any size the
+    # grid allows (measured) — tip_fill made it worse, so 0
+    # +1 voxel wider everywhere (user 2026-12-19): ring 10 -> 11 (outer 50 -> 51),
+    # S-bridge 10 -> 11 (half-width 5 -> 5.5; the builder takes a float now)
+    'yinyang':       dict(outer=51, inner=40, bridge=5.5, curve_factor=0.7, tip_fill=0.0),  # was 38/26/5/0.8
     'hourglass':     dict(half_len=40, waist=8, tip=30),          # waist/tip = HALF-widths
     'square_bridge': dict(outer_x=38, outer_z=25, inner_x=28, inner_z=15, bridge=5),
     'square':        dict(half=32),
@@ -1057,7 +1065,9 @@ ARENAS = {
     # TRI-PAD (2026-12-18): three round pads at 90/210/330 deg, pad_dist from
     # center, joined pairwise by straight bridges (half-width `bridge`). The
     # middle between the pads is a pit.
-    'tripad':        dict(pad_r=16.0, pad_dist=32.0, bridge=5.0),
+    # biggest straight-bridge tri-pad in the grid (reach 52): middle pit 22 ->
+    # 27 across. 32 needs bowed (arc) bridges or pads past the grid (measured)
+    'tripad':        dict(pad_r=15.0, pad_dist=37.0, bridge=5.0),  # was 16/32/5
 }
 
 TRIPAD_PAD_ANGLES = (90.0, 210.0, 330.0)  # degrees; one pad north (+z), two south
@@ -1291,28 +1301,32 @@ def init_barbell_arena():
 
 
 @ti.kernel
-def _build_figure8_arena(center_off: ti.i32, circle_r: ti.f32, half_width: ti.f32):
+def _build_figure8_arena(center_off: ti.i32, circle_r: ti.f32, half_width: ti.f32, angle_deg: ti.f32):
     """
     FIGURE 8 ARENA - True infinity symbol (two overlapping circle paths)
-    Two circles R=18 at x=+-18, path half-width 6
+    Two circles R=circle_r at +-center_off along an axis rotated angle_deg
+    from +X (45 = diagonal: the 2026-12-19 bigger loops only fit that way)
     """
     # Clear floor layers only (Y=30-40 covers floor at 33, bowl perimeter up to ~36)
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
-    # Two circle paths forming infinity symbol
-    # Left circle: center grid (46, 64), Right circle: center grid (82, 64)
-    left_cx = 64 - center_off
-    right_cx = 64 + center_off
+    center_x = 64
     center_z = 64
     floor_y_offset = 33
-    reach = ti.cast(circle_r + half_width, ti.i32) + 2  # lobe extent + margin
+    ca = ti.cos(angle_deg * 3.14159265 / 180.0)
+    sa = ti.sin(angle_deg * 3.14159265 / 180.0)
+    reach = center_off + ti.cast(circle_r + half_width, ti.i32) + 2  # loop extent + margin, any angle
 
-    for i in range(ti.max(0, left_cx - reach), ti.min(n_grid, right_cx + reach)):
+    for i in range(ti.max(0, center_x - reach), ti.min(n_grid, center_x + reach)):
         for k in range(ti.max(0, center_z - reach), ti.min(n_grid, center_z + reach)):
-            dx_left = float(i - left_cx)
-            dx_right = float(i - right_cx)
-            dz = float(k - center_z)
+            # rotate into the figure-8's own frame (loops on its local X axis)
+            wx = float(i - center_x)
+            wz = float(k - center_z)
+            lx = wx * ca + wz * sa
+            dz = -wx * sa + wz * ca
+            dx_left = lx + float(center_off)
+            dx_right = lx - float(center_off)
 
             dist_left = ti.sqrt(dx_left * dx_left + dz * dz)
             dist_right = ti.sqrt(dx_right * dx_right + dz * dz)
@@ -1320,7 +1334,9 @@ def _build_figure8_arena(center_off: ti.i32, circle_r: ti.f32, half_width: ti.f3
             # Distance to nearest circle boundary
             d = ti.min(ti.abs(dist_left - circle_r), ti.abs(dist_right - circle_r))
 
-            if d <= half_width:
+            # +0.05: at the waist the two loops' outer edges cross EXACTLY at
+            # half_width; float rounding left single-voxel pinholes there (measured)
+            if d <= half_width + 0.05:
                 voxel_type[i, floor_y_offset, k] = CONCRETE
                 voxel_type[i, floor_y_offset + 1, k] = EMPTY
 
@@ -1331,12 +1347,12 @@ def init_figure8_arena():
     global CURRENT_ARENA
     CURRENT_ARENA = 'figure8'
     _a = ARENAS['figure8']
-    _build_figure8_arena(_a['center_off'], _a['circle_r'], _a['half_width'])
+    _build_figure8_arena(_a['center_off'], _a['circle_r'], _a['half_width'], float(_a.get('angle', 0.0)))
 
 
 @ti.kernel
-def _build_yinyang_arena(outer_radius: ti.i32, inner_radius: ti.i32, bridge_half_width: ti.i32,
-                         curve_factor: ti.f32):
+def _build_yinyang_arena(outer_radius: ti.i32, inner_radius: ti.i32, bridge_half_width: ti.f32,
+                         curve_factor: ti.f32, tip_fill: ti.f32):
     """
     YIN-YANG ARENA - Large hollow ring with S-curved bridge through middle
     The bridge curves like a yin-yang symbol, creating interesting movement paths
@@ -1354,6 +1370,13 @@ def _build_yinyang_arena(outer_radius: ti.i32, inner_radius: ti.i32, bridge_half
     # Right arc: center at (center_x + curve_radius, center_z), bulges toward -z
     # Larger curve_radius = gentler/wider angle curves
     curve_radius = inner_radius * curve_factor  # 26 * 0.8 = 20.8 - wider, gentler arcs
+    # TIP FILL (2026-12-19 "no tiny holes"): each S arc meets the inner ring at
+    # a JUNCTION where the hole between arc and ring tapers to a sliver. A disc
+    # of floor (radius tip_fill) at each junction rounds those tips off.
+    # Upper arc (center (0, +cr), radius cr) meets the inner circle at
+    # z = R^2 / (2 cr), x = +sqrt(R^2 - z^2); the lower arc mirrors it.
+    _jz = float(inner_radius) * float(inner_radius) / (2.0 * curve_radius)
+    _jx = ti.sqrt(ti.max(0.0, float(inner_radius) * float(inner_radius) - _jz * _jz))
 
     for i in range(center_x - outer_radius - 2, center_x + outer_radius + 2):
         for k in range(center_z - outer_radius - 2, center_z + outer_radius + 2):
@@ -1391,7 +1414,13 @@ def _build_yinyang_arena(outer_radius: ti.i32, inner_radius: ti.i32, bridge_half
                     if ti.abs(arc_dist - curve_radius) <= bridge_half_width and i <= center_x + bridge_half_width:
                         in_bridge = 1
 
-            if in_ring or in_bridge == 1:
+            in_fill = 0
+            if tip_fill > 0.0 and dist <= inner_radius:
+                if ((dx - _jx) ** 2 + (dz - _jz) ** 2 <= tip_fill * tip_fill or
+                        (dx + _jx) ** 2 + (dz + _jz) ** 2 <= tip_fill * tip_fill):
+                    in_fill = 1
+
+            if in_ring or in_bridge == 1 or in_fill == 1:
                 voxel_type[i, floor_y_offset, k] = CONCRETE
                 voxel_type[i, floor_y_offset + 1, k] = EMPTY
 
@@ -1402,7 +1431,7 @@ def init_yinyang_arena():
     global CURRENT_ARENA
     CURRENT_ARENA = 'yinyang'
     _a = ARENAS['yinyang']
-    _build_yinyang_arena(_a['outer'], _a['inner'], _a['bridge'], _a['curve_factor'])
+    _build_yinyang_arena(_a['outer'], _a['inner'], float(_a['bridge']), _a['curve_factor'], float(_a.get('tip_fill', 0.0)))
 
 
 @ti.kernel
