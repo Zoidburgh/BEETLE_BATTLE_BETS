@@ -1561,21 +1561,12 @@ def save_perf_log():
               f" | cache valid {_av['cache_valid']} cached {_av['cached']} tier {'SMALL' if _av['tier_small'] else 'BIG'}")
             w("      floor bakes before it: " + (" | ".join(f"{_bt:.1f}s {_bq}q {_btier}"
                                                          for _bt, _bq, _btier in _av['bakes']) or "none"))
-        for _fk, _fl in (('fp_pre', 'floor mesh data BROKEN (at report)'), ('fp_post', 'floor mesh data HEALED (after re-bake)')):
-            if _av.get(_fk) is not None:
-                w(f"      {_fl}: {_av[_fk]}")
         w("      events before it:")
         for _et, _etxt in _av['events']:
             w(f"      {_et:7.1f}s  {_etxt}")
     w("  all floor bakes this session (time, quads, tier): " + (" | ".join(
         f"{_bt - _arena_boot_t:.1f}s {_bq}q {_btier}" for _bt, _bq, _btier in renderer.floor_bake_log[-12:]) or "none"))
     w("  recent arena events: " + (" | ".join(f"{_et:.1f}s {_etxt}" for _et, _etxt in _arena_events[-6:]) or "none"))
-    w("  floor RE-BAKE probe (GPU-synced ms; frames = [render, canvas.scene, after-scene] for the re-bake frame + next 2):")
-    if not renderer.rebake_probe_log:
-        w("    no one-off re-bakes this session")
-    for _rp in renderer.rebake_probe_log[-12:]:
-        w(f"    {_rp['t'] - _arena_boot_t:7.1f}s  extract_voxels {_rp['extract_voxels']:.1f} | particles {_rp['extract_particles']:.1f}"
-          f" | merge {_rp['merge_floor']:.1f} | frames {_rp.get('frames')}")
     w("")
     w("--- Boot Timeline (plans/boot_time_plan.md; seconds since script start) ---")
     for _bl in boot_timeline_lines():
@@ -1692,7 +1683,6 @@ def save_perf_log():
         except OSError:
             pass
     print(f"Performance log saved to {archive_path}")
-    write_startup_trace()  # startup_render_trace.csv (arena-flicker diagnosis)
 
 # OPTIMIZATION: Pre-computed constants to avoid repeated calculations
 TWO_PI = 2.0 * math.pi  # Avoids ~20 multiplications per frame
@@ -2812,7 +2802,7 @@ def cleanup_network():
 atexit.register(cleanup_network)
 
 # Edge tipping constants
-EDGE_TIPPING_STRENGTH = 0.45  # Force multiplier per over-edge voxel
+EDGE_TIPPING_STRENGTH = 0.65  # Force multiplier per over-edge voxel (0.45 -> 0.65, user 2026-12-19)
 ARENA_CENTER_X = 64.0  # Arena center X coordinate
 ARENA_CENTER_Z = 64.0  # Arena center Z coordinate
 ARENA_EDGE_RADIUS = 30.0  # Arena edge radius (voxels beyond this trigger tipping)
@@ -3412,7 +3402,7 @@ class Beetle:
             ball_spin_retain = physics_params.get("BALL_ANGULAR_FRICTION", 0.98)
             self.pitch_velocity *= ball_spin_retain
             self.roll_velocity *= ball_spin_retain
-        elif self.on_ground:
+        elif self.on_ground and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False)):
             # Blend damping only when landing (vy < -1) and tilted — lets restoring slam beetle flat
             # Don't blend when on ground being tipped by hazards (vy >= -1)
             tilt = abs(self.pitch) + abs(self.roll)
@@ -3434,14 +3424,20 @@ class Beetle:
             self.roll_velocity *= airborne_damping
 
         # Airborne restoring torque - gently pull beetle upright while falling
-        if not self.on_ground and self.horn_type != "ball":
+        if (not self.on_ground and self.horn_type != "ball"
+                and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))):
             AIR_RESTORING = physics_params.get("AIR_RESTORING", 35.0)
             self.pitch_velocity -= self.pitch * AIR_RESTORING * dt
             self.roll_velocity -= self.roll * AIR_RESTORING * dt
 
         # Ground restoring torque - automatically level out when on ground
         # Ball is exempt: leveling pitch/roll to 0 fights continuous rolling
-        if self.horn_type != "ball":
+        # EDGE FALL KEEPS ITS TILT (2026-12-19, user: scorpion tilts to fall,
+        # then goes back to ~horizontal). on_ground is STICKY through edge falls
+        # (edge_death_retrospective bug 3), so the leveling springs + heavy
+        # ground damping kept running mid-fall and pulled the tip back flat.
+        # Over the void (no_floor_below) the beetle keeps its rotation.
+        if self.horn_type != "ball" and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False)):
             if self.on_ground and abs(self.vy) < 2.0:  # Settled, not bouncing
                 # Apply torque to bring pitch/roll back to zero (level)
                 RESTORING_STRENGTH = physics_params.get("RESTORING_STRENGTH", 35.0)
@@ -3548,7 +3544,7 @@ class Beetle:
         # Different tilt speed caps based on ground contact. Yaw has had a
         # hard 8.0 clamp forever ("prevent jarring 180 spins"); pitch/roll
         # airborne ran at 900 (= uncapped) from Nov 2025 until 2026-07-16
-        if self.on_ground:
+        if self.on_ground and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False)):
             MAX_TILT_SPEED = physics_params.get("GROUND_TILT_SPEED", 8.0)
         else:
             MAX_TILT_SPEED = physics_params.get("AIRBORNE_TILT_SPEED", 14.0)
@@ -3576,7 +3572,8 @@ class Beetle:
         # the limit, outward angular velocity is zeroed and the restoring
         # spring walks the angle back smoothly. air_gap gate: on_ground is
         # STICKY through launches. Ball exempt (must roll continuously)
-        if self.on_ground and self.air_gap <= 0.5 and self.horn_type != "ball":
+        if (self.on_ground and self.air_gap <= 0.5 and self.horn_type != "ball"
+                and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))):
             ground_tilt_degrees = physics_params.get("GROUND_TILT_ANGLE", 60.0)
             MAX_TILT_ANGLE = math.radians(ground_tilt_degrees)
             if self.pitch > MAX_TILT_ANGLE and self.pitch_velocity > 0.0:
@@ -6034,6 +6031,32 @@ EDGE_LIP_MAX_TIME = 0.35       # 0.6 -> 0.35: a bad case can't hang long
 EDGE_LIP_RELEASE_TILT = 70.0   # degrees of total tilt
 EDGE_LIP_MIN_VOXELS = 4
 EDGE_STRADDLE_SOFT = 0.75     # tip push fades by this x straddle score (0 = old: gaps tip like edges)
+# RE-SUPPORT LATCH (2026-12-19, user: 'spazzes out falling, hung ~45 deg for
+# ~2s'). tip_trace showed 4 falls back to back: while tipped and already SUNK
+# 2-4 voxels, the weight check briefly found the COG back over the floor (the
+# tilt swings it toward the rim), the beetle counted as standing and the floor
+# clamp shoved it UP through the floor (+4..+6 voxels in a few frames), then
+# it tipped again. Once tipping, support only comes back if the beetle could
+# really be standing: not sunk below EDGE_RESUPPORT_MIN_Y and tilted under
+# EDGE_RESUPPORT_MAX_TILT. Shallow sags (gaps, side of a hole) still recover.
+EDGE_RESUPPORT_MIN_Y = 0.5      # rest height ~1.0-1.5; below this = sunk, no re-support
+# HORN CLIP FIXES (2026-12-19, user: 'horn still clips the board when falling'):
+# 1 EDGE_REAL_HORN — the hinge also checks the voxels AS DRAWN (grid), so a
+#   pitched-down horn is seen (lip_point_kernels use the RESTING shape).
+# 2 EDGE_NO_ENTER — after the hinge lets go (time / tilt / few voxels), a part
+#   over the board still may not sink into it: capped position push-out (no
+#   rotation, no launch) + a slide toward the void so it passes the edge.
+# 3 EDGE_FALL_SLIDE — during the final fall (past the point of no return),
+#   any voxel inside the floor slab nudges the beetle sideways off the board.
+EDGE_REAL_HORN = True
+EDGE_FALL_KEEP_TILT = True      # over the void: no leveling springs / ground spin damping (falls keep their tip)
+EDGE_NO_ENTER = True
+EDGE_FALL_SLIDE = True
+EDGE_SLIDE_SPEED = 6.0          # voxels/s outward while a part is caught on / in the board
+EDGE_NOENTER_MAX_PEN = 0.8      # no-enter only nudges a part JUST entering the floor (shallower than this)
+EDGE_NOENTER_MAX_TOTAL = 1.0    # ...and at most this much total lift per fall (it was climbing to y 15)
+edge_noenter_total = [0.0] * 4  # per slot: lift given this fall (reset when supported)
+EDGE_RESUPPORT_MAX_TILT = 40.0  # deg; tipped further = committed to the fall
 EDGE_COG_ALLOW = 1             # weight allowance: cells around the COG that still count as support (1 = 3x3)
 EDGE_NO_RETURN_Y = -5.0        # point of no return: below this y the fall is final (controls lock)
 EDGE_SCRAMBLE_GRIP = 1.0       # driving grip while tipping, at full leg contact (0 = none)
@@ -6045,9 +6068,12 @@ edge_live = [None] * 4         # per slot (state, legs_on, straddle, grip, physi
 EDGE_TUNING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "edge_tuning.json")
 EDGE_TUNING_KEYS = ('EDGE_LIP_HOLD', 'EDGE_LIP_ROT_SHARE', 'EDGE_LIP_MAX_TIME', 'EDGE_LIP_RELEASE_TILT',
                     'EDGE_STRADDLE_SOFT', 'EDGE_COG_ALLOW', 'EDGE_NO_RETURN_Y', 'EDGE_SCRAMBLE_GRIP',
-                    'EDGE_SCRAMBLE_FULL_LEGS', 'EDGE_SUPPORT_WEIGHT')
+                    'EDGE_SCRAMBLE_FULL_LEGS', 'EDGE_SUPPORT_WEIGHT',
+                    'EDGE_RESUPPORT_MIN_Y', 'EDGE_RESUPPORT_MAX_TILT',
+                    'EDGE_REAL_HORN', 'EDGE_NO_ENTER', 'EDGE_FALL_SLIDE', 'EDGE_SLIDE_SPEED',
+                    'EDGE_FALL_KEEP_TILT')
 EDGE_TUNING_DEFAULTS = {k: globals()[k] for k in EDGE_TUNING_KEYS}
-EDGE_TUNING_DEFAULTS['tip_strength'] = 0.45
+EDGE_TUNING_DEFAULTS['tip_strength'] = 0.65
 EDGE_TUNING_DEFAULTS['tip_axis_fix'] = 1
 
 
@@ -6144,6 +6170,14 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
                                 float(b.rotation), float(b.pitch), float(b.roll), _cdx, _cdz)
         out = lip_out.to_numpy()
         state = 'release_small' if out[4] < EDGE_LIP_MIN_VOXELS else 'apart'
+        if EDGE_REAL_HORN:
+            # the voxels AS DRAWN (horn in its real pose) — use them if lower
+            lip_grid_scan(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0])
+            _lg = lip_grid_read(b)
+            if _lg is not None and _lg[0] < float(out[0]):
+                out[0], out[1], out[2], out[3] = _lg[0], _lg[1], _lg[2], _lg[3]
+                out[4] = max(float(out[4]), float(_lg[4]))
+                state = 'release_small' if out[4] < EDGE_LIP_MIN_VOXELS else 'apart'
     # SCRAMBLE GRIP: legs still touching floor -> how well you can drive back
     legs_on = int((out[22:30] > 0.5).sum()) if out is not None else -1
     if out is None:
@@ -6196,6 +6230,23 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
                     dv += -v_rot * EDGE_LIP_HOLD
                 if pen > 0.0 and b.vy <= 0.5:
                     b.y += min(pen, 0.15) * EDGE_LIP_HOLD  # gentle push-out (was 0.5/substep: stair-stepped up)
+    # NO-ENTER after the hinge let go: a part over the board still may not sink
+    # into it — capped position push-out (no rotation, no launch) + slide toward
+    # the void (the COG side) so the beetle passes the edge instead of resting
+    # on its horn or cutting through
+    if (EDGE_NO_ENTER and out is not None and state in ('release_time', 'release_tilt', 'release_small', 'hinge_off')):
+        _pen2 = float(out[3]) + 0.5 - float(out[0])
+        _room = EDGE_NOENTER_MAX_TOTAL - edge_noenter_total[slot]
+        if 0.0 < _pen2 < EDGE_NOENTER_MAX_PEN and _room > 0.0:
+            _lift = min(_pen2, 0.3, _room)
+            edge_noenter_total[slot] += _lift
+            b.y += _lift
+            if b.vy < 0.0:
+                b.vy *= 0.5
+            _cg2 = edge_tip_cog[None]
+            _lx, _lz = float(b.x) + float(out[1]), float(b.z) + float(out[2])
+            _edge_slide_off(b, _lx, _lz, float(_cg2[0]), float(_cg2[1]), PHYSICS_TIMESTEP)
+            state = state + '+noenter'
     edge_live[slot] = (state, legs_on, score, edge_scramble_mult[slot], physics_frame)
     if TIP_TRACE:
         _tip_trace_rows.append((physics_frame, slot, round(math.degrees(b.rotation) % 360.0, 1),
@@ -7114,7 +7165,6 @@ def probe_floor_height(world_x, world_z):
 _arena_events = []      # (seconds since boot, text), last 12
 _arena_vanish_log = []  # one entry per vanish: time, state, events before it
 _arena_vanish_frames = 0
-_arena_post_fp_frames = 0  # frames until the post-heal floor fingerprint is taken
 _arena_boot_t = time.perf_counter()
 
 
@@ -7136,13 +7186,7 @@ def _arena_snapshot(state_name, reason):
         'phys_cols': cols, 'cache_valid': renderer.floor_cache_valid,
         'cached': renderer.cached_floor_count, 'tier_small': renderer.floor_tier_small,
         'events': list(_arena_events[-6:]),
-        'bakes': [(bt - _arena_boot_t, bq, btier) for bt, bq, btier in renderer.floor_bake_log[-6:]],
-        # floor mesh DATA at the moment of the report (before the heal),
-        # and again a few frames after the re-bake (filled by the watch tick)
-        'fp_pre': renderer.floor_mesh_fingerprint(), 'fp_post': None})
-    global _arena_post_fp_frames
-    _arena_post_fp_frames = 4
-    write_startup_trace()  # rolling last ~20s of frames, captured AT the report
+        'bakes': [(bt - _arena_boot_t, bq, btier) for bt, bq, btier in renderer.floor_bake_log[-6:]]})
     print(f"[ArenaWatch] {reason} at {t:.1f}s ({state_name}) - drawn floor quads {rq}, "
           f"physics floor columns {cols} -> rebuilding render floor")
     renderer.invalidate_floor_cache()
@@ -7155,16 +7199,7 @@ def _arena_watch_tick(state_name):
     normal arena draws ~0.3 quads per floor column (merged); under 5% of the
     columns for ~30 frames = invisible/near-invisible arena -> heal + log.
     (Was: exactly 0 quads only — missed partial/near-empty bakes.)"""
-    global _arena_vanish_frames, _arena_post_fp_frames
-    if _arena_post_fp_frames > 0:
-        # a few frames after a heal: fingerprint the RE-BAKED floor so the
-        # report can diff broken vs healed mesh data
-        _arena_post_fp_frames -= 1
-        if _arena_post_fp_frames == 0 and _arena_vanish_log:
-            try:
-                _arena_vanish_log[-1]['fp_post'] = renderer.floor_mesh_fingerprint()
-            except Exception as e:
-                _arena_vanish_log[-1]['fp_post'] = {'error': str(e)}
+    global _arena_vanish_frames
     rq = renderer._render_timing.get('floor_quads', -1) if renderer._render_timing else -1
     if (rq < 0 or not renderer.mesh_floor_enabled
             or renderer.board_break_active or renderer.hole_active):
@@ -14479,10 +14514,12 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
     center_z = int(world_z + simulation.n_grid / 2.0)
     y_base = int(RENDER_Y_OFFSET)
 
-    x_min = ti.max(0, center_x - 15)
-    x_max = ti.min(simulation.n_grid, center_x + 15)
-    z_min = ti.max(0, center_z - 15)
-    z_max = ti.min(simulation.n_grid, center_z + 15)
+    # +-25: covers the farthest voxel of every type at any facing (giraffe 22,
+    # scorpion back legs 20, rhino horn 19.6; +-15 missed them -> clipping)
+    x_min = ti.max(0, center_x - 25)
+    x_max = ti.min(simulation.n_grid, center_x + 25)
+    z_min = ti.max(0, center_z - 25)
+    z_max = ti.min(simulation.n_grid, center_z + 25)
     y_min = ti.max(0, y_base - 3)
     y_max = ti.min(simulation.n_grid, y_base + 20)
 
@@ -14858,6 +14895,80 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
             edge_tipping_pitch_vel[None] = total_pitch
             edge_tipping_roll_vel[None] = total_roll
 
+# Lowest DRAWN voxel of one beetle above solid floor (horn in its real pose)
+# + the voxels stuck INSIDE the floor slab. Parallel: atomic_min on a packed
+# key (j, i, k); sums for the in-slab centroid.
+# lip_grid = [min key, count over floor, count in slab, sum i (slab), sum k (slab)]
+lip_grid = ti.field(dtype=ti.i32, shape=5)
+
+
+@ti.kernel
+def lip_grid_scan(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32):
+    lip_grid[0] = 2147483647
+    lip_grid[1] = 0
+    lip_grid[2] = 0
+    lip_grid[3] = 0
+    lip_grid[4] = 0
+    cx = int(world_x + simulation.n_grid / 2.0)
+    cz = int(world_z + simulation.n_grid / 2.0)
+    y_base = int(RENDER_Y_OFFSET)
+    for i, k, j in ti.ndrange((ti.max(0, cx - 25), ti.min(simulation.n_grid, cx + 25)),   # +-25: giraffe 22, scorpion legs 20, rhino horn 19.6
+                              (ti.max(0, cz - 25), ti.min(simulation.n_grid, cz + 25)),
+                              (ti.max(0, y_base - 3), ti.min(simulation.n_grid, y_base + 20))):
+        vtype = simulation.voxel_type[i, j, k]
+        is_beetle = 0
+        if vtype == simulation.STINGER_TIP_BLACK:
+            is_beetle = 1
+        elif simulation.beetle_owner(vtype) >= 0 and simulation.beetle_owner(vtype) == simulation.beetle_owner(beetle_color):
+            is_beetle = 1
+        if is_beetle == 1 and i < 128 and k < 128:
+            fh = floor_height_cache[i, k]
+            solid = fh > -100.0
+            if solid and renderer.board_break_mask_active[None] == 1:
+                if renderer.board_break_mask[i, k] != 0:
+                    solid = False
+            if solid:
+                ti.atomic_add(lip_grid[1], 1)
+                ti.atomic_min(lip_grid[0], j * 100000 + i * 128 + k)
+                wy = float(j) - RENDER_Y_OFFSET
+                if wy < fh + 0.5 and wy > fh - 1.5:      # center inside the slab
+                    ti.atomic_add(lip_grid[2], 1)
+                    ti.atomic_add(lip_grid[3], i)
+                    ti.atomic_add(lip_grid[4], k)
+
+
+def lip_grid_read(b):
+    """-> (lowest y, dx, dz, floor h, n over floor, n in slab, slab cx, slab cz) or None."""
+    g = lip_grid.to_numpy()
+    if g[1] <= 0:
+        return None
+    key = int(g[0])
+    j, rem = key // 100000, key % 100000
+    i, k = rem // 128, rem % 128
+    wy = float(j) - RENDER_Y_OFFSET
+    sx = sz = 0.0
+    if g[2] > 0:
+        sx = float(g[3]) / float(g[2]) - 64.0
+        sz = float(g[4]) / float(g[2]) - 64.0
+    return (wy, (float(i) - 64.0) - float(b.x), (float(k) - 64.0) - float(b.z),
+            float(floor_height_np[i, k]), int(g[1]), int(g[2]), sx, sz)
+
+
+def _edge_slide_off(b, from_x, from_z, toward_x, toward_z, dt):
+    """Move the beetle horizontally from (from) toward (toward) at
+    EDGE_SLIDE_SPEED — off the board's edge instead of through it."""
+    dx, dz = toward_x - from_x, toward_z - from_z
+    d = math.hypot(dx, dz)
+    if d < 0.01:
+        return
+    dx, dz = dx / d, dz / d
+    vproj = b.vx * dx + b.vz * dz
+    if vproj < EDGE_SLIDE_SPEED:
+        b.vx += dx * (EDGE_SLIDE_SPEED - vproj)
+        b.vz += dz * (EDGE_SLIDE_SPEED - vproj)
+    b.x += dx * EDGE_SLIDE_SPEED * dt * 0.5   # immediate half-step so it clears this substep
+
+
 @ti.kernel
 def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
                             buoy_dx: ti.f32, buoy_dz: ti.f32):
@@ -14947,6 +15058,10 @@ def cleanup_dead_debris():
                 simulation.debris_glow[read_idx] = 0  # Clear vacated slot so reuse never inherits glow
                 simulation.debris_vortex[write_idx] = simulation.debris_vortex[read_idx]
                 simulation.debris_vortex[read_idx] = 0  # Clear vacated slot so reuse never inherits vortex
+                # ...and its SIZE: spawners that don't set debris_radius rely on
+                # 0 (= default size); a vacated slot kept the moved particle's
+                # custom radius, so the next wind/dust/spark there came out giant
+                simulation.debris_radius[read_idx] = 0.0
                 simulation.debris_active[write_idx] = 1  # Mark compacted slot as active
             write_idx += 1
 
@@ -24459,6 +24574,8 @@ edge_tuning_load()  # edge_tuning.json (EDGE TUNING window SAVE) overrides the c
 for _lps in range(4):  # lip hinge: per-slot kernels + readback, compiled at boot
     lip_point_kernels[_lps](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 _ = lip_out.to_numpy()
+lip_grid_scan(0.0, 0.0, simulation.BEETLE_BLUE)  # horn-clip grid scan: compile at boot
+_ = lip_grid.to_numpy()
 _ = (edge_tipping_vy[None], edge_tipping_pitch_vel[None], edge_tipping_roll_vel[None])
 # FIRST-BOMB spike (2-PC test 2026-12-17: hz_bomb ~130ms + ball_render ~340ms
 # over 2 frames on the mini PC): in a combat match the bomb is the FIRST
@@ -24982,44 +25099,7 @@ if '--biome' in sys.argv:
 boot_mark("biome/theme + enter main loop")
 _boot_title_marked = False
 _boot_playable_marked = False
-# Game-state value -> short name for the startup render trace
-_GAME_STATE_TRACE_NAMES = {v: n.replace('GAME_STATE_', '') for n, v in list(globals().items())
-                           if n.startswith('GAME_STATE_') and isinstance(v, int)}
-
-
-def write_startup_trace():
-    """startup_render_trace.csv in the logs folder: one row per rendered frame
-    from the first loading frame (t = seconds since script start), plus the
-    boot stages / arena events as MARKER rows for lining up 'when it vanished'."""
-    try:
-        rows = []
-        for r in renderer.startup_trace:
-            rows.append((r[0] - _BOOT_T0, ",".join(
-                [f"{r[0] - _BOOT_T0:.3f}"] + [f"{v:.2f}" if isinstance(v, float) else str(v) for v in r[1:]])))
-        # + the rolling last ~20s (the startup part fills ~50s in, before
-        # most repros) — only rows after the startup part, no duplicates
-        _last = renderer.startup_trace[-1][0] if renderer.startup_trace else -1.0
-        for r in renderer.recent_trace:
-            if r[0] > _last:
-                rows.append((r[0] - _BOOT_T0, ",".join(
-                    [f"{r[0] - _BOOT_T0:.3f}"] + [f"{v:.2f}" if isinstance(v, float) else str(v) for v in r[1:]])))
-        for name, t in _boot_marks:
-            rows.append((t, f"{t:.3f},MARKER: {name}"))
-        _aoff = _arena_boot_t - _BOOT_T0
-        for t, txt in _arena_events:
-            rows.append((t + _aoff, f"{t + _aoff:.3f},MARKER: {txt}"))
-        rows.sort(key=lambda x: x[0])
-        with open(log_path("startup_render_trace.csv"), "w", encoding="utf-8") as fh:
-            fh.write(",".join(renderer.STARTUP_TRACE_COLS) + "\n")
-            for _t, line in rows:
-                fh.write(line + "\n")
-        print(f"[Trace] startup render trace -> {log_path('startup_render_trace.csv')} ({len(renderer.startup_trace)} frames)")
-    except Exception as e:
-        print(f"[Trace] write failed: {e}")
-_rp_follow = 0     # floor re-bake probe: frames left to time (synced) after a re-bake
-_rp_entry = None   # renderer.rebake_probe_log entry being filled
 _prewarm_exit = False  # --prewarm-seed: leave the main loop after the first title frame
-_startup_trace_written = False  # startup_render_trace.csv auto-written once when the trace fills
 try:
   while window.running:
     if _prewarm_exit:
@@ -27539,9 +27619,21 @@ try:
 
         # Stage 1: Point of no return - disable controls but keep rendering
         # (Both host and guest detect this for visual feedback)
+        # FALL SLIDE: past the point of no return there is no floor contact at
+        # all, so a horn still over the board sliced down through its edge.
+        # Any voxel inside the slab -> nudge the beetle away from it, off the board
+        if EDGE_FALL_SLIDE:
+            for slot in range(active_player_count):
+                _fb = beetles[slot]
+                if _fb.active and _fb.is_falling and -20.0 < _fb.y < 3.0:
+                    lip_grid_scan(float(_fb.x), float(_fb.z), simulation.PLAYER_VOXEL_IDS[slot][0])
+                    _lg = lip_grid_read(_fb)
+                    if _lg is not None and _lg[5] > 0:
+                        _edge_slide_off(_fb, _lg[6], _lg[7], float(_fb.x), float(_fb.z), PHYSICS_TIMESTEP)
         for slot in range(active_player_count):
             if beetles[slot].active and not beetles[slot].is_falling and beetles[slot].y < POINT_OF_NO_RETURN:
                 beetles[slot].is_falling = True
+                edge_lip_time[slot] = 0.0  # respawn starts with no 'was tipping' latch
                 print(f"BEETLE {slot} IS FALLING!")
 
         # Stage 1.5: Death explosion - gradual particle burst over 0.7 seconds
@@ -30058,6 +30150,18 @@ try:
                     _sgk = int(beetles[slot].z + 64.0)
                     if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
                         floor_y_by_slot[slot] = -1000.0
+                # RE-SUPPORT LATCH: tipping last substep + sunk or steeply tilted
+                # -> the floor can't catch it mid-fall (no clamp yank back up)
+                if floor_y_by_slot[slot] > -100.0 and edge_lip_time[slot] > 0.0:
+                    _rb = beetles[slot]
+                    _rtilt = math.degrees(math.acos(max(-1.0, min(1.0, math.cos(_rb.pitch) * math.cos(_rb.roll)))))
+                    # SUNK = only possible over the void. Steep tilt blocks
+                    # re-support only while ALSO below standing height — tilt
+                    # alone refused the floor to beetles tumbling ON the board
+                    # (2026-12-19 trace: 1.4-2.4s pops, climbing to y 15)
+                    if (_rb.y < EDGE_RESUPPORT_MIN_Y
+                            or (_rtilt > EDGE_RESUPPORT_MAX_TILT and _rb.y < 1.0)):
+                        floor_y_by_slot[slot] = -1000.0
                 if floor_y_by_slot[slot] > -100.0:  # Floor detected under beetle (world space, floor is at Y=0)
                     _lp_slots.append(slot)
 
@@ -30550,6 +30654,7 @@ try:
                 else:
                     edge_lip_time[slot] = 0.0  # supported: next tip starts a fresh hinge window
                     edge_scramble_mult[slot] = 1.0
+                    edge_noenter_total[slot] = 0.0  # supported: next fall gets a fresh no-enter budget
 
         # EDGE SUPPORT = WEIGHT: center-of-mass check for beetles near any
         # edge (rim, pits, shrink ring), every 2nd substep: the tipping
@@ -32101,15 +32206,7 @@ try:
     # Dirty-region extract windows: one box per dynamic stamper this frame;
     # [] = full-scan fallback (title/menus, referee beam, overflow)
     perf_monitor.start('sr_render')
-    renderer.trace_state = _GAME_STATE_TRACE_NAMES.get(game_state, str(game_state))  # also feeds the rolling recent trace
-    if len(renderer.startup_trace) >= renderer.STARTUP_TRACE_MAX and not _startup_trace_written:
-        _startup_trace_written = True
-        write_startup_trace()
     renderer.set_dynamic_boxes(_build_extract_boxes())
-    _rp_frames_before = len(renderer.rebake_probe_log)
-    if _rp_follow > 0:
-        ti.sync()  # rebake probe: start this frame's render with an idle GPU
-    _rp_r0 = time.perf_counter()
     renderer.render(camera, canvas, scene, simulation.voxel_type, simulation.n_grid,
                     dynamic_lighting=dynamic_lighting_enabled,
                     spotlight_pos=render_spotlight_pos,
@@ -32118,19 +32215,9 @@ try:
                     front_light_strength=render_front_strength,
                     floor_y=int(RENDER_Y_OFFSET))
     perf_monitor.stop('sr_render')
-    if len(renderer.rebake_probe_log) > _rp_frames_before:
-        _rp_follow = 3  # this frame re-baked: probe it + the next 2
-        _rp_entry = renderer.rebake_probe_log[-1]
-        _rp_entry['frames'] = []
-    if _rp_follow > 0:
-        ti.sync()
-        _rp_r1 = time.perf_counter()
     perf_monitor.start('sr_canvas')
     canvas.scene(scene)
     perf_monitor.stop('sr_canvas')
-    if _rp_follow > 0:
-        ti.sync()
-        _rp_r2 = time.perf_counter()
     _t_sr_post = time.perf_counter()  # sr_post: everything after canvas.scene in this bucket
 
     # === CANVAS OVERLAY MENU (drawn after scene, before GUI) ===
@@ -32835,13 +32922,6 @@ try:
     # change), overlay menu, hazard toggles — everything in this bucket after
     # canvas.scene. Match-start freeze hunt (mini PC: 6.6s in scene_render)
     perf_monitor.current['sr_post'] += (time.perf_counter() - _t_sr_post) * 1000
-    if _rp_follow > 0:
-        ti.sync()
-        _rp_r3 = time.perf_counter()
-        if _rp_entry is not None:
-            _rp_entry['frames'].append((round((_rp_r1 - _rp_r0) * 1000, 1), round((_rp_r2 - _rp_r1) * 1000, 1),
-                                        round((_rp_r3 - _rp_r2) * 1000, 1)))
-        _rp_follow -= 1
     perf_monitor.stop('scene_render')
 
     # === GUI TIMING ===
@@ -35242,7 +35322,7 @@ try:
         if _ts_new != _ts_old:
             edge_tip_strength[None] = _ts_new
         window.GUI.text("  push per overhanging voxel. lower = slower")
-        window.GUI.text("  tip = more time to react (default 0.45)")
+        window.GUI.text("  tip = more time to react (default 0.65)")
         window.GUI.text("")
         window.GUI.text("== 3. RECOVERY window ==")
         EDGE_SCRAMBLE_GRIP = window.GUI.slider_float("Scramble Grip", EDGE_SCRAMBLE_GRIP, 0.0, 1.5)
@@ -35264,6 +35344,27 @@ try:
         window.GUI.text("")
         window.GUI.text("== 5. GAPS ==")
         EDGE_STRADDLE_SOFT = window.GUI.slider_float("Straddle Softening", EDGE_STRADDLE_SOFT, 0.0, 1.0)
+        window.GUI.text("== 6. HORN CLIPPING ==")
+        if window.GUI.button(f"Real horn check: {'ON' if EDGE_REAL_HORN else 'OFF'}"):
+            EDGE_REAL_HORN = not EDGE_REAL_HORN
+        if window.GUI.button(f"No-enter after release: {'ON' if EDGE_NO_ENTER else 'OFF'}"):
+            EDGE_NO_ENTER = not EDGE_NO_ENTER
+        if window.GUI.button(f"Slide off while falling: {'ON' if EDGE_FALL_SLIDE else 'OFF'}"):
+            EDGE_FALL_SLIDE = not EDGE_FALL_SLIDE
+        EDGE_SLIDE_SPEED = window.GUI.slider_float("Slide Off Speed", EDGE_SLIDE_SPEED, 0.0, 20.0)
+        window.GUI.text("  real horn = hinge sees the horn as drawn;")
+        window.GUI.text("  no-enter/slide = parts over the board slide")
+        window.GUI.text("  off its edge instead of cutting through")
+        window.GUI.text("")
+        if window.GUI.button(f"Fall keeps its tilt: {'ON' if EDGE_FALL_KEEP_TILT else 'OFF (levels out)'}"):
+            EDGE_FALL_KEEP_TILT = not EDGE_FALL_KEEP_TILT
+        window.GUI.text("  ON = no self-leveling while over the void")
+        window.GUI.text("")
+        window.GUI.text("== 7. NO CATCH MID-FALL ==")
+        EDGE_RESUPPORT_MAX_TILT = window.GUI.slider_float("Recover Max Tilt", EDGE_RESUPPORT_MAX_TILT, 10.0, 90.0)
+        EDGE_RESUPPORT_MIN_Y = window.GUI.slider_float("Recover Min Height", EDGE_RESUPPORT_MIN_Y, -2.0, 1.0)
+        window.GUI.text("  once tipping, the floor only catches you if")
+        window.GUI.text("  you're tilted less than this and not sunk")
         window.GUI.text("  legs on both sides of a gap: tip push fades")
         window.GUI.text("  by this. higher = gaps more forgiving")
         window.GUI.text("")

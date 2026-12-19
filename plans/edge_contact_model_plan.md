@@ -1,6 +1,14 @@
 # Edge Contact Model — first-principles redesign of edge tipping (2026-12-19)
 
-Status: PLANNED (user: "go back to first principles ... this is a nightmare").
+Status: ABANDONED 2026-12-19 (user, after playing phase 2: "NOT working at
+all, it's screwing even normal play up. let's just use the old way and tune
+it in a way I can actually interact with it"). Code reverted to `7a72f1d`
+(the layered system + EDGE TUNING window); the contact-model code is NOT in
+the repo (scratchpad backup only). Kept from that session: the Taichi GGUI
+dangling-VBO fix (arena flicker root cause) and the debris_radius
+compaction-leak fix. The offline sim (plans/edge_contact_sim.py) targets the
+removed functions and no longer runs. Original status: PLANNED (user: "go
+back to first principles ... this is a nightmare").
 Replaces the layered edge system. Read edge_death_retrospective.md for the
 history; this plan is the "ONE system" its rework section asked for.
 
@@ -117,6 +125,79 @@ phase 5.
    straddle, scramble, COG support, `_edge_near`), keep the toggle code
    path out. Network check: host-authoritative, guests get the result via
    state sync — verify guest prediction of its OWN beetle near edges.
+
+## Progress log
+- 2026-12-19 Phase 0: baseline committed `7a72f1d` (arena_mods), branch
+  `edge_contacts` created.
+- 2026-12-19 Phase 1 BUILT (untested in game): `extract_contact_points`
+  (called from `_rebuild_beetle_impl`): leg tips (lowest, then outermost
+  voxel per leg) + belly corners FL/FR/RL/RR of the lowest layer + abdomen
+  / chin (centered, lowest) + horn tip (frontmost, default horn pose).
+  `contact_world` = exact placement math in numpy; `contact_floor` = floor
+  cache + shrink / board break / moving hole as void. Overlay: EDGE TUNING
+  window -> CONTACT OVERLAY (or --contactoverlay); debris-pipeline markers
+  (green touching / yellow lifted / red void), no new draw call. Synthetic
+  test beetle: 13 points, sensible touching + rim results. Phase 1 decided
+  in numpy (not a kernel) — 4 x <=16 points, no GPU round trip; revisit
+  only if phase 2 profiling says so. To CALIBRATE in game: touching
+  tolerance CONTACT_TOUCH_GAP (1.0) vs the real standing height.
+
+- 2026-12-19 Phase 1 bug: overlay showed "0 contacts" in game. Slots 0/1
+  get their BOOT geometry from the legacy BLUE_*/RED_* module globals, never
+  via rebuild_beetle, so the rebuild hook never fired for them (slots 2/3
+  are rebuilt at boot). Fix: `ensure_contacts(slot)` re-extracts whenever
+  the slot's body-list object changes, reading BLUE_*/RED_* for 0/1 and
+  beetle_geo_lists for 2/3. Extraction itself verified on the REAL
+  generate_beetle_geometry output (scratchpad geo_probe.py): rhino 13,
+  giraffe 11, stag 12, scorpion 14, spider 13 points. Lesson for phase 2:
+  never assume one entry point sets per-slot geometry — key off the data.
+
+- 2026-12-19 Phase 1 DONE (user: "it looks right"): posed HORN contact
+  (`_horn_contact_point`: lowest horn voxel in the CURRENT horn pose, exact
+  per-type placement transform), fixed body points kept OFF horn voxels
+  (the 'chin' had landed on the horn base and floated).
+- 2026-12-19 Phase 2 BUILT, offline-verified, untested in game. OFF by
+  default (EDGE MODEL button / --edgenew). `_edge_contact_step` from the
+  floor block: edge mode while any contact is unsupported; standing physics
+  gated off (rest clamp, ground spin damp -> EDGE_SPIN_DAMP, both leveling
+  springs, grounded tilt cap, tilt wall); old layers bypassed. Solver =
+  sequential push-only impulses, levers from the COM. Offline sim
+  (plans/edge_contact_sim.py: real geometry, game substep order) found and
+  fixed FIVE design bugs before any play:
+  1. game rotates about the PIVOT (feet), not the COM -> a tipping body hung
+     at pivot height and flipped/climbed. FIX: COM-preserving rotation (the
+     pivot is shifted so the COM only moves with real translation).
+  2. points swung UNDER the slab were pushed up (props from below) ->
+     EDGE_MAX_PEN 1.5 band.
+  3. a body hanging below the rim counted as 'on floor' and left edge mode
+     -> under-slab points count as unsupported.
+  4. vertical-only contacts made the lip a hinge PIN (pendulum, 250 deg
+     tumbles) -> EDGE_COMMIT_TILT 55: past it the lip lets go (TEETER ->
+     COMMIT, as the retrospective recommended).
+  5. a leg re-entering a floor column from the void while below the top hit
+     the slab's SIDE, was treated as top contact -> +1.7 pop. FIX: side
+     entry deeper than 0.3 is not a contact (per-point memory).
+  + per-slot edge memory cleared on every early exit (respawn safety).
+  Result: monotonic, physically consistent thresholds — a beetle tips when
+  its COM passes its outermost supporting contact, ~90-100 deg tip, falls
+  in 0.5-0.9s, for rhino fwd/back/side, giraffe, scorpion. Known borderline:
+  giraffe fwd teeters at 54 deg on its neck (+0.5 rise) — Commit Tilt knob.
+
+- 2026-12-19 user play of phase 2: "really buggy — beetles knocked up ON the
+  board fall through" + "giant wind/spawn particles". Fixes:
+  6. FALL-THROUGH: the side-entry memory was 'touching last step', so every
+     fast LANDING (not touching the step before) was rejected as a side
+     entry. Now: a point is legit on top if last step it was an accepted
+     contact OR above the floor top over a column; side / under-slab
+     entries stay rejected until they rise above the surface. Sim now has a
+     knock-up suite (vy 15/30/50, + spin, + roll, scorpion): all land.
+  7. GIANT PARTICLES (pre-existing leak, exposed by the big overlay
+     markers): cleanup_dead_debris cleared glow/vortex of vacated slots but
+     NOT debris_radius -> spawners relying on radius 0 (default) inherited
+     a moved particle's custom size. Now cleared.
+  LESSON: the offline sim must include every motion the game produces
+  (knock-ups, spins, landings), not just walk-offs — the landing bug was
+  invisible to the walk-off sweep.
 
 ## Risks
 - **Spring jitter** if K too high for 60 Hz substeps: start soft, damping
