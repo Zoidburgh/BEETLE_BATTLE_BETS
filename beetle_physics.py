@@ -2224,17 +2224,62 @@ def _wrap_pi(a):
         a -= 2.0 * math.pi
     return a
 
+# BOT FLOOR SENSE (2026-12-19, user: bots walk off edges, especially off the
+# circle). The bots assumed EVERY arena was the radius-32 circle (margin =
+# ARENA_RADIUS - |pos|, flee = toward the center — the donut's center is the
+# hole). Now each bot probes the REAL floor: 16 directions x 1..24 voxels,
+# shrink ring / moving hole / board break counted as void.
+_BOT_PROBE_N = 16
+_BOT_PROBE_R = 24
+_BOT_PROBE_ANG = np.linspace(0.0, 2.0 * math.pi, _BOT_PROBE_N, endpoint=False)
+_BOT_PROBE_D = np.arange(1, _BOT_PROBE_R + 1, dtype=np.float32)
+
+
+def _bot_floor_solid(xs, zs):
+    """Vectorized: is there standable floor at world (xs, zs)?"""
+    gi = np.floor(xs + 64.0).astype(np.int32)
+    gk = np.floor(zs + 64.0).astype(np.int32)
+    inside = (gi >= 0) & (gi < 128) & (gk >= 0) & (gk < 128)
+    gic = np.clip(gi, 0, 127)
+    gkc = np.clip(gk, 0, 127)
+    solid = inside & (floor_height_np[gic, gkc] > -100.0)
+    if shrink_radius is not None:
+        solid &= shrink_mask_np[gic, gkc] == 0
+    if board_break_active:
+        solid &= bb_mask_np[gic, gkc] == 0
+    if hole_mode and not beetle_ball.active:
+        solid &= (xs - hole_x) ** 2 + (zs - hole_z) ** 2 >= HOLE_RADIUS * HOLE_RADIUS
+    return solid
+
+
+def _bot_floor_probe(b):
+    """-> (free distance per direction (16,), probe angles). free = distance to
+    the first void along that direction (_BOT_PROBE_R + 1 = clear)."""
+    ca = np.cos(_BOT_PROBE_ANG)[:, None]
+    sa = np.sin(_BOT_PROBE_ANG)[:, None]
+    xs = float(b.x) + ca * _BOT_PROBE_D[None, :]
+    zs = float(b.z) + sa * _BOT_PROBE_D[None, :]
+    solid = _bot_floor_solid(xs.ravel(), zs.ravel()).reshape(xs.shape)
+    void = ~solid
+    first = np.where(void.any(axis=1), void.argmax(axis=1) + 1, _BOT_PROBE_R + 1)
+    return first.astype(np.float32), _BOT_PROBE_ANG
+
+
 def _bot_observe(slot):
     """Build the observation a trained policy would also consume: own edge
-    situation + nearest opponent. Circular arena, so distance-to-rim is just
-    ARENA_RADIUS - |pos|. (For non-circular training levels this should read
-    the arena SDF instead.)"""
+    situation + nearest opponent. Edge sense comes from the REAL floor (probe
+    rays), not a circle formula — works on every arena + hazard."""
     b = beetles[slot]
     dist_c = math.hypot(b.x, b.z)
-    if dist_c > 0.01:
-        ux, uz = b.x / dist_c, b.z / dist_c
-    else:
-        ux, uz = math.cos(b.rotation), math.sin(b.rotation)
+    free, angs = _bot_floor_probe(b)
+    _nv = int(np.argmin(free))                      # nearest drop
+    ux, uz = math.cos(angs[_nv]), math.sin(angs[_nv])
+    # safe heading: directions weighted by how much floor lies that way
+    _w = free * free
+    safe_ang = math.atan2(float((_w * np.sin(angs)).sum()), float((_w * np.cos(angs)).sum()))
+    _step = 2.0 * math.pi / _BOT_PROBE_N
+    _fi = int(round((b.rotation % (2.0 * math.pi)) / _step)) % _BOT_PROBE_N
+    _bi = (_fi + _BOT_PROBE_N // 2) % _BOT_PROBE_N
     best, best_d2, best_slot = None, 1e18, None
     for other in range(active_player_count):
         if other == slot:
@@ -2248,9 +2293,14 @@ def _bot_observe(slot):
     return {
         'b': b,
         'dist_center': dist_c,
-        'margin': ARENA_RADIUS - dist_c,        # distance to the rim
-        'radial_out': b.vx * ux + b.vz * uz,    # >0 = drifting toward the rim
-        'to_center_ang': math.atan2(-b.z, -b.x),
+        'margin': float(free.min()),            # distance to the nearest drop (real floor)
+        'radial_out': b.vx * ux + b.vz * uz,    # >0 = drifting toward that drop
+        'to_center_ang': safe_ang,              # 'center' = the SAFE way (most floor), not (0,0)
+        'fwd_free': float(free[_fi]),           # floor straight ahead
+        'back_free': float(free[_bi]),          # floor straight behind
+        # width of the floor we're on, across the nearest drop (that side + the
+        # opposite side) — narrow paths/bridges scale the bot's caution down
+        'width': float(free[_nv] + free[(_nv + _BOT_PROBE_N // 2) % _BOT_PROBE_N]),
         'target': best,
         'target_slot': best_slot,
         'target_d2': best_d2,
@@ -2333,33 +2383,48 @@ def get_bot_inputs(slot):
 
     # --- Priority 1: EDGE DANGER — flee to center, REVERSE if facing the rim.
     # Triggered by proximity, or by drifting outward fast a bit further in.
-    danger = margin < p['edge_caution'] or (margin < p['edge_caution'] * 1.9 and radial_out > 3.5)
+    # caution scales to the space: on a 16-wide path a bot is never > 8 from a
+    # drop, so a fixed 6-10 caution kept bots in PERMANENT flee mode on narrow
+    # arenas (offline probe test, 2026-12-19). Cap at 42% of the local width.
+    _caut = min(p['edge_caution'], max(2.5, 0.42 * obs['width']))
+    _back_ok = obs['back_free'] > _caut
+    # DANGER = really close, or close AND drifting toward the drop, or the floor
+    # straight ahead running out. Closeness alone flagged 36-98% of the floor on
+    # narrow arenas (figure-8, square bridge) -> bots stuck fleeing, never fighting
+    _near = max(2.5, min(_caut * 0.45, 0.3 * obs['width']))
+    danger = (margin < _near or (margin < _caut and radial_out > 3.0)
+              or obs['fwd_free'] < _caut * 1.2)
     if danger:
         st['break_timer'] = 0  # edge overrides any in-progress maneuver
         if center_diff > 0.10:
             inputs |= INPUT_RIGHT
         elif center_diff < -0.10:
             inputs |= INPUT_LEFT
-        if abs(center_diff) < 1.4:
-            inputs |= INPUT_FORWARD    # already facing inward — drive to safety
-        else:
-            inputs |= INPUT_BACKWARD   # facing the rim — back away rather than turn into it
+        if abs(center_diff) < 1.4 and obs['fwd_free'] > _caut * 0.6:
+            inputs |= INPUT_FORWARD    # facing the safe way — drive to safety
+        elif _back_ok:
+            inputs |= INPUT_BACKWARD   # facing a drop — back away (floor behind)
+        # else: drops ahead AND behind — just turn in place toward safety
         return inputs
 
     # --- Priority 2: active break maneuver (reverse out of a loop/shove).
     if st['break_timer'] > 0:
         st['break_timer'] -= 1
-        inputs |= INPUT_BACKWARD
+        if _back_ok:
+            inputs |= INPUT_BACKWARD
+        else:
+            st['break_timer'] = 0   # a drop behind: abort the reverse
         inputs |= INPUT_RIGHT if st['break_turn'] > 0 else INPUT_LEFT
         return inputs
 
     target = obs['target']
     if target is None:
         # No one to fight: ease back toward center, don't thrash.
-        if abs(center_diff) > 0.2:
-            inputs |= INPUT_RIGHT if center_diff > 0 else INPUT_LEFT
-        if abs(center_diff) < 1.2 and obs['dist_center'] > 6.0:
-            inputs |= INPUT_FORWARD
+        if margin < _caut * 2.0:   # drift toward the safe side only when a drop is near
+            if abs(center_diff) > 0.2:
+                inputs |= INPUT_RIGHT if center_diff > 0 else INPUT_LEFT
+            if abs(center_diff) < 1.2 and obs['fwd_free'] > _caut:
+                inputs |= INPUT_FORWARD
         return inputs
 
     # Detect a stuck shove (little movement over the window with a foe close) and
@@ -2369,7 +2434,8 @@ def get_bot_inputs(slot):
         if math.hypot(b.x - ox, b.z - oz) < 3.0 and obs['target_d2'] < 900:
             st['break_timer'] = rng.randint(22, 34)
             st['break_turn'] = 1 if rng.random() < 0.5 else -1
-            inputs |= INPUT_BACKWARD
+            if _back_ok:
+                inputs |= INPUT_BACKWARD
             inputs |= INPUT_RIGHT if st['break_turn'] > 0 else INPUT_LEFT
             return inputs
 
@@ -2453,17 +2519,25 @@ def get_bot_inputs(slot):
 
     # Strategic reverse in melee: if we're being out-shoved toward the rim, stop
     # pushing and back off to reset the angle instead of riding it to the edge.
-    if obs['target_d2'] < 1400 and radial_out > 3.0 and margin < 16.0:
+    if obs['target_d2'] < 1400 and radial_out > 3.0 and margin < 16.0 and _back_ok:
         inputs &= ~INPUT_FORWARD
         inputs |= INPUT_BACKWARD
 
     # Occasional feint: a brief reverse juke to bait/be unpredictable.
     if st['feint_timer'] > 0:
         st['feint_timer'] -= 1
-        inputs &= ~INPUT_FORWARD
-        inputs |= INPUT_BACKWARD
+        if _back_ok:
+            inputs &= ~INPUT_FORWARD
+            inputs |= INPUT_BACKWARD
     elif obs['target_d2'] < 2500 and rng.random() < 0.006:
         st['feint_timer'] = rng.randint(6, 12)
+
+    # FLOOR GUARDS (real floor, every arena): never drive forward into a drop
+    # (chasing a target across a gap) nor reverse off one (reset mode etc.)
+    if (inputs & INPUT_FORWARD) and obs['fwd_free'] < _caut:
+        inputs &= ~INPUT_FORWARD
+    if (inputs & INPUT_BACKWARD) and not _back_ok:
+        inputs &= ~INPUT_BACKWARD
 
     # Horn work — real players hammer pitch/yaw through melee, combo them,
     # and pre-set the horn on approach; that motion is what exercises the
@@ -4634,10 +4708,13 @@ SPRAY_COOLDOWN = 0.4  # Seconds between spray bursts
 SPRAY_BURST_PARTICLES = 30  # Total particles per burst (2/frame * 15 frames = 0.25 sec)
 SPRAY_PARTICLES_PER_FRAME = 2  # Particles spawned per frame
 SPRAY_SPEED = 80.0  # Spray particle velocity
+SPRAY_LIFETIME = 1.2  # seconds airborne (+ up to 0.3 random); was 0.6 -> fizzled after ~50-70 voxels mid-air (user 2026-12-19: should carry like the spider's web, 3s)
 SPRAY_FAN_HALF = 0.04  # Fixed twin-stream offset (~2.3 deg)
-SPRAY_FAN_JITTER = 0.4  # Horizontal scatter on top of the twin streams (1.0 = old full-random look)
-SPRAY_VERT_JITTER = 1.3  # Vertical body (spawn height + vy variance); 1.0 = old legacy amount
+SPRAY_FAN_JITTER = 0.3  # (0.4 -> 0.3, -25% user 2026-12-19) Horizontal scatter on top of the twin streams (1.0 = old full-random look)
+SPRAY_VERT_JITTER = 0.975  # (1.3 -> 0.975, -25% user 2026-12-19) Vertical body (spawn height + vy variance); 1.0 = old legacy amount
 SPRAY_PUSH_FORCE = 25.0  # Force applied to beetle when hit by spray
+SPRAY_KNOCKBACK_CAP = 12.0  # speed a spray shove may carry (walk clamp is 7/5; collisions use 12)
+SPRAY_CENTER_FLOOR = 1.5  # min push multiplier for bombardier hits (center hits were 1.0x, edge ~2x)
 
 # Bombardier charge system
 SPRAY_MAX_CHARGES = 3  # Maximum charges that can be stored
@@ -5064,10 +5141,21 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         target_beetle.angular_velocity += yaw_torque / target_beetle.moment_of_inertia
     else:
         # === BOMBARDIER SPRAY: Strong push, moderate flip ===
-        # Strong horizontal push
-        push_force = SPRAY_PUSH_FORCE * leverage_mult
+        # Strong horizontal push. Center-of-body hits get a FLOOR of 1.5x (user
+        # 2026-12-19: +50%, closer to edge hits; edge hits 1.5-2x+ unchanged)
+        push_force = SPRAY_PUSH_FORCE * max(SPRAY_CENTER_FLOOR, leverage_mult)
         target_beetle.vx += push_dir_x * push_force / _hw
         target_beetle.vz += push_dir_z * push_force / _hw
+        # KNOCKBACK WINDOW (2026-12-19): spray never opened it, so the walk
+        # speed clamp (7 fwd / 5 back) ate the push the next step — hits read
+        # as a nudge. Same carry window as collisions/bombs/mines: the speed
+        # ceiling rises to SPRAY_KNOCKBACK_CAP for the grace time (refreshed
+        # by each hitting particle) so the shove actually carries
+        _prev_skb = getattr(target_beetle, 'knockback_cap_hit', 0.0) \
+            if getattr(target_beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
+        target_beetle.knockback_cap_hit = max(SPRAY_KNOCKBACK_CAP, _prev_skb)
+        target_beetle.knockback_timer = max(getattr(target_beetle, 'knockback_timer', 0.0),
+                                            physics_params.get("KNOCKBACK_GRACE", 0.5))
 
         # Yaw torque (horizontal spin)
         yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * push_force * 0.15
@@ -6127,7 +6215,8 @@ EDGE_NOENTER_MAX_PEN = 0.8      # no-enter only nudges a part JUST entering the 
 EDGE_NOENTER_MAX_TOTAL = 1.0    # ...and at most this much total lift per fall (it was climbing to y 15)
 edge_noenter_total = [0.0] * 4  # per slot: lift given this fall (reset when supported)
 EDGE_RESUPPORT_MAX_TILT = 40.0  # deg; tipped further = committed to the fall
-EDGE_COG_ALLOW = 1             # weight allowance: cells around the COG that still count as support (1 = 3x3)
+EDGE_COG_ALLOW = 3.0           # weight allowance: floor within this DISTANCE of the COG still supports it
+                               # (was 1 cell = 3x3 ~ 1-1.4; 2.5 = ~5% more overhang; 3.5 -> 4.0 -> 3.0 per user 2026-12-19)
 EDGE_NO_RETURN_Y = -5.0        # point of no return: below this y the fall is final (controls lock)
 EDGE_SCRAMBLE_GRIP = 1.0       # driving grip while tipping, at full leg contact (0 = none)
 EDGE_SCRAMBLE_FULL_LEGS = 4    # legs still touching floor for FULL scramble grip (fewer = less, 0 = none)
@@ -6366,15 +6455,20 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
 
 
 def _cog_floor_height(cog_x, cog_z):
-    """Floor height under the COG: highest floor in the 3x3 around its cell
-    (the ~1 voxel allowance; shrink-removed cells count as void)."""
+    """Floor height under the COG: highest floor within EDGE_COG_ALLOW
+    voxels (round, any direction) of the COG — the weight allowance;
+    shrink / moving-hole cells count as void."""
     gi = int(cog_x + 64.0)
     gk = int(cog_z + 64.0)
     if not (0 <= gi < 128 and 0 <= gk < 128):
         return -1000.0
-    a = max(0, int(EDGE_COG_ALLOW))  # EDGE TUNING: Weight Allowance
+    _ar = max(0.0, float(EDGE_COG_ALLOW))  # EDGE TUNING: Weight Allowance (voxels)
+    a = int(math.ceil(_ar))
     i0, i1, k0, k1 = max(0, gi - a), min(128, gi + a + 1), max(0, gk - a), min(128, gk + a + 1)
     h = floor_height_np[i0:i1, k0:k1]
+    _di = np.arange(i0, i1, dtype=np.float32)[:, None] - gi
+    _dk = np.arange(k0, k1, dtype=np.float32)[None, :] - gk
+    h = np.where(_di * _di + _dk * _dk <= _ar * _ar + 0.01, h, -1000.0)  # round allowance
     if shrink_radius is not None:
         h = np.where(shrink_mask_np[i0:i1, k0:k1] > 0, -1000.0, h)
     if hole_mode and not beetle_ball.active:
@@ -27608,7 +27702,7 @@ try:
                     spawn_spray_burst(rear_x, rear_y, rear_z,
                                       spray_burst_dir[_ws][0], spray_burst_dir[_ws][1],
                                       spray_burst_angle[_ws] + fan_angle,
-                                      SPRAY_SPEED, _ws, 1, spray_aim_y[_ws], 0.6,
+                                      SPRAY_SPEED, _ws, 1, spray_aim_y[_ws], SPRAY_LIFETIME,
                                       0.2, 1.0, 0.3,  # Green
                                       SPRAY_FAN_JITTER, SPRAY_VERT_JITTER)
                 spray_burst_remaining[_ws] -= particles_this_frame
@@ -35500,8 +35594,8 @@ try:
         window.GUI.text("== 1. WHEN you lose the floor ==")
         if window.GUI.button(f"Support rule: {'WEIGHT (center of mass)' if EDGE_SUPPORT_WEIGHT else 'PIVOT (old)'}"):
             EDGE_SUPPORT_WEIGHT = not EDGE_SUPPORT_WEIGHT
-        EDGE_COG_ALLOW = window.GUI.slider_int("Weight Allowance", int(EDGE_COG_ALLOW), 0, 4)
-        window.GUI.text("  cells of grace around your weight. higher =")
+        EDGE_COG_ALLOW = window.GUI.slider_float("Weight Allowance", float(EDGE_COG_ALLOW), 0.0, 6.0)
+        window.GUI.text("  voxels of grace around your weight (3.0). higher =")
         window.GUI.text("  lean further out before tipping starts")
         window.GUI.text("")
         window.GUI.text("== 2. HOW you tip ==")
