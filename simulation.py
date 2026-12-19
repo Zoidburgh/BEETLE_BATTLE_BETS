@@ -1048,26 +1048,41 @@ ARENAS = {
     # run DIAGONALLY (angle) so the bigger loops fit the 128 grid
     'donut':         dict(r=44, inner=20),                        # was r36/inner14
     'x_stage':       dict(r=46, arm=16),                          # arm = arm HALF-width (was r36/arm14; bigger 2026-12-19)
-    'barbell':       dict(center_off=25, circle_r=23, bridge=6),  # lobes at x = +/-center_off
+    'barbell':       dict(center_off=25, circle_r=23, bridge=7),  # lobes at x = +/-center_off; bridge half 6 -> 7 (paths +1, user 2026-12-19)
     'figure8':       dict(center_off=24, circle_r=24.0, half_width=8.0, angle=45.0),  # was 20/20.0/7.0, along X
     # yin-yang: biggest that fits the grid (reach 50). Crescent holes 20 -> 34
     # across at their widest; their thin TAILS can't reach 32 at any size the
     # grid allows (measured) — tip_fill made it worse, so 0
     # +1 voxel wider everywhere (user 2026-12-19): ring 10 -> 11 (outer 50 -> 51),
     # S-bridge 10 -> 11 (half-width 5 -> 5.5; the builder takes a float now)
-    'yinyang':       dict(outer=51, inner=40, bridge=5.5, curve_factor=0.7, tip_fill=0.0),  # was 38/26/5/0.8
+    'yinyang':       dict(outer=52, inner=40, bridge=6.0, curve_factor=0.7, tip_fill=0.0),  # paths +1 (user): ring 11 -> 12 outward, S-bridge 11 -> 12
     'hourglass':     dict(half_len=40, waist=8, tip=30),          # waist/tip = HALF-widths
-    'square_bridge': dict(outer_x=38, outer_z=25, inner_x=28, inner_z=15, bridge=5),
+    # back in the menu 2026-12-19, big: frame 13 wide, bridge 14 wide (half 7),
+    # holes 32 tall x 78 long (was 38/25/28/15/5 -> holes only 10 tall)
+    # narrower (user: 'too wide, length fine'; chose SMALLER HOLES over thinner paths):
+    # outer_z 52 -> 44, holes 32 -> 24 tall (below THE RULE by the user's choice)
+    # paths +1 (user 2026-12-19 'spots slightly too thin'), holes kept identical:
+    # bridge half 6 -> 7 (a centered straight path can only grow 1 per side),
+    # inner_z 27 -> 28 so the holes keep their 21 rows, frame 10 -> 11
+    'square_bridge': dict(outer_x=44, outer_z=40, inner_x=32, inner_z=28, bridge=7),  # MIN PATH 12 (user): frame 12, bridge 15, holes unchanged
     'square':        dict(half=32),
     'cut_square':    dict(half=32, inner=22, bridge=5.0),
-    'star':          dict(outer=58.0, inner=23.0, bevel=0.5),
+    'star':          dict(outer=58.0, inner=23.0, bevel=0.5, points=5, tip_deg=-90.0, circle_r=0.0),
+    # TRI-STAR (2026-12-19): the star with 3 long thick prongs. Tips at 54 (grid-
+    # comfortable), valleys 26; tips at 15/135/255 deg so no prong points at the
+    # neutral camera (which looks from -X) and the axis reach stays ~52
+    # tip_deg is half a sector BEFORE the tip (the builder's straight-edge math puts
+    # the vertex at the END of an even sector): -45 -> tips at 15/135/255 (measured)
+    # user 2026-12-19: 'a CIRCLE with the triangles pointing out' -> floor =
+    # disc (circle_r) UNION the 3-point star; the disc fills the star's valleys
+    'tristar':       dict(outer=56.0, inner=18.0, bevel=0.5, points=3, tip_deg=-45.0, circle_r=24.0),  # longer + thinner points, smaller circle (user rev 3)
     'squiggle':      dict(half_width=5.0, spacing=21.0, seg_half_len=20.0),  # 5 segments (fixed)
     # TRI-PAD (2026-12-18): three round pads at 90/210/330 deg, pad_dist from
     # center, joined pairwise by straight bridges (half-width `bridge`). The
     # middle between the pads is a pit.
     # biggest straight-bridge tri-pad in the grid (reach 52): middle pit 22 ->
     # 27 across. 32 needs bowed (arc) bridges or pads past the grid (measured)
-    'tripad':        dict(pad_r=15.0, pad_dist=37.0, bridge=5.0),  # was 16/32/5
+    'tripad':        dict(pad_r=15.0, pad_dist=37.0, bridge=6.0),  # was 16/32/5; bridges 10 -> 12 wide (MIN PATH 12, user 2026-12-19)
 }
 
 TRIPAD_PAD_ANGLES = (90.0, 210.0, 330.0)  # degrees; one pad north (+z), two south
@@ -1097,7 +1112,7 @@ def _arena_extent(name, a):
         return float(max(a['outer_x'], a['outer_z']))
     if name in ('square', 'cut_square'):
         return float(a['half'])
-    if name == 'star':
+    if name in ('star', 'tristar'):
         return float(a['outer'])
     if name == 'squiggle':
         return float(max(2.0 * a['spacing'], a['seg_half_len']) + a['half_width'])
@@ -1114,7 +1129,7 @@ def _arena_extent(name, a):
 ARENA_REF_EXTENT = {
     'circle': 32.0, 'donut': 32.0, 'x_stage': 32.0, 'barbell': 42.0, 'figure8': 42.0,
     'yinyang': 38.0, 'hourglass': 32.0, 'square_bridge': 38.0, 'square': 32.0,
-    'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0,
+    'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
@@ -1593,7 +1608,8 @@ def init_cut_square_arena():
 
 
 @ti.kernel
-def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32):
+def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32, num_points: ti.i32, tip_rad: ti.f32,
+                      circle_r: ti.f32):
     """
     STAR ARENA - 5-pointed star platform with smooth beveled edges.
     Uses SDF blending: outer star radius ~44, inner radius ~18.
@@ -1608,8 +1624,8 @@ def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32):
 
     # Star geometry (outer_r = tip radius, inner_r = valley radius, bevel =
     # SDF edge offset — from the ARENAS table)
-    num_points = 5
-    sector_angle = 6.2831853 / (num_points * 2)  # pi/5
+    # num_points / tip_rad from the table (star 5 at -90 deg = unchanged; tri-star 3)
+    sector_angle = 6.2831853 / (num_points * 2)  # pi/N
     # Precompute sin of sector angle for straight-edge formula
     sin_sa = ti.sin(sector_angle)
 
@@ -1620,8 +1636,8 @@ def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32):
             dist = ti.sqrt(dx * dx + dz * dz)
 
             angle = ti.atan2(dz, dx)
-            # Rotate so a tip points up (+Z)
-            shifted = angle + 1.5707963
+            # Rotate so a tip sits at tip_rad (star: -pi/2 = the old +1.5707963)
+            shifted = angle - tip_rad
             shifted = shifted - ti.floor(shifted / 6.2831853) * 6.2831853
 
             sector_pos = shifted - ti.floor(shifted / sector_angle) * sector_angle
@@ -1649,6 +1665,8 @@ def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32):
                 star_r = r1  # At vertex, use vertex radius
 
             sdf = dist - star_r
+            if circle_r > 0.0:
+                sdf = ti.min(sdf, dist - circle_r)  # tri-star: disc UNION star
 
             if sdf <= bevel:
                 voxel_type[i, floor_y_offset, k] = CONCRETE
@@ -1657,11 +1675,14 @@ def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32):
     print("STAR ARENA constructed - 5-pointed star platform")
 
 
-def init_star_arena():
+def init_star_arena(name='star'):
+    """name = 'star' (5 points) or 'tristar' (3 long thick prongs)."""
     global CURRENT_ARENA
-    CURRENT_ARENA = 'star'
-    _a = ARENAS['star']
-    _build_star_arena(_a['outer'], _a['inner'], _a['bevel'])
+    import math as _m
+    CURRENT_ARENA = name
+    _a = ARENAS[name]
+    _build_star_arena(_a['outer'], _a['inner'], _a['bevel'], int(_a['points']), _m.radians(_a['tip_deg']),
+                      float(_a.get('circle_r', 0.0)))
 
 
 @ti.kernel

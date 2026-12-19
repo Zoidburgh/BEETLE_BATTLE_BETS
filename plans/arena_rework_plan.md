@@ -137,6 +137,102 @@ HOLE_RADIUS (+ HOLE_FLOOR_DROP_RADIUS) hazard constants.
   Hazard ranges stretch automatically (refs unchanged): x_stage 1.44,
   yinyang 1.32, tripad 1.44.
 
+## Round 3 (planned 2026-12-19): TRI-STAR + big SQUARE BRIDGE back
+User: "a 3 prong shape like star but 3, same diameter (so they can be long
+and thick)" + "bring back the rectangle cut horizontally, as big as can
+comfortably fit so holes are big enough".
+
+### A. TRI-STAR (new arena `tristar`)
+- Reuse the star builder: `num_points` becomes a parameter (today a literal
+  5 in the builder, the renderer star SDF (mode 12) and the tipping kernel's
+  star branch) — tri-star = the same straight-edge star math with 3 points.
+- Size: star tips are at 58 (already past the grid-comfortable 52). Three
+  prongs 120 deg apart can't all dodge the axes: best rotation (a prong at
+  45 deg) still puts two tips at ~0.966 x tip radius along an axis.
+  - Option 1 (recommended): tip radius **54** -> axis reach ~52, comfortable.
+  - Option 2: tip radius **58** (= star exactly) -> axis reach ~56, same as
+    the star today (falling beetles off those tips can be cut by the grid).
+- Thickness: valley radius ~**26** -> each prong ~45 wide at its base,
+  tapering to the tip (5-point star valley is 23; fewer prongs = room for
+  thicker ones). No enclosed holes; the notches between prongs open wide
+  (120 deg), so THE RULE is met by construction (measure to confirm).
+- Spawns: 2P on two prongs (partway out, facing center); 3P/4P ring spawn
+  (already slides to floor). Hazard ref extent = tip radius.
+- Menu: new `TRI-STAR` button; network: a new game-options byte -> PROTOCOL
+  bump (like tri-pad).
+
+### B. SQUARE BRIDGE, big (bring `square_bridge` back to the menu)
+Shape stays: a rectangular frame around a hole, split by a straight bridge
+running the long way (along X). Each hole = the strip between the bridge
+and the frame: height = inner_z - bridge, length = 2 x inner_x.
+- Today: outer 38 x 25, hole 28 x 15, bridge 5 -> holes only **10** tall.
+- Proposed: outer **52 x 50**, hole **40 x 38**, bridge half **6** (12 wide):
+  holes **32 tall x 80 long**, frame 12 wide, reach 52 along X (fits).
+- Bridge half-width becomes a float (like yin-yang) if we want odd widths.
+- Spawns: the two bridge ends or opposite frame sides — decide in play.
+
+### Steps
+1. Generalize star points (builder + SDF + tipping kernel), add `tristar`
+   to ARENAS + menu + options byte + PROTOCOL bump, spawns. Measure. Play.
+2. Square bridge: new sizes, back into ARENA_MODES, spawns. Measure. Play.
+
+### Questions
+- Tri-star tip radius 54 (comfortable) or 58 (same as star)?
+- Tri-star orientation: one prong pointing at the camera's default view, or
+  the 45 deg rotation that fits the grid best?
+- Square bridge: frame 12 / bridge 12 wide OK, or thicker paths (smaller
+  holes but still >= 32)?
+
+### Round 3 BUILT 2026-12-19 (uncommitted, untested in game)
+User: tri-star 54, no prong at the neutral camera, square-bridge paths
+slightly thicker.
+- TRI-STAR = a variant of the star arena (not a new mode): ARENAS 'tristar'
+  outer 54 / inner 26 / points 3 / tip_deg -45 (the builder's vertex sits
+  half a sector after tip_deg -> tips measured at 15/135/255 deg; the neutral
+  camera looks from -X = a VALLEY). Star got explicit points 5 / tip_deg -90
+  (identical to before). Builder, renderer SDF mode 12 and the tipping
+  kernel take N + rotation (tipping uses a runtime `star_params` field,
+  set_star_params()). STAR_VARIANT + menu 'TRI-STAR' + legacy STAR button
+  forces 'star'. Network: star byte 0/1/2 via _star_net() in all 25
+  send_game_options calls, parse -> star_variant, guest applies it;
+  PROTOCOL_VERSION 9. Measured: reach 52 (axes), tips 54, no holes: PASS.
+- SQUARE BRIDGE back in the menu: 52 x 52, frame 13, bridge 14 (half 7):
+  holes 32 tall x 78 long. Measured: widest 32.0; the 5.4% 'narrow' cells
+  are the rectangle's CORNERS (a 32 disc can't fill a 32-tall rectangle's
+  corners) — not slivers; accepted.
+
+- Round 3 revision (user): TRI-STAR = "a circle with the triangles pointing
+  out" -> floor = disc (circle_r 32) UNION the 3-point star (builder,
+  renderer SDF mode 12 via p4, tipping kernel via star_params[5]); triangles
+  ~22 long, ~24 wide at the circle; tips 54 at 15/135/255; PASS. Plain star
+  circle_r 0 = unchanged. SQUARE BRIDGE "too wide, length fine" -> user chose
+  SMALLER HOLES: outer_z 52 -> 44, holes 24 tall x 78 long (FAILS the 32
+  rule by the user's explicit choice — watch for bridging/hanging there).
+
+- Revision 2 (user): square bridge 20% narrower, proportional -> outer_z
+  35, frame 10, holes ~20 tall (measured), bridge 12 wide (half 6). Tri-star
+  circle 32 -> 28 (tips stay 54) -> triangles 22 -> 26 long; PASS.
+
+- Revision 3 (user): square bridge 20% shorter -> outer_x 42 (inner_x 32),
+  holes ~20 x 64. Tri-star longer + thinner points, smaller circle: outer
+  56 / inner (valley) 18 / circle 24 -> tips measured 55, triangles ~32
+  past the circle, ~41 wide at the circle tapering to ~11 at mid-length.
+  Axis reach 53 = 1 over the comfortable 52 (tips back to 54 if beetles
+  falling off the tips get clipped at the grid edge).
+
+## MIN PATH WIDTH = 12 (user 2026-12-19: "spots slightly too thin ... make 12 the min")
+- square_bridge 44 x 40 (frame 12, bridge half 7 = 15 wide), inner 32 x 28:
+  holes IDENTICAL (1365 cells, 22 across).
+- barbell bridge half 6 -> 7 (15 wide). yinyang outer 51 -> 52 (ring 12),
+  S-bridge half 6.0 (12). tripad bridge half 6.0 (12) -> pit 27 -> 25 across
+  (pads already at the grid limit).
+- Note: a CENTERED STRAIGHT path on the integer grid can only grow 1 cell per
+  side (half 6 already draws 13 cells; 6.5 draws the same); curved/diagonal
+  paths (continuous distance) can grow by exactly 1.
+- Verified with a thinnest-floor check (12-wide disc opening of the floor):
+  every path >= 12 in every menu arena; only pointy CORNERS flag (square /
+  square_bridge outer corners, hourglass ends, star + tri-star tips).
+
 ## Open questions (original)
 1. **"Cut arena"** — which one is it? The board-break hazard (it cuts holes
    into the floor: those holes must follow THE RULE too), `x_stage` (cut

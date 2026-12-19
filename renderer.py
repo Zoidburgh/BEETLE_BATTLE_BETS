@@ -393,7 +393,8 @@ def load_sdf_params():
     # Mode 11 is shared by square and cut square: use whichever is active
     _sq_name = 'cut_square' if getattr(simulation, 'CURRENT_ARENA', '') == 'cut_square' else 'square'
     p[11, :1] = [A[_sq_name]['half']]
-    p[12, :2] = [A['star']['outer'], A['star']['inner']]
+    _st = A['tristar'] if getattr(simulation, 'CURRENT_ARENA', '') == 'tristar' else A['star']
+    p[12, :5] = [_st['outer'], _st['inner'], _st['points'], np.radians(_st['tip_deg']), _st.get('circle_r', 0.0)]
     tp = A['tripad']
     p[13, :3] = [tp['pad_r'], tp['pad_dist'], tp['bridge']]
     sdf_params.from_numpy(p)
@@ -965,15 +966,17 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
                              _seg_dist_r(x, z, c2x, c2z, c0x, c0z))) - p2
         d = ti.min(d_pads, d_br)
     elif mode == 12:
-        # Star: 5-pointed star with straight edges (tip points up +Z)
+        # Star / tri-star: N points (p2) with straight edges, a tip at p3 rad
+        # (star 5 at -pi/2 = the old fixed +1.5707963 shift)
+        _np2 = ti.cast(p2, ti.i32) * 2
         dist = ti.sqrt(x * x + z * z)
         angle = ti.atan2(z, x)
-        shifted = angle + 1.5707963
+        shifted = angle - p3
         shifted = shifted - ti.floor(shifted / 6.2831853) * 6.2831853
-        sector_angle = 6.2831853 / 10.0
+        sector_angle = 6.2831853 / ti.cast(_np2, ti.f32)
         sin_sa = ti.sin(sector_angle)
         sector_pos = shifted - ti.floor(shifted / sector_angle) * sector_angle
-        sector_idx = ti.cast(ti.floor(shifted / sector_angle), ti.i32) % 10
+        sector_idx = ti.cast(ti.floor(shifted / sector_angle), ti.i32) % _np2
         # Tip radius p0 (58), valley radius p1 (23)
         r1 = p0
         r2 = p1
@@ -992,6 +995,8 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
         else:
             r_boundary = r1
         d = dist - r_boundary
+        if p4 > 0.0:
+            d = ti.min(d, dist - p4)  # tri-star: disc UNION star
     return d
 
 @ti.kernel
