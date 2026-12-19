@@ -3676,6 +3676,53 @@ red_celebrating = False   # True when red scores (blue died)
 victory_pulse_timer = 0.0  # Legacy timer (kept for compatibility)
 blue_pulse_timer = 0.0  # Independent timer for blue's celebration
 red_pulse_timer = 0.0   # Independent timer for red's celebration
+# MATCH-WIN FLASH for ANY slot (2026-12-19): 3-4P lives mode has no kill
+# credit, so the victory moment there = the match winner (win_banner_slot).
+# Separate from blue/red_celebrating (those also drive the 2P "BEETLE 1
+# SCORES!" panel). Clock per slot, >0 = playing.
+win_flash_t = [0.0, 0.0, 0.0, 0.0]
+_win_flash_seen = [None]   # last win_banner_slot that started a flash
+_slot_palette = {}         # slots 2/3: identity colors (body, leg, leg_tip, stripe, horn_tip)
+
+
+def _slot_color_fields(slot):
+    """(body, leg, leg_tip, stripe, horn_tip, venom_tip) color fields + cache key prefix."""
+    if slot == 0:
+        return (simulation.blue_body_color, simulation.blue_leg_color, simulation.blue_leg_tip_color,
+                simulation.blue_stripe_color, simulation.blue_horn_tip_color,
+                simulation.blue_venom_tip_color), 'b'
+    if slot == 1:
+        return (simulation.red_body_color, simulation.red_leg_color, simulation.red_leg_tip_color,
+                simulation.red_stripe_color, simulation.red_horn_tip_color,
+                simulation.red_venom_tip_color), 'r'
+    if slot == 2:
+        return (simulation.p3_body_color, simulation.p3_leg_color, simulation.p3_leg_tip_color,
+                simulation.p3_stripe_color, simulation.p3_horn_tip_color,
+                simulation.p3_venom_tip_color), 'p3'
+    return (simulation.p4_body_color, simulation.p4_leg_color, simulation.p4_leg_tip_color,
+            simulation.p4_stripe_color, simulation.p4_horn_tip_color,
+            simulation.p4_venom_tip_color), 'p4'
+
+
+_COLOR_KEY_SUFFIX = ('b', 'l', 'lt', 's', 'ht', 'vt')
+
+
+def _slot_identity(slot):
+    """The player's own (un-pulsed) colors: body, leg, leg_tip, stripe, horn_tip."""
+    if slot == 0:
+        w = window
+        return (w.blue_body_color, w.blue_leg_color, w.blue_leg_tip_color,
+                w.blue_stripe_color, w.blue_horn_tip_color)
+    if slot == 1:
+        w = window
+        return (w.red_body_color, w.red_leg_color, w.red_leg_tip_color,
+                w.red_stripe_color, w.red_horn_tip_color)
+    pal = _slot_palette.get(slot)
+    if pal is None:   # first use: read the defaults once (5 tiny field reads)
+        fs, _ = _slot_color_fields(slot)
+        pal = tuple(tuple(float(v) for v in fs[i].to_numpy()) for i in range(5))
+        _slot_palette[slot] = pal
+    return pal
 blue_confetti_timer = 0.0  # Independent confetti timer for blue
 red_confetti_timer = 0.0   # Independent confetti timer for red
 VICTORY_PULSE_DURATION = 3.0  # Pulse for 3.0 seconds after victory
@@ -3803,6 +3850,10 @@ def reset_match():
     victory_confetti_timer = 0.0
     blue_pulse_timer = 0.0
     red_pulse_timer = 0.0
+    for _wf in range(4):
+        if win_flash_t[_wf] > 0.0:
+            win_flash_t[_wf] = VICTORY_PULSE_DURATION   # next frame restores colors
+    _win_flash_seen[0] = None
     blue_confetti_timer = 0.0
     red_confetti_timer = 0.0
 
@@ -4253,6 +4304,9 @@ def _apply_one_remote_config(network_mgr, config, horn_names):
                                             'stripe_color', 'horn_tip_color')):
                 _c = config[_ckey]
                 _field[None] = ti.Vector([_c[0], _c[1], _c[2]])
+            _slot_palette[_slot] = tuple(tuple(float(v) for v in config[_k][:3]) for _k in
+                                         ('body_color', 'leg_color', 'leg_tip_color',
+                                          'stripe_color', 'horn_tip_color'))
             _gpu_color_cache.clear()
 
 
@@ -31909,6 +31963,69 @@ try:
 
         # Readiness tip: ALWAYS shown (victory pulse no longer overrides it)
         _set_color_field(simulation.red_venom_tip_color, venom_tip_color_red[0], venom_tip_color_red[1], venom_tip_color_red[2], 'rvt')
+
+    # === ALL-SLOT COLORS (2026-12-19): match-win victory flash for any slot +
+    # weapon readiness colors for P3/P4 (P1/P2 readiness handled above). Runs
+    # AFTER the P1/P2 blocks so a winner's pulse wins the frame.
+    if win_banner_slot is not None and _win_flash_seen[0] != win_banner_slot:
+        if 0 <= win_banner_slot < active_player_count:
+            win_flash_t[win_banner_slot] = 0.001
+    _win_flash_seen[0] = win_banner_slot
+    for _cs in range(active_player_count):
+        _cf, _ck = _slot_color_fields(_cs)
+        _cpal = _slot_identity(_cs)
+        _cht = beetles[_cs].horn_type_id
+        _flashing = False
+        _wt = win_flash_t[_cs]
+        if _wt > 0.0:
+            _wt += frame_dt
+            if _wt < VICTORY_PULSE_DURATION:
+                win_flash_t[_cs] = _wt
+                _flashing = True
+                _wfade = 1.0 - _wt / VICTORY_PULSE_DURATION
+                _wp = 1.0 + 0.9 * _wfade * math.sin(_wt * 14.0)   # same pulse as the 2P victory
+                for _ci in (0, 1, 2, 4):
+                    _c = _cpal[_ci]
+                    _set_color_field(_cf[_ci], min(_c[0] * _wp, 1.0), min(_c[1] * _wp, 1.0),
+                                     min(_c[2] * _wp, 1.0), _ck + _COLOR_KEY_SUFFIX[_ci])
+                if _cht != 5:   # bombardier stripe = readiness, never victory-pulsed
+                    _c = _cpal[3]
+                    _set_color_field(_cf[3], min(_c[0] * _wp, 1.0), min(_c[1] * _wp, 1.0),
+                                     min(_c[2] * _wp, 1.0), _ck + 's')
+            else:
+                win_flash_t[_cs] = 0.0   # done: back to the player's own colors
+                for _ci in (0, 1, 2, 4):
+                    _c = _cpal[_ci]
+                    _set_color_field(_cf[_ci], _c[0], _c[1], _c[2], _ck + _COLOR_KEY_SUFFIX[_ci])
+                if _cht != 5:
+                    _c = _cpal[3]
+                    _set_color_field(_cf[3], _c[0], _c[1], _c[2], _ck + 's')
+        if _cs >= 2:
+            # P3/P4 readiness colors (same language as P1/P2)
+            if _cht == 5:
+                stripe_color[_cs] = _spray_stripe(_cs, current_time)
+                _sc = stripe_color[_cs]
+                _set_color_field(_cf[3], _sc[0], _sc[1], _sc[2], _ck + 's')
+            elif _cht == 6:
+                _sr = silk_charge[_cs] / SILK_MAX_CHARGE
+                if _sr >= 0.99:
+                    _sp = (math.sin(current_time * 6.0) + 1.0) * 0.5
+                    _tr, _tg, _tb = 0.8 + _sp * 0.2, 0.6 + _sp * 0.2, 0.05 + _sp * 0.1
+                else:
+                    _tr, _tg, _tb = 0.15 + 0.85 * _sr, 0.10 + 0.70 * _sr, 0.02 + 0.08 * _sr
+                _lf = min(1.0, STRIPE_LERP_SPEED * frame_dt)
+                stripe_color[_cs][0] += (_tr - stripe_color[_cs][0]) * _lf
+                stripe_color[_cs][1] += (_tg - stripe_color[_cs][1]) * _lf
+                stripe_color[_cs][2] += (_tb - stripe_color[_cs][2]) * _lf
+                if not _flashing:
+                    _sc = stripe_color[_cs]
+                    _set_color_field(_cf[3], _sc[0], _sc[1], _sc[2], _ck + 's')
+            elif not _flashing:
+                _c = _cpal[3]   # non-weapon: the player's own stripe (also after switching type)
+                _set_color_field(_cf[3], _c[0], _c[1], _c[2], _ck + 's')
+            if _cht == 3:
+                _vc = _venom_tip(_cs, current_time)
+                _set_color_field(_cf[5], _vc[0], _vc[1], _vc[2], _ck + 'vt')
 
     # === WEAPON READY POPS (2026-12-19): spawned HERE, at the beetle's drawn
     # (render-smoothed) position this frame, using the same rear/tail-tip
