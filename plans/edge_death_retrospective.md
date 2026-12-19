@@ -82,6 +82,39 @@ Moving hole + board break keep their pivot overrides. The TIP/FALL itself
 (bugs 1-4, 6, 7) is untouched. Lesson carried over from the shrink: never
 gate the COG check on floor_y (the result sets floor_y -> flicker -> pop).
 
+## 2026-12-19: bug 1 CORRECTED — pitch/roll are WORLD-axis tilts
+The placement transform (place_animated_beetle, lowest_point, every copy —
+comments say "Pitch rotation (around Z-axis in world space)") applies YAW
+FIRST, then pitch about WORLD Z (positive lifts world +X), then roll about
+WORLD X (positive lowers world +Z). So "positive pitch = nose up" (bug 2
+above) is only true at rotation 0. Linearized: dy = x*dpitch - z*droll.
+The tipping kernel did pitch += z, roll += x -> dy of the overhang = 0 at
+EVERY facing (it spun the beetle about an axis pointing at the void;
+verified numerically with the exact placement math, 24 facings). Fix:
+pitch -= x, roll += z (overhang drops 0.5, nose over floor rises 0.6 at
+every facing in the same test). Live field edge_tip_axis_fix (EDGE TIP
+AXES button, --oldtipaxes = old). NOT a body-frame projection — the
+world-frame lever is already the right input for world-frame tilts.
+OPEN QUESTION: the hazard "body-frame idiom" (venom/comet/bomb/UFO:
+roll += local_x, pitch += local_z) is, by the same math, only right near
+some facings — user-approved by feel, left alone; revisit if hazard
+topples look sideways at some angles.
+
+## 2026-12-19: step 2 — EDGE LIP HINGE (anti-clip while tipping)
+lip_point_kernels[slot]: lowest point of body+legs+leg tips whose world
+column is solid floor (shrink/board-break cells = void), current pose.
+While tipping (floor support lost), if that point is within 0.3 of / below
+the floor surface and moving down (v_lip = vy + d*(ux*pitch_v - uz*roll_v),
+world-frame tilt math), cancel EDGE_LIP_HOLD (0.85) of it: ROT_SHARE (0.7)
+as rotation about the COG that lifts the lip point (pitch += ux*w,
+roll -= uz*w, w = dv*share/d), the rest as vy; pen > 0 also pushes y up.
+Lets go after MAX_TIME 0.6s, TILT 70 deg, or < 4 voxels over floor; off
+near the moving hole and during board break (the old fulcrum's slow-mo
+hole falls came from rims all around). Sliders in the physics panel
+(Hold 0 = old; --nolip). tip_trace.csv in the logs folder (default ON
+while tuning, --notiptrace): per tipping substep pose, velocities, lip
+count/penetration/lever, v_lip, correction, state.
+
 ## Why the attempt failed anyway (process lessons)
 - **Patch-sequencing a coupled system doesn't converge.** Five writers
   of pitch/roll in three phases; every local fix shifted the blame.
