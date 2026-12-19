@@ -4704,8 +4704,10 @@ butt_wiggle_dir[1] = 1.0   # 1.0 = forward spray (contract), -1.0 = backward spr
 BUTT_WIGGLE_DURATION = 0.3  # How long the pucker animation lasts
 BUTT_WIGGLE_INTENSITY = 1.5  # How much the butt contracts (voxels inward)
 
-SPRAY_COOLDOWN = 0.4  # Seconds between spray bursts
-SPRAY_BURST_PARTICLES = 30  # Total particles per burst (2/frame * 15 frames = 0.25 sec)
+SPRAY_COOLDOWN = 0.57  # Seconds between spray bursts (0.4 -> 0.57 with the 50-particle burst:
+                       # burst ~0.42s + the same ~0.15s gap as before; 0.4 would restart a held
+                       # burst before it finished)
+SPRAY_BURST_PARTICLES = 50  # Total particles per burst (2/frame * 25 frames = ~0.42 sec; was 30, user 2026-12-19)
 SPRAY_PARTICLES_PER_FRAME = 2  # Particles spawned per frame
 SPRAY_SPEED = 80.0  # Spray particle velocity
 SPRAY_LIFETIME = 1.2  # seconds airborne (+ up to 0.3 random); was 0.6 -> fizzled after ~50-70 voxels mid-air (user 2026-12-19: should carry like the spider's web, 3s)
