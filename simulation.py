@@ -353,9 +353,11 @@ silk_stuck_offset = ti.Vector.field(3, dtype=ti.f32, shape=MAX_SILK)  # small ra
 
 # Silk spatial grid for O(1) neighbor queries (replaces O(n²) anti-stacking check)
 # Arena is 64m diameter, cell_size = 1.0m, grid covers -32 to +32 in x/z
-SILK_GRID_SIZE = 64  # 64x64 grid cells
+SILK_GRID_SIZE = 128  # 128x128 cells = the WHOLE voxel grid (was 64 = -32..+32 only:
+                      # arenas now reach ~50, so outer silk piled into the clamped border
+                      # cells, they overflowed and anti-stacking stopped working there)
 SILK_CELL_SIZE = 1.0  # 1 meter per cell (2x MIN_FLOOR_SPACING of 0.5m)
-SILK_MAX_PER_CELL = 32  # Max silk particles per grid cell (doubled for 2 spider matches)
+SILK_MAX_PER_CELL = 16  # 0.5 spacing fits <= ~9 per 1x1 cell; 16 is ample (2MB -> 1MB)
 silk_grid_count = ti.field(dtype=ti.i32, shape=(SILK_GRID_SIZE, SILK_GRID_SIZE))  # Count per cell
 silk_grid_particles = ti.field(dtype=ti.i32, shape=(SILK_GRID_SIZE, SILK_GRID_SIZE, SILK_MAX_PER_CELL))  # Particle indices
 
@@ -790,7 +792,11 @@ p4_leg_color[None] = ti.Vector([1.0, 0.9, 0.45])     # Light gold
 p4_leg_tip_color[None] = ti.Vector([0.3, 0.22, 0.0])  # Dark amber
 p4_stripe_color[None] = ti.Vector([1.0, 0.95, 0.7])   # Pale cream
 p4_horn_tip_color[None] = ti.Vector([1.0, 0.85, 0.3])  # Bright gold
-p4_venom_tip_color[None] = ti.Vector([0.6, 0.2, 0.8])  # Bright purple (full venom)
+p4_venom_tip_color[None] = ti.Vector([0.6, 0.2, 0.8])
+# Hook-interior voxel color = body -> stripe by this mix (per slot). 0 = body
+# (stag hooks, unchanged). The SPIDER (no hooks) uses the hook id for its
+# silk-tank EDGE column, faded in by the fractional fill (2026-12-19)
+stripe_edge_mix = ti.field(dtype=ti.f32, shape=4)  # Bright purple (full venom)
 
 # Ball colors (for future customization)
 ball_color = ti.Vector.field(3, dtype=ti.f32, shape=())
@@ -1083,7 +1089,28 @@ ARENAS = {
     # biggest straight-bridge tri-pad in the grid (reach 52): middle pit 22 ->
     # 27 across. 32 needs bowed (arc) bridges or pads past the grid (measured)
     'tripad':        dict(pad_r=15.0, pad_dist=37.0, bridge=6.0),  # was 16/32/5; bridges 10 -> 12 wide (MIN PATH 12, user 2026-12-19)
+    # SHAPE ARENAS (2026-12-19, star-mode variants; one shared SDF =
+    # shape_arena_sdf). No holes; reach 50.
+    # CLOVER: 3 overlapping round lobes (radius lobe_r, centers lobe_dist out)
+    'clover':        dict(kind=1, lobe_r=26.0, lobe_dist=24.0, lobes=3, rot_deg=90.0),
+    # HEXAGON: regular hexagon, circumradius r (corner reach), a corner at rot_deg
+    'hexagon':       dict(kind=2, r=47.0, sides=6, rot_deg=0.0),  # r 50 -> 47 (user: a tiny bit smaller)
+    # GEAR: circle r with `bays` round inlets (radius bay_r, centered on the rim)
+    'gear':          dict(kind=3, r=47.0, bay_r=16.0, bays=5, rot_deg=90.0),  # r 50 -> 47 (user: a tiny bit smaller); inlets stay 32 wide
 }
+
+SHAPE_ARENAS = ('clover', 'hexagon', 'gear')
+
+
+def shape_params(name):
+    """(kind, a0, a1, a2, a3, a4) for shape_arena_sdf from the ARENAS table."""
+    import math as _m
+    a = ARENAS[name]
+    if a['kind'] == 1:
+        return (1, a['lobe_r'], a['lobe_dist'], float(a['lobes']), _m.radians(a['rot_deg']), 0.0)
+    if a['kind'] == 2:
+        return (2, a['r'], float(a['sides']), _m.radians(a['rot_deg']), 0.0, 0.0)
+    return (3, a['r'], a['bay_r'], float(a['bays']), _m.radians(a['rot_deg']), a['r'])
 
 TRIPAD_PAD_ANGLES = (90.0, 210.0, 330.0)  # degrees; one pad north (+z), two south
 
@@ -1118,6 +1145,10 @@ def _arena_extent(name, a):
         return float(max(2.0 * a['spacing'], a['seg_half_len']) + a['half_width'])
     if name == 'tripad':
         return float(a['pad_dist'] + a['pad_r'])
+    if name == 'clover':
+        return float(a['lobe_dist'] + a['lobe_r'])
+    if name in ('hexagon', 'gear'):
+        return float(a['r'])
     return 32.0
 
 
@@ -1130,6 +1161,7 @@ ARENA_REF_EXTENT = {
     'circle': 32.0, 'donut': 32.0, 'x_stage': 32.0, 'barbell': 42.0, 'figure8': 42.0,
     'yinyang': 38.0, 'hourglass': 32.0, 'square_bridge': 38.0, 'square': 32.0,
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
+    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
@@ -1673,6 +1705,67 @@ def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32, num_point
                 voxel_type[i, floor_y_offset + 1, k] = EMPTY
 
     print("STAR ARENA constructed - 5-pointed star platform")
+
+
+@ti.func
+def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4):
+    """Signed distance (<0 inside) for the SHAPE arenas, world coords around
+    the arena center. kind 1 CLOVER (a0 lobe_r, a1 lobe_dist, a2 lobes, a3 rot),
+    2 HEXAGON/regular N-gon (a0 circumradius, a1 sides, a2 corner rot),
+    3 GEAR (a0 r, a1 bay_r, a2 bays, a3 rot, a4 bay center radius).
+    Shared by the builder (voxels) and the renderer (smooth border snap)."""
+    d = 999.0
+    if kind == 1:
+        n = ti.cast(a2, ti.i32)
+        dm = 999.0
+        for kk in range(n):
+            th = a3 + 6.2831853 * ti.cast(kk, ti.f32) / ti.cast(n, ti.f32)
+            cx = a1 * ti.cos(th)
+            cz = a1 * ti.sin(th)
+            dm = ti.min(dm, ti.sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz)))
+        d = dm - a0
+    elif kind == 2:
+        n = ti.cast(a1, ti.i32)
+        nf = ti.cast(n, ti.f32)
+        apo = a0 * ti.cos(3.14159265 / nf)
+        dm = -999.0
+        for kk in range(n):
+            th = a2 + 3.14159265 / nf + 6.2831853 * ti.cast(kk, ti.f32) / nf
+            dm = ti.max(dm, ti.cos(th) * x + ti.sin(th) * z)
+        d = dm - apo
+    elif kind == 3:
+        n = ti.cast(a2, ti.i32)
+        dist = ti.sqrt(x * x + z * z)
+        db = 999.0
+        for kk in range(n):
+            th = a3 + 6.2831853 * ti.cast(kk, ti.f32) / ti.cast(n, ti.f32)
+            bx = a4 * ti.cos(th)
+            bz = a4 * ti.sin(th)
+            db = ti.min(db, ti.sqrt((x - bx) * (x - bx) + (z - bz) * (z - bz)))
+        d = ti.max(dist - a0, a1 - db)
+    return d
+
+
+@ti.kernel
+def _build_shape_arena(kind: ti.i32, a0: ti.f32, a1: ti.f32, a2: ti.f32, a3: ti.f32, a4: ti.f32):
+    """SHAPE arena floor (clover / hexagon / gear) from shape_arena_sdf."""
+    for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
+        voxel_type[i, j, k] = EMPTY
+    for i, k in ti.ndrange((4, 124), (4, 124)):
+        dx = ti.cast(i, ti.f32) - 64.0
+        dz = ti.cast(k, ti.f32) - 64.0
+        if shape_arena_sdf(dx, dz, kind, a0, a1, a2, a3, a4) <= 0.0:
+            voxel_type[i, 33, k] = CONCRETE
+            voxel_type[i, 34, k] = EMPTY
+
+
+def init_shape_arena(name):
+    """CLOVER / HEXAGON / GEAR (see ARENAS)."""
+    global CURRENT_ARENA
+    CURRENT_ARENA = name
+    _k, _a0, _a1, _a2, _a3, _a4 = shape_params(name)
+    _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4))
+    print(f"{name.upper()} ARENA constructed")
 
 
 def init_star_arena(name='star'):

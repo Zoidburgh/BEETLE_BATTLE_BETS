@@ -40,7 +40,7 @@ except Exception as e:
 # Protocol version - bump whenever a packet format changes incompatibly.
 # Carried in MSG_READY (guest->host) and MSG_START (host->guest); a mismatch
 # refuses the match with a clear message instead of desyncing silently.
-PROTOCOL_VERSION = 9  # v9 (2026-12-19): star byte 0/1/2 (2 = TRI-STAR); v8: +tripad_mode (27 bytes);
+PROTOCOL_VERSION = 10  # v10 (2026-12-19): star byte 3/4/5 = CLOVER / HEXAGON / GEAR; v9 (2026-12-19): star byte 0/1/2 (2 = TRI-STAR); v8: +tripad_mode (27 bytes);
                       # arena table resize (donut/x-stage/barbell/figure8/
                       # hourglass) — mixed builds would build different floors.
                       # v7 (2026-12-16, HAZARD SYNC v7 Phase 1): state sync
@@ -985,7 +985,7 @@ class NetworkManager:
                           1 if square_mode else 0,
                           1 if cut_square_mode else 0,
                           1 if board_break_mode else 0,
-                          (int(star_mode) if star_mode else 0),  # v9: 1 = star, 2 = tri-star
+                          (int(star_mode) if star_mode else 0),  # v9: 1 = star, 2 = tri-star; v10: 3 clover, 4 hexagon, 5 gear
                           game_mode & 0xFF,
                           teams_packed,
                           lives_per_player & 0xFF,
@@ -1534,7 +1534,7 @@ class NetworkManager:
                     'cut_square_mode': cut_square_mode == 1,
                     'board_break_mode': board_break_mode == 1,
                     'star_mode': star_mode >= 1,
-            'star_variant': 'tristar' if star_mode == 2 else 'star',  # v9
+            'star_variant': {2: 'tristar', 3: 'clover', 4: 'hexagon', 5: 'gear'}.get(star_mode, 'star'),  # v9/v10
                     'bomb_mode': bomb_mode == 1,
                     'mine_mode': mine_mode == 1,
                     'ball_count': ball_count,

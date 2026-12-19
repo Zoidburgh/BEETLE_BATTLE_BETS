@@ -2306,7 +2306,7 @@ def _bot_observe(slot):
         'target_d2': best_d2,
     }
 
-def get_bot_inputs(slot):
+def _get_bot_inputs_core(slot):
     """Bot input driver for local --local4 slots 2/3. Modes: idle, random,
     seek (default). 'seek' adds edge-avoidance with strategic reverse, heading
     noise, and stuck/loop breaking so bots stop looping and stop self-ejecting."""
@@ -2324,6 +2324,8 @@ def get_bot_inputs(slot):
     rng = st['rng']
     p = st['pers']
     obs = _bot_observe(slot)
+    st['obs'] = obs
+    st['danger'] = False
     margin = obs['margin']
     radial_out = obs['radial_out']
     center_diff = _wrap_pi(obs['to_center_ang'] - b.rotation)  # turn needed to face center
@@ -2395,6 +2397,7 @@ def get_bot_inputs(slot):
     danger = (margin < _near or (margin < _caut and radial_out > 3.0)
               or obs['fwd_free'] < _caut * 1.2)
     if danger:
+        st['danger'] = True
         st['break_timer'] = 0  # edge overrides any in-progress maneuver
         if center_diff > 0.10:
             inputs |= INPUT_RIGHT
@@ -2548,6 +2551,75 @@ def get_bot_inputs(slot):
     # picks hold only 3-8 frames), plus occasional pre-positioning inbound.
     # (Horn work handled at the TOP of this function — horns sweep in every
     # movement state, not just here)
+    return inputs
+
+
+# BOT WEAPON AIM (2026-12-19, user: bots should aim when charged, then
+# fire). Bombardier + scorpion: the random horn sweeps used to press the
+# fire key constantly (= fire the instant the 3s charge refilled, at
+# nothing). Now fire keys come ONLY from here: while charged and a target is
+# in range, the bot turns to face it (bombardier: front OR back nozzle,
+# whichever is closer to lined up), levels its spray aim, holds the line a
+# short human-ish moment, then fires. Never steers during an edge flee.
+BOT_SPRAY_RANGE = 70.0      # bombardier: fire within this distance
+BOT_VENOM_RANGE = 48.0      # scorpion venom reach (fan of 20, arcs down)
+BOT_FIRE_CONE = 0.18        # rad off-line still counts as lined up (~10 deg)
+
+
+def get_bot_inputs(slot):
+    inputs = _get_bot_inputs_core(slot)
+    b = beetles[slot]
+    if (BOT_AI_MODE in ("idle", "random") or not b.active or b.is_falling
+            or hovering[slot] or b.horn_type_id not in (3, 5)):
+        return inputs
+    st = _bot_state(slot)
+    is_bomb = b.horn_type_id == 5
+    fire_keys = (INPUT_HORN_UP | INPUT_HORN_DOWN) if is_bomb else INPUT_HORN_RIGHT
+    inputs &= ~fire_keys            # no more random shots
+    if is_bomb:
+        inputs &= ~(INPUT_HORN_LEFT | INPUT_HORN_RIGHT)   # random sweeps tilted the spray aim
+    obs = st.get('obs')
+    tgt = obs['target'] if obs else None
+    if is_bomb:
+        ready = spray_charges[slot] > 0 and spray_cooldown[slot] <= 0
+    else:
+        ready = venom_charges[slot] > 0 and venom_cooldown[slot] <= 0
+    if tgt is None or not ready:
+        st['aim_t'] = 0
+        return inputs
+    dx = tgt.x - b.x
+    dz = tgt.z - b.z
+    dist = math.hypot(dx, dz)
+    if dist > (BOT_SPRAY_RANGE if is_bomb else BOT_VENOM_RANGE):
+        st['aim_t'] = 0
+        return inputs
+    ang = _wrap_pi(math.atan2(dz, dx) - b.rotation)     # >0 = target to the right
+    back = is_bomb and abs(ang) > math.pi * 0.5          # closer to the rear nozzle
+    err = _wrap_pi(ang - math.pi) if back else ang
+    if not st.get('danger'):
+        inputs &= ~(INPUT_LEFT | INPUT_RIGHT)
+        if err > 0.06:
+            inputs |= INPUT_RIGHT
+        elif err < -0.06:
+            inputs |= INPUT_LEFT
+    if is_bomb:   # level the spray (HORN_LEFT raises, HORN_RIGHT lowers)
+        if spray_aim[slot] > 0.08:
+            inputs |= INPUT_HORN_RIGHT
+        elif spray_aim[slot] < -0.08:
+            inputs |= INPUT_HORN_LEFT
+    if abs(err) < BOT_FIRE_CONE:
+        st['aim_t'] = st.get('aim_t', 0) + 1
+        if 'aim_delay' not in st:
+            st['aim_delay'] = st['rng'].randint(6, 16)
+        if st['aim_t'] >= st['aim_delay']:     # held the line ~0.1-0.25s: FIRE
+            if is_bomb:
+                inputs |= INPUT_HORN_DOWN if back else INPUT_HORN_UP
+            else:
+                inputs |= INPUT_HORN_RIGHT
+            st['aim_t'] = 0
+            st['aim_delay'] = st['rng'].randint(6, 16)
+    else:
+        st['aim_t'] = 0
     return inputs
 
 
@@ -3916,6 +3988,8 @@ def reset_match():
     spray_might_exist = False
 
     # Reset downwash state
+    for _da in range(4):
+        drop_anchor[_da] = None
     downwash_active[0] = False
     downwash_strength[0] = 0.0
     downwash_x[0] = 0.0
@@ -4502,11 +4576,16 @@ star_mode = False
 STAR_VARIANT = 'star'   # 'star' (5 points) or 'tristar' (3 prongs) while star_mode is on (2026-12-19)
 
 
+# Star-mode variants (each is its own arena in the menu): the star byte in
+# game options carries which one (protocol v10)
+STAR_FAMILY = {'star': 1, 'tristar': 2, 'clover': 3, 'hexagon': 4, 'gear': 5}
+
+
 def _star_net():
-    """Game-options star byte (protocol v9): 0 off, 1 star, 2 tri-star."""
+    """Game-options star byte: 0 off, 1 star, 2 tri-star, 3 clover, 4 hexagon, 5 gear."""
     if not star_mode:
         return False
-    return 2 if STAR_VARIANT == 'tristar' else 1
+    return STAR_FAMILY.get(STAR_VARIANT, 1)
 tripad_mode = False  # TRI-PAD arena (2026-12-18)
 
 # Arena transition effect
@@ -4895,6 +4974,33 @@ SILK_MAX_CHARGE = 100.0      # Maximum silk charge
 SILK_REGEN_RATE = 3.9        # Charge regenerated per second (20% faster)
 SILK_COST_PER_SPAWN = 0.2    # Charge cost per silk spawn (0.4 total per frame)
 silk_charge = [SILK_MAX_CHARGE] * 4  # Per slot (was _blue/_red scalars — P3/P4 couldn't fire)
+silk_ready_flash = [0.0] * 4     # >0 = the tank just filled: white flash (s left)
+_silk_released = [False] * 4     # release_beetle_silk already ran since the last count read
+# SILK EFFECT CAPS (audit 2026-12-19, user: 60% max either way). Uncapped,
+# 20 floor strands = 2x spider speed and 100 strands = a beetle frozen solid
+SILK_SPIDER_BOOST_PER = 0.09     # spider speed per floor strand (ANY spider's silk) — 5% -> 9% (user 2026-12-19)
+SILK_SLOW_PER = 0.015            # slow per strand (floor for non-spiders; body for everyone) — 1% -> 1.5% (user 2026-12-19)
+SILK_MAX_EFFECT = 0.60           # cap: total SLOW <= -60%
+SILK_MAX_BOOST = 0.80            # cap: spider floor-silk BOOST <= +80% (user 2026-12-19)
+SILK_MAX_TOTAL_SLOW = 0.70       # body silk + standing in silk together: up to -70% (each alone stays -60%)
+silk_pop_pending = [False] * 4   # full-tank spark pop queued for the render pass
+_SILK_VIS = ((0.85, 0.64, 0.08), (0.88, 0.68, 0.10), (1.0, 0.84, 0.22))  # steady, ready lo, ready hi
+
+
+def _silk_stripe(slot, t):
+    """Spider tank color, same language as bombardier/scorpion: partial = steady
+    bright gold (the tank LENGTH shows the level); full = white flash on
+    arrival, then a subtle bright pulse."""
+    steady, lo, hi = _SILK_VIS
+    if silk_charge[slot] < SILK_MAX_CHARGE * 0.999:
+        return [steady[0], steady[1], steady[2]]
+    pulse = (math.sin(t * 6.0) + 1.0) * 0.5
+    c = [lo[0] + (hi[0] - lo[0]) * pulse, lo[1] + (hi[1] - lo[1]) * pulse, lo[2] + (hi[2] - lo[2]) * pulse]
+    f = silk_ready_flash[slot]
+    if f > 0.0:
+        w = min(1.0, f / WEAPON_READY_FLASH)
+        c = [c[0] + (1.0 - c[0]) * w, c[1] + (1.0 - c[1]) * w, c[2] + (1.0 - c[2]) * w]
+    return c
 
 # Python-side silk existence flag to avoid GPU sync when no silk
 # This prevents reading simulation.silk_on_xxx[None] every physics step
@@ -5548,6 +5654,12 @@ downwash_x = [0.0, 0.0, 0.0, 0.0]
 downwash_z = [0.0, 0.0, 0.0, 0.0]
 downwash_dust_timer = [0.0, 0.0, 0.0, 0.0]
 downwash_fade_timer = [0.0, 0.0, 0.0, 0.0]
+# ANCHORED DESCENT (2026-12-19, anti-camp): from the drop start until
+# touchdown the respawning beetle is pinned to its spawn spot horizontally
+# (x, z) and is an IMMOVABLE object in beetle collisions — a camper's hit is
+# handed back to the camper — and the downwash gust stays centered on the
+# spawn spot. None = not dropping, else (x, z).
+drop_anchor = [None, None, None, None]
 spawn_immunity[0] = 0.0  # Seconds of board break tipping immunity after spawn
 spawn_immunity[1] = 0.0
 SPAWN_IMMUNITY_DURATION = 3.0
@@ -6720,6 +6832,7 @@ ASSEMBLY_START_TIME = 1.0  # (legacy, unused — the start gate keys on ASSEMBLY
 # Hover-to-spawn animation state (beetle flies from center to safe spawn point)
 HOVER_DURATION = 1.2  # Time to fly from center to spawn point
 HOVER_HEIGHT = 20.0   # Height during hover flight
+SPAWN_DROP_HEIGHT = 16.5  # respawn drop starts here (direct spawn + end of hover)
 HOVER_SPIN_SPEED = 1.5  # Goofy spinning speed (radians/sec) - gentle lazy spin
 
 # Spawn chosen at assembly START (x, z, rot) so the ghost forms exactly
@@ -9987,13 +10100,17 @@ TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU = float(_tp_c[1][0]), float(_tp_c[1][1])
 TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU = float(_tp_c[2][0]), float(_tp_c[2][1])
 # star / tri-star edge params (runtime field: the variant switches in-match)
 # [outer, inner, bevel, num_points, tip_rad]
-star_params = ti.field(ti.f32, shape=6)  # + [5] circle_r (tri-star disc; 0 = plain star)
+star_params = ti.field(ti.f32, shape=8)  # + [5] circle_r (tri-star disc; 0 = plain star), [6] 1 = GRID edge (shape arenas)
 
 
 def set_star_params(name):
+    if name in simulation.SHAPE_ARENAS:
+        # clover / hexagon / gear: edge = the real floor grid (any shape, exact)
+        star_params.from_numpy(np.array([0, 0, 0, 0, 0, 0, 1, 0], dtype=np.float32))
+        return
     _a = simulation.ARENAS[name]
     star_params.from_numpy(np.array([_a['outer'], _a['inner'], _a['bevel'], _a['points'],
-                                     math.radians(_a['tip_deg']), _a.get('circle_r', 0.0)], dtype=np.float32))
+                                     math.radians(_a['tip_deg']), _a.get('circle_r', 0.0), 0, 0], dtype=np.float32))
 
 
 set_star_params('star')
@@ -10113,6 +10230,62 @@ for leg_id, leg_tip_voxels in enumerate(RED_LEG_TIPS):
 # Per-slot geometry lists (Python side). Slots 0/1 also mirror into the
 # legacy BLUE_*/RED_* globals for existing consumers.
 beetle_geo_lists = [None, None, None, None]
+_silk_stripe_span = {}   # slot -> (id(geometry list), sorted stripe local-x list)
+
+
+def _spider_stripe_cut(slot):
+    """Fill cut (local x) for the spider's silk-tank stripe: stripe voxels with
+    x <= cut glow. 1e9 = all lit (full tank / not a spider)."""
+    if slot >= len(beetles) or beetles[slot].horn_type_id != 6:   # 2P: only 2 beetles exist
+        return 1e9
+    _r = silk_charge[slot] / SILK_MAX_CHARGE
+    if _r >= 0.999:
+        return 1e9
+    _gl = beetle_geo_lists[slot]
+    if _gl is None and slot in (0, 1):   # boot geometry lives in the legacy globals
+        _gb = globals().get('BLUE_BODY' if slot == 0 else 'RED_BODY')
+        _gs = globals().get('BLUE_STRIPE_FLAGS' if slot == 0 else 'RED_STRIPE_FLAGS')
+        if _gb is not None and _gs is not None:
+            _gl = (_gb, None, None, None, _gs)
+    if _gl is None:
+        return 1e9
+    _span = _silk_stripe_span.get(slot)
+    if _span is None or _span[0] != id(_gl[0]):
+        _xs = sorted(float(v[0]) for v, f in zip(_gl[0], _gl[4]) if f)
+        if not _xs:
+            return 1e9
+        # columns (x ascending = butt first) with their voxel counts
+        _cols = []
+        for _x in _xs:
+            if _cols and _cols[-1][0] == _x:
+                _cols[-1][1] += 1
+            else:
+                _cols.append([_x, 1])
+        _span = (id(_gl[0]), _cols, len(_xs))
+        _silk_stripe_span[slot] = _span
+    # AREA-proportional (the triangle is wide at the butt: half tank = half the
+    # glow). The column the level is IN is the edge column; its fill fraction
+    # fades it in smoothly (stripe_edge_mix -> hook-id color)
+    _cols, _tot = _span[1], _span[2]
+    _target = max(0.0, _r) * _tot
+    _acc = 0.0
+    for _cx, _cn in _cols:
+        if _target < _acc + _cn:
+            _set_edge_mix(slot, (_target - _acc) / _cn)
+            return _cx
+        _acc += _cn
+    return 1e9
+
+
+_edge_mix_cache = [-1.0] * 4
+
+
+def _set_edge_mix(slot, m):
+    """Per-slot body->stripe mix for the spider's edge column (cached write)."""
+    m = round(max(0.0, min(1.0, m)), 3)
+    if _edge_mix_cache[slot] != m:
+        simulation.stripe_edge_mix[slot] = m
+        _edge_mix_cache[slot] = m
 
 
 def make_geo_upload_kernel(slot):
@@ -10249,6 +10422,11 @@ def _rebuild_beetle_impl(slot, shaft_len, prong_len, front_body_height=4, back_b
     elif slot == 1:
         global RED_BODY, RED_LEGS, RED_LEG_TIPS, RED_HOOK_FLAGS, RED_STRIPE_FLAGS, RED_HORN_TIP_FLAGS, RED_VERY_TIP_FLAGS
         RED_BODY, RED_LEGS, RED_LEG_TIPS, RED_HOOK_FLAGS, RED_STRIPE_FLAGS, RED_HORN_TIP_FLAGS, RED_VERY_TIP_FLAGS = g_body, g_legs, g_leg_tips, g_hook, g_stripe, g_horn_tip, g_very_tip
+
+    # Geometry changed: stuck silk indexes the OLD body voxels -> drop it
+    _rel = globals().get('release_beetle_silk')
+    if _rel is not None and globals().get('silk_might_exist', False):
+        _rel(slot)
 
     # Update beetle's hook interior flags
     beetles[slot].body_hook_interior_flags = list(g_hook)
@@ -11907,6 +12085,18 @@ def make_place_beetle_kernel(slot):
                             voxel_color = _horn_tip_id
                     elif is_stripe == 1:
                         voxel_color = _stripe_id
+                        # SPIDER SILK TANK (2026-12-19): charge_glow = local-x fill
+                        # cut; stripe voxels in front of it are "empty" (body
+                        # color) — the back drains front-to-back toward the
+                        # spinneret while firing, refills back-to-front
+                        # (charge_glow = x of the EDGE column: lit behind it,
+                        # the edge column fades in via the hook id's mix color)
+                        if horn_type_id == 6:
+                            _tx = ti.cast(body_cache_x[i], ti.f32)
+                            if _tx > charge_glow + 0.5:
+                                voxel_color = body_color
+                            elif _tx > charge_glow - 0.5:
+                                voxel_color = _hook_id
 
                     simulation.voxel_type[grid_x, grid_y, grid_z] = voxel_color
                     ti.atomic_min(beetle_stamp_bounds[slot, 0], grid_x)
@@ -15126,7 +15316,14 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
                                 is_over_edge = 1
 
                         # Star: 5-pointed star with straight edges
-                        if star_mode_active[None] == 1:
+                        if star_mode_active[None] == 1 and star_params[6] > 0.5:
+                            # SHAPE arenas (clover / hexagon / gear): over the edge
+                            # = no floor under this voxel's column (real grid)
+                            if floor_height_cache[i, k] <= -100.0:
+                                is_over_edge = 1
+                            else:
+                                is_over_edge = 0
+                        elif star_mode_active[None] == 1:
                             rel_x = world_x_v - arena_center_x
                             rel_z = world_z_v - arena_center_z
                             dist = ti.sqrt(rel_x * rel_x + rel_z * rel_z)
@@ -16465,6 +16662,10 @@ def update_pending_arena_switch(dt):
         elif mode_name == 'squiggle':
             simulation.init_squiggle_arena()
             renderer.set_arena_snap(10)
+        elif mode_name in simulation.SHAPE_ARENAS:
+            set_star_params(mode_name)
+            simulation.init_shape_arena(mode_name)
+            renderer.set_arena_snap(14)
         elif mode_name in ('star', 'tristar'):
             set_star_params(mode_name)
             simulation.init_star_arena(mode_name)
@@ -16507,6 +16708,10 @@ def update_pending_arena_switch(dt):
             elif squiggle_mode:
                 simulation.init_squiggle_arena()
                 renderer.set_arena_snap(10)
+            elif star_mode and STAR_VARIANT in simulation.SHAPE_ARENAS:
+                set_star_params(STAR_VARIANT)
+                simulation.init_shape_arena(STAR_VARIANT)
+                renderer.set_arena_snap(14)
             elif star_mode:
                 set_star_params(STAR_VARIANT)
                 simulation.init_star_arena(STAR_VARIANT)
@@ -17033,13 +17238,17 @@ def spawn_silk(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
         simulation.silk_stuck_beetle[idx] = -1  # Not stuck to any beetle
         simulation.silk_stuck_voxel_idx[idx] = 0
         simulation.silk_stuck_offset[idx] = ti.math.vec3(0.0, 0.0, 0.0)
+    else:
+        # Pool full: undo the count so num_silk never exceeds MAX_SILK (the
+        # beetle-hit loops ran range(num_silk) uncapped = past the pool end)
+        ti.atomic_sub(simulation.num_silk[None], 1)
 
 @ti.func
 def silk_pos_to_grid(x: ti.f32, z: ti.f32) -> ti.math.ivec2:
     """Convert world position to grid cell (arena center is at 0,0)"""
-    # Arena spans -32 to +32, grid is 0 to 63
-    gx = int((x + 32.0) / simulation.SILK_CELL_SIZE)
-    gz = int((z + 32.0) / simulation.SILK_CELL_SIZE)
+    # Grid covers the whole voxel grid (-64..+64)
+    gx = int((x + 64.0) / simulation.SILK_CELL_SIZE)
+    gz = int((z + 64.0) / simulation.SILK_CELL_SIZE)
     # Clamp to grid bounds
     gx = ti.max(0, ti.min(simulation.SILK_GRID_SIZE - 1, gx))
     gz = ti.max(0, ti.min(simulation.SILK_GRID_SIZE - 1, gz))
@@ -17100,6 +17309,10 @@ def update_silk_particles(dt: ti.f32):
     # Cap iteration to prevent performance spiral when high water mark grows
     check_count = ti.min(simulation.num_silk[None], simulation.MAX_SILK_CHECK)
 
+    # SERIAL (<= 600 light iterations): a strand that sticks is added to the
+    # spacing grid immediately, so strands landing in the SAME step are spaced
+    # against each other too (parallel, they all passed the check together)
+    ti.loop_config(serialize=True)
     for idx in range(check_count):
         # Skip inactive particles (free list pattern - no compaction needed)
         if simulation.silk_active[idx] == 0:
@@ -17151,9 +17364,24 @@ def update_silk_particles(dt: ti.f32):
                     simulation.silk_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
                     simulation.silk_stuck[idx] = 1
                     simulation.silk_lifetime[idx] = SILK_LIFETIME_STUCK  # Extended lifetime when stuck
+                    _gc = silk_pos_to_grid(pos.x, pos.z)
+                    _gslot = ti.atomic_add(simulation.silk_grid_count[_gc.x, _gc.y], 1)
+                    if _gslot < simulation.SILK_MAX_PER_CELL:
+                        simulation.silk_grid_particles[_gc.x, _gc.y, _gslot] = idx
                 else:
                     # Too close to existing silk - expire quickly
                     simulation.silk_lifetime[idx] = 0.0
+
+
+@ti.kernel
+def release_beetle_silk(slot: ti.i32):
+    """Expire every strand stuck to this beetle (death / respawn / type change).
+    update_silk_particles then removes them and decrements silk_on[slot] —
+    the one place that bookkeeping lives."""
+    for idx in range(ti.min(simulation.num_silk[None], simulation.MAX_SILK)):
+        if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 2 \
+                and simulation.silk_stuck_beetle[idx] == slot:
+            simulation.silk_lifetime[idx] = 0.0
 
 
 def make_silk_collision_kernel(slot):
@@ -23415,6 +23643,9 @@ ARENA_MODES = [
     ('STAR', 'star'),
     ('TRI-STAR', 'tristar'),
     ('TRI-PAD', 'tripad'),
+    ('CLOVER', 'clover'),
+    ('HEXAGON', 'hexagon'),
+    ('GEAR', 'gear'),
 ]
 
 # Background theme definitions
@@ -26731,6 +26962,7 @@ try:
         _t_pre = time.perf_counter()
         simulation.batch_silk_counts()
         silk_counts = simulation.silk_counts_batched.to_numpy()
+        _silk_released[:] = [False] * 4   # fresh counts: release may run again
         _physics_timing['pre_silk_sync'] += (time.perf_counter() - _t_pre) * 1000
 
     while accumulator >= PHYSICS_TIMESTEP:
@@ -26854,12 +27086,13 @@ try:
             if not _mb_ball.active:
                 continue
             _mb_ball.save_previous_state()
-        # Save spray aim for interpolation
-        prev_spray_aim[0] = spray_aim[0]
-        prev_spray_aim[1] = spray_aim[1]
-        # Save spider aim for interpolation
-        prev_spider_aim[0] = spider_aim[0]
-        prev_spider_aim[1] = spider_aim[1]
+        # Save spray / spider aim for interpolation — ALL slots (was 0/1 only:
+        # P3/P4's prev stayed 0, so the drawn abdomen/aim tilt blended between
+        # level and the real angle by alpha every frame = flicker + 'super fast'
+        # up/down on bots, 2026-12-19)
+        for _ais in range(4):
+            prev_spray_aim[_ais] = spray_aim[_ais]
+            prev_spider_aim[_ais] = spider_aim[_ais]
 
         # === INPUT/CONTROLS TIMING START ===
         _t_input_start = time.perf_counter()
@@ -26952,7 +27185,8 @@ try:
                 # Silk slowdown: 1% slower per silk particle attached to body
                 # silk_counts fetched once per frame before physics loop (GPU sync optimization)
                 if silk_might_exist and silk_counts is not None:
-                    silk_slowdown[slot] = max(0.0, 1.0 - 0.01 * silk_counts[slot * 2])  # Body silk: applies at any height
+                    # Body silk = ANOTHER spider's strands (own silk never sticks)
+                    silk_slowdown[slot] = max(1.0 - SILK_MAX_EFFECT, 1.0 - SILK_SLOW_PER * silk_counts[slot * 2])
                     if silk_counts[slot * 2] > 0:
                         weapon_diag['silk_slowed_s'][slot] += PHYSICS_TIMESTEP  # host-vs-guest comparison metric
                     # Floor silk only grips while on/near the board. Popped up =
@@ -26960,11 +27194,13 @@ try:
                     floor_silk_count = silk_counts[slot * 2 + 1]
                     if not on_board:
                         floor_modifier[slot] = 1.0
-                    elif beetle.horn_type_id == 6:  # Spider
-                        floor_modifier[slot] = 1.0 + 0.05 * floor_silk_count  # +5% speed per floor silk
+                    elif beetle.horn_type_id == 6:  # Spider: ANY spider's floor silk boosts
+                        floor_modifier[slot] = 1.0 + min(SILK_MAX_BOOST, SILK_SPIDER_BOOST_PER * floor_silk_count)
                     else:
-                        floor_modifier[slot] = max(0.0, 1.0 - 0.01 * floor_silk_count)  # -1% speed per floor silk
-                    speed_mult[slot] = silk_slowdown[slot] * floor_modifier[slot]
+                        floor_modifier[slot] = max(1.0 - SILK_MAX_EFFECT, 1.0 - SILK_SLOW_PER * floor_silk_count)
+                    # Combined clamp: body slow x floor slow stack to at most -70%
+                    speed_mult[slot] = max(1.0 - SILK_MAX_TOTAL_SLOW,
+                                           min(1.0 + SILK_MAX_BOOST, silk_slowdown[slot] * floor_modifier[slot]))
                 else:
                     speed_mult[slot] = 1.0  # No silk = no slowdown
                 if beetle.no_floor_below:
@@ -27115,7 +27351,7 @@ try:
 
                     # V/B aim controls - adjust spray angle (tilts beetle from butt pivot)
                     # Direct adjustment - holds position when keys released
-                    aim_adjust_speed = 2.7 * frame_dt  # Smooth adjustment rate (50% faster)
+                    aim_adjust_speed = 2.7 * PHYSICS_TIMESTEP  # per physics step (was frame_dt: ran N x fast with N substeps/frame)
                     # BURIAL-DAMPED: grinding the head INTO a body slows the
                     # tilt like horn damping does (same horn_burial signal +
                     # constants as the depth-aware turn clamp: 1.5 voxels
@@ -27131,8 +27367,7 @@ try:
                     # No else - holds current position when no keys pressed
                     # Track the aim tilt RATE (rad/s of body sweep) so ball
                     # contact can credit the rising head's motion as lift
-                    beetle.spray_aim_vel = ((spray_aim[slot] - _aim_before) * SPRAY_AIM_MAX / frame_dt
-                                            if frame_dt > 0.0 else 0.0)
+                    beetle.spray_aim_vel = (spray_aim[slot] - _aim_before) * SPRAY_AIM_MAX / PHYSICS_TIMESTEP
 
                     # Skip horn controls for bombardier
                     pitch_pressed = False
@@ -27140,15 +27375,14 @@ try:
                 elif beetle.horn_type_id == 6:  # spider
                     # Spider abdomen aim - V tilts butt UP, B returns to level
                     # Negative values = UP, clamp to -1 to 0 (only upward from spawn)
-                    aim_adjust_speed = SPIDER_AIM_SPEED * frame_dt
+                    aim_adjust_speed = SPIDER_AIM_SPEED * PHYSICS_TIMESTEP  # per physics step (was frame_dt)
                     _sp_aim_before = spider_aim[slot]
                     if p_inputs & INPUT_HORN_LEFT:
                         spider_aim[slot] = max(-1.0, spider_aim[slot] - aim_adjust_speed)
                     elif p_inputs & INPUT_HORN_RIGHT:
                         spider_aim[slot] = min(0.0, spider_aim[slot] + aim_adjust_speed)
                     # Abdomen swing rate (rad/s) for the abdomen channel
-                    beetle.spider_aim_vel = ((spider_aim[slot] - _sp_aim_before) * SPIDER_AIM_MAX / frame_dt
-                                             if frame_dt > 0.0 else 0.0)
+                    beetle.spider_aim_vel = (spider_aim[slot] - _sp_aim_before) * SPIDER_AIM_MAX / PHYSICS_TIMESTEP
 
                     # Silk firing - R for slow lob, Y for fast shot
                     if p_inputs & INPUT_HORN_UP:  # R key
@@ -27952,7 +28186,12 @@ try:
                 silk_might_exist = True  # Flag for GPU sync optimization
             # Regenerate silk charge over time (only when not firing)
             if not silk_firing[_ws]:
+                _was_full = silk_charge[_ws] >= SILK_MAX_CHARGE * 0.999
                 silk_charge[_ws] = min(SILK_MAX_CHARGE, silk_charge[_ws] + SILK_REGEN_RATE * PHYSICS_TIMESTEP)
+                if not _was_full and silk_charge[_ws] >= SILK_MAX_CHARGE * 0.999:
+                    silk_ready_flash[_ws] = WEAPON_READY_FLASH   # tank full: flash + pop
+                    silk_pop_pending[_ws] = True
+            silk_ready_flash[_ws] = max(0.0, silk_ready_flash[_ws] - PHYSICS_TIMESTEP)
 
             # --- SCORPION VENOM ---
             venom_cooldown[_ws] = max(0.0, venom_cooldown[_ws] - PHYSICS_TIMESTEP)
@@ -28052,6 +28291,16 @@ try:
             # Only read GPU count if we think silk might exist
             actual_silk_count = simulation.num_silk[None]
             if actual_silk_count > 0:
+                # SILK CLEANUP (audit 2026-12-19): a dead / respawning beetle
+                # drops its body silk — it used to freeze in mid-air under the
+                # arena, keep slowing the respawned beetle, then jump onto it
+                if silk_counts is not None:
+                    for _rs in range(active_player_count):
+                        _rb = beetles[_rs]
+                        if silk_counts[_rs * 2] > 0 and (not _rb.active or hovering[_rs]) \
+                                and not _silk_released[_rs]:
+                            release_beetle_silk(_rs)
+                            _silk_released[_rs] = True
                 build_silk_spatial_grid()  # Build O(1) lookup grid before anti-stacking check
                 update_silk_particles(PHYSICS_TIMESTEP)
                 _t_silk_update = time.perf_counter()
@@ -29007,6 +29256,7 @@ try:
                         downwash_strength[slot] = 0.0
                         downwash_x[slot] = spawn_x
                         downwash_z[slot] = spawn_z
+                        drop_anchor[slot] = (spawn_x, spawn_z)  # anchored descent
                         downwash_dust_timer[slot] = 0.0
                         downwash_fade_timer[slot] = 0.0
                         print(f"Beetle {slot} respawned!")
@@ -29022,7 +29272,13 @@ try:
                 # Lerp position from center to target
                 beetles[slot].x = hover_start_x[slot] + (hover_target_x[slot] - hover_start_x[slot]) * smooth_progress
                 beetles[slot].z = hover_start_z[slot] + (hover_target_z[slot] - hover_start_z[slot]) * smooth_progress
-                beetles[slot].y = HOVER_HEIGHT  # Stay at hover height
+                # Hover height, easing down to the normal drop height (16.5) over the
+                # last 30% of the flight — the drop then starts exactly where the
+                # beetle is (was: hover at 20, then SNAP to 15 = a 5-voxel jump that
+                # made hover-arena slams look sped up vs the direct-spawn drop)
+                _hdesc = max(0.0, (progress - 0.7) / 0.3)
+                _hdesc = _hdesc * _hdesc * (3.0 - 2.0 * _hdesc)
+                beetles[slot].y = HOVER_HEIGHT + (SPAWN_DROP_HEIGHT - HOVER_HEIGHT) * _hdesc
 
                 # Goofy spinning - slow down and blend toward target rotation
                 spin_factor = 1.0 - smooth_progress
@@ -29052,13 +29308,16 @@ try:
                     # Now drop the beetle - rotation already blended, just finalize
                     beetles[slot].x = hover_target_x[slot]
                     beetles[slot].z = hover_target_z[slot]
-                    beetles[slot].y = 15.0  # Drop height
+                    beetles[slot].y = SPAWN_DROP_HEIGHT  # same drop height as direct spawns (no snap)
+                    beetles[slot].vy = 0.0
                     # Rotation is already at target from blending
                     beetles[slot].pitch = 0.0
                     beetles[slot].roll = 0.0
                     beetles[slot].angular_velocity = 0.0
                     beetles[slot].pitch_velocity = 0.0
                     beetles[slot].roll_velocity = 0.0
+                    beetles[slot].vx = 0.0   # no sideways carry-over into the drop
+                    beetles[slot].vz = 0.0
                     beetles[slot].guest_death_falling = False
                     beetles[slot].on_ground = False
                     beetles[slot].air_gap = 999.0  # Airborne until floor block re-measures
@@ -29085,6 +29344,7 @@ try:
                     downwash_z[slot] = hover_target_z[slot]
                     downwash_dust_timer[slot] = 0.0
                     downwash_fade_timer[slot] = 0.0
+                    drop_anchor[slot] = (hover_target_x[slot], hover_target_z[slot])  # anchored descent
                     print(f"Beetle {slot} respawned!")
 
         # === RESPAWN TIMERS TIMING END ===
@@ -29119,6 +29379,21 @@ try:
                     ob.roll_velocity += local_x * tip_mag / max(ob.roll_inertia, 0.1)
                     ob.pitch_velocity += local_z * tip_mag / max(ob.pitch_inertia, 0.1)
 
+        # ANCHORED DESCENT pin: hold the dropping beetle on its spawn spot until
+        # it touches down (catches every non-collision shove: hazards, balls,
+        # air drive). Collisions are handled at the pair call (no snap jitter)
+        for slot in range(active_player_count):
+            _anc = drop_anchor[slot]
+            if _anc is None:
+                continue
+            _ab = beetles[slot]
+            if not _ab.active or _ab.is_falling or _ab.on_ground or hovering[slot]:
+                drop_anchor[slot] = None   # landed (or died): normal physics again
+                continue
+            _ab.x, _ab.z = _anc[0], _anc[1]
+            _ab.vx = 0.0
+            _ab.vz = 0.0
+
         for slot in range(active_player_count):
             if not downwash_active[slot]:
                 continue
@@ -29130,9 +29405,14 @@ try:
                 else:
                     _downwash_push_others(slot, downwash_fade_timer[slot] / DOWNWASH_FADE_TIME)
             elif beetles[slot].active and not beetles[slot].on_ground:
-                # Beetle still airborne - stream dust and apply push
-                downwash_x[slot] = beetles[slot].x
-                downwash_z[slot] = beetles[slot].z
+                # Beetle still airborne - stream dust and apply push. The gust
+                # stays on the SPAWN SPOT (anchored) — shoving the dropper can't
+                # drag it away from a camper any more
+                if drop_anchor[slot] is not None:
+                    downwash_x[slot], downwash_z[slot] = drop_anchor[slot]
+                else:
+                    downwash_x[slot] = beetles[slot].x
+                    downwash_z[slot] = beetles[slot].z
                 # Visual strength: raw 0-1 from height (starts small, grows)
                 visual_strength = max(0.0, min(1.0, 1.0 - (beetles[slot].y - 0.5) / 14.5))
                 # Physics strength: floored for push/tip/lift
@@ -31272,11 +31552,38 @@ try:
                 for _pi, (_bi, _bj) in enumerate(_active_pairs):
                     pair_collision_last[(_bi, _bj)] = int(_pair_results[_pi])
                     _t_pair_start = time.perf_counter()
+                    # ANCHORED DESCENT: snapshot a dropping beetle so the
+                    # collision can't move/spin it; its displacement and
+                    # velocity change are handed to the OTHER beetle instead
+                    # (infinite-mass response, same step = no snap jitter)
+                    _anc_i = drop_anchor[_bi] is not None
+                    _anc_j = drop_anchor[_bj] is not None
+                    _snap = None
+                    if _anc_i or _anc_j:
+                        _snaps = []
+                        for _ab in ((beetles[_bi],) if _anc_i else ()) + ((beetles[_bj],) if _anc_j else ()):
+                            _snaps.append((_ab, _ab.x, _ab.z, _ab.vx, _ab.vz, _ab.rotation,
+                                           _ab.angular_velocity, _ab.pitch, _ab.roll,
+                                           _ab.pitch_velocity, _ab.roll_velocity))
+                        _snap = _snaps
                     beetle_collision(beetles[_bi], beetles[_bj], physics_params,
                                      precomputed_collision=int(_pair_results[_pi]),
                                      precomputed_pack=(_cluster_np[_pi]
                                                        if _cluster_np is not None and _pair_results[_pi]
                                                        else None))
+                    if _snap is not None:
+                        _other = beetles[_bj] if (_anc_i and not _anc_j) else (
+                            beetles[_bi] if (_anc_j and not _anc_i) else None)
+                        for (_ab, _sx, _sz, _svx, _svz, _srot, _sav, _sp, _sr, _spv, _srv) in _snap:
+                            if _other is not None:
+                                _other.x -= _ab.x - _sx
+                                _other.z -= _ab.z - _sz
+                                _other.vx -= _ab.vx - _svx
+                                _other.vz -= _ab.vz - _svz
+                            _ab.x, _ab.z, _ab.vx, _ab.vz = _sx, _sz, _svx, _svz
+                            _ab.rotation, _ab.angular_velocity = _srot, _sav
+                            _ab.pitch, _ab.roll = _sp, _sr
+                            _ab.pitch_velocity, _ab.roll_velocity = _spv, _srv
                     _pair_hist = collision_stats['pair_time_ms'].setdefault((_bi, _bj), deque(maxlen=120))
                     _pair_hist.append((time.perf_counter() - _t_pair_start) * 1000)
                 _physics_timing['bc_response'] += (time.perf_counter() - _t_resp_start) * 1000
@@ -31710,7 +32017,7 @@ try:
         _set_color_field(simulation.blue_leg_color, min(b[0] * blue_pulse, 1.0), min(b[1] * blue_pulse, 1.0), min(b[2] * blue_pulse, 1.0), 'bl')
         b = window.blue_leg_tip_color
         _set_color_field(simulation.blue_leg_tip_color, min(b[0] * blue_pulse, 1.0), min(b[1] * blue_pulse, 1.0), min(b[2] * blue_pulse, 1.0), 'blt')
-        if blue_horn_type_id != 5:  # bombardier stripe = weapon readiness, never victory-pulsed
+        if blue_horn_type_id not in (5, 6):  # bombardier / spider stripe = weapon readiness, never victory-pulsed
             b = window.blue_stripe_color
             _set_color_field(simulation.blue_stripe_color, min(b[0] * blue_pulse, 1.0), min(b[1] * blue_pulse, 1.0), min(b[2] * blue_pulse, 1.0), 'bs')
         b = window.blue_horn_tip_color
@@ -31734,7 +32041,7 @@ try:
         _set_color_field(simulation.red_leg_color, min(r[0] * red_pulse, 1.0), min(r[1] * red_pulse, 1.0), min(r[2] * red_pulse, 1.0), 'rl')
         r = window.red_leg_tip_color
         _set_color_field(simulation.red_leg_tip_color, min(r[0] * red_pulse, 1.0), min(r[1] * red_pulse, 1.0), min(r[2] * red_pulse, 1.0), 'rlt')
-        if red_horn_type_id != 5:  # bombardier stripe = weapon readiness, never victory-pulsed
+        if red_horn_type_id not in (5, 6):  # bombardier / spider stripe = weapon readiness, never victory-pulsed
             r = window.red_stripe_color
             _set_color_field(simulation.red_stripe_color, min(r[0] * red_pulse, 1.0), min(r[1] * red_pulse, 1.0), min(r[2] * red_pulse, 1.0), 'rs')
         r = window.red_horn_tip_color
@@ -31789,8 +32096,11 @@ try:
             shadow_idx += 1
 
     # Convert horn_type string to horn_type_id for each beetle: 0=rhino, 1=stag, 2=hercules, 3=scorpion, 4=atlas, 5=bombardier, 6=spider
-    blue_horn_type_id = HORN_TYPE_IDS.get(blue_horn_type, 0)
-    red_horn_type_id = HORN_TYPE_IDS.get(red_horn_type, 0)
+    # Weapon/charge visuals follow the beetle's ACTUAL type (what physics fires
+    # with), not the menu string — if the two ever disagree (bots, lobby, net
+    # config) the stripe used to show the plain player color, no charge state
+    blue_horn_type_id = beetles[0].horn_type_id if len(beetles) > 0 else HORN_TYPE_IDS.get(blue_horn_type, 0)
+    red_horn_type_id = beetles[1].horn_type_id if len(beetles) > 1 else HORN_TYPE_IDS.get(red_horn_type, 0)
 
     # Default horn pitch per player slot (by beetle type)
     default_horn_pitch_by_slot = [HORN_DEFAULT_PITCH] * 4
@@ -31859,27 +32169,10 @@ try:
         silk_ratio = silk_charge[0] / SILK_MAX_CHARGE
         blue_charge_glow = silk_ratio
 
-        # Spider glow color: exotic yellow/gold when full, dark when depleted
-        if silk_ratio >= 0.99:
-            # Full charge: strong pulse effect like bombardier
-            pulse = (math.sin(current_time * 6.0) + 1.0) * 0.5
-            target_r = 0.8 + pulse * 0.2
-            target_g = 0.6 + pulse * 0.2
-            target_b = 0.05 + pulse * 0.1
-        else:
-            # Partial charge: scale from dark to bright yellow/gold
-            target_r = 0.15 + 0.85 * silk_ratio
-            target_g = 0.10 + 0.70 * silk_ratio
-            target_b = 0.02 + 0.08 * silk_ratio
-
-        # Smooth lerp toward target color
-        lerp_factor = min(1.0, STRIPE_LERP_SPEED * frame_dt)
-        stripe_color[0][0] += (target_r - stripe_color[0][0]) * lerp_factor
-        stripe_color[0][1] += (target_g - stripe_color[0][1]) * lerp_factor
-        stripe_color[0][2] += (target_b - stripe_color[0][2]) * lerp_factor
-
+        # Silk tank: bomb/scorp language (steady while partial, flash + pulse full)
+        stripe_color[0] = _silk_stripe(0, current_time)
+        _set_color_field(simulation.blue_stripe_color, stripe_color[0][0], stripe_color[0][1], stripe_color[0][2], 'bs')  # readiness: always shown
         if not blue_celebrating or blue_pulse_timer >= VICTORY_PULSE_DURATION:
-            _set_color_field(simulation.blue_stripe_color, stripe_color[0][0], stripe_color[0][1], stripe_color[0][2], 'bs')
             b = window.blue_body_color
             _set_color_field(simulation.blue_body_color, b[0], b[1], b[2], 'bb')
 
@@ -31906,27 +32199,10 @@ try:
         silk_ratio = silk_charge[1] / SILK_MAX_CHARGE
         red_charge_glow = silk_ratio
 
-        # Spider glow color: exotic yellow/gold when full, dark when depleted
-        if silk_ratio >= 0.99:
-            # Full charge: strong pulse effect like bombardier
-            pulse = (math.sin(current_time * 6.0) + 1.0) * 0.5
-            target_r = 0.8 + pulse * 0.2
-            target_g = 0.6 + pulse * 0.2
-            target_b = 0.05 + pulse * 0.1
-        else:
-            # Partial charge: scale from dark to bright yellow/gold
-            target_r = 0.15 + 0.85 * silk_ratio
-            target_g = 0.10 + 0.70 * silk_ratio
-            target_b = 0.02 + 0.08 * silk_ratio
-
-        # Smooth lerp toward target color
-        lerp_factor = min(1.0, STRIPE_LERP_SPEED * frame_dt)
-        stripe_color[1][0] += (target_r - stripe_color[1][0]) * lerp_factor
-        stripe_color[1][1] += (target_g - stripe_color[1][1]) * lerp_factor
-        stripe_color[1][2] += (target_b - stripe_color[1][2]) * lerp_factor
-
+        # Silk tank: bomb/scorp language (steady while partial, flash + pulse full)
+        stripe_color[1] = _silk_stripe(1, current_time)
+        _set_color_field(simulation.red_stripe_color, stripe_color[1][0], stripe_color[1][1], stripe_color[1][2], 'rs')  # readiness: always shown
         if not red_celebrating or red_pulse_timer >= VICTORY_PULSE_DURATION:
-            _set_color_field(simulation.red_stripe_color, stripe_color[1][0], stripe_color[1][1], stripe_color[1][2], 'rs')
             r = window.red_body_color
             _set_color_field(simulation.red_body_color, r[0], r[1], r[2], 'rb')
 
@@ -31988,7 +32264,7 @@ try:
                     _c = _cpal[_ci]
                     _set_color_field(_cf[_ci], min(_c[0] * _wp, 1.0), min(_c[1] * _wp, 1.0),
                                      min(_c[2] * _wp, 1.0), _ck + _COLOR_KEY_SUFFIX[_ci])
-                if _cht != 5:   # bombardier stripe = readiness, never victory-pulsed
+                if _cht not in (5, 6):   # bombardier / spider stripe = readiness, never victory-pulsed
                     _c = _cpal[3]
                     _set_color_field(_cf[3], min(_c[0] * _wp, 1.0), min(_c[1] * _wp, 1.0),
                                      min(_c[2] * _wp, 1.0), _ck + 's')
@@ -31997,7 +32273,7 @@ try:
                 for _ci in (0, 1, 2, 4):
                     _c = _cpal[_ci]
                     _set_color_field(_cf[_ci], _c[0], _c[1], _c[2], _ck + _COLOR_KEY_SUFFIX[_ci])
-                if _cht != 5:
+                if _cht not in (5, 6):
                     _c = _cpal[3]
                     _set_color_field(_cf[3], _c[0], _c[1], _c[2], _ck + 's')
         if _cs >= 2:
@@ -32007,19 +32283,9 @@ try:
                 _sc = stripe_color[_cs]
                 _set_color_field(_cf[3], _sc[0], _sc[1], _sc[2], _ck + 's')
             elif _cht == 6:
-                _sr = silk_charge[_cs] / SILK_MAX_CHARGE
-                if _sr >= 0.99:
-                    _sp = (math.sin(current_time * 6.0) + 1.0) * 0.5
-                    _tr, _tg, _tb = 0.8 + _sp * 0.2, 0.6 + _sp * 0.2, 0.05 + _sp * 0.1
-                else:
-                    _tr, _tg, _tb = 0.15 + 0.85 * _sr, 0.10 + 0.70 * _sr, 0.02 + 0.08 * _sr
-                _lf = min(1.0, STRIPE_LERP_SPEED * frame_dt)
-                stripe_color[_cs][0] += (_tr - stripe_color[_cs][0]) * _lf
-                stripe_color[_cs][1] += (_tg - stripe_color[_cs][1]) * _lf
-                stripe_color[_cs][2] += (_tb - stripe_color[_cs][2]) * _lf
-                if not _flashing:
-                    _sc = stripe_color[_cs]
-                    _set_color_field(_cf[3], _sc[0], _sc[1], _sc[2], _ck + 's')
+                stripe_color[_cs] = _silk_stripe(_cs, current_time)
+                _sc = stripe_color[_cs]
+                _set_color_field(_cf[3], _sc[0], _sc[1], _sc[2], _ck + 's')
             elif not _flashing:
                 _c = _cpal[3]   # non-weapon: the player's own stripe (also after switching type)
                 _set_color_field(_cf[3], _c[0], _c[1], _c[2], _ck + 's')
@@ -32033,7 +32299,7 @@ try:
     # pop lands on the butt/stinger you SEE while moving/turning; sparks
     # inherit the beetle's velocity so the burst travels with it
     for _ps in range(active_player_count):
-        if not (spray_pop_pending[_ps] or venom_pop_pending[_ps]):
+        if not (spray_pop_pending[_ps] or venom_pop_pending[_ps] or silk_pop_pending[_ps]):
             continue
         _pb = beetles[_ps]
         _ok = _pb.active and not _pb.is_falling
@@ -32046,6 +32312,13 @@ try:
                 _rx, _ry, _rz = get_bombardier_rear_position(_pb)
                 spawn_ready_sparks(float(_rx + _ox), float(_ry + _oy + SPRAY_POP_RAISE), float(_rz + _oz),
                                    0.35, 1.0, 0.3, float(_pb.vx), float(_pb.vy), float(_pb.vz))
+        if silk_pop_pending[_ps]:
+            silk_pop_pending[_ps] = False
+            if _ok and _pb.horn_type_id == 6:
+                _sbl2, _sbb2 = _slot_body_dims(_ps)
+                _qx, _qy, _qz = get_spinneret_position(_pb, spider_aim[_ps], _sbl2)
+                spawn_ready_sparks(float(_qx + _ox), float(_qy + _oy + 2.0), float(_qz + _oz),
+                                   1.0, 0.8, 0.15, float(_pb.vx), float(_pb.vy), float(_pb.vz))
         if venom_pop_pending[_ps]:
             venom_pop_pending[_ps] = False
             if _ok and _pb.horn_type_id == 3:
@@ -32059,7 +32332,8 @@ try:
     perf_monitor.start('br_stamp')
 
     # Per-slot charge glow (slots 2/3 get no glow effects yet - Phase 5)
-    charge_glow_by_slot = (blue_charge_glow, red_charge_glow, 0.0, 0.0)
+    # (charge_glow = the spider's silk-tank fill cut; 1e9 = full / not a spider)
+    charge_glow_by_slot = tuple(_spider_stripe_cut(_s) if _s < len(beetles) else 1e9 for _s in range(4))
     # Per-slot body geometry UI values (slots 2/3 use defaults until they get UI)
     _ui_body_len = (window.blue_body_length_value, window.red_body_length_value, 12, 12)
     _ui_back_height = (window.blue_back_body_height_value, window.red_back_body_height_value, 6, 6)
@@ -33042,7 +33316,7 @@ try:
                         elif mode_id == 'squiggle':
                             squiggle_mode = True; squiggle_mode_active[None] = 1
                             queue_arena_switch('squiggle')
-                        elif mode_id in ('star', 'tristar'):
+                        elif mode_id in STAR_FAMILY:
                             star_mode = True; star_mode_active[None] = 1
                             STAR_VARIANT = mode_id
                             queue_arena_switch(mode_id)

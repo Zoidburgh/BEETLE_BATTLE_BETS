@@ -397,6 +397,10 @@ def load_sdf_params():
     p[12, :5] = [_st['outer'], _st['inner'], _st['points'], np.radians(_st['tip_deg']), _st.get('circle_r', 0.0)]
     tp = A['tripad']
     p[13, :3] = [tp['pad_r'], tp['pad_dist'], tp['bridge']]
+    # Mode 14: SHAPE arenas (clover / hexagon / gear) — the active one
+    _sh = getattr(simulation, 'CURRENT_ARENA', '')
+    if _sh in simulation.SHAPE_ARENAS:
+        p[14, :6] = list(simulation.shape_params(_sh))
     sdf_params.from_numpy(p)
 
 
@@ -588,10 +592,12 @@ def get_voxel_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.
         color = ti.math.vec3(0.25, 0.05, 0.05) * (1.0 - _mp) + ti.math.vec3(1.0, 0.1, 0.06) * _mp
 
     # Stag beetle hook interior - use body color (inner curve of pincers)
-    elif voxel_type == 18:  # STAG_HOOK_INTERIOR_BLUE
-        color = simulation.blue_body_color[None]
+    elif voxel_type == 18:  # STAG_HOOK_INTERIOR_BLUE (spider: silk-tank edge column)
+        _m = simulation.stripe_edge_mix[0]
+        color = simulation.blue_body_color[None] * (1.0 - _m) + simulation.blue_stripe_color[None] * _m
     elif voxel_type == 19:  # STAG_HOOK_INTERIOR_RED
-        color = simulation.red_body_color[None]
+        _m = simulation.stripe_edge_mix[1]
+        color = simulation.red_body_color[None] * (1.0 - _m) + simulation.red_stripe_color[None] * _m
 
     # Shadow blob beneath airborne beetles (contrast-adaptive)
     elif voxel_type == 20:  # SHADOW
@@ -696,8 +702,9 @@ def get_voxel_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.
         color = simulation.p3_stripe_color[None]
     elif voxel_type == 55:  # BEETLE_P3_HORN_TIP
         color = simulation.p3_horn_tip_color[None]
-    elif voxel_type == 56:  # STAG_HOOK_INTERIOR_P3 - body color like blue/red hooks
-        color = simulation.p3_body_color[None]
+    elif voxel_type == 56:  # STAG_HOOK_INTERIOR_P3 (spider: silk-tank edge column)
+        _m = simulation.stripe_edge_mix[2]
+        color = simulation.p3_body_color[None] * (1.0 - _m) + simulation.p3_stripe_color[None] * _m
     elif voxel_type == 57:  # VENOM_TIP_P3
         color = simulation.p3_venom_tip_color[None]
     # Player 4 beetle (yellow) - ids 58-64
@@ -711,8 +718,9 @@ def get_voxel_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.
         color = simulation.p4_stripe_color[None]
     elif voxel_type == 62:  # BEETLE_P4_HORN_TIP
         color = simulation.p4_horn_tip_color[None]
-    elif voxel_type == 63:  # STAG_HOOK_INTERIOR_P4 - body color like blue/red hooks
-        color = simulation.p4_body_color[None]
+    elif voxel_type == 63:  # STAG_HOOK_INTERIOR_P4 (spider: silk-tank edge column)
+        _m = simulation.stripe_edge_mix[3]
+        color = simulation.p4_body_color[None] * (1.0 - _m) + simulation.p4_stripe_color[None] * _m
     elif voxel_type == 64:  # VENOM_TIP_P4
         color = simulation.p4_venom_tip_color[None]
     # P3/P4 assembly animation voxels (65-70)
@@ -997,6 +1005,9 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
         d = dist - r_boundary
         if p4 > 0.0:
             d = ti.min(d, dist - p4)  # tri-star: disc UNION star
+    elif mode == 14:
+        # SHAPE arenas: the SAME sdf the builder uses (simulation.shape_arena_sdf)
+        d = simulation.shape_arena_sdf(x, z, ti.cast(p0, ti.i32), p1, p2, p3, p4, sdf_params[mode, 5])
     return d
 
 @ti.kernel
