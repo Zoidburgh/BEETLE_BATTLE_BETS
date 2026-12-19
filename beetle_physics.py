@@ -3056,6 +3056,7 @@ class Beetle:
         self.vy = 0.0  # Vertical velocity
         self.on_ground = True  # Ground contact state (STICKY: only death/respawn/hover clear it — use air_gap for "airborne")
         self.air_gap = 0.0  # Lowest geometry point height above floor surface (999 = no floor below); cached from floor block each step
+        self.no_floor_below = False  # set each substep by the edge-tipping block; read by scramble grip before that block runs
         self.airborne_h = False  # HYSTERETIC airborne flag (2026-07-20): latched version of air_gap~1.0 — leaves ground above AIR_GRACE_LIFT*(1+AIR_HYST), lands below *(1-AIR_HYST). Combat/feel gates read THIS, not bare air_gap, so a skimming beetle stops flipping six systems per substep
         self.air_no_traction = False  # True when popped up past AIR_GRACE_LIFT — drive nerfed, speed cap drops to base
         self.air_speed_cut_done = False  # One-shot: 40% horizontal slow already applied this flight (re-arms on landing)
@@ -6028,10 +6029,64 @@ def _edge_near(x, z):
 # hole falls slow-motion by catching on every rim. Off for the moving hole +
 # board break (rims all around). EDGE_LIP_HOLD 0 = old behavior.
 EDGE_LIP_HOLD = 0.0 if '--nolip' in sys.argv else 0.85
-EDGE_LIP_ROT_SHARE = 0.7
-EDGE_LIP_MAX_TIME = 0.6
+EDGE_LIP_ROT_SHARE = 0.85      # 0.7 -> 0.85: less of the drop removed outright, more becomes tipping
+EDGE_LIP_MAX_TIME = 0.35       # 0.6 -> 0.35: a bad case can't hang long
 EDGE_LIP_RELEASE_TILT = 70.0   # degrees of total tilt
 EDGE_LIP_MIN_VOXELS = 4
+EDGE_STRADDLE_SOFT = 0.75     # tip push fades by this x straddle score (0 = old: gaps tip like edges)
+EDGE_COG_ALLOW = 1             # weight allowance: cells around the COG that still count as support (1 = 3x3)
+EDGE_NO_RETURN_Y = -5.0        # point of no return: below this y the fall is final (controls lock)
+EDGE_SCRAMBLE_GRIP = 1.0       # driving grip while tipping, at full leg contact (0 = none)
+EDGE_SCRAMBLE_FULL_LEGS = 4    # legs still touching floor for FULL scramble grip (fewer = less, 0 = none)
+edge_scramble_mult = [1.0] * 4 # per slot, set each tipping substep; 1.0 when supported
+edge_live = [None] * 4         # per slot (state, legs_on, straddle, grip, physics_frame) for the EDGE TUNING readout
+# EDGE TUNING window: every knob above + the axis/support toggles, saved to
+# edge_tuning.json next to the game (loaded at boot, like beetle_tuning.json)
+EDGE_TUNING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "edge_tuning.json")
+EDGE_TUNING_KEYS = ('EDGE_LIP_HOLD', 'EDGE_LIP_ROT_SHARE', 'EDGE_LIP_MAX_TIME', 'EDGE_LIP_RELEASE_TILT',
+                    'EDGE_STRADDLE_SOFT', 'EDGE_COG_ALLOW', 'EDGE_NO_RETURN_Y', 'EDGE_SCRAMBLE_GRIP',
+                    'EDGE_SCRAMBLE_FULL_LEGS', 'EDGE_SUPPORT_WEIGHT')
+EDGE_TUNING_DEFAULTS = {k: globals()[k] for k in EDGE_TUNING_KEYS}
+EDGE_TUNING_DEFAULTS['tip_strength'] = 0.45
+EDGE_TUNING_DEFAULTS['tip_axis_fix'] = 1
+
+
+def edge_tuning_snapshot():
+    d = {k: globals()[k] for k in EDGE_TUNING_KEYS}
+    d['tip_strength'] = float(edge_tip_strength[None])
+    d['tip_axis_fix'] = int(edge_tip_axis_fix[None])
+    return d
+
+
+def edge_tuning_apply(d):
+    for k in EDGE_TUNING_KEYS:
+        if k in d:
+            globals()[k] = type(EDGE_TUNING_DEFAULTS[k])(d[k])
+    if 'tip_strength' in d:
+        edge_tip_strength[None] = float(d['tip_strength'])
+    if 'tip_axis_fix' in d:
+        edge_tip_axis_fix[None] = int(d['tip_axis_fix'])
+
+
+def edge_tuning_save():
+    try:
+        with open(EDGE_TUNING_FILE, "w", encoding="utf-8") as fh:
+            json.dump(edge_tuning_snapshot(), fh, indent=2)
+        print(f"[EdgeTuning] saved -> {EDGE_TUNING_FILE}")
+        return True
+    except OSError as e:
+        print(f"[EdgeTuning] save failed: {e}")
+        return False
+
+
+def edge_tuning_load():
+    try:
+        if os.path.exists(EDGE_TUNING_FILE):
+            with open(EDGE_TUNING_FILE, "r", encoding="utf-8") as fh:
+                edge_tuning_apply(json.load(fh))
+            print(f"[EdgeTuning] loaded {EDGE_TUNING_FILE}")
+    except (OSError, ValueError) as e:
+        print(f"[EdgeTuning] load failed: {e}")
 edge_lip_time = [0.0] * 4      # per slot: seconds tipping (hinge window)
 TIP_TRACE = '--notiptrace' not in sys.argv  # ON while the lip hinge is being tuned (rows only while tipping)
 _tip_trace_rows = []
@@ -6046,7 +6101,7 @@ def _tip_trace_flush():
     try:
         with open(log_path("tip_trace.csv"), "a" if _tip_trace_header_done else "w", encoding="utf-8") as fh:  # fresh file per session
             if not _tip_trace_header_done:
-                fh.write("frame,slot,rot_deg,pitch_deg,roll_deg,y,vy,pitch_v,roll_v,lip_n,pen,lip_d,v_lip,dv,lip_t,state\n")
+                fh.write("frame,slot,rot_deg,pitch_deg,roll_deg,y,vy,pitch_v,roll_v,lip_n,pen,lip_d,v_lip,dv,lip_t,straddle,legs_on,grip,state\n")
                 _tip_trace_header_done = True
             for r in _tip_trace_rows:
                 fh.write(",".join(str(v) for v in r) + "\n")
@@ -6055,67 +6110,117 @@ def _tip_trace_flush():
     _tip_trace_rows.clear()
 
 
-def _edge_lip_hinge(slot, b):
-    """One tipping substep of the lip hinge for beetle b (floor support lost)."""
+def _straddle_score(out):
+    """0 = all floor-borne legs on one side of the COG (a plain edge) ..
+    1 = legs on floor surround it (bridging a gap). From the 16 direction
+    bins: the largest empty arc >= 180 deg -> 0, <= 112.5 deg -> 1."""
+    bins = out[5:21] > 0.5
+    if not bins.any():
+        return 0.0
+    run = best = 0
+    for v in np.concatenate([bins, bins]):  # circular: scan twice
+        run = 0 if v else run + 1
+        best = max(best, run)
+    gap = min(best, 16) * 22.5
+    return max(0.0, min(1.0, (180.0 - gap) / 67.5))
+
+
+def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
+    """One tipping substep (floor support lost): applies the tipping push —
+    softened when straddling a gap — then the lip hinge."""
     state = 'off'
     out = None
     edge_lip_time[slot] += PHYSICS_TIMESTEP
     _tilt = math.degrees(math.hypot(b.pitch, b.roll))
-    if EDGE_LIP_HOLD <= 0.0:
-        state = 'off'
-    elif hovering[slot] or board_break_active:
+    if hovering[slot] or board_break_active:
         state = 'skip_bb_hover'
     elif hole_mode and (b.x - hole_x) ** 2 + (b.z - hole_z) ** 2 < (HOLE_RADIUS + 12.0) ** 2:
         state = 'skip_hole'
-    elif edge_lip_time[slot] > EDGE_LIP_MAX_TIME:
-        state = 'release_time'
-    elif _tilt > EDGE_LIP_RELEASE_TILT:
-        state = 'release_tilt'
-    else:
+    else:  # always measure: hinge, straddle AND scramble grip all read it
+        _cg = edge_tip_cog[None]  # this beetle's COG (tipping kernel just ran)
+        _cdx = float(_cg[0]) - float(b.x) if float(_cg[2]) > 0.5 else 0.0
+        _cdz = float(_cg[1]) - float(b.z) if float(_cg[2]) > 0.5 else 0.0
         lip_point_kernels[slot](float(b.x), float(b.y), float(b.z),
-                                float(b.rotation), float(b.pitch), float(b.roll))
+                                float(b.rotation), float(b.pitch), float(b.roll), _cdx, _cdz)
         out = lip_out.to_numpy()
-        if out[4] < EDGE_LIP_MIN_VOXELS:
-            state = 'release_small'
-        else:
-            state = 'apart'
+        state = 'release_small' if out[4] < EDGE_LIP_MIN_VOXELS else 'apart'
+    # SCRAMBLE GRIP: legs still touching floor -> how well you can drive back
+    legs_on = int((out[22:30] > 0.5).sum()) if out is not None else -1
+    if out is None:
+        edge_scramble_mult[slot] = 1.0  # hole / board break / hover: unchanged (old behavior)
+    else:
+        edge_scramble_mult[slot] = EDGE_SCRAMBLE_GRIP * min(1.0, legs_on / max(1, int(EDGE_SCRAMBLE_FULL_LEGS)))
+    # STRADDLE SOFTENING: across a gap (legs on floor around the COG) the
+    # tip push fades -> a natural sag you can run/scramble out of, not a fall
+    score = _straddle_score(out) if (out is not None and out[4] >= EDGE_LIP_MIN_VOXELS) else 0.0
+    keep = 1.0 - EDGE_STRADDLE_SOFT * score
+    b.vy += tip_vy * keep
+    b.pitch_velocity += tip_pv * keep
+    b.roll_velocity += tip_rv * keep
     pen = d = v_lip = dv = 0.0
-    if out is not None and state == 'apart':
-        pen = float(out[3]) + 0.5 - float(out[0])     # >0 = lip point below the floor surface
-        d = math.hypot(float(out[1]), float(out[2]))
-        if pen > -0.3 and d > 0.5:
-            state = 'contact'
-            ux, uz = float(out[1]) / d, float(out[2]) / d
-            # world-frame tilts: dy(x, z) = x*dpitch - z*droll (placement math)
-            v_lip = b.vy + d * (ux * b.pitch_velocity - uz * b.roll_velocity)
-            if v_lip < 0.0:
-                dv = -v_lip * EDGE_LIP_HOLD
-                b.vy += dv * (1.0 - EDGE_LIP_ROT_SHARE)
-                w = dv * EDGE_LIP_ROT_SHARE / d
-                b.pitch_velocity += ux * w       # raises the lip point,
-                b.roll_velocity -= uz * w        # swings the overhang down
-            if pen > 0.0:
-                b.y += min(pen, 0.5) * EDGE_LIP_HOLD
+    if state == 'apart':
+        if EDGE_LIP_HOLD <= 0.0:
+            state = 'hinge_off'
+        elif edge_lip_time[slot] > EDGE_LIP_MAX_TIME:
+            state = 'release_time'
+        elif _tilt > EDGE_LIP_RELEASE_TILT:
+            state = 'release_tilt'
+        else:
+            pen = float(out[3]) + 0.5 - float(out[0])     # >0 = lip point below the floor surface
+            d = math.hypot(float(out[1]), float(out[2]))
+            if pen >= 0.0 and d > 0.5:  # REAL contact only (was pen > -0.3: on curves something was always 'near' -> braked most falls)
+                state = 'contact'
+                ux, uz = float(out[1]) / d, float(out[2]) / d
+                # world-frame tilts: dy(x, z) = x*dpitch - z*droll (placement math)
+                v_rot = d * (ux * b.pitch_velocity - uz * b.roll_velocity)  # lip point's vy from ROTATION
+                v_lip = b.vy + v_rot
+                # Two causes, two answers (2026-12-19 corner 'butt pop' fix —
+                # trace: at corners the ROTATION drove the lip down at up to
+                # -178/s; cancelling it with 30% LINEAR lift stacked every
+                # substep -> vy +50, climbed ~7 voxels in 0.25s):
+                if b.vy < 0.0:
+                    # (a) the BODY is sinking: hinge — turn the (small) drop
+                    # into rotation about the lip; straddling = no lift
+                    dv = -b.vy * EDGE_LIP_HOLD
+                    share = EDGE_LIP_ROT_SHARE * (1.0 - score)
+                    b.vy += dv * (1.0 - share)
+                    w = dv * share / d
+                    b.pitch_velocity += ux * w       # raises the lip point,
+                    b.roll_velocity -= uz * w        # swings the overhang down
+                if v_rot < 0.0 and pen > 0.05:  # only while actually IN the floor (else it cancelled the tip itself on curves)
+                    # (b) the body is ROTATING the lip into the floor: cancel
+                    # with counter-rotation only — never upward speed
+                    w2 = -v_rot * EDGE_LIP_HOLD / d
+                    b.pitch_velocity += ux * w2
+                    b.roll_velocity -= uz * w2
+                    dv += -v_rot * EDGE_LIP_HOLD
+                if pen > 0.0 and b.vy <= 0.5:
+                    b.y += min(pen, 0.15) * EDGE_LIP_HOLD  # gentle push-out (was 0.5/substep: stair-stepped up)
+    edge_live[slot] = (state, legs_on, score, edge_scramble_mult[slot], physics_frame)
     if TIP_TRACE:
         _tip_trace_rows.append((physics_frame, slot, round(math.degrees(b.rotation) % 360.0, 1),
                                 round(math.degrees(b.pitch), 2), round(math.degrees(b.roll), 2),
                                 round(b.y, 3), round(b.vy, 3), round(b.pitch_velocity, 3),
                                 round(b.roll_velocity, 3), int(out[4]) if out is not None else -1,
                                 round(pen, 3), round(d, 2), round(v_lip, 3), round(dv, 3),
-                                round(edge_lip_time[slot], 3), state))
+                                round(edge_lip_time[slot], 3), round(score, 2), legs_on,
+                                round(edge_scramble_mult[slot], 2), state))
         if len(_tip_trace_rows) >= 400:
             _tip_trace_flush()
+
 
 def _cog_floor_height(cog_x, cog_z):
     """Floor height under the COG: highest floor in the 3x3 around its cell
     (the ~1 voxel allowance; shrink-removed cells count as void)."""
     gi = int(cog_x + 64.0)
     gk = int(cog_z + 64.0)
-    if not (1 <= gi < 127 and 1 <= gk < 127):
+    if not (0 <= gi < 128 and 0 <= gk < 128):
         return -1000.0
-    h = floor_height_np[gi - 1:gi + 2, gk - 1:gk + 2]
+    a = max(0, int(EDGE_COG_ALLOW))  # EDGE TUNING: Weight Allowance
+    i0, i1, k0, k1 = max(0, gi - a), min(128, gi + a + 1), max(0, gk - a), min(128, gk + a + 1)
+    h = floor_height_np[i0:i1, k0:k1]
     if shrink_radius is not None:
-        h = np.where(shrink_mask_np[gi - 1:gi + 2, gk - 1:gk + 2] > 0, -1000.0, h)
+        h = np.where(shrink_mask_np[i0:i1, k0:k1] > 0, -1000.0, h)
     return float(h.max())
 shrink_r0 = 0.0                # measured outer reach of the current arena
 shrink_mask_np = np.zeros((128, 128), dtype=np.uint8)   # 1 = removed by the shrink
@@ -9426,6 +9531,8 @@ edge_tipping_pitch_vel = ti.field(ti.f32, shape=())  # Pitch angular velocity
 edge_tipping_roll_vel = ti.field(ti.f32, shape=())  # Roll angular velocity
 bb_tip_immune = ti.field(ti.i32, shape=())  # 1 = skip board break tipping for current beetle
 edge_tip_axis_fix = ti.field(ti.i32, shape=())  # 1 = correct tipping axes (EDGE TIP AXES button; 0 = old)
+edge_tip_strength = ti.field(ti.f32, shape=())  # tip push per over-edge voxel (EDGE TUNING: Tip Strength)
+edge_tip_strength[None] = EDGE_TIPPING_STRENGTH
 edge_tip_axis_fix[None] = 0 if '--oldtipaxes' in sys.argv else 1
 edge_tip_cog = ti.Vector.field(3, dtype=ti.f32, shape=())  # last tipping scan's voxel COG (world x, z, found 0/1) — edge support check
 
@@ -10810,7 +10917,7 @@ calculate_beetle_lowest_point = lowest_point_kernels[0]
 # floor (shrink / board-break removed cells count as void), in the CURRENT
 # pose — same rotation math as make_lowest_point_kernel. Out:
 # lip_out = (lowest y, its x offset, its z offset, floor height there, count)
-lip_out = ti.field(dtype=ti.f32, shape=5)
+lip_out = ti.field(dtype=ti.f32, shape=30)  # + [5:21] = 16 straddle direction bins, [22:30] = leg touching floor (8 legs)
 
 
 def make_lip_point_kernel(slot):
@@ -10832,7 +10939,8 @@ def make_lip_point_kernel(slot):
 
     @ti.func
     def _lip_consider(lx: ti.f32, ly: ti.f32, lz: ti.f32, bx: ti.f32, bz: ti.f32, base_y: ti.f32,
-                      cy: ti.f32, sy: ti.f32, cp: ti.f32, sp: ti.f32, cr: ti.f32, sr: ti.f32):
+                      cy: ti.f32, sy: ti.f32, cp: ti.f32, sp: ti.f32, cr: ti.f32, sr: ti.f32,
+                      leg_idx: ti.i32, cog_dx: ti.f32, cog_dz: ti.f32):
         tx = lx * cy - lz * sy
         tz = lx * sy + lz * cy
         t2x = tx * cp - ly * sp
@@ -10850,6 +10958,14 @@ def make_lip_point_kernel(slot):
             if solid:
                 wy = base_y + fy
                 lip_out[4] += 1.0
+                if leg_idx >= 0 and wy <= fh + 2.0:
+                    lip_out[22 + leg_idx] = 1.0  # SCRAMBLE GRIP: this leg still touches floor
+                if leg_idx >= 0:
+                    # STRADDLE: which direction (from the COG) this floor-borne
+                    # leg supports from — 16 bins of 22.5 deg
+                    ang = ti.atan2(fz - cog_dz, t2x - cog_dx)
+                    bn = int((ang + 3.14159265) / 6.2831853 * 16.0) % 16
+                    lip_out[5 + bn] = 1.0
                 if wy < lip_out[0]:
                     lip_out[0] = wy
                     lip_out[1] = t2x
@@ -10858,12 +10974,14 @@ def make_lip_point_kernel(slot):
 
     @ti.kernel
     def lip_point(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
-                  rotation: ti.f32, pitch: ti.f32, roll: ti.f32):
+                  rotation: ti.f32, pitch: ti.f32, roll: ti.f32, cog_dx: ti.f32, cog_dz: ti.f32):
         lip_out[0] = 9999.0
         lip_out[1] = 0.0
         lip_out[2] = 0.0
         lip_out[3] = -1000.0
         lip_out[4] = 0.0
+        for _bi in range(25):
+            lip_out[5 + _bi] = 0.0
         base_y = float(int(world_y))  # same truncation as lowest_point
         cy = ti.cos(rotation)
         sy = ti.sin(rotation)
@@ -10874,15 +10992,15 @@ def make_lip_point_kernel(slot):
         ti.loop_config(serialize=True)  # min + its position must come from the same voxel
         for i in range(body_cache_size[None]):
             _lip_consider(float(body_cache_x[i]), float(body_cache_y[i]), float(body_cache_z[i]),
-                          world_x, world_z, base_y, cy, sy, cp, sp, cr, sr)
+                          world_x, world_z, base_y, cy, sy, cp, sp, cr, sr, -1, cog_dx, cog_dz)
         ti.loop_config(serialize=True)
         for leg_id in range(8):
             for i in range(leg_start_idx[leg_id], leg_end_idx[leg_id]):
                 _lip_consider(float(leg_cache_x[i]), float(leg_cache_y[i]), float(leg_cache_z[i]),
-                              world_x, world_z, base_y, cy, sy, cp, sp, cr, sr)
+                              world_x, world_z, base_y, cy, sy, cp, sp, cr, sr, leg_id, cog_dx, cog_dz)
             for i in range(leg_tip_start_idx[leg_id], leg_tip_end_idx[leg_id]):
                 _lip_consider(float(leg_tip_cache_x[i]), float(leg_tip_cache_y[i]), float(leg_tip_cache_z[i]),
-                              world_x, world_z, base_y, cy, sy, cp, sp, cr, sr)
+                              world_x, world_z, base_y, cy, sy, cp, sp, cr, sr, leg_id, cog_dx, cog_dz)
 
     return lip_point
 
@@ -14702,7 +14820,7 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
 
         # Only continue if voxels are over edge
         if over_edge_count > 0:
-            tipping_force = float(over_edge_count) * EDGE_TIPPING_STRENGTH
+            tipping_force = float(over_edge_count) * edge_tip_strength[None]  # EDGE TUNING slider (was the EDGE_TIPPING_STRENGTH constant)
 
             # Apply torque from top 3 farthest voxels (those within 90% of max distance)
             total_vy = 0.0
@@ -23694,6 +23812,8 @@ show_advanced_settings = False
 show_settings_panel = False  # Hide settings panel until game starts
 show_beetle_tuning = False  # Standalone BEETLE TUNING window (horn ranges + combat feel)
 show_type_identity = False  # Standalone TYPE IDENTITY window (per-type movement/weight/horn-speed sliders)
+show_edge_tuning = False  # Standalone EDGE TUNING window (edge support / tipping / hinge / recovery)
+edge_tuning_msg = ''      # last SAVE/LOAD/RESET result shown in the window
 type_identity_note = ""     # Last save/load/reset feedback line in the identity window
 show_all_types = False      # Identity window: append compact all-types comparison rows
 hide_settings_panel = False  # perf_plan.md #5: collapsed settings panel saves ~1ms/frame of ImGui draw
@@ -24334,8 +24454,10 @@ boot_mark("  P2e dirty-region extract kernels")
 bb_tip_immune[None] = bb_tip_immune[None]
 edge_tip_cog[None] = edge_tip_cog[None]  # shrink COG check: first-use accessor compile at boot
 edge_tip_axis_fix[None] = edge_tip_axis_fix[None]  # EDGE TIP AXES button: accessor compile at boot
+edge_tip_strength[None] = edge_tip_strength[None]  # EDGE TUNING slider: accessor compile at boot
+edge_tuning_load()  # edge_tuning.json (EDGE TUNING window SAVE) overrides the code defaults
 for _lps in range(4):  # lip hinge: per-slot kernels + readback, compiled at boot
-    lip_point_kernels[_lps](0.0, -100.0, 0.0, 0.0, 0.0, 0.0)
+    lip_point_kernels[_lps](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 _ = lip_out.to_numpy()
 _ = (edge_tipping_vy[None], edge_tipping_pitch_vel[None], edge_tipping_roll_vel[None])
 # FIRST-BOMB spike (2-PC test 2026-12-17: hz_bomb ~130ms + ball_render ~340ms
@@ -26297,6 +26419,11 @@ try:
                     speed_mult[slot] = silk_slowdown[slot] * floor_modifier[slot]
                 else:
                     speed_mult[slot] = 1.0  # No silk = no slowdown
+                if beetle.no_floor_below:
+                    # SCRAMBLE GRIP (EDGE TUNING): while tipping, drive force +
+                    # speed cap scale with legs still touching floor. Was full
+                    # grip by accident (air_gap goes stale once support is lost)
+                    speed_mult[slot] *= edge_scramble_mult[slot]
                 beetle.silk_speed_mult = speed_mult[slot]  # Set on beetle for max speed cap
 
                 # Speed boost system - track hold time and calculate bonus
@@ -27407,7 +27534,7 @@ try:
         _physics_timing['all_particles_total'] = _physics_timing.get('all_particles_total', 0) + (_t_particles_end - _t_ball_end) * 1000
 
         # Fall death detection - two-stage system
-        POINT_OF_NO_RETURN = -5.0  # Once below this, can't recover (5 voxels below floor)
+        POINT_OF_NO_RETURN = EDGE_NO_RETURN_Y  # EDGE TUNING slider (was fixed -5: 5 voxels below floor)
         FALL_DEATH_Y = -25.0  # Fully removed at this point (25 voxels below floor)
 
         # Stage 1: Point of no return - disable controls but keep rendering
@@ -30417,12 +30544,12 @@ try:
                     bb_tip_immune[None] = 1 if spawn_immunity[slot] > 0 else 0
                     calculate_edge_tipping_kernel(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0],
                                                   PHYSICS_TIMESTEP, float(b.pitch_inertia), float(b.roll_inertia))
-                    b.vy += edge_tipping_vy[None]
-                    b.pitch_velocity += edge_tipping_pitch_vel[None]
-                    b.roll_velocity += edge_tipping_roll_vel[None]
-                    _edge_lip_hinge(slot, b)  # step 2: the part still over floor hinges on the lip
+                    # tipping push (straddle-softened) + lip hinge, in one place
+                    _edge_lip_hinge(slot, b, float(edge_tipping_vy[None]),
+                                    float(edge_tipping_pitch_vel[None]), float(edge_tipping_roll_vel[None]))
                 else:
                     edge_lip_time[slot] = 0.0  # supported: next tip starts a fresh hinge window
+                    edge_scramble_mult[slot] = 1.0
 
         # EDGE SUPPORT = WEIGHT: center-of-mass check for beetles near any
         # edge (rim, pits, shrink ring), every 2nd substep: the tipping
@@ -32775,6 +32902,10 @@ try:
         if window.GUI.button(bt_text):
             show_beetle_tuning = not show_beetle_tuning
 
+        # Standalone edge tuning window toggle (edge support/tipping/hinge/recovery)
+        et_text = "EDGE TUNING: ON" if show_edge_tuning else "EDGE TUNING: OFF"
+        if window.GUI.button(et_text):
+            show_edge_tuning = not show_edge_tuning
         # Standalone per-type identity window toggle (movement/weight/horn speed)
         ti_text = "TYPE IDENTITY: ON" if show_type_identity else "TYPE IDENTITY: OFF"
         if window.GUI.button(ti_text):
@@ -35043,16 +35174,7 @@ try:
             physics_params["CAMERA_PITCH"] = window.GUI.slider_float("Camera Angle", physics_params["CAMERA_PITCH"], -90.0, -30.0)
             physics_params["CAMERA_BASE_HEIGHT"] = window.GUI.slider_float("Camera Height", physics_params["CAMERA_BASE_HEIGHT"], 20.0, 120.0)
             physics_params["CAMERA_DISTANCE"] = window.GUI.slider_float("Camera Distance", physics_params["CAMERA_DISTANCE"], 10.0, 80.0)
-            EDGE_LIP_HOLD = window.GUI.slider_float("Edge Lip Hold (0=old)", EDGE_LIP_HOLD, 0.0, 1.0)
-            EDGE_LIP_ROT_SHARE = window.GUI.slider_float("Edge Lip Rotate Share", EDGE_LIP_ROT_SHARE, 0.0, 1.0)
-            EDGE_LIP_MAX_TIME = window.GUI.slider_float("Edge Lip Max Time", EDGE_LIP_MAX_TIME, 0.1, 1.5)
-            EDGE_LIP_RELEASE_TILT = window.GUI.slider_float("Edge Lip Release Tilt", EDGE_LIP_RELEASE_TILT, 20.0, 120.0)
-            if window.GUI.button(f"EDGE TIP AXES: {'FIXED' if edge_tip_axis_fix[None] == 1 else 'OLD'}"):
-                edge_tip_axis_fix[None] = 0 if edge_tip_axis_fix[None] == 1 else 1
-                print(f"Edge tip axes: {'FIXED' if edge_tip_axis_fix[None] == 1 else 'OLD'}")
-            if window.GUI.button(f"EDGE SUPPORT: {'WEIGHT' if EDGE_SUPPORT_WEIGHT else 'PIVOT (old)'}"):
-                EDGE_SUPPORT_WEIGHT = not EDGE_SUPPORT_WEIGHT
-                print(f"Edge support: {'WEIGHT (center of mass)' if EDGE_SUPPORT_WEIGHT else 'PIVOT (old)'}")
+            window.GUI.text("(edge tipping/support knobs: EDGE TUNING window)")
             if window.GUI.button(f"MOVING LIGHT: {'ON' if spotlight_enabled else 'OFF'}"):
                 spotlight_enabled = not spotlight_enabled
             spotlight_strength = window.GUI.slider_float("Spotlight Strength", spotlight_strength, 0.0, 1.5)
@@ -35099,6 +35221,73 @@ try:
     if network_manager is not None and game_state == GAME_STATE_ONLINE_PLAY:
         net_log_tick(actual_fps)
 
+    # === EDGE TUNING WINDOW (standalone, toggled from settings panel) ===
+    # Every edge knob in one place (edge_death_retrospective.md), saved to
+    # edge_tuning.json. Order follows a fall: WHEN support is lost -> HOW you
+    # tip -> how long you can RECOVER -> anti-clip hinge -> gaps.
+    if show_edge_tuning and not gui_skip_content:
+        window.GUI.begin("EDGE TUNING", 0.64, 0.01, 0.32, 0.97)
+        window.GUI.text("== 1. WHEN you lose the floor ==")
+        if window.GUI.button(f"Support rule: {'WEIGHT (center of mass)' if EDGE_SUPPORT_WEIGHT else 'PIVOT (old)'}"):
+            EDGE_SUPPORT_WEIGHT = not EDGE_SUPPORT_WEIGHT
+        EDGE_COG_ALLOW = window.GUI.slider_int("Weight Allowance", int(EDGE_COG_ALLOW), 0, 4)
+        window.GUI.text("  cells of grace around your weight. higher =")
+        window.GUI.text("  lean further out before tipping starts")
+        window.GUI.text("")
+        window.GUI.text("== 2. HOW you tip ==")
+        if window.GUI.button(f"Tip axes: {'FIXED' if edge_tip_axis_fix[None] == 1 else 'OLD (sideways)'}"):
+            edge_tip_axis_fix[None] = 0 if edge_tip_axis_fix[None] == 1 else 1
+        _ts_old = float(edge_tip_strength[None])
+        _ts_new = window.GUI.slider_float("Tip Strength", _ts_old, 0.05, 1.5)
+        if _ts_new != _ts_old:
+            edge_tip_strength[None] = _ts_new
+        window.GUI.text("  push per overhanging voxel. lower = slower")
+        window.GUI.text("  tip = more time to react (default 0.45)")
+        window.GUI.text("")
+        window.GUI.text("== 3. RECOVERY window ==")
+        EDGE_SCRAMBLE_GRIP = window.GUI.slider_float("Scramble Grip", EDGE_SCRAMBLE_GRIP, 0.0, 1.5)
+        EDGE_SCRAMBLE_FULL_LEGS = window.GUI.slider_int("Legs For Full Grip", int(EDGE_SCRAMBLE_FULL_LEGS), 1, 6)
+        window.GUI.text("  drive grip while tipping = Scramble Grip x")
+        window.GUI.text("  (legs on floor / Legs For Full Grip). 0 legs")
+        window.GUI.text("  = no grip: you can't claw back from mid-air")
+        EDGE_NO_RETURN_Y = window.GUI.slider_float("Point Of No Return", EDGE_NO_RETURN_Y, -15.0, -1.0)
+        window.GUI.text("  how far below the floor you can sink and")
+        window.GUI.text("  still climb out (default -5)")
+        window.GUI.text("")
+        window.GUI.text("== 4. EDGE LIP HINGE (anti-clip) ==")
+        EDGE_LIP_HOLD = window.GUI.slider_float("Lip Hold (0=off)", EDGE_LIP_HOLD, 0.0, 1.0)
+        EDGE_LIP_ROT_SHARE = window.GUI.slider_float("Lip Rotate Share", EDGE_LIP_ROT_SHARE, 0.0, 1.0)
+        EDGE_LIP_MAX_TIME = window.GUI.slider_float("Lip Max Time", EDGE_LIP_MAX_TIME, 0.1, 1.5)
+        EDGE_LIP_RELEASE_TILT = window.GUI.slider_float("Lip Release Tilt", EDGE_LIP_RELEASE_TILT, 20.0, 120.0)
+        window.GUI.text("  keeps the part still over floor from sinking")
+        window.GUI.text("  in. longer/stronger = more hang at the edge")
+        window.GUI.text("")
+        window.GUI.text("== 5. GAPS ==")
+        EDGE_STRADDLE_SOFT = window.GUI.slider_float("Straddle Softening", EDGE_STRADDLE_SOFT, 0.0, 1.0)
+        window.GUI.text("  legs on both sides of a gap: tip push fades")
+        window.GUI.text("  by this. higher = gaps more forgiving")
+        window.GUI.text("")
+        window.GUI.text("== LIVE ==")
+        for _es in range(active_player_count):
+            _el = edge_live[_es]
+            if _el is not None and physics_frame - _el[4] < 30 and beetles[_es].active:
+                window.GUI.text(f"P{_es + 1}: {_el[0]}  legs {_el[1]}  grip {_el[3]:.2f}  gap {_el[2]:.2f}")
+            else:
+                window.GUI.text(f"P{_es + 1}: on floor")
+        window.GUI.text("")
+        if window.GUI.button("SAVE EDGE TUNING"):
+            edge_tuning_msg = "saved edge_tuning.json" if edge_tuning_save() else "SAVE FAILED (see console)"
+        if window.GUI.button("RELOAD SAVED"):
+            edge_tuning_load()
+            edge_tuning_msg = "reloaded edge_tuning.json"
+        if window.GUI.button("RESET TO DEFAULTS"):
+            edge_tuning_apply(EDGE_TUNING_DEFAULTS)
+            edge_tuning_msg = "defaults (not saved until SAVE)"
+        if window.GUI.button(f"TIP TRACE: {'ON' if TIP_TRACE else 'OFF'}"):
+            TIP_TRACE = not TIP_TRACE
+        if edge_tuning_msg:
+            window.GUI.text(edge_tuning_msg)
+        window.GUI.end()
     # === BEETLE TUNING WINDOW (standalone, toggled from settings panel) ===
     if show_beetle_tuning and not gui_skip_content:
         window.GUI.begin("BEETLE TUNING", 0.37, 0.01, 0.26, 0.98)

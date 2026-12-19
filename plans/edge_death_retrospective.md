@@ -115,6 +115,52 @@ hole falls came from rims all around). Sliders in the physics panel
 while tuning, --notiptrace): per tipping substep pose, velocities, lip
 count/penetration/lever, v_lip, correction, state.
 
+## 2026-12-19: STRADDLE SOFTENING (gaps, e.g. the squiggle arena)
+User: crossing gaps, the butt "unnaturally pops up" — but the occasional
+sag-and-recover at a hole's side feels natural, keep it. Cause: bridging a
+gap (floor under both ends) the COG is over the void -> tip + the hinge
+lifts whichever end is lowest, against the sag. lip_point_kernels now also
+bins floor-borne LEG voxels by direction from the COG (16 x 22.5 deg,
+lip_out[5:21]); _straddle_score: largest empty arc >= 180 -> 0 (plain
+edge / side of a hole: unchanged), <= 112.5 -> 1 (legs surround the COG =
+bridging). Tip push x (1 - EDGE_STRADDLE_SOFT(0.75) * score); hinge rotate
+share x (1 - score) (still stops sinking, no lift). Slider "Straddle
+Softening (0=old)"; tip_trace.csv gains a straddle column.
+
+## 2026-12-19: corner 'butt pop' = hinge LAUNCH (tip_trace proved it)
+Trace f2243-2260 (corner, straddle 0): rotation drove the lip point down
+at -35..-178/s (lever 9-15 voxels); the hinge cancelled v_lip with 30%
+LINEAR lift -> vy +20..+50, re-triggered every substep by the tip push,
+plus a 0.5/substep push-out -> climbed ~7 voxels in 0.25s. Fix: split the
+causes — (a) body vy < 0: hinge as before (drop -> rotation, bounded by
+|vy|); (b) v_rot < 0 (rotation into the floor): counter-ROTATION only,
+never upward speed; push-out capped 0.15/substep and only when vy <= 0.5.
+Lesson: a contact correction must answer the motion that caused it —
+linear for linear, angular for angular — or it pumps energy every substep.
+
+## 2026-12-19: hinge braked falls on curves -> tuned
+User: "falling slower, esp. into curves". Trace: a 0.53s hang (49 contact
+substeps, sank ~1 voxel) + flat sinks (3-5 voxels at 2-4 deg tilt). On
+curved edges floor wraps around the overhang, so the lip point sat on the
+tipping side: the counter-rotation cancelled the tip itself, and the
+pen > -0.3 'near' band kept the hinge (and its ~25%/substep vy braking)
+on for most of the fall. Now: contact only at pen >= 0; counter-rotation
+only while pen > 0.05; ROT_SHARE 0.7 -> 0.85; MAX_TIME 0.6 -> 0.35.
+
+## 2026-12-19: EDGE TUNING window + recovery knobs
+All edge knobs moved out of the physics panel into a standalone EDGE
+TUNING window (settings panel toggle), saved to edge_tuning.json next to
+the game (loaded at boot, like beetle_tuning.json): support rule, Weight
+Allowance (EDGE_COG_ALLOW cells, 1 = 3x3), tip axes, Tip Strength (now a
+live field edge_tip_strength — was the compile-time EDGE_TIPPING_STRENGTH),
+SCRAMBLE GRIP (new: while tipping, drive force + speed cap x Grip x
+min(1, legs touching floor / Legs For Full Grip); lip kernel flags each leg
+within 1.5 of the floor surface in lip_out[22:30]. Before this, grip while
+tipping was FULL by accident — air_gap goes stale once support is lost),
+Point Of No Return (EDGE_NO_RETURN_Y, was a fixed -5), hinge sliders,
+straddle softening, live per-player readout, TIP TRACE toggle, SAVE /
+RELOAD / RESET. tip_trace.csv gains legs_on + grip columns.
+
 ## Why the attempt failed anyway (process lessons)
 - **Patch-sequencing a coupled system doesn't converge.** Five writers
   of pitch/roll in three phases; every local fix shifted the blame.
