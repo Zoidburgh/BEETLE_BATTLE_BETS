@@ -308,6 +308,7 @@ debris_radius = ti.field(dtype=ti.f32, shape=MAX_DEBRIS)  # Per-particle radius 
 debris_glow = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1 = keep full color to death (weapon hit explosions skip the dust grey-fade)
 debris_vortex = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1 = orbit the tornado axis (centripetal pull, no gravity) instead of ballistic flight
 bomb_pulse = ti.field(dtype=ti.f32, shape=())  # 0-1 red danger pulse on the bomb hazard shell (CPU-driven from fuse fraction)
+chain_mine_mask = ti.field(dtype=ti.i32, shape=(128, 128))  # 1 = a CHAIN mine's edge cells (amber housing)
 mine_pulse = ti.field(dtype=ti.f32, shape=())  # 0-1 red blink on landmine voxels (shared by all mines, CPU-driven)
 
 # Spray particle system (bombardier beetle acid spray)
@@ -1166,9 +1167,23 @@ ARENA_REF_EXTENT = {
 }
 
 
+# LIVE hazard scale (2026-12-20): r90 of the REAL floor (radius holding 90%
+# of the floor cells) / the circle's r90 (30.4). Follows where players can
+# actually stand on any shape (rings push it out, spiky tips count without
+# over-weighting). Set by beetle_physics.build_floor_height_cache on every
+# arena build; same floor on every PC = same value. HAZARD_REACH_LIVE = the
+# floor's outer reach (hazard targets are clamped inside it).
+HAZARD_BASE_R90 = 30.4
+HAZARD_SCALE_LIVE = None
+HAZARD_REACH_LIVE = None
+HAZARD_SCALE_ARENA = None      # which arena the live values were measured on
+
+
 def arena_hazard_scale(name=None):
     """Hazard range multiplier for the given (default: current) arena."""
     name = name or CURRENT_ARENA
+    if HAZARD_SCALE_LIVE is not None and name == HAZARD_SCALE_ARENA:
+        return HAZARD_SCALE_LIVE
     if name not in ARENAS or name not in ARENA_REF_EXTENT:
         return 1.0
     return _arena_extent(name, ARENAS[name]) / ARENA_REF_EXTENT[name]
@@ -1747,14 +1762,18 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4):
 
 
 @ti.kernel
-def _build_shape_arena(kind: ti.i32, a0: ti.f32, a1: ti.f32, a2: ti.f32, a3: ti.f32, a4: ti.f32):
-    """SHAPE arena floor (clover / hexagon / gear) from shape_arena_sdf."""
-    for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
-        voxel_type[i, j, k] = EMPTY
+def _build_shape_arena(kind: ti.i32, a0: ti.f32, a1: ti.f32, a2: ti.f32, a3: ti.f32, a4: ti.f32,
+                       dry: ti.i32):
+    """SHAPE arena floor (clover / hexagon / gear) from shape_arena_sdf.
+    dry=1: compile + evaluate, write NOTHING (boot warm-up — the first switch
+    to a shape arena used to JIT this kernel mid-session)."""
+    if dry == 0:
+        for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
+            voxel_type[i, j, k] = EMPTY
     for i, k in ti.ndrange((4, 124), (4, 124)):
         dx = ti.cast(i, ti.f32) - 64.0
         dz = ti.cast(k, ti.f32) - 64.0
-        if shape_arena_sdf(dx, dz, kind, a0, a1, a2, a3, a4) <= 0.0:
+        if shape_arena_sdf(dx, dz, kind, a0, a1, a2, a3, a4) <= 0.0 and dry == 0:
             voxel_type[i, 33, k] = CONCRETE
             voxel_type[i, 34, k] = EMPTY
 
@@ -1764,8 +1783,14 @@ def init_shape_arena(name):
     global CURRENT_ARENA
     CURRENT_ARENA = name
     _k, _a0, _a1, _a2, _a3, _a4 = shape_params(name)
-    _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4))
+    _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), 0)
     print(f"{name.upper()} ARENA constructed")
+
+
+def warm_shape_arena():
+    """Boot warm-up: compile the shape builder without touching the floor."""
+    _k, _a0, _a1, _a2, _a3, _a4 = shape_params('hexagon')
+    _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), 1)
 
 
 def init_star_arena(name='star'):

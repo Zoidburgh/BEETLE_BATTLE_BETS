@@ -812,6 +812,29 @@ NET_HZ_MINE_DEFUSE = 5
 NET_HZ_UFO_ABDUCT = 6   # host captured a victim: (victim code, carry dir, saucer xz)
 NET_HZ_UFO_RELEASE = 7  # host ended the abduction (any reason)
 NET_HZ_UFO_STATE = 8    # host UFO snapshot ~2/s: clock, saucer xz, abduct state/timer
+NET_HZ_CLOCKS = 9       # host snapshot ~1/s of every other hazard clock (tornado, sandstorm,
+                        # ice, moving hole, comet, board break) — they free-ran per machine
+# TEMPORARY COMET DIAGNOSTIC (2026-12-20; remove once the "comet hits the
+# board but no explosion" cause is known). Perf log section "Comet Diag".
+comet_diag = {'counts': {}, 'events': []}
+
+
+def _comet_diag_event(kind, cx, cz, nd_before=-1, nd_after=-1, extra=''):
+    _cd = comet_diag
+    _cd['counts'][kind] = _cd['counts'].get(kind, 0) + 1
+    _in = 0
+    for _cs in range(active_player_count):
+        _b = beetles[_cs]
+        if _b.active and not _b.is_falling and (_b.x - cx) ** 2 + (_b.z - cz) ** 2 < COMET_BLAST_RADIUS ** 2:
+            _in += 1
+    _p0 = beetles[0]
+    _me = math.hypot(_p0.x - cx, _p0.z - cz) if _p0.active else -1.0
+    _cd['events'].append((physics_frame, comet_cycle_count, kind, round(cx, 1), round(cz, 1), _in,
+                          nd_before, nd_after, round(_me, 1), extra))
+    if len(_cd['events']) > 60:
+        _cd['events'].pop(0)
+
+
 # Guest-side UFO sync diagnostics (written to the perf log "UFO Net Sync")
 ufo_net_diag = {'snapshots': 0, 'abduct_events': 0, 'abduct_unknown_victim': 0,
                 'release_events': 0, 'state_mismatch': 0, 'missed_release_recovered': 0,
@@ -1585,6 +1608,29 @@ def save_perf_log():
         w(f"  saucer error CARRY:  avg {_avg_of('carry_err'):.2f} max {_ud['carry_err_max']:.2f} (n={_ud['carry_err_n']})")
         w(f"  carried-beetle error vs host: avg {_avg_of('victim_err'):.2f} max {_ud['victim_err_max']:.2f} (n={_ud['victim_err_n']})")
         w("  NOTE: units = voxels. Errors of a few voxels = visible mismatch.")
+
+    if geyser_diag['eruptions']:
+        w("")
+        w("--- Geysers ---")
+        w(f"  eruptions {geyser_diag['eruptions']} | launches full {geyser_diag['launch_full']}"
+          f" partial (horn/edge) {geyser_diag['launch_partial']} | TUMBLE pushes {geyser_diag.get('tumble_pushes', 0)}"
+          f" | RESCUES (aimed, off) {geyser_diag.get('rescues', 0)}"
+          f" | SAVES (from the death fall) {geyser_diag['saves']}"
+          f" | balls/bomb {geyser_diag['balls']}")
+        w(f"  spots: {[(round(_gs[0], 1), round(_gs[1], 1)) for _gs in (geyser_spots or [])]}")
+
+    if comet_diag['counts']:
+        w("")
+        w("--- Comet Diag (TEMPORARY: comets hitting the board without an explosion) ---")
+        w(f"  outcomes: {comet_diag['counts']}")
+        w(f"  render/update cap: first {simulation.MAX_DEBRIS_CHECK} debris slots; slot >= cap = INVISIBLE")
+        w("  frame | wave | outcome | x z | beetles in blast range | debris slot before -> after spawn | YOUR distance | hit detail")
+        for (_f, _wv, _k, _x, _z, _n, _b0, _b1, _me, _ex) in comet_diag['events']:
+            _vis = ''
+            if _b0 >= 0:
+                _vis = '  <-- INVISIBLE (past render cap)' if _b0 >= simulation.MAX_DEBRIS_CHECK else (
+                    '  <-- NOTHING SPAWNED' if _b1 <= _b0 else '')
+            w(f"  {_f:7d} | {_wv:3d} | {_k:13s} | {_x:6.1f} {_z:6.1f} | {_n} | {_b0} -> {_b1}{_vis} | you {_me} | {_ex}")
 
     w("")
     w("--- Particle Counts ---")
@@ -3060,7 +3106,7 @@ SHRINK_MIN_R = 10.0             # the shrink holds here — a center always rema
 SHRINK_WARN_TIME = 1.5          # next-ring warning before each step
 SHRINK_REGROW_TIME = 0.525      # floor sweep back to full after a death (0.5 -> 0.75 -> 0.525: 30% faster, user)
 SHRINK_TILE_LEAD = 0.09         # tile rise time = how far ahead of the edge tiles launch (v4: tiles + seam)
-SHRINK_TILE_FRACTION = 0.5      # share of each returning ring's cells that get a settling tile
+SHRINK_TILE_FRACTION = 0.0      # share of returning cells that get a flying tile — 0 = OFF (user 2026-12-20: too noisy; seam only)
 SHRINK_TILES_MAX = 60           # tile cap per frame (perf)
 SHRINK_SEAM_PER_FRAME = 40      # glow points riding the growing edge per frame
 
@@ -3072,7 +3118,9 @@ COMET_RAIN_DURATION = 1.5
 COMET_COOLDOWN_DURATION = 6.0
 COMET_CYCLE_TOTAL = 9.0            # Base cycle (telegraph + rain + cooldown)
 COMET_CYCLE_JITTER = 2.0           # +/- random variation per cycle
-COMET_COUNT = 5                    # Comets per rain phase
+COMET_COUNT = 5                    # MAX comets per rain phase (each wave rolls 3 or 5 below)
+COMET_WAVE_SIZES = (3, 5)          # per-wave comet count, 50/50 (user 2026-12-20)
+comet_wave_n = COMET_COUNT         # this wave's comet count (seeded roll, same on every PC)
 COMET_SPOT_RADIUS = 5.0            # Telegraph circle radius per landing spot
 COMET_STAGGER_RANGE = 4.0          # Random lateral offset from strip centerline
 COMET_TIMING_JITTER = 0.3          # Max random delay added to each comet's spawn time
@@ -3080,7 +3128,11 @@ COMET_SPAWN_HEIGHT = 60.0          # Y above floor
 COMET_FALL_SPEED = 40.0            # Downward velocity
 COMET_ANGLE_MIN_DEG = 5.0          # Min angle from vertical per comet
 COMET_ANGLE_MAX_DEG = 20.0         # Max angle from vertical per comet
-COMET_IMPACT_RADIUS = 8.0          # Floor explosion knockback radius
+COMET_IMPACT_RADIUS = 8.0          # (old floor knockback radius; floor impacts now use the mine blast below)
+COMET_VISUAL_SCALE = 1.2           # comet explosion spread (+20%, user 2026-12-20)
+COMET_BLAST_RADIUS = 15.0 * COMET_VISUAL_SCALE   # floor impact = a small MINE blast reaching the explosion's visual edge (18)
+COMET_BLAST_MULT = 1.0             # x the mine's push/lift/pop/tip/shove
+COMET_SMOKE_PUFFS = 28             # smoke puffs per comet explosion (a mine's blast has 50)
 COMET_HIT_RADIUS = 8.0             # XZ radius for ball hit during fall (beetles use voxel collision)
 COMET_PUSH_FORCE = 3750.0          # Sideways blast impulse (was 3000, +25% 2026-12-12; one-shot, no PHYSICS_TIMESTEP)
 COMET_LIFT_FORCE = 60.0            # Small upward pop (mostly sideways)
@@ -3101,6 +3153,8 @@ COMET_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 8000 —
 BOMB_FUSE_TIME = 4.0        # Seconds from launch to detonation (8 fuse voxels x 0.5s)
 BOMB_COOLDOWN = 4.0         # Seconds between detonation and the next launch (was 8)
 BOMB_BLAST_RADIUS = 32.0    # (was 16 — doubled 2026-12-14)
+BOMB_VISUAL_RATIO = 1.2     # shockwave drawn at 1.2x; the PHYSICS now uses the same reach (was 1.0x = dead outer ring)
+BOMB_EDGE_FLOOR = 0.2       # >= 20% strength right to the edge (user: 30 -> 20) (was 0% at the edge, 23% at 28)
 BOMB_BLAST_PUSH = 103.0     # One-shot horizontal impulse at blast center (+20% twice 2026-12-16)
 BOMB_BLAST_LIFT = 136.0     # One-shot skyward launch — the comedy channel
 BOMB_BLAST_TIP = 11230.0    # Body-frame topple impulse
@@ -3135,14 +3189,133 @@ MINE_BLAST_POP = 6.5        # pending_lift quantum (ram pop cap is 3.5 for scale
 MINE_BLAST_TIP = 6050.0
 MINE_SHOVE_FORCE = 1150.0
 MINE_CHAIN_DELAY = 0.15     # Stagger between chain detonations
+# CHAIN MINES (2026-12-20): a share of spawns place 3-5 LINKED mines along a
+# winding fuse line. A lit member sets off only its linked neighbors, one step
+# per MINE_CHAIN_DELAY -> a middle hit spreads both ways at the same pace.
+MINE_CHAIN_SHARE = 1.0 / 3.0    # (unused since chains got their own CHAIN MINES toggle + MINE_CHAIN_SPAWN_INTERVAL)
+MINE_CHAIN_SIZES = (3, 4, 5)
+MINE_CHAIN_LINK = (10.0, 13.0)  # spacing between linked mines (blast radius is 17)
+MINE_CHAIN_BEND = 70.0          # max turn between links (degrees) -> a fuse LINE, not a blob
+MINE_TOTAL_CAP = 8              # live mines incl. chain members (singles still cap at MINE_MAX)
+MINE_FUSE_DOT_INTERVAL = 0.35   # dotted fuse line refresh
+MINE_CHAIN_SPAWN_INTERVAL = 8.0 # seconds between CHAIN spawns (normal mines: MINE_SPAWN_INTERVAL 5.0)
+
+# ===== GEYSERS (2026-12-20) — TUNING =====
+# Water spouts in holes / just past the arena edge. Each runs DORMANT ->
+# BUILD-UP (foam warning) -> ERUPTION (column rises, holds, collapses),
+# staggered so one is usually building. The column (radius + current height)
+# is the single source of truth: particles are drawn inside it and ONLY
+# beetle voxels inside it get pushed. Partial overlap (a horn over the hole)
+# = small lift + big tip; a falling beetle mostly inside = SAVE (launched up
+# and back toward the floor). Kill credit: normal 5s last-touch rule.
+GEYSER_COUNT = 3              # geysers on small arenas (circle, square)
+GEYSER_COUNT_TIERS = ((1.5, 5), (1.25, 4))   # live arena size scale >= x -> n geysers (user 2026-12-21)
+
+
+def geyser_target_count():
+    """3 small / 4 middle / 5 big, from the live arena size scale (circle = 1.0)."""
+    _sc = simulation.HAZARD_SCALE_LIVE or 1.0
+    for _min_sc, _n in GEYSER_COUNT_TIERS:
+        if _sc >= _min_sc:
+            return _n
+    return GEYSER_COUNT
+# PULSE MODEL (user 2026-12-20: "continuous not working, a pulse every 3s
+# that really flings you back"): each geyser fires every GEYSER_PERIOD s.
+GEYSER_PERIOD = 3.0           # s between one geyser's pulses
+GEYSER_BUILD = 1.0            # s foam warning before each pulse
+GEYSER_ERUPT = 0.6            # s of visible jet per pulse (shoot up, hold, drop)
+GEYSER_DORMANT = GEYSER_PERIOD - GEYSER_BUILD - GEYSER_ERUPT   # quiet part (ring + steam)
+GEYSER_RISE = 0.08            # s for the jet to reach full height (near-instant = the hit)
+GEYSER_FALL = 0.35            # s the jet takes to DISSIPATE at the end (top bursts out, streaks thin away)
+GEYSER_JET_GUSH = 1.9         # jet density at the start of a pulse (x the base streak count) ...
+GEYSER_JET_DECAY = 0.16       # ...thinning out with this time constant (s): dense gush -> natural taper
+GEYSER_VISUAL_TRIM = 3.0      # drawn jet tops out this much BELOW the push zone's top (visual only)
+GEYSER_FLING_DELAY = 0.12     # s after the pulse starts before the fling (the streaks need a moment to
+                              # visibly fill the column — the fling used to land before the jet looked there)
+GEYSER_FLING_WINDOW = 0.18    # s (after the delay) in which you get flung: 0.12-0.30s = the dense part of the
+                              # jet (user 2026-12-21; was 0.1). Still ONCE per pulse per beetle/ball
+GEYSER_LATE_POWER = 0.5       # hit power at the END of the window (1.0 at its start = the dense gush), linear
+GEYSER_FLING_UP = 101.2       # upward fling, fully in the water (55 -> 110 -> 88 -> 101.2: +15%, user 2026-12-21)
+GEYSER_FLING_IN = 64.8        # fling back toward solid floor, fully in (24 -> 48 -> 72 -> 64.8: -10%, user 2026-12-21)
+GEYSER_FLING_TIP = 18.0       # one-shot tip on the wet end (partial dips: a horn over the hole) (9 -> 18)
+GEYSER_FLING_SPIN = 4.0       # rad/s tip on EVERY fling: the geyser side lifts -> ~45 deg as you fly back
+GEYSER_FULL_FRAC = 0.5        # (legacy; wetness is now measured by footprint, below)
+GEYSER_FULL_CELLS = 35.0      # outline cells (top-down) in the column that count as a FULL fling
+GEYSER_TIP_REF_LEVER = 10.0   # the wet-end kick uses only the DIRECTION of the wet part, at the strength
+                              # an end dip ~10 from the body center got before (side = end = horn)
+# RESCUE (2026-12-20, user: caught mid-tip at the rim you tumbled between board
+# and geyser and fell): a beetle IN TROUBLE (tipping over the edge / no floor
+# under its weight / in the death fall) touching the water gets the FULL fling,
+# its tumble cancelled, and a sideways speed SOLVED to land on solid floor
+GEYSER_RESCUE = False         # aimed rescue (OFF, user 2026-12-20: too variable) — see GEYSER_RIGHTING
+GEYSER_SAVE_GRACE = 1.5       # s after a geyser fling: can't be re-flagged as falling and the floor can't be
+                              # refused (the save used to be undone the NEXT step: still below -5 = falling
+                              # again, falling beetles get no floor -> fell through the board)
+geyser_save_t = [0.0, 0.0, 0.0, 0.0]
+GEYSER_CENTER_DEAD = 2.0      # fallen in within this of the geyser center: use the nearest-solid-floor dir
+GEYSER_TUMBLE_IN_MULT = 1.7   # caught while TUMBLING (tipping over the edge / falling / spinning):
+                              # the push back toward the board is this much stronger
+GEYSER_TUMBLE_MIN_WET = 0.6   # ...and counts at least this wet (a sliver in the water still saves you)
+GEYSER_TUMBLE_SPIN = 3.0      # rad/s of pitch/roll speed that also counts as "tumbling"
+GEYSER_RIGHTING = 6.0         # caught mid-tip / falling: the fling's tilt turns you back toward UPRIGHT
+                              # (tilt speed = -angle x this, tumble cancelled) instead of the 45 deg tip
+GEYSER_RESCUE_MARGIN = 4.0    # land this far past the nearest solid floor edge
+GEYSER_RESCUE_MAX_IN = 60.0   # cap on the solved sideways speed        # wet share of GEYSER_FULL_VOXELS that already counts as a FULL fling
+GEYSER_RADIUS = 6.0           # column radius as DRAWN (ring, streaks, cap) (5 -> 6, user 2026-12-21)
+GEYSER_PUSH_RADIUS = 7.0      # column radius that PUSHES (1 wider than drawn) (6 -> 7, user 2026-12-21)
+GEYSER_HEIGHT = 26.0          # column height above the floor
+GEYSER_BOTTOM = -18.0         # column reaches this far BELOW the floor (catches fallers)
+GEYSER_GAP = (5.0, 8.0)       # distance from the nearest floor to the geyser center (tried 7-10; back to 5-8, user)
+# CONTINUOUS JET (user 2026-12-20: "it should push all the way from the
+# base"): every step a beetle has voxels in the visible column it is pushed,
+# scaled by how much of it is wet (f = wet voxels / GEYSER_FULL_VOXELS)
+GEYSER_LIFT = 765.0           # upward accel fully in the water (340 -> 510 -> 765: +50% twice, user)
+GEYSER_CUSHION = 14.0         # per-second damping of DOWNWARD speed while wet (full immersion): the
+                              # water holds you, so a retracting column lowers you instead of dropping you
+GEYSER_MAX_RISE = 67.5        # the jet stops adding lift above this upward speed (45 -> 67.5: +50%)
+GEYSER_INWARD = 14.0          # drift back toward solid floor up to this speed...
+GEYSER_INWARD_ACCEL = 30.0    # ...building at this rate (x wet fraction)
+GEYSER_TIP = 180.0            # tip rate at the wet part (per second; partial = that end lifts) (120 -> 180: +50%)
+GEYSER_TIP_MAX_WET = 0.5      # tip only for a PARTIAL dip (horn/butt over the hole); mostly-in = carried up level
+GEYSER_TIP_MAX_TILT = 50.0    # ...and only while tilted less than this (stops end-over-end flips)
+GEYSER_BASE_Y = -5.0          # the spout's visible base (ring, foam, column start) sits this far below the floor (-4 -> -5)
+GEYSER_LAUNCH = GEYSER_MAX_RISE   # (legacy name)
+GEYSER_FULL_VOXELS = 120      # voxels in the water that count as "fully in"
+GEYSER_SAVE_DEPTH = -15.0     # a falling beetle above this can be SAVED (death boom at -16)
+geyser_mode = False
+geyser_time = 0.0
+geyser_spots = None           # [(x, z, inward_x, inward_z)] for the current floor
+_geyser_solid_pts = None      # solid (landable) floor cell centers, world xz — rescue landing targets
+geyser_epoch = 0              # layout roll: NEW spots each time geysers are switched on / a match resets
+                              # (host's value travels in the hazard-clock message -> same spots on every PC)
+_geyser_floor_ref = None
+_geyser_hit = {}              # geyser index -> (eruption cycle, set of target ids launched)
+_geyser_ring_t = 0.0
+geyser_diag = {'eruptions': 0, 'launch_full': 0, 'launch_partial': 0, 'saves': 0, 'balls': 0}
+_geyser_cycle_seen = {}
+_geyser_fade_seen = {}        # geyser index -> eruption cycle whose top-dissipate burst already played
 COMET_PARTICLE_INTERVAL = 0.02     # Spawn rate for telegraph/trail particles
 COMET_WANDER_RANGE = 16.0          # How far strip center can wander
 
 # Board Break hazard — telegraph, break, gap, respawn, cooldown cycle
-BOARD_BREAK_TELEGRAPH_DURATION = 3.0
+BOARD_BREAK_TELEGRAPH_DURATION = 3.5   # (3.0 -> 3.5: +0.5s warning, user 2026-12-21)
+BB_SAW_EXPLODE_LEAD = 0.1     # saws explode this long BEFORE the floor drops (reads as the cause)
+BB_LOCKIN_FRAC = 0.85         # rebuild lock-in splash at this share of the sweep (the end eases slowly)
 BOARD_BREAK_ANIM_DURATION = 0.15
 BOARD_BREAK_GAP_DURATION = 2.5
-BOARD_BREAK_RESPAWN_DURATION = 0.15
+# SHARED REBUILD RATE (2026-12-20): board break AND the shrink regrow return
+# floor at the same layers-per-second (~1 layer per frame = smooth); the
+# duration follows how much there is to rebuild, within these bounds
+REBUILD_LAYERS_PER_SEC = 50.0
+REBUILD_MIN_TIME = 0.3
+REBUILD_MAX_TIME = 1.0
+BOARD_BREAK_REBUILD_SWEEP = 0.5    # (legacy name; sweep time now = layers / REBUILD_LAYERS_PER_SEC)
+BOARD_BREAK_RESPAWN_DURATION = 0.09 + REBUILD_MAX_TIME + 0.03   # window fits the longest sweep (ends early when done)
+
+
+def rebuild_time(layers):
+    """Sweep duration for `layers` layers/rings at the shared rebuild rate."""
+    return max(REBUILD_MIN_TIME, min(REBUILD_MAX_TIME, float(layers) / REBUILD_LAYERS_PER_SEC))
 BOARD_BREAK_COOLDOWN_DURATION = 5.0
 BOARD_BREAK_CYCLE_TOTAL = 10.8
 BOARD_BREAK_CYCLE_JITTER = 1.5
@@ -3494,8 +3667,17 @@ class Beetle:
             _vy_cap = 90.0 if getattr(self, 'is_bomb', False) else 50.0
             if self.vy > _vy_cap:
                 self.vy = _vy_cap
-        elif self.vy > MAX_VERTICAL_VELOCITY:
-            self.vy = MAX_VERTICAL_VELOCITY
+        else:
+            # LAUNCH ALLOWANCE (2026-12-20): a deliberate launch (geyser fling)
+            # raises the outlier cap briefly — the hard 20 cut a 110 fling to a
+            # 2-voxel hop the very next step. Glitch launches stay capped.
+            _vyc = MAX_VERTICAL_VELOCITY
+            _lt = getattr(self, 'launch_vy_timer', 0.0)
+            if _lt > 0.0:
+                self.launch_vy_timer = _lt - dt
+                _vyc = max(_vyc, getattr(self, 'launch_vy_cap', 0.0))
+            if self.vy > _vyc:
+                self.vy = _vyc
 
         # Ground contact will be determined by floor collision detection in main loop
         # (No hardcoded floor level here - floor is detected via voxel checking)
@@ -3753,6 +3935,48 @@ red_pulse_timer = 0.0   # Independent timer for red's celebration
 # Separate from blue/red_celebrating (those also drive the 2P "BEETLE 1
 # SCORES!" panel). Clock per slot, >0 = playing.
 win_flash_t = [0.0, 0.0, 0.0, 0.0]
+# FFA KILL CREDIT (2026-12-19): last toucher per victim = (attacker slot,
+# physics_frame). Beetle contact + bombardier spray + scorpion venom count;
+# spider silk does not. A death within KILL_CREDIT_WINDOW of the touch
+# credits the attacker -> they get the victory flash.
+last_touch = [(-1, -100000)] * 4
+KILL_CREDIT_WINDOW = 5.0   # seconds
+
+
+def note_touch(victim, attacker):
+    if 0 <= victim < 4 and 0 <= attacker < 4 and victim != attacker:
+        last_touch[victim] = (attacker, physics_frame)
+
+
+def start_victory_flash(slot):
+    """THE victory flash trigger (3-4P; 2P keeps its scorer pulse): only for a
+    killer / ball scorer who is still alive."""
+    if 0 <= slot < active_player_count:
+        _vb = beetles[slot]
+        if _vb.active and not _vb.is_falling:
+            win_flash_t[slot] = 0.001
+
+
+def ball_goal_flash(ball):
+    """3-4P ball goal: flash the ball's last toucher (beetle or spray, within
+    KILL_CREDIT_WINDOW). Returns that slot or 255 (2P: the side pulse handles it)."""
+    if active_player_count <= 2:
+        return 255
+    _t, _f = getattr(ball, 'last_touch', (-1, -100000))
+    ball.last_touch = (-1, -100000)
+    if _t < 0 or not (0 <= physics_frame - _f <= int(KILL_CREDIT_WINDOW * 60)):
+        return 255
+    start_victory_flash(_t)
+    return _t
+
+
+def kill_credit(victim):
+    """Slot credited with killing `victim` (-1 = nobody: solo fall / stale)."""
+    _a, _f = last_touch[victim]
+    last_touch[victim] = (-1, -100000)
+    if _a < 0 or not (0 <= physics_frame - _f <= int(KILL_CREDIT_WINDOW * 60)):
+        return -1
+    return _a
 _win_flash_seen = [None]   # last win_banner_slot that started a flash
 _slot_palette = {}         # slots 2/3: identity colors (body, leg, leg_tip, stripe, horn_tip)
 
@@ -3990,6 +4214,12 @@ def reset_match():
     # Reset downwash state
     for _da in range(4):
         drop_anchor[_da] = None
+        silk_speed_net[_da] = 1.0
+        last_touch[_da] = (-1, -100000)   # no kill credit carried across matches
+    blast_waves.clear()
+    _nm = globals().get('network_manager')
+    if _nm is not None and hasattr(_nm, 'reset_host_silk'):
+        _nm.reset_host_silk()
     downwash_active[0] = False
     downwash_strength[0] = 0.0
     downwash_x[0] = 0.0
@@ -4013,8 +4243,13 @@ def reset_match():
         deactivate_bomb()
 
     # Reset landmine hazard state
-    global mine_mode
+    global mine_mode, chain_mine_mode, geyser_mode, geyser_time, geyser_epoch, geyser_spots
     mine_mode = False
+    chain_mine_mode = False
+    geyser_mode = False
+    geyser_time = 0.0
+    geyser_epoch = random.randrange(1, 1 << 30)
+    geyser_spots = None
     clear_all_mines()
 
     # Reset tornado hazard state
@@ -4976,6 +5211,7 @@ SILK_COST_PER_SPAWN = 0.2    # Charge cost per silk spawn (0.4 total per frame)
 silk_charge = [SILK_MAX_CHARGE] * 4  # Per slot (was _blue/_red scalars — P3/P4 couldn't fire)
 silk_ready_flash = [0.0] * 4     # >0 = the tank just filled: white flash (s left)
 _silk_released = [False] * 4     # release_beetle_silk already ran since the last count read
+silk_speed_net = [1.0] * 4       # host: each slot's silk speed multiplier, sent in INPUTS_ALL (v11)
 # SILK EFFECT CAPS (audit 2026-12-19, user: 60% max either way). Uncapped,
 # 20 floor strands = 2x spider speed and 100 strands = a beetle frozen solid
 SILK_SPIDER_BOOST_PER = 0.09     # spider speed per floor strand (ANY spider's silk) — 5% -> 9% (user 2026-12-19)
@@ -5430,7 +5666,7 @@ def check_spray_ball_collision():
     the bomb). Also detonates landmines hit by spray/venom (NOT silk — silk is
     a separate system and never reaches this path)."""
     active_balls = [_b for _b in balls + [bomb_ball] if _b.active]
-    _armed_mines = [_m for _m in mines if _m['age'] >= MINE_ARM_DELAY and _m.get('chain') is None] if mine_mode else []
+    _armed_mines = [_m for _m in mines if _m['age'] >= MINE_ARM_DELAY and _m.get('chain') is None] if (mine_mode or chain_mine_mode) else []
     if not active_balls and not _armed_mines:
         return
 
@@ -5531,11 +5767,12 @@ def process_spray_hits_batched(num_spray):
     fx = []
     if slot_mask:
         masks = pack[:, 0].astype(np.int32)
-        if masks.any():
+        if (masks & 0xFF).any():
             for _s in range(active_player_count):
                 if not (slot_mask >> _s) & 1:
                     continue
                 for _idx in np.nonzero(masks & (1 << _s))[0]:
+                    note_touch(_s, (int(masks[_idx]) >> 8) - 1)   # shooter = last toucher
                     _r = pack[_idx]
                     apply_spray_impact(beetles[_s], int(_idx),
                                        float(_r[1]), float(_r[2]), float(_r[3]),
@@ -5551,7 +5788,7 @@ def _spray_ball_and_mines_batched(pack, fx_out):
     """Ball + mine half of the batched spray pass (logic of
     check_spray_ball_collision, vectorized over the shared pack)."""
     active_balls = [_b for _b in balls + [bomb_ball] if _b.active]
-    _armed_mines = [_m for _m in mines if _m['age'] >= MINE_ARM_DELAY and _m.get('chain') is None] if mine_mode else []
+    _armed_mines = [_m for _m in mines if _m['age'] >= MINE_ARM_DELAY and _m.get('chain') is None] if (mine_mode or chain_mine_mode) else []
     if not active_balls and not _armed_mines:
         return
     if len(pack) == 0:
@@ -5590,6 +5827,9 @@ def _spray_ball_and_mines_batched(pack, fx_out):
         _idx = int(elig[_ri])
         _ball = active_balls[int(_bj)]
         _r = pack[_idx]
+        _sown = (int(_r[0]) >> 8) - 1   # shooter (owner bits) = ball's last toucher
+        if _sown >= 0:
+            _ball.last_touch = (_sown, physics_frame)
         vx, vy, vz = float(_r[4]), float(_r[5]), float(_r[6])
         _d = float(dist[_ri, _bj])
         _ddx, _ddy, _ddz = float(dx[_ri, _bj]), float(dy[_ri, _bj]), float(dz[_ri, _bj])
@@ -5727,9 +5967,13 @@ bomb_fuse_prev = None             # Previous positions (verlet integration)
 # Landmine state: each mine = dict(x, z, gx, gy, gz, age, chain) — chain is a
 # countdown to a staggered chain detonation, or None
 mine_mode = False
+chain_mine_mode = False   # CHAIN MINES hazard (its own toggle; both can run together)
 mines = []
 mine_spawn_timer = 0.0
+chain_spawn_timer = 0.0
 mine_pulse_phase = 0.0
+mine_fuse_timer = 0.0
+_mine_next_chain = 1     # chain ids (0 = a single mine)
 mine_hit_flag = ti.field(ti.i32, shape=())
 
 
@@ -5754,12 +5998,49 @@ def check_mine_contact(gx: ti.i32, gy: ti.i32, gz: ti.i32):
                     mine_hit_flag[None] = 1
 
 
-def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove):
+# BOMB BLAST WAVE (2026-12-19): the push used to land on everyone in the
+# detonation step while the shockwave ring takes ~0.3s to spread out — far
+# beetles flew before the ring reached them. Now each target is hit when
+# the expanding front reaches its CURRENT distance (front = radius x
+# t / BOMB_WAVE_TIME, matching spawn_bomb_blast's leading particles).
+BOMB_WAVE_TIME = 0.3
+MINE_WAVE_TIME = 0.12   # mines: small blast, you're usually on top -> snappy wave
+blast_waves = []   # pending: dict(x, y, z, radius, args, edge_floor, t, done)
+
+
+def queue_blast_wave(bx, by, bz, radius, push, lift, pop, tip, shove, edge_floor=0.0, wave_time=None):
+    blast_waves.append(dict(x=bx, y=by, z=bz, radius=radius,
+                            args=(push, lift, pop, tip, shove), edge_floor=edge_floor,
+                            t=0.0, done=set(), wt=wave_time or BOMB_WAVE_TIME))
+
+
+def tick_blast_waves(dt):
+    """Per physics step: hit every target the wave front has just reached."""
+    if not blast_waves:
+        return
+    for _w in list(blast_waves):
+        _w['t'] += dt
+        _front = _w['radius'] * min(1.0, _w['t'] / _w['wt'])
+        for _t in hazard_targets():
+            if id(_t) in _w['done'] or not _t.active or _t.is_falling:
+                continue
+            _dx = _t.x - _w['x']
+            _dy = _t.y - _w['y']
+            _dz = _t.z - _w['z']
+            if _dx * _dx + _dy * _dy + _dz * _dz <= _front * _front:
+                _w['done'].add(id(_t))
+                apply_radial_blast(_w['x'], _w['y'], _w['z'], _w['radius'], *_w['args'],
+                                   edge_floor=_w['edge_floor'], only=_t)
+        if _w['t'] >= _w['wt']:
+            blast_waves.remove(_w)
+
+
+def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove, edge_floor=0.0, only=None):
     """SHARED comedy-blast physics (bomb + mines): quadratic falloff, vertical
     geometry (above = launched, under an airburst = slammed down), beetle
     forces in the engine's language (knockback window + pending_lift), balls
     raw, everything / hazard_weight, slide-only aftermath."""
-    for _t in hazard_targets():
+    for _t in (hazard_targets() if only is None else (only,)):
         if not _t.active or _t.is_falling:
             continue
         ddx = _t.x - bx
@@ -5768,7 +6049,9 @@ def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove):
         _d = math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
         if _d > radius:
             continue
-        falloff = 1.0 - (_d / radius) ** 2
+        # edge_floor: minimum strength at the blast edge (bomb 0.3: the outer
+        # ring of the visual used to do ~nothing; mines keep 0 = unchanged)
+        falloff = edge_floor + (1.0 - edge_floor) * (1.0 - (_d / radius) ** 2)
         _dh = math.sqrt(ddx * ddx + ddz * ddz)
         if _dh > 0.5:
             dir_x, dir_z = ddx / _dh, ddz / _dh
@@ -5851,23 +6134,142 @@ def spawn_mine():
         return
 
 
-def _place_mine(mid, sx, sz, gx, gy, gz):
+def spawn_mine_chain(n):
+    """Host: place a CHAIN of n linked mines along a winding fuse line on
+    floor-validated spots (same spot list + clearances as single mines; works
+    on every arena). Shortens to fit; under 3 links -> a single mine."""
+    global bomb_landing_spots, _mine_next_id, _mine_next_chain
+    if bomb_landing_spots is None:
+        bomb_landing_spots = _build_bomb_landing_spots()
+    _sp = _spots_on_remaining_floor(bomb_landing_spots)
+    if not _sp:
+        return
+    P = np.asarray(_sp, dtype=np.float32)
+    ok = np.ones(len(P), dtype=bool)
+    for _s in range(active_player_count):          # same clearances as spawn_mine
+        if beetles[_s].active:
+            ok &= (P[:, 0] - beetles[_s].x) ** 2 + (P[:, 1] - beetles[_s].z) ** 2 >= 144.0
+    for _b in balls + [bomb_ball]:
+        if _b.active:
+            ok &= (P[:, 0] - _b.x) ** 2 + (P[:, 1] - _b.z) ** 2 >= 36.0
+    for _om in mines:
+        ok &= (P[:, 0] - _om['x']) ** 2 + (P[:, 1] - _om['z']) ** 2 >= 64.0
+
+    def _cell(ix):
+        _sx, _sz = float(P[ix, 0]), float(P[ix, 1])
+        _gx, _gz = int(_sx + 64.0), int(_sz + 64.0)
+        _fl = float(floor_height_np[_gx, _gz])
+        if _fl < -500.0:
+            return None
+        _gy = int(_fl + RENDER_Y_OFFSET) + 1
+        if not (0 <= _gy < 127) or simulation.voxel_type[_gx, _gy, _gz] != 0:
+            return None
+        return (_sx, _sz, _gx, _gy, _gz)
+
+    _l0, _l1 = MINE_CHAIN_LINK
+    _cos_bend = math.cos(math.radians(MINE_CHAIN_BEND))
+    best = []
+    for _try in range(6):                          # a few starts: keep the longest chain
+        cand = np.flatnonzero(ok)
+        if len(cand) == 0:
+            break
+        start = int(cand[random.randrange(len(cand))])
+        c0 = _cell(start)
+        if c0 is None:
+            continue
+        chain = [c0]
+        heading = None
+        while len(chain) < n:
+            px, pz = chain[-1][0], chain[-1][1]
+            d2 = (P[:, 0] - px) ** 2 + (P[:, 1] - pz) ** 2
+            m = ok & (d2 >= _l0 * _l0) & (d2 <= _l1 * _l1)
+            for c in chain[:-1]:                    # never crowd an earlier member
+                m &= (P[:, 0] - c[0]) ** 2 + (P[:, 1] - c[1]) ** 2 >= _l0 * _l0
+            if heading is not None:                 # a line, not a blob
+                dx, dz = P[:, 0] - px, P[:, 1] - pz
+                fwd = (dx * heading[0] + dz * heading[1]) / np.maximum(np.sqrt(dx * dx + dz * dz), 1e-3)
+                mf = m & (fwd >= _cos_bend)
+                if mf.any():
+                    m = mf
+            idx = np.flatnonzero(m)
+            nxt = None
+            for _k in range(min(6, len(idx))):
+                c = _cell(int(idx[random.randrange(len(idx))]))
+                if c is not None:
+                    nxt = c
+                    break
+            if nxt is None:
+                break
+            _hl = math.hypot(nxt[0] - px, nxt[1] - pz)
+            heading = ((nxt[0] - px) / _hl, (nxt[1] - pz) / _hl)
+            chain.append(nxt)
+        if len(chain) > len(best):
+            best = chain
+        if len(best) >= n:
+            break
+    if not best:
+        return
+    if len(best) < 3:
+        best = best[:1]                            # too cramped for a chain: a single mine
+    ids = []
+    for _c in best:
+        ids.append(_mine_next_id)
+        _mine_next_id = (_mine_next_id + 1) % 65536
+    cid = 0
+    if len(best) >= 3:
+        cid = _mine_next_chain
+        _mine_next_chain = _mine_next_chain % 65000 + 1
+    for _j, (_sx, _sz, _gx, _gy, _gz) in enumerate(best):
+        _links = [ids[_j - 1]] if _j > 0 else []
+        if cid and _j < len(best) - 1:
+            _links.append(ids[_j + 1])
+        _place_mine(ids[_j], _sx, _sz, _gx, _gy, _gz, cid, _links if cid else ())
+        if _is_net_host():
+            network_manager.send_hazard_event(NET_HZ_MINE_SPAWN, _mine_spawn_payload(mines[-1]))
+
+
+def _mine_fuse_fx(_m):
+    """Detonation: a spark runs down each link to every still-live linked
+    neighbor, arriving as it goes off (host AND guest — visual only)."""
+    if not _m.get('chain_id') or not _m.get('links'):
+        return
+    rows = []
+    for _lid in _m['links']:
+        _n = _mine_by_id(_lid)
+        if _n is None or _n.get('dead') or _n is _m:
+            continue
+        rows.append((_m['x'], float(_m['gy']) + 1.5, _m['z'], _n['x'], _n['z'], MINE_CHAIN_DELAY))
+    if rows:
+        spawn_fuse_fx_batch(np.asarray(rows, dtype=np.float32), len(rows), 1)
+
+
+def _place_mine(mid, sx, sz, gx, gy, gz, chain_id=0, links=()):
     """Stamp a mine's voxels + register it + materialize puff. Shared by the
-    host's spawn_mine and the guest's HZ_MINE_SPAWN handler."""
+    host's spawn_mine and the guest's HZ_MINE_SPAWN handler. chain_id > 0 =
+    a CHAIN mine (amber edge; links = the linked neighbors' ids)."""
     for _mdx, _mdy, _mdz, _mty in MINE_SHAPE:
         if simulation.voxel_type[gx + _mdx, gy + _mdy, gz + _mdz] == 0:
             simulation.voxel_type[gx + _mdx, gy + _mdy, gz + _mdz] = \
                 simulation.MINE_CORE if _mty == 'eye' else simulation.MINE
+    if chain_id:
+        for _edx in (-1, 0, 1):
+            for _edz in (-1, 0, 1):
+                if _edx or _edz:   # the pad's outer ring (+ prongs above it)
+                    simulation.chain_mine_mask[gx + _edx, gz + _edz] = 1
     mines.append({'id': mid, 'x': sx, 'z': sz,
                   'gx': gx, 'gy': gy, 'gz': gz,
-                  'age': 0.0, 'chain': None, 'spark_t': 0.0})
+                  'age': 0.0, 'chain': None, 'spark_t': 0.0,
+                  'chain_id': chain_id, 'links': [l for l in links if l is not None]})
     # Materialize puff: small red ring pop
     spawn_portal_ring(sx, float(gy), sz, 0.0, 1.0, 0.0,
                       0.0, 2.5, 10, 1, 1.0, 0.25, 0.15, 0.0, 0.0)
 
 
 def _mine_spawn_payload(m):
-    return struct.pack('>Hffhhh', m['id'], m['x'], m['z'], m['gx'], m['gy'], m['gz'])
+    # v12: + chain id (0 = single) + up to 2 linked neighbor ids (0xFFFF = none)
+    _lk = (list(m.get('links', [])) + [0xFFFF, 0xFFFF])[:2]
+    return struct.pack('>HffhhhHHH', m['id'], m['x'], m['z'], m['gx'], m['gy'], m['gz'],
+                       m.get('chain_id', 0) & 0xFFFF, _lk[0] & 0xFFFF, _lk[1] & 0xFFFF)
 
 
 def _mine_by_id(mid):
@@ -5886,7 +6288,8 @@ def net_guest_mine_spawn(payload):
     mid, sx, sz, gx, gy, gz = struct.unpack('>Hffhhh', payload[:16])
     if _mine_by_id(mid) is not None:
         return
-    _place_mine(mid, sx, sz, gx, gy, gz)
+    _cid, _l0, _l1 = (struct.unpack('>HHH', payload[16:22]) if len(payload) >= 22 else (0, 0xFFFF, 0xFFFF))
+    _place_mine(mid, sx, sz, gx, gy, gz, _cid, [l for l in (_l0, _l1) if l != 0xFFFF])
 
 
 def net_guest_mine_detonate(payload):
@@ -5920,6 +6323,298 @@ def net_guest_mine_defuse(payload):
     mines = [m for m in mines if m is not _m]
 
 
+def _mine_net():
+    """Game-options hazard-bits byte: bit0 mines, bit1 chain mines, bit2 geysers (v13)."""
+    return (1 if mine_mode else 0) | (2 if chain_mine_mode else 0) | (4 if geyser_mode else 0)
+
+
+def geyser_place():
+    """Deterministic geyser spots for the current floor (same floor + seed on
+    every PC = same spots, no network event): void cells GEYSER_GAP from the
+    floor, spread out by farthest-point sampling."""
+    global geyser_spots, _geyser_floor_ref
+    _geyser_floor_ref = floor_height_np
+    fl = floor_height_np > -500.0
+    if not fl.any():
+        geyser_spots = []
+        return
+    _g0, _g1 = int(GEYSER_GAP[0]), int(GEYSER_GAP[1])
+    cand = ~fl & _bb_dilate(fl, _g1) & ~_bb_dilate(fl, _g0)
+    _m = int(GEYSER_RADIUS) + 3
+    cand[:_m, :] = False
+    cand[-_m:, :] = False
+    cand[:, :_m] = False
+    cand[:, -_m:] = False
+    pts = np.argwhere(cand)
+    if len(pts) == 0:
+        geyser_spots = []
+        return
+    rng = random.Random(hazard_seed * 7919 + len(pts) + geyser_epoch * 104729)
+    # HOLES first: void enclosed by floor (not connected to the grid border).
+    # Spread-out picking alone always chose the outer rim (no hole geysers)
+    _vl, _vlabs, _vc = _bb_stats(~fl)
+    _border = set(np.unique(np.concatenate([_vl[0, :], _vl[-1, :], _vl[:, 0], _vl[:, -1]])).tolist())
+    _in_hole = np.array([_vl[p0, p1] not in _border for p0, p1 in pts], dtype=bool)
+    _hole_pts = pts[_in_hole]
+    if len(_hole_pts):
+        chosen = [_hole_pts[rng.randrange(len(_hole_pts))]]
+    else:
+        chosen = [pts[rng.randrange(len(pts))]]
+    dmin = np.sqrt(((pts - chosen[0]) ** 2).sum(axis=1))
+    _want = geyser_target_count()
+    while len(chosen) < _want:
+        k = int(np.argmax(dmin))
+        if dmin[k] < 2.0 * GEYSER_RADIUS + 4.0:
+            break
+        chosen.append(pts[k])
+        dmin = np.minimum(dmin, np.sqrt(((pts - pts[k]) ** 2).sum(axis=1)))
+    # save push aims at the nearest SOLID floor (thick enough to land on), not a
+    # thin tip it would overshoot (star / tri-star / hourglass points)
+    global _geyser_solid_pts
+    _solid = _bb_erode(fl, 4)
+    floor_pts = np.argwhere(_solid if _solid.any() else fl).astype(np.float32)
+    _geyser_solid_pts = floor_pts - 64.0 + 0.5      # world xz of landable floor
+    out = []
+    for c in chosen:
+        d = ((floor_pts - c) ** 2).sum(axis=1)
+        nf = floor_pts[int(np.argmin(d))]
+        ix, iz = float(nf[0] - c[0]), float(nf[1] - c[1])
+        il = max(1e-3, math.hypot(ix, iz))
+        out.append((float(c[0]) - 64.0 + 0.5, float(c[1]) - 64.0 + 0.5, ix / il, iz / il))
+    geyser_spots = out
+
+
+def _geyser_phase(i):
+    """(state, value, cycle): state 0 dormant, 1 build (value = progress 0-1),
+    2 erupting (value = seconds into the eruption)."""
+    period = GEYSER_DORMANT + GEYSER_BUILD + GEYSER_ERUPT
+    t = geyser_time - i * period / max(1, len(geyser_spots or ())) + period   # stagger
+    cyc = int(t // period)
+    ph = t - cyc * period
+    if ph < GEYSER_DORMANT:
+        return 0, 0.0, cyc
+    if ph < GEYSER_DORMANT + GEYSER_BUILD:
+        return 1, (ph - GEYSER_DORMANT) / GEYSER_BUILD, cyc
+    return 2, ph - GEYSER_DORMANT - GEYSER_BUILD, cyc
+
+
+def _geyser_top(te):
+    """Column top (physics y above floor) at te seconds into the eruption."""
+    if te < GEYSER_RISE:
+        return GEYSER_HEIGHT * te / GEYSER_RISE
+    return GEYSER_HEIGHT      # no retract (user): the jet DISSIPATES at full height instead
+
+
+def geyser_step(fx_frame):
+    """Per physics step: column physics for erupting geysers; once per frame
+    (fx_frame) the visuals for all of them in ONE launch."""
+    global _geyser_ring_t
+    if geyser_spots is None or _geyser_floor_ref is not floor_height_np:
+        geyser_place()
+    if not geyser_spots:
+        return
+    fx_rows = []
+    if fx_frame:
+        _geyser_ring_t += PHYSICS_TIMESTEP
+    ring_tick = fx_frame and _geyser_ring_t >= 0.3
+    if ring_tick:
+        _geyser_ring_t = 0.0
+    targets = None
+    for gi, (gx, gz, ix, iz) in enumerate(geyser_spots):
+        st, val, cyc = _geyser_phase(gi)
+        if st == 0:
+            if ring_tick:
+                fx_rows.append((gx, gz, GEYSER_RADIUS, 0.0, 0.0, 0.0, 1.0))
+            continue
+        if st == 1:
+            if fx_frame:
+                fx_rows.append((gx, gz, GEYSER_RADIUS, 1.0, val, 0.0, 1.0))
+            continue
+        # ---- ERUPTING
+        if _geyser_cycle_seen.get(gi) != cyc:
+            _geyser_cycle_seen[gi] = cyc
+            geyser_diag['eruptions'] += 1
+            fx_rows.append((gx, gz, GEYSER_RADIUS, 3.0, 0.0, 0.0, 1.0))   # BURST out of the hole
+        top = _geyser_top(val)
+        _fade_t0 = GEYSER_ERUPT - GEYSER_FALL
+        _fade = max(0.0, (val - _fade_t0) / GEYSER_FALL) if val > _fade_t0 else 0.0
+        if _fade > 0.0 and _geyser_fade_seen.get(gi) != cyc:
+            _geyser_fade_seen[gi] = cyc
+            fx_rows.append((gx, gz, GEYSER_RADIUS, 6.0, max(0.5, top - GEYSER_VISUAL_TRIM), 0.0, 1.0))   # head bursts out
+        if fx_frame and top > 0.5 and _fade < 1.0:
+            # front-loaded: dense gush at the start, thinning out naturally
+            _dens = max(0.12, GEYSER_JET_GUSH * math.exp(-val / GEYSER_JET_DECAY))
+            fx_rows.append((gx, gz, GEYSER_RADIUS, 2.0, max(0.5, top - GEYSER_VISUAL_TRIM), _fade, _dens))
+        if top <= 0.2:
+            continue
+        hit = _geyser_hit.get(gi)
+        if hit is None or hit[0] != cyc:
+            hit = (cyc, set(), set())   # (eruption, pushed this eruption, came OUT = done this eruption)
+            _geyser_hit[gi] = hit
+        if targets is None:
+            targets = hazard_targets()
+        # beetles: voxel-exact scan, only if one is anywhere near the column
+        near = False
+        for s in range(active_player_count):
+            b = beetles[s]
+            if b.active and (b.x - gx) ** 2 + (b.z - gz) ** 2 < (GEYSER_PUSH_RADIUS + 30.0) ** 2 \
+                    and b.y > GEYSER_BOTTOM - 4.0:
+                near = True
+                break
+        # PULSE: one-shot fling, only while the jet is shooting up
+        if near and GEYSER_FLING_DELAY <= val < GEYSER_FLING_DELAY + GEYSER_FLING_WINDOW:
+            geyser_column_scan(float(gx), float(gz), float(GEYSER_PUSH_RADIUS),
+                               int(RENDER_Y_OFFSET + GEYSER_BOTTOM), int(RENDER_Y_OFFSET + GEYSER_HEIGHT) + 1)
+            res = geyser_scan_out.to_numpy()
+            for s in range(active_player_count):
+                b = beetles[s]
+                n = res[s, 0]
+                if n < 1.0 or not b.active or id(b) in hit[1]:
+                    continue
+                if b.is_falling and b.y < GEYSER_SAVE_DEPTH:
+                    continue   # past saving
+                hit[1].add(id(b))
+                f = min(1.0, n / GEYSER_FULL_CELLS)      # n = wet OUTLINE cells
+                # TIMING POWER: caught in the dense gush = full hit, later in the
+                # window = weaker, down to GEYSER_LATE_POWER (matches the jet thinning)
+                _tp = 1.0 - (1.0 - GEYSER_LATE_POWER) * min(1.0, max(0.0, (val - GEYSER_FLING_DELAY) / GEYSER_FLING_WINDOW))
+                # power folds into the weight divisor -> the up AND outward fling scale
+                hw = hazard_weight(b) / max(0.05, _tp)
+                _rescue = (b.is_falling or getattr(b, 'no_floor_below', False) or edge_lip_time[s] > 0.0)
+                if GEYSER_RESCUE and _rescue and _geyser_solid_pts is not None and len(_geyser_solid_pts):
+                    # RESCUE: full fling, tumble cancelled, AIMED at solid floor
+                    _vy0 = GEYSER_FLING_UP / hw
+                    b.vy = max(b.vy, 0.0) + _vy0
+                    b.launch_vy_cap = b.vy
+                    b.launch_vy_timer = 0.6
+                    _d2 = (_geyser_solid_pts[:, 0] - b.x) ** 2 + (_geyser_solid_pts[:, 1] - b.z) ** 2
+                    _k = int(np.argmin(_d2))
+                    _tx, _tz = float(_geyser_solid_pts[_k, 0]), float(_geyser_solid_pts[_k, 1])
+                    _dx, _dz = _tx - b.x, _tz - b.z
+                    _dl = max(1e-3, math.hypot(_dx, _dz))
+                    # flight time until back down at FLOOR height (y = 0): y + vy*t - g*t^2/2 = 0
+                    _g = max(1.0, physics_params.get("GRAVITY", 112.0))
+                    _disc = b.vy * b.vy + 2.0 * _g * float(b.y)
+                    _air = max(0.3, (b.vy + math.sqrt(max(0.0, _disc))) / _g)
+                    _vin = min(GEYSER_RESCUE_MAX_IN, (_dl + GEYSER_RESCUE_MARGIN) / _air)
+                    b.vx = _dx / _dl * _vin              # replaces the over-the-edge momentum
+                    b.vz = _dz / _dl * _vin
+                    b.pitch_velocity = 0.0               # cancel the tumble...
+                    b.roll_velocity = 0.0
+                    b.pitch_velocity += -(_dx / _dl) * GEYSER_FLING_SPIN    # ...then the clean ~45 deg tip
+                    b.roll_velocity += (_dz / _dl) * GEYSER_FLING_SPIN
+                    b.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _vin)
+                    b.knockback_timer = max(physics_params.get("KNOCKBACK_GRACE", 0.5), _air)
+                    b.on_ground = False
+                    edge_lip_time[s] = 0.0
+                    geyser_diag['rescues'] = geyser_diag.get('rescues', 0) + 1
+                    if b.is_falling:
+                        b.is_falling = False
+                        geyser_diag['saves'] += 1
+                    continue
+                # TUMBLING (2026-12-21): tipping over the edge, falling or spinning
+                # -> a stronger push back to the board (and a sliver counts)
+                _tumbling = _rescue or math.hypot(b.pitch_velocity, b.roll_velocity) > GEYSER_TUMBLE_SPIN
+                if _tumbling:
+                    f = max(f, GEYSER_TUMBLE_MIN_WET)
+                _in = GEYSER_FLING_IN * (GEYSER_TUMBLE_IN_MULT if _tumbling else 1.0)
+                # PUSH DIRECTION: away from the geyser center, toward THIS beetle
+                # (a hole geyser's far side used to throw you across / into it)
+                _rx, _rz = b.x - gx, b.z - gz
+                _rd = math.hypot(_rx, _rz)
+                _side = 1.0
+                if _tumbling or b.y < -1.0:
+                    # in the hole / tumbling: full push toward the solid floor NEAREST
+                    # THIS BEETLE (an edge geyser's outer half must not push you further out)
+                    _px, _pz = ix, iz
+                    if _geyser_solid_pts is not None and len(_geyser_solid_pts):
+                        _nd2 = (_geyser_solid_pts[:, 0] - b.x) ** 2 + (_geyser_solid_pts[:, 1] - b.z) ** 2
+                        _nk = int(np.argmin(_nd2))
+                        _nx, _nz = float(_geyser_solid_pts[_nk, 0]) - b.x, float(_geyser_solid_pts[_nk, 1]) - b.z
+                        _nl = math.hypot(_nx, _nz)
+                        if _nl > 0.5:
+                            _px, _pz = _nx / _nl, _nz / _nl
+                else:
+                    # standing / straddling at floor level: the closer your center is
+                    # to the geyser's, the less sideways (both sides cancel -> up)
+                    if _rd > 0.5:
+                        _px, _pz = _rx / _rd, _rz / _rd
+                    else:
+                        _px, _pz = ix, iz
+                    _side = min(1.0, _rd / (GEYSER_PUSH_RADIUS * 0.5))
+                # FLING: up + back toward solid floor, scaled by how wet you are
+                b.vy = max(b.vy, 0.0) + GEYSER_FLING_UP * f / hw
+                b.launch_vy_cap = b.vy                   # let the fling through the 20 outlier cap
+                b.launch_vy_timer = 0.6
+                b.vx += _px * _in * f * _side / hw
+                b.vz += _pz * _in * f * _side / hw
+                if _tumbling:
+                    geyser_diag['tumble_pushes'] = geyser_diag.get('tumble_pushes', 0) + 1
+                if _tumbling or b.y < 0.0:
+                    geyser_save_t[s] = GEYSER_SAVE_GRACE   # let the save STICK (see GEYSER_SAVE_GRACE)
+                    edge_lip_time[s] = 0.0
+                if _rescue:
+                    # RIGHTING: caught while tipping / falling -> the hit turns
+                    # you back toward upright (no 45 deg tip, no partial kick)
+                    def _wrap(_a):
+                        return (_a + math.pi) % (2.0 * math.pi) - math.pi
+                    b.pitch_velocity = -_wrap(b.pitch) * GEYSER_RIGHTING
+                    b.roll_velocity = -_wrap(b.roll) * GEYSER_RIGHTING
+                else:
+                    # TILT: the side facing the geyser lifts (~45 deg as you fly back)
+                    b.pitch_velocity += -_px * GEYSER_FLING_SPIN * f * _side * _tp
+                    b.roll_velocity += _pz * GEYSER_FLING_SPIN * f * _side * _tp
+                # partial dip (a horn / butt over the hole): that end kicks up
+                if f < GEYSER_TIP_MAX_WET and not _rescue:
+                    cxw, czw = res[s, 1] / n, res[s, 3] / n
+                    lx, lz = cxw - b.x, czw - b.z
+                    _ll = math.hypot(lx, lz)
+                    if _ll > 0.5:   # DIRECTION only, at the reference end-dip strength
+                        lx, lz = lx / _ll * GEYSER_TIP_REF_LEVER, lz / _ll * GEYSER_TIP_REF_LEVER
+                        b.pitch_velocity += lx * GEYSER_FLING_TIP * (1.0 - f) / max(b.pitch_inertia, 0.1)
+                        b.roll_velocity -= lz * GEYSER_FLING_TIP * (1.0 - f) / max(b.roll_inertia, 0.1)
+                _pkb = getattr(b, 'knockback_cap_hit', 0.0) if getattr(b, 'knockback_timer', 0.0) > 0.0 else 0.0
+                b.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _in * f * _side / hw, _pkb)
+                # carry window = the WHOLE flight (until back down at floor height):
+                # the 0.5s grace let the walk clamp cut the outward speed mid-air ->
+                # flung out, then dropped straight down (2026-12-21)
+                _gg = max(1.0, physics_params.get("GRAVITY", 112.0))
+                _flight = (b.vy + math.sqrt(max(0.0, b.vy * b.vy + 2.0 * _gg * float(b.y)))) / _gg
+                b.knockback_timer = max(physics_params.get("KNOCKBACK_GRACE", 0.5), _flight + 0.1)
+                b.on_ground = False
+                geyser_diag['launch_full' if f > 0.6 else 'launch_partial'] += 1
+                if b.is_falling:
+                    b.is_falling = False                 # SAVED: back to normal play
+                    edge_lip_time[s] = 0.0
+                    geyser_diag['saves'] += 1
+        # balls + bomb: center inside the column
+        for t in targets:
+            if t.horn_type != "ball" or not t.active:
+                continue
+            if (GEYSER_FLING_DELAY <= val < GEYSER_FLING_DELAY + GEYSER_FLING_WINDOW and id(t) not in hit[1]
+                    and (t.x - gx) ** 2 + (t.z - gz) ** 2 < GEYSER_PUSH_RADIUS ** 2 and GEYSER_BOTTOM < t.y < GEYSER_HEIGHT):
+                hit[1].add(id(t))
+                geyser_diag['balls'] += 1
+                _btp = 1.0 - (1.0 - GEYSER_LATE_POWER) * min(1.0, max(0.0, (val - GEYSER_FLING_DELAY) / GEYSER_FLING_WINDOW))
+                t.vy = max(t.vy, 0.0) + GEYSER_FLING_UP * _btp
+                _brx, _brz = t.x - gx, t.z - gz
+                _brd = math.hypot(_brx, _brz)
+                _bpx, _bpz = (_brx / _brd, _brz / _brd) if _brd > GEYSER_CENTER_DEAD else (ix, iz)
+                t.vx += _bpx * GEYSER_FLING_IN * _btp
+                t.vz += _bpz * GEYSER_FLING_IN * _btp
+    if fx_rows:
+        spawn_geyser_fx_batch(np.asarray(fx_rows, dtype=np.float32), len(fx_rows))
+
+
+def clear_mines_of(chain):
+    """Remove only chain mines (chain=True) or only single mines (False)."""
+    global mines
+    for _m in mines:
+        if bool(_m.get('chain_id')) == chain:
+            clear_mine_voxel(_m)
+    mines = [m for m in mines if bool(m.get('chain_id')) != chain]
+
+
 def clear_all_mines():
     global mines, mine_spawn_timer
     for _m in mines:
@@ -5929,6 +6624,11 @@ def clear_all_mines():
 
 
 def clear_mine_voxel(_m):
+    if _m.get('chain_id'):
+        for _edx in (-1, 0, 1):
+            for _edz in (-1, 0, 1):
+                if _edx or _edz:
+                    simulation.chain_mine_mask[_m['gx'] + _edx, _m['gz'] + _edz] = 0
     for _mdx, _mdy, _mdz, _mty in MINE_SHAPE:
         _mv = simulation.voxel_type[_m['gx'] + _mdx, _m['gy'] + _mdy, _m['gz'] + _mdz]
         if _mv == simulation.MINE or _mv == simulation.MINE_CORE:
@@ -5946,14 +6646,21 @@ def detonate_mine(_m):
     _my_render = float(_m['gy'])
     spawn_bomb_blast(_m['x'], _my_render, _m['z'], MINE_BLAST_RADIUS)
     spawn_spray_explosion(_m['x'], _my_render + 1.0, _m['z'], 1.0, 0.45, 0.1, 1.0)
-    apply_radial_blast(_m['x'], 0.5, _m['z'], MINE_BLAST_RADIUS,
-                       MINE_BLAST_PUSH, MINE_BLAST_LIFT, MINE_BLAST_POP,
-                       MINE_BLAST_TIP, MINE_SHOVE_FORCE)
+    queue_blast_wave(_m['x'], 0.5, _m['z'], MINE_BLAST_RADIUS,   # wave, like the bomb (snappy)
+                     MINE_BLAST_PUSH, MINE_BLAST_LIFT, MINE_BLAST_POP,
+                     MINE_BLAST_TIP, MINE_SHOVE_FORCE, wave_time=MINE_WAVE_TIME)
     # Chain: arm a short fuse on other live mines inside the blast radius.
     # Host/offline only — a guest's chained mines arrive as their own host
     # detonate events (already staggered)
+    _mine_fuse_fx(_m)   # spark(s) down the fuse line (visual, every PC)
     for _om in ([] if _is_net_guest() else mines):
         if _om is not _m and _om.get('chain') is None:
+            if _m.get('chain_id') and _om.get('chain_id') == _m['chain_id']:
+                # same chain: ONLY linked neighbors, one step per delay (a
+                # middle hit spreads both ways at the same pace)
+                if _om['id'] in _m.get('links', ()):
+                    _om['chain'] = MINE_CHAIN_DELAY
+                continue
             _cdx = _om['x'] - _m['x']
             _cdz = _om['z'] - _m['z']
             if _cdx * _cdx + _cdz * _cdz < MINE_BLAST_RADIUS ** 2:
@@ -5990,10 +6697,24 @@ def _build_bomb_landing_spots():
 def _spots_on_remaining_floor(spots):
     """Landing spots minus any cell the shrinking edge has removed (with the
     bomb/mine footprint margin of 4 — same probes the spot list was built with)."""
-    if shrink_radius is None or not spots:
+    if not spots:
         return spots
-    _lim = shrink_radius - 4.0
-    return [(x, z) for x, z in spots if x * x + z * z <= _lim * _lim]
+    out = spots
+    if shrink_radius is not None:
+        _lim = shrink_radius - 4.0
+        out = [(x, z) for x, z in out if x * x + z * z <= _lim * _lim]
+    # Board break: avoid this cycle's cut (warning + gap), 4-cell margin
+    _bb_end = (BOARD_BREAK_TELEGRAPH_DURATION + BOARD_BREAK_ANIM_DURATION
+               + BOARD_BREAK_GAP_DURATION + BOARD_BREAK_RESPAWN_DURATION)
+    if board_break_mode and board_break_pattern_spots and board_break_time < _bb_end and bb_mask_np.any():
+        _bad = _bb_dilate(bb_mask_np > 0, 4)
+        out = [(x, z) for x, z in out
+               if not _bad[min(127, max(0, int(x + 64.0))), min(127, max(0, int(z + 64.0)))]]
+    # Moving hole: keep mines/bomb off it (4 margin)
+    if hole_mode and not beetle_ball.active:
+        _hl = (HOLE_RADIUS + 4.0) ** 2
+        out = [(x, z) for x, z in out if (x - hole_x) ** 2 + (z - hole_z) ** 2 > _hl]
+    return out
 
 
 def begin_bomb_portal():
@@ -6005,6 +6726,8 @@ def begin_bomb_portal():
     global bomb_portal_vx, bomb_portal_vy, bomb_portal_vz, bomb_landing_spots
     _a = random.uniform(0.0, 6.28318)
     _pr = BOMB_PORTAL_R * simulation.arena_hazard_scale()  # stays at the board edge on resized arenas
+    if simulation.HAZARD_REACH_LIVE:   # ...but never past reach + 10 (the circle's spacing): 1.65x put it off the grid
+        _pr = min(_pr, simulation.HAZARD_REACH_LIVE + 10.0)
     bomb_portal_x = math.cos(_a) * _pr
     bomb_portal_z = math.sin(_a) * _pr
     bomb_portal_y = BOMB_PORTAL_HEIGHT
@@ -6173,21 +6896,22 @@ def explode_bomb():
     by_render = by + RENDER_Y_OFFSET
     # Visuals: core flash + a true shockwave radiating FROM the center out to
     # the blast radius (ground ring wave + rising dome, white-hot front)
-    spawn_comet_impact(bx, by_render + 1.0, bz)
+    spawn_comet_impact(bx, by_render + 1.0, bz, 1.0)
     spawn_spray_explosion(bx, by_render + 1.0, bz, 1.0, 0.45, 0.1, 1.0)
     spawn_spray_explosion(bx, by_render + 4.0, bz, 1.0, 0.3, 0.05, 1.0)
     # Visual wave 20% wider than the physics radius (2026-12-16: reads right
     # with the twice-buffed blast strength)
-    spawn_bomb_blast(bx, by_render, bz, BOMB_BLAST_RADIUS * 1.2)
+    spawn_bomb_blast(bx, by_render, bz, BOMB_BLAST_RADIUS * BOMB_VISUAL_RATIO)
     # Final fuse eruption: the tip blows its last sparks far and wide at the
     # moment of detonation (urgency past 1 = extra-fast, extra-far; the one
     # rope voxel this also appends lands in a buffer that resets pre-render)
     if bomb_fuse_pts is not None:
         append_fuse_to_assembly(1, 26, 1.7)
     # Forces via the SHARED radial-blast helper (also used by landmines)
-    apply_radial_blast(bx, by, bz, BOMB_BLAST_RADIUS,
-                       BOMB_BLAST_PUSH, BOMB_BLAST_LIFT, BOMB_BLAST_POP,
-                       BOMB_BLAST_TIP, BOMB_SHOVE_FORCE)
+    # Wave: each target is hit when the visible ring reaches it (tick_blast_waves)
+    queue_blast_wave(bx, by, bz, BOMB_BLAST_RADIUS * BOMB_VISUAL_RATIO,   # physics reaches the visual edge
+                     BOMB_BLAST_PUSH, BOMB_BLAST_LIFT, BOMB_BLAST_POP,
+                     BOMB_BLAST_TIP, BOMB_SHOVE_FORCE, edge_floor=BOMB_EDGE_FLOOR)
     # The bomb's blast sets off mines in range (staggered chain) — and mines
     # launch the bomb right back WITHOUT touching its fuse (user call: the
     # bomb should fly from a mine, still burning, never skip to detonation)
@@ -6299,6 +7023,54 @@ def net_guest_ufo_release(payload):
         ufo_prev_x, ufo_prev_z = _hx, _hz
 
 
+def net_guest_hazard_clocks(payload):
+    """Guest: adopt the host's hazard clocks (+ one-way latency). Continuous
+    hazards snap. Cycle hazards (comet, board break): same cycle -> snap the
+    in-cycle time; DIFFERENT cycle -> rewind to just before that cycle's start
+    so the normal first-frame code regenerates the same seeded pattern next
+    step (the in-cycle time is then fixed by the following snapshot)."""
+    global tornado_time, tornado_phase, sandstorm_time, ice_time, hole_time
+    global comet_time, comet_cycle_count, comet_current_cycle_len
+    global board_break_time, board_break_cycle_count, board_break_current_cycle_len, geyser_time
+    global geyser_epoch, geyser_spots
+    if len(payload) < 44:
+        return
+    if len(payload) >= 48 and geyser_mode:
+        geyser_time = struct.unpack('>f', payload[44:48])[0] + _net_one_way_s()
+    if len(payload) >= 52 and geyser_mode:
+        _ge = struct.unpack('>I', payload[48:52])[0]
+        if _ge != geyser_epoch:
+            geyser_epoch = _ge          # host's layout roll -> same spots here
+            geyser_spots = None
+    (_tt, _tp, _st, _it, _ht, _ct, _cc, _cl, _bt, _bc, _bl) = struct.unpack('>ffffffIffIf', payload[:44])
+    _lat = _net_one_way_s()
+    if tornado_mode:
+        tornado_time = _tt + _lat
+        tornado_phase = _tp + _lat * TORNADO_MOVE_SPEED
+    if sandstorm_mode:
+        sandstorm_time = _st + _lat
+    if ice_mode:
+        ice_time = _it + _lat
+    if hole_mode:
+        hole_time = _ht + _lat
+    if comet_mode:
+        comet_current_cycle_len = _cl
+        if _cc == comet_cycle_count:
+            comet_time = min(_ct + _lat, _cl - PHYSICS_TIMESTEP)
+        elif _cc > 0:
+            comet_cycle_count = _cc - 1   # next step's first-frame block -> host's cycle
+            comet_time = 0.0
+    if board_break_mode:
+        if _bc == board_break_cycle_count:
+            board_break_current_cycle_len = _bl
+            board_break_time = min(_bt + _lat, _bl - PHYSICS_TIMESTEP)
+        else:
+            # wrap next step into the host's cycle (count+1, seeded length,
+            # seeded pattern) — exactly the code path the host took
+            board_break_cycle_count = _bc - 1
+            board_break_time = board_break_current_cycle_len
+
+
 def net_guest_ufo_state(payload):
     """v7 guest: periodic host snapshot. Keeps the UFO clock + saucer aligned
     (the guest's clock used to free-run and drift). Gentle when close, snaps
@@ -6380,6 +7152,8 @@ def _edge_near(x, z):
     if hole_mode and not beetle_ball.active and \
             (x - hole_x) ** 2 + (z - hole_z) ** 2 < (HOLE_RADIUS + EDGE_NEAR_WINDOW) ** 2:
         return True  # the moving hole is near: run the weight check
+    if board_break_active and not beetle_ball.active and bool(bb_mask_np[i0:i1, k0:k1].any()):
+        return True   # board break gap nearby: run the weight check
     return shrink_radius is not None and bool(shrink_mask_np[i0:i1, k0:k1].any())
 
 
@@ -6466,6 +7240,24 @@ edge_noenter_total = [0.0] * 4  # per slot: lift given this fall (reset when sup
 EDGE_RESUPPORT_MAX_TILT = 40.0  # deg; tipped further = committed to the fall
 EDGE_COG_ALLOW = 3.0           # weight allowance: floor within this DISTANCE of the COG still supports it
                                # (was 1 cell = 3x3 ~ 1-1.4; 2.5 = ~5% more overhang; 3.5 -> 4.0 -> 3.0 per user 2026-12-19)
+# NO POGO (2026-12-20, geyser trace): a flipped beetle whose LOWEST voxel is
+# a long horn / neck / tail pointing down was held up by that tip at the rim
+# (COG inside the weight allowance) -> stuck hopping 20 voxels up. Past
+# EDGE_POLE_TILT, a support point more than EDGE_POLE_DEPTH below the body
+# doesn't hold it: it falls until its back/side lands. (Back-down rests are
+# 6-9 below the body, side + legs ~10-11, so normal landings are untouched.)
+EDGE_POLE_TILT = 80.0
+EDGE_POLE_DEPTH = 12.0
+
+
+def _is_pole_support(b, lowest_y):
+    """Tilted past EDGE_POLE_TILT and resting on a point far below the body."""
+    if b.y - lowest_y <= EDGE_POLE_DEPTH:
+        return False
+    _t = math.degrees(math.acos(max(-1.0, min(1.0, math.cos(b.pitch) * math.cos(b.roll)))))
+    return _t > EDGE_POLE_TILT
+
+
 EDGE_NO_RETURN_Y = -5.0        # point of no return: below this y the fall is final (controls lock)
 EDGE_SCRAMBLE_GRIP = 1.0       # driving grip while tipping, at full leg contact (0 = none)
 EDGE_SCRAMBLE_FULL_LEGS = 4    # legs still touching floor for FULL scramble grip (fewer = less, 0 = none)
@@ -6568,7 +7360,7 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
     out = None
     edge_lip_time[slot] += PHYSICS_TIMESTEP
     _tilt = math.degrees(math.hypot(b.pitch, b.roll))
-    if hovering[slot] or board_break_active:
+    if hovering[slot] or (board_break_active and spawn_immunity[slot] > 0):
         state = 'skip_bb_hover'
     else:  # always measure: hinge, straddle AND scramble grip all read it
         _cg = edge_tip_cog[None]  # this beetle's COG (tipping kernel just ran)
@@ -6642,7 +7434,7 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
     if (EDGE_RIM_LANDING and out is not None and b.vy < -EDGE_RIM_LAND_SPEED
             and state not in ('skip_bb_hover',)):
         _penl = float(out[3]) + 0.5 - float(out[0])
-        if 0.0 < _penl <= EDGE_RIM_LAND_MAX_PEN:
+        if 0.0 < _penl <= EDGE_RIM_LAND_MAX_PEN and not _is_pole_support(b, float(out[0])):
             b.y += min(_penl, 1.0)
             b.vy = 0.0
             state = state + '+rimland'
@@ -6703,7 +7495,7 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
             _tip_trace_flush()
 
 
-def _cog_floor_height(cog_x, cog_z):
+def _cog_floor_height(cog_x, cog_z, bb_immune=False):
     """Floor height under the COG: highest floor within EDGE_COG_ALLOW
     voxels (round, any direction) of the COG — the weight allowance;
     shrink / moving-hole cells count as void."""
@@ -6724,12 +7516,73 @@ def _cog_floor_height(cog_x, cog_z):
         _hx = np.arange(i0, i1, dtype=np.float32)[:, None] - 64.0 - hole_x
         _hz = np.arange(k0, k1, dtype=np.float32)[None, :] - 64.0 - hole_z
         h = np.where(_hx * _hx + _hz * _hz < HOLE_RADIUS * HOLE_RADIUS, -1000.0, h)
+    # Board break gap = NORMAL edge (weight/COG + allowance, like the shrink and
+    # the moving hole). Spawn-immune beetles still stand on it (design)
+    if board_break_active and not beetle_ball.active and not bb_immune:
+        h = np.where(bb_mask_np[i0:i1, k0:k1] > 0, -1000.0, h)
     return float(h.max())
 shrink_r0 = 0.0                # measured outer reach of the current arena
+shrink_min_r_eff = 10.0        # floor-aware stop radius (shrink_measure_min_r)
 shrink_mask_np = np.zeros((128, 128), dtype=np.uint8)   # 1 = removed by the shrink
-bb_mask_np = np.zeros((128, 128), dtype=np.uint8)       # board break's own pattern
+bb_mask_np = np.zeros((128, 128), dtype=np.uint8)       # board break: cells CURRENTLY open (physics + render)
+bb_pattern_np = np.zeros((128, 128), dtype=np.uint8)    # this cycle's full cut
+bb_layer_np = np.zeros((128, 128), dtype=np.int32)      # rebuild order: 1 = touches floor, grows inward
+bb_layer_max = 0
+bb_rebuild_t = -1.0                                     # >= 0 while the gap is closing
+bb_rebuild_layer = 0                                    # layers restored so far (physics + visual)
+bb_rebuild_tiles_layer = 0.0                            # tiles launched up to this layer
+bb_lockin_done = False                                  # lock-in splash already played this rebuild
+
+
+def _bb_lockin_splash():
+    """Lock-in dust along the old cut line (once per rebuild)."""
+    global bb_lockin_done
+    if bb_lockin_done:
+        return
+    bb_lockin_done = True
+    _es = board_break_edge_spots
+    if _es:
+        for _ei in np.random.choice(len(_es), min(28, len(_es)), replace=False):
+            _gi, _gk = _es[_ei]
+            spawn_board_break_debris(float(_gi) - 64.0, float(_gk) - 64.0, 1.0)
+
+
+def _bb_rebuild_finish():
+    """Gap fully closed: floor solid + drawn (+ the lock-in splash if not played yet)."""
+    global board_break_active, bb_mask_np, bb_rebuild_t, bb_rebuild_layer
+    board_break_active = False
+    bb_mask_np = np.zeros((128, 128), dtype=np.uint8)
+    bb_rebuild_t = -1.0
+    bb_rebuild_layer = 0
+    renderer.board_break_mask_active[None] = 0
+    renderer.set_board_break_active(False)
+    upload_removed_floor_mask()
+    _bb_lockin_splash()
+
+
+def _bb_compute_layers(cut):
+    """Rebuild order for a cut: distance (in 4-neighbor steps) from the floor
+    that stays. Cut pieces touching no remaining floor close last."""
+    floor = floor_height_np > -500.0
+    stay = floor & ~cut
+    lay = np.zeros(cut.shape, dtype=np.int32)
+    grown = stay.copy()
+    k = 0
+    while True:
+        front = cut & _bb_step(grown, _BB_CROSS, False) & ~grown
+        if not front.any():
+            break
+        k += 1
+        lay[front] = k
+        grown |= front
+    left = cut & (lay == 0)
+    if left.any():
+        k += 1
+        lay[left] = k
+    return lay, k
 shrink_regrow_t = -1.0         # >= 0 while the reverse-regrow animation plays
 shrink_regrow_from = 0.0       # radius the regrow started from
+shrink_regrow_dur = 0.525      # this regrow's sweep time (shared rebuild rate)
 shrink_regrow_pending = False  # a death happened; waiting for every death-fall to finish
 shrink_regrow_tiles_r = 0.0    # regrow: tiles already launched up to this radius
 shrink_regrow_color = (0.5, 0.5, 0.5)  # floor color for the rising tiles
@@ -6761,6 +7614,22 @@ def shrink_measure_r0():
     """Outer reach of the current arena's floor (max cell-center distance)."""
     _fl = floor_height_np > -500.0
     return float(SHRINK_DIST[_fl].max()) if _fl.any() else 32.0
+
+
+def shrink_measure_min_r():
+    """Where the shrink must STOP on this arena (2026-12-19): keep at least the
+    circle's minimum AREA (pi*SHRINK_MIN_R^2 of floor), and on arenas whose
+    floor starts away from the center (donut ring, tri-pad pads) keep a ring
+    at least 12 wide (min path) — hole arenas used to lose ALL their floor."""
+    _fl = floor_height_np > -500.0
+    if not _fl.any():
+        return SHRINK_MIN_R
+    _d = np.sort(SHRINK_DIST[_fl])
+    _need = int(math.pi * SHRINK_MIN_R * SHRINK_MIN_R)
+    _r_area = float(_d[min(len(_d) - 1, _need)])
+    _r_in = float(_d[0])
+    _r_ring = _r_in + 12.0 if _r_in > 4.0 else 0.0
+    return max(SHRINK_MIN_R, _r_area, _r_ring)
 
 
 def shrink_set_radius(r):
@@ -7674,6 +8543,14 @@ def build_floor_height_cache():
     bomb_landing_spots = None  # Arena changed: bomb landing-spot list is stale
     build_floor_height_cache_kernel()
     floor_height_np = floor_height_cache.to_numpy()  # refresh the Python mirror
+    # Live hazard scale from the real floor (see simulation.arena_hazard_scale)
+    _hfl = floor_height_np > -500.0
+    if _hfl.any():
+        _hi, _hk = np.nonzero(_hfl)
+        _hd = np.sqrt((_hi - 64.0) ** 2 + (_hk - 64.0) ** 2)
+        simulation.HAZARD_SCALE_LIVE = float(np.percentile(_hd, 90)) / simulation.HAZARD_BASE_R90
+        simulation.HAZARD_REACH_LIVE = float(_hd.max())
+        simulation.HAZARD_SCALE_ARENA = simulation.CURRENT_ARENA
     # Invalidate Python-level position caches so they re-query the new Taichi cache.
     # Without this, a stale cached -1000 (no floor) can persist after arena rebuild,
     # causing entities to fall through the floor.
@@ -15614,6 +16491,10 @@ def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
                 a_cent = (vxh * vxh + vzh * vzh) / rv
                 simulation.debris_vel[idx].x -= (dxv / rv) * a_cent * dt
                 simulation.debris_vel[idx].z -= (dzv / rv) * a_cent * dt
+        elif simulation.debris_vortex[idx] == 3:
+            pass  # SMOKE (comet): floats — no gravity, no pull; drag + grey-fade do the rest
+        elif simulation.debris_vortex[idx] == 4:
+            pass  # FUSE dots / sparks: exact straight motion (no gravity, no drag below)
         elif simulation.debris_vortex[idx] == 2:
             # BUOYANT: no gravity, no pull — tractor-beam rings keep their slow
             # climb (gravity ate an 11 u/s rise in ~1.1s: rings stalled low).
@@ -15629,7 +16510,7 @@ def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
         # Apply air drag for more natural motion (slows particles over time).
         # Buoyant (==2) particles exempt: compounded over a 2.25s ring climb,
         # drag alone bled 85% of the rise speed
-        if simulation.debris_vortex[idx] != 2:
+        if simulation.debris_vortex[idx] != 2 and simulation.debris_vortex[idx] != 4:
             simulation.debris_vel[idx] *= air_drag
 
         simulation.debris_pos[idx] += simulation.debris_vel[idx] * dt
@@ -18415,12 +19296,277 @@ def spawn_comet_fx_batch(n: ti.i32):
             _comet_body_fx(comet_batch_data[c, 0], comet_batch_data[c, 1], comet_batch_data[c, 2],
                            comet_batch_data[c, 3], comet_batch_data[c, 4], comet_batch_data[c, 5])
 
+geyser_scan_out = ti.field(ti.f32, shape=(4, 4))   # per slot: voxel count, sum x, sum y, sum z
+
+
 @ti.kernel
-def spawn_comet_impact(x: ti.f32, y: ti.f32, z: ti.f32):
-    """Massive explosion on comet impact — big ring + fast sparks + upward column"""
+def geyser_column_scan(cx: ti.f32, cz: ti.f32, r: ti.f32, ybot: ti.i32, ytop: ti.i32):
+    """Every beetle voxel inside the geyser column (cylinder radius r, render
+    rows ybot..ytop): count + centroid per player slot."""
+    for s, c in ti.ndrange(4, 4):
+        geyser_scan_out[s, c] = 0.0
+    gx0 = ti.max(0, ti.cast(cx + 64.0 - r, ti.i32) - 1)
+    gx1 = ti.min(128, ti.cast(cx + 64.0 + r, ti.i32) + 2)
+    gz0 = ti.max(0, ti.cast(cz + 64.0 - r, ti.i32) - 1)
+    gz1 = ti.min(128, ti.cast(cz + 64.0 + r, ti.i32) + 2)
+    y0 = ti.max(0, ybot)
+    y1 = ti.min(128, ytop)
+    # FOOTPRINT (2026-12-21): count each x,z COLUMN once per slot (top-down
+    # outline), not every voxel — thin legs / a body side count as fairly as
+    # the dense head or butt over the same area
+    for i, k in ti.ndrange((gx0, gx1), (gz0, gz1)):
+        wx = ti.cast(i, ti.f32) - 64.0 + 0.5
+        wz = ti.cast(k, ti.f32) - 64.0 + 0.5
+        if (wx - cx) * (wx - cx) + (wz - cz) * (wz - cz) <= r * r:
+            m = 0
+            for j in range(y0, y1):
+                o = simulation.beetle_owner(simulation.voxel_type[i, j, k])
+                if o >= 0:
+                    m = m | (1 << o)
+            for o2 in ti.static(range(4)):
+                if (m >> o2) & 1:
+                    ti.atomic_add(geyser_scan_out[o2, 0], 1.0)
+                    ti.atomic_add(geyser_scan_out[o2, 1], wx)
+                    ti.atomic_add(geyser_scan_out[o2, 3], wz)
+
+
+@ti.kernel
+def spawn_geyser_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32):
+    """All geyser visuals in one launch. rows: (x, z, r, mode, a, b).
+    mode 0 DORMANT: steady cyan ring at floor height (the column's exact
+      width) + a slow steam wisp -> always readable.
+    mode 1 BUILD (a = progress): ring brightens, white foam boils up harder.
+    mode 2 ERUPTION (a = column top above floor): water streaks rising INSIDE
+      the column up to its current top, a spray crown fanning off the top,
+      mist at the base. Particles never leave the push zone except the crown
+      droplets falling back down."""
+    floor_y = RENDER_Y_OFFSET + 0.3 + GEYSER_BASE_Y   # the spout's base (4 below the floor)
+    for row in range(n):
+        x = rows[row, 0]
+        z = rows[row, 1]
+        r = rows[row, 2]
+        mode = ti.cast(rows[row, 3], ti.i32)
+        a = rows[row, 4]
+        cnt = 16
+        ns = 0   # mode 2 part counts: streaks / crown / mist / head
+        nc = 0
+        nm = 0
+        nh = 0
+        # (2026-12-21: eruption +25% denser in every part)
+        if mode == 1:
+            cnt = 14 + ti.cast(a * 12.5, ti.i32)
+        elif mode == 2:
+            # density (col 6) front-loads the streaks; fade (col 5) thins it all out
+            fd = rows[row, 5]
+            dn = rows[row, 6]
+            ns = ti.cast(28.0 * dn * (1.0 - fd), ti.i32)
+            nc = ti.cast(6.0 * ti.min(1.0, dn) * (1.0 - fd), ti.i32)
+            nm = ti.cast(4.0 * (1.0 - fd), ti.i32)
+            nh = 30 if fd <= 0.0 else 0
+            cnt = ns + nc + nm + nh
+        elif mode == 3:
+            cnt = 60
+        elif mode == 6:
+            cnt = 38
+        for k in range(cnt):
+            idx = ti.atomic_add(simulation.num_debris[None], 1)
+            if idx < simulation.MAX_DEBRIS:
+                simulation.debris_active[idx] = 1
+                ti.atomic_add(simulation.debris_active_count[None], 1)
+                ang = ti.random() * 6.2832
+                if mode <= 1 and k < 14:
+                    # RING: the column's footprint
+                    ra = ti.cast(k, ti.f32) / 14.0 * 6.2832
+                    bright = 0.55 if mode == 0 else 0.6 + 0.4 * a
+                    simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ra) * r, floor_y, z + ti.sin(ra) * r)
+                    simulation.debris_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
+                    simulation.debris_material[idx] = ti.math.vec3(0.35 * bright, 0.75 * bright, 1.0 * bright)
+                    simulation.debris_radius[idx] = 0.2
+                    simulation.debris_glow[idx] = 1
+                    simulation.debris_vortex[idx] = 4
+                    simulation.debris_lifetime[idx] = 0.34 if mode == 0 else 0.05
+                elif mode == 0:
+                    # STEAM WISP: slow grey-blue puff rising from the vent
+                    rr = ti.sqrt(ti.random()) * r * 0.5
+                    simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ang) * rr, floor_y - 1.0, z + ti.sin(ang) * rr)
+                    simulation.debris_vel[idx] = ti.math.vec3(0.0, 3.0 + ti.random() * 2.0, 0.0)
+                    simulation.debris_material[idx] = ti.math.vec3(0.6, 0.7, 0.8)
+                    simulation.debris_radius[idx] = 0.32
+                    simulation.debris_glow[idx] = 0
+                    simulation.debris_vortex[idx] = 3
+                    simulation.debris_lifetime[idx] = 1.0
+                elif mode == 1:
+                    # FOAM: boils up harder as the eruption nears
+                    rr = ti.sqrt(ti.random()) * r * 0.85
+                    simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ang) * rr, floor_y - 1.5, z + ti.sin(ang) * rr)
+                    simulation.debris_vel[idx] = ti.math.vec3((ti.random() - 0.5) * 2.0,
+                                                              4.0 + a * 12.0 + ti.random() * 4.0,
+                                                              (ti.random() - 0.5) * 2.0)
+                    simulation.debris_material[idx] = ti.math.vec3(0.9, 0.95, 1.0)
+                    simulation.debris_radius[idx] = 0.22 + ti.random() * 0.1
+                    simulation.debris_glow[idx] = 1
+                    simulation.debris_vortex[idx] = 0
+                    simulation.debris_lifetime[idx] = 0.3
+                elif mode == 6:
+                    # TOP DISSIPATE: the foam head bursts outward at full height
+                    # and fades (floats, no fall-back) — the jet ends by
+                    # dissipating, never by retracting
+                    rr = ti.sqrt(ti.random()) * r * 0.8
+                    simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ang) * rr, a + RENDER_Y_OFFSET + 0.3 - ti.random() * 3.0,
+                                                              z + ti.sin(ang) * rr)
+                    hs = 6.0 + ti.random() * 10.0
+                    simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * hs, 2.0 + ti.random() * 6.0, ti.sin(ang) * hs)
+                    simulation.debris_material[idx] = ti.math.vec3(0.9, 0.96, 1.0)
+                    simulation.debris_radius[idx] = 0.4 + ti.random() * 0.15
+                    simulation.debris_glow[idx] = 0
+                    simulation.debris_vortex[idx] = 3
+                    simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.2
+                elif mode == 3:
+                    # ERUPTION BURST: water explodes out of the hole at the base
+                    # — outward + upward, falling back (one-time, first frame)
+                    rr = ti.sqrt(ti.random()) * r * 0.8
+                    simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ang) * rr, floor_y + ti.random() * 2.0,
+                                                              z + ti.sin(ang) * rr)
+                    hs = 14.0 + ti.random() * 18.0
+                    simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * hs, 30.0 + ti.random() * 35.0,
+                                                              ti.sin(ang) * hs)
+                    _w = ti.random()
+                    simulation.debris_material[idx] = ti.math.vec3(0.55 + 0.45 * _w, 0.8 + 0.2 * _w, 1.0)
+                    simulation.debris_radius[idx] = 0.3 + ti.random() * 0.15
+                    simulation.debris_glow[idx] = 0      # soft fade = dissipating spray
+                    simulation.debris_vortex[idx] = 3    # floats + slows, NO gravity fall-back
+                    simulation.debris_lifetime[idx] = 0.25 + ti.random() * 0.15
+                else:
+                    top_y = RENDER_Y_OFFSET + 0.3 + a   # column top: measured from the FLOOR (unchanged)
+                    if k >= ns + nc + nm:
+                        # RISING FRONT: white foam head riding the column's CURRENT
+                        # top = the physics push zone's top (they move together)
+                        rr = ti.sqrt(ti.random()) * r * 0.8
+                        simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ang) * rr, top_y - ti.random() * 4.0,
+                                                                  z + ti.sin(ang) * rr)
+                        simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * 2.0, 0.0, ti.sin(ang) * 2.0)
+                        simulation.debris_material[idx] = ti.math.vec3(0.97, 0.99, 1.0)
+                        simulation.debris_radius[idx] = 0.5 + ti.random() * 0.12
+                        simulation.debris_glow[idx] = 1
+                        simulation.debris_vortex[idx] = 4
+                        simulation.debris_lifetime[idx] = 0.08   # overlaps the next frame's cap -> solid
+                    elif k < ns:
+                        # WATER STREAKS inside the column, never past its top
+                        rr = ti.sqrt(ti.random()) * r * 0.9
+                        y0 = floor_y - 4.0 + ti.sqrt(ti.random()) * (top_y - floor_y + 4.0)   # base -> FULL top, biased upward (top was thin)
+                        spd = 90.0 + ti.random() * 30.0   # fast: the jet slams up with the pulse
+                        simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ang) * rr, y0, z + ti.sin(ang) * rr)
+                        simulation.debris_vel[idx] = ti.math.vec3(0.0, spd, 0.0)
+                        core = 1.0 - rr / (r * 0.9 + 0.01)
+                        # BLUE water body: light blue core -> deeper blue edge (white = the foam cap only)
+                        # ~40% of streaks are LIGHT blue anywhere in the column (mixed in with the dark)
+                        _lb = core
+                        if ti.random() < 0.4:
+                            _lb = 0.75 + 0.25 * ti.random()
+                        simulation.debris_material[idx] = ti.math.vec3(0.12 + 0.43 * _lb, 0.42 + 0.4 * _lb, 1.0)
+                        simulation.debris_radius[idx] = 0.32 + 0.12 * core
+                        simulation.debris_glow[idx] = 1
+                        simulation.debris_vortex[idx] = 4
+                        simulation.debris_lifetime[idx] = ti.max(0.02, ti.min(0.2, (top_y - y0) / spd))
+                    elif k < ns + nc:
+                        # SPRAY CROWN: droplets fan off the top and fall back
+                        simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ang) * r * 0.5, top_y, z + ti.sin(ang) * r * 0.5)
+                        hs = 6.0 + ti.random() * 7.0
+                        simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * hs, 4.0 + ti.random() * 6.0, ti.sin(ang) * hs)
+                        simulation.debris_material[idx] = ti.math.vec3(0.55, 0.8, 1.0)
+                        simulation.debris_radius[idx] = 0.26
+                        simulation.debris_glow[idx] = 0      # dissipates
+                        simulation.debris_vortex[idx] = 3    # no fall-back
+                        simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.15
+                    else:
+                        # MIST at the base
+                        rr = r * (0.8 + ti.random() * 0.5)
+                        simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ang) * rr, floor_y, z + ti.sin(ang) * rr)
+                        simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * 3.0, 2.0 + ti.random() * 2.0, ti.sin(ang) * 3.0)
+                        simulation.debris_material[idx] = ti.math.vec3(0.75, 0.85, 0.95)
+                        simulation.debris_radius[idx] = 0.34
+                        simulation.debris_glow[idx] = 0
+                        simulation.debris_vortex[idx] = 3
+                        simulation.debris_lifetime[idx] = 0.3
+
+
+@ti.kernel
+def spawn_fuse_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32, mode: ti.i32):
+    """CHAIN MINE fuse visuals, one launch for all links. rows: (x0, y, z0,
+    x1, z1, life). mode 0 = dotted fuse line (dim amber dots that sit still
+    for `life`); mode 1 = SPARK (bright head + 2 trailing sparks) travelling
+    x0->x1 in exactly `life` seconds (= the chain delay: arrives as the next
+    mine goes off)."""
+    for r in range(n):
+        x0 = rows[r, 0]
+        y = rows[r, 1]
+        z0 = rows[r, 2]
+        x1 = rows[r, 3]
+        z1 = rows[r, 4]
+        life = rows[r, 5]
+        cnt = 7 if mode == 0 else 3
+        for k in range(cnt):
+            idx = ti.atomic_add(simulation.num_debris[None], 1)
+            if idx < simulation.MAX_DEBRIS:
+                simulation.debris_active[idx] = 1
+                ti.atomic_add(simulation.debris_active_count[None], 1)
+                simulation.debris_glow[idx] = 1
+                simulation.debris_vortex[idx] = 4
+                if mode == 0:
+                    t = (ti.cast(k, ti.f32) + 0.5) / 7.0
+                    simulation.debris_pos[idx] = ti.math.vec3(x0 + (x1 - x0) * t, y, z0 + (z1 - z0) * t)
+                    simulation.debris_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
+                    simulation.debris_material[idx] = ti.math.vec3(0.85, 0.45, 0.08)
+                    simulation.debris_radius[idx] = 0.16
+                    simulation.debris_lifetime[idx] = life
+                else:
+                    lag = ti.cast(k, ti.f32) * 0.025         # head, then two trailing sparks
+                    simulation.debris_pos[idx] = ti.math.vec3(x0, y, z0)
+                    simulation.debris_vel[idx] = ti.math.vec3((x1 - x0) / life, 0.0, (z1 - z0) / life)
+                    simulation.debris_material[idx] = ti.math.vec3(1.0, 0.85 - 0.2 * ti.cast(k, ti.f32), 0.35)
+                    simulation.debris_radius[idx] = 0.32 - 0.07 * ti.cast(k, ti.f32)
+                    simulation.debris_lifetime[idx] = ti.max(0.02, life - lag)
+                    # trailing sparks start a beat later -> place them behind the head
+                    simulation.debris_pos[idx] = ti.math.vec3(x0 - (x1 - x0) * lag / life, y, z0 - (z1 - z0) * lag / life)
+
+
+@ti.kernel
+def spawn_comet_smoke(cx: ti.f32, cy: ti.f32, cz: ti.f32, blast_r: ti.f32):
+    """A bit of smoke for a comet impact: the bomb/mine smoke puffs (dark,
+    not glow-flagged -> the renderer's grey-fade dissolves them), scaled to
+    blast_r exactly like spawn_bomb_blast scales a mine's, fewer of them and
+    straight outward (no spiral: that vortex axis is the last bomb's)."""
+    fx_s = blast_r / 38.4
+    for i in range(COMET_SMOKE_PUFFS):
+        idx = ti.atomic_add(simulation.num_debris[None], 1)
+        if idx < simulation.MAX_DEBRIS:
+            simulation.debris_active[idx] = 1
+            ti.atomic_add(simulation.debris_active_count[None], 1)
+            ang = ti.cast(i, ti.f32) * 0.3833 * 6.2832 + ti.random() * 0.3
+            _sr = (3.0 + ti.random() * 9.0) * fx_s
+            simulation.debris_pos[idx] = ti.math.vec3(cx + ti.cos(ang) * _sr,
+                                                      cy + 1.0 + ti.random() * 2.5 * fx_s,
+                                                      cz + ti.sin(ang) * _sr)
+            _drift = (24.0 + ti.random() * 18.0) * fx_s
+            simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * _drift,
+                                                      (4.0 + ti.random() * 5.0) * fx_s,
+                                                      ti.sin(ang) * _drift)
+            _g = 0.16 + ti.random() * 0.1
+            simulation.debris_material[idx] = ti.math.vec3(_g, _g, _g * 1.05)
+            simulation.debris_glow[idx] = 0
+            simulation.debris_vortex[idx] = 3
+            simulation.debris_radius[idx] = 0.3 + ti.random() * 0.15
+            simulation.debris_lifetime[idx] = 0.6 + ti.random() * 0.5
+
+
+@ti.kernel
+def spawn_comet_impact(x: ti.f32, y: ti.f32, z: ti.f32, scale: ti.f32):
+    """Massive explosion on comet impact — big ring + fast sparks + upward column.
+    scale widens the horizontal spread (comets 1.2 = COMET_VISUAL_SCALE; the
+    bomb's core flash 1.0)."""
     floor_y = y
     # Expanding ring burst — 30 particles, wider radius, faster
-    ring_radius = 8.0
+    ring_radius = 8.0 * scale
     for i in range(30):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
@@ -18432,11 +19578,11 @@ def spawn_comet_impact(x: ti.f32, y: ti.f32, z: ti.f32):
                 x + ti.cos(angle) * r * 0.3,
                 floor_y + ti.random() * 1.5,
                 z + ti.sin(angle) * r * 0.3)
-            out_speed = 8.0 + ti.random() * 6.0
+            out_speed = (8.0 + ti.random() * 6.0) * scale
             simulation.debris_vel[idx] = ti.math.vec3(
-                ti.cos(angle) * out_speed + (ti.random() - 0.5) * 4.0,
+                ti.cos(angle) * out_speed + (ti.random() - 0.5) * 4.0 * scale,
                 4.0 + ti.random() * 8.0,
-                ti.sin(angle) * out_speed + (ti.random() - 0.5) * 4.0)
+                ti.sin(angle) * out_speed + (ti.random() - 0.5) * 4.0 * scale)
             cr = 1.0
             cg = 0.4 + ti.random() * 0.5
             cb = 0.05 + ti.random() * 0.1
@@ -18449,7 +19595,7 @@ def spawn_comet_impact(x: ti.f32, y: ti.f32, z: ti.f32):
             simulation.debris_active[idx] = 1
             ti.atomic_add(simulation.debris_active_count[None], 1)
             angle = ti.random() * 6.2832
-            speed = 15.0 + ti.random() * 30.0
+            speed = (15.0 + ti.random() * 30.0) * scale
             simulation.debris_pos[idx] = ti.math.vec3(
                 x + (ti.random() - 0.5) * 2.0,
                 floor_y + ti.random() * 1.0,
@@ -18474,9 +19620,9 @@ def spawn_comet_impact(x: ti.f32, y: ti.f32, z: ti.f32):
                 floor_y + ti.random() * 2.0,
                 z + (ti.random() - 0.5) * 3.0)
             simulation.debris_vel[idx] = ti.math.vec3(
-                (ti.random() - 0.5) * 8.0,
+                (ti.random() - 0.5) * 8.0 * scale,
                 20.0 + ti.random() * 25.0,
-                (ti.random() - 0.5) * 8.0)
+                (ti.random() - 0.5) * 8.0 * scale)
             cr = 1.0
             cg = 0.3 + ti.random() * 0.4
             cb = 0.02 + ti.random() * 0.08
@@ -18545,143 +19691,281 @@ def apply_comet_knockback(impact_x, impact_z, radius, force_mult=1.0):
 boot_mark("module code: silk/ladybug/UFO")
 # ============== BOARD BREAK HAZARD FUNCTIONS ==============
 
+# ===== BOARD BREAK PATTERNS v2 (2026-12-20) =====
+# Big purposeful chunks on ANY board: every pattern is sized from the real
+# floor (center of mass + reach), then cleaned with the arena rules (no cut
+# piece narrower than ~16, no floor sliver narrower than 12, no tiny
+# stranded islands) and validated (20-45% removed, a big main piece left).
+# Seeded rng in -> identical pattern on every machine.
+BB_PATTERN_WEIGHTS = (('half', 2.0), ('slice', 2.0), ('pie', 2.0), ('bite', 2.0),
+                      ('moat', 1.5), ('quadrants', 1.0), ('island', 0.5))
+BB_MIN_CUT_HALF = 8      # cut pieces narrower than 2x this go back to floor
+BB_MIN_FLOOR_HALF = 6    # floor slivers narrower than 12 are cut too
+BB_MIN_CUT_CELLS = 150   # smaller cut blobs go back to floor
+BB_ISLAND_KEEP = 0.08    # leftover floor islands under this share of the floor are cut
+BB_MAX_TRIES = 8
+
+
+def _bb_disc(r):
+    return [(di, dk) for di in range(-r, r + 1) for dk in range(-r, r + 1) if di * di + dk * dk <= r * r]
+
+
+_BB_DISCS = {}
+
+
+_BB_CROSS = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))
+_BB_SQUARE = tuple((a, b) for a in (-1, 0, 1) for b in (-1, 0, 1))
+
+
+def _bb_step(m, offs, erode):
+    p = np.pad(m, 1, constant_values=False)
+    n = m.shape[0]
+    out = np.ones_like(m) if erode else np.zeros_like(m)
+    for di, dk in offs:
+        sl = p[1 + di:1 + di + n, 1 + dk:1 + dk + n]
+        if erode:
+            out &= sl
+        else:
+            out |= sl
+    return out
+
+
+def _bb_erode(m, r):
+    """Erode by ~a disc of radius r (alternating cross/square = octagon)."""
+    for k in range(r):
+        m = _bb_step(m, _BB_CROSS if k % 2 == 0 else _BB_SQUARE, True)
+    return m
+
+
+def _bb_dilate(m, r):
+    for k in range(r):
+        m = _bb_step(m, _BB_CROSS if k % 2 == 0 else _BB_SQUARE, False)
+    return m
+
+
+def _bb_open(m, r):
+    """Keep only parts at least 2r wide (morphological opening)."""
+    return _bb_dilate(_bb_erode(m, r), r) & m
+
+
+_BB_IDX = np.arange(128 * 128, dtype=np.int64).reshape(128, 128)
+_BB_NONE = 128 * 128
+
+
+def _bb_label(m):
+    """4-connected labels via ROW RUNS + union-find (each row = a few runs;
+    runs overlapping in adjacent rows join). ~1ms vs ~6ms+ for sweep-based
+    propagation. Cells outside m = _BB_NONE; label ids are deterministic."""
+    n = m.shape[0]
+    pad = np.zeros((n, m.shape[1] + 2), dtype=np.int8)
+    pad[:, 1:-1] = m
+    d = np.diff(pad, axis=1)
+    rows = []          # per row: list of (start, end, run_id)
+    parent = []
+    rid = 0
+    for r in range(n):
+        st = np.flatnonzero(d[r] == 1)
+        if len(st) == 0:
+            rows.append(())
+            continue
+        en = np.flatnonzero(d[r] == -1)
+        cur = []
+        for a, b in zip(st.tolist(), en.tolist()):
+            cur.append((a, b, rid))
+            parent.append(rid)
+            rid += 1
+        rows.append(cur)
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for r in range(1, n):
+        up, cur = rows[r - 1], rows[r]
+        if not up or not cur:
+            continue
+        i = j = 0
+        while i < len(up) and j < len(cur):
+            a0, b0, u = up[i]
+            a1, b1, c = cur[j]
+            if a0 < b1 and a1 < b0:          # column overlap -> same component
+                ru, rc = find(u), find(c)
+                if ru != rc:
+                    if ru < rc:
+                        parent[rc] = ru
+                    else:
+                        parent[ru] = rc
+            if b0 < b1:
+                i += 1
+            else:
+                j += 1
+    L = np.full(m.shape, _BB_NONE, dtype=np.int64)
+    for r in range(n):
+        for a, b, k in rows[r]:
+            L[r, a:b] = find(k)
+    return L
+
+
+def _bb_stats(m):
+    """(labels, component ids largest-first, their cell counts)."""
+    if not m.any():
+        return None, np.zeros(0, np.int64), np.zeros(0, np.int64)
+    L = _bb_label(m)
+    labs, cnts = np.unique(L[m], return_counts=True)
+    order = np.argsort(-cnts, kind='stable')
+    return L, labs[order], cnts[order]
+
+
+def _bb_components(m):
+    """4-connected components -> list of (N,2) cell arrays, largest first (tests/tools)."""
+    L, labs, _c = _bb_stats(m)
+    return [np.argwhere(L == lab) for lab in labs]
+
+
+def _bb_components_bfs(m):
+    """(old Python flood fill, kept for reference) 4-connected components."""
+    lab = np.zeros(m.shape, dtype=np.int32)
+    comps = []
+    nxt = 1
+    for si, sk in zip(*np.nonzero(m)):
+        if lab[si, sk]:
+            continue
+        stack = [(si, sk)]
+        lab[si, sk] = nxt
+        cells = []
+        while stack:
+            ci, ck = stack.pop()
+            cells.append((ci, ck))
+            for ni, nk in ((ci + 1, ck), (ci - 1, ck), (ci, ck + 1), (ci, ck - 1)):
+                if 0 <= ni < 128 and 0 <= nk < 128 and m[ni, nk] and not lab[ni, nk]:
+                    lab[ni, nk] = nxt
+                    stack.append((ni, nk))
+        comps.append(cells)
+        nxt += 1
+    comps.sort(key=len, reverse=True)
+    return comps
+
+
+def _bb_shape(kind, rng, floor, GI, GK, cx, ck, r0):
+    """Raw cut region (bool 128x128) for one pattern, sized to the floor."""
+    DI, DK = GI - cx, GK - ck
+    if kind == 'half':
+        a = rng.uniform(0, 2 * math.pi)
+        off = rng.uniform(-0.15, 0.15) * r0
+        return (DI * math.cos(a) + DK * math.sin(a)) > off
+    if kind == 'slice':
+        a = rng.uniform(0, math.pi)
+        w = rng.uniform(20.0, 26.0)
+        off = rng.uniform(-0.45, 0.45) * r0
+        return np.abs(DI * math.cos(a) + DK * math.sin(a) - off) < w / 2.0
+    if kind == 'pie':
+        ang = np.arctan2(DK, DI)
+        a0 = rng.uniform(0, 2 * math.pi)
+        out = np.zeros_like(floor)
+        for k in range(rng.choice((1, 2))):
+            half = math.radians(rng.uniform(70.0, 100.0)) / 2.0
+            d = np.abs(((ang - (a0 + k * math.pi) + math.pi) % (2 * math.pi)) - math.pi)
+            out |= d < half
+        return out
+    if kind == 'quadrants':
+        a = rng.uniform(0, math.pi / 2)
+        u = DI * math.cos(a) + DK * math.sin(a)
+        v = -DI * math.sin(a) + DK * math.cos(a)
+        return (u > 0) == (v > 0)
+    if kind == 'bite':
+        far = np.argwhere(floor & (np.sqrt(DI * DI + DK * DK) >= 0.4 * r0))
+        if len(far) == 0:
+            far = np.argwhere(floor)
+        out = np.zeros_like(floor)
+        for _k in range(rng.choice((1, 2))):
+            bi, bk = far[rng.randrange(len(far))]
+            rr = rng.uniform(16.0, 22.0)
+            out |= ((GI - bi) ** 2 + (GK - bk) ** 2) < rr * rr
+        return out
+    if kind == 'moat':
+        mid = rng.uniform(0.55, 0.70) * r0
+        d = np.sqrt(DI * DI + DK * DK)
+        return np.abs(d - mid) < 7.0
+    # island: everything except a central disc
+    return np.sqrt(DI * DI + DK * DK) > 0.5 * r0
+
+
+def _bb_clean(cut, floor, thin_orig):
+    """Arena rules on a raw cut: no tiny cut blobs, no thin floor slivers the
+    CUT created (the arena's own thin bits / jagged rim are left alone), no
+    small stranded floor islands. (No cut-width rule: the patterns are wide by
+    design, and on 12-wide-path arenas it deleted every cut.)"""
+    cut = cut & floor
+    L, labs, cnts = _bb_stats(cut)
+    if len(labs):
+        cut &= ~np.isin(L, labs[cnts < BB_MIN_CUT_CELLS])
+    rem = floor & ~cut
+    cut |= rem & ~_bb_open(rem, BB_MIN_FLOOR_HALF) & ~thin_orig   # slivers < 12 wide made BY the cut
+    rem = floor & ~cut
+    total = max(1, int(floor.sum()))
+    L, labs, cnts = _bb_stats(rem)
+    if len(labs) > 1:                                    # keep the main piece; strand-islands go
+        small = labs[1:][cnts[1:] < BB_ISLAND_KEEP * total]
+        if len(small):
+            cut |= np.isin(L, small)
+    L, labs, cnts = _bb_stats(cut)                       # stray bits the sliver pass left
+    if len(labs):
+        cut &= ~np.isin(L, labs[cnts < 12])
+    return cut
+
+
+_BB_CHAIN_OFFS = sorted(((di, dk) for di in range(-3, 4) for dk in range(-3, 4)
+                         if 0 < abs(di) + abs(dk) <= 3), key=lambda o: (abs(o[0]) + abs(o[1]), o[0], o[1]))
+
+
 def generate_board_break_pattern(rng=None):
-    """Generate a random board break cutout pattern. Returns (pattern_spots, edge_spots, mask_np).
-    Uses provided RNG for deterministic network sync, or global random if None."""
-    import numpy as np
+    """Board break cut for this cycle. Returns (pattern_spots, edge_spots, mask)."""
     if rng is None:
         rng = random
+    floor = floor_height_np > -500.0   # numpy mirror of the floor (was an 8 MB voxel download)
+    if shrink_radius is not None:
+        floor &= shrink_mask_np == 0          # don't target cells the shrink already took
+    GI, GK = np.meshgrid(np.arange(128), np.arange(128), indexing='ij')
+    total = int(floor.sum())
+    if total == 0:
+        return [], [], np.zeros((128, 128), dtype=np.int32)
+    ii, kk = np.nonzero(floor)
+    cx, ck = float(ii.mean()), float(kk.mean())
+    r0 = float(np.sqrt((ii - cx) ** 2 + (kk - ck) ** 2).max())
+    # arena-aware: no floor around the middle (donut, tri-pad...) -> no moat/island
+    hollow = not (floor & (np.sqrt((GI - cx) ** 2 + (GK - ck) ** 2) < 0.25 * r0)).any()
+    weights = [(k, 0.0 if hollow and k in ('moat', 'island') else w) for k, w in BB_PATTERN_WEIGHTS]
+    thin_orig = floor & ~_bb_open(floor, BB_MIN_FLOOR_HALF)   # the arena's own thin bits (once)
+    wsum = sum(w for _k, w in weights)
 
-    pattern = rng.choice(['strip', 'cross', 'wedges', 'ring', 'circles', 'smiley', 'checkerboard'])
-    center = 64.0
-    floor_j = int(RENDER_Y_OFFSET)
-
-    # Get floor mask (which cells are floor voxels)
-    voxel_np = simulation.voxel_type.to_numpy()
-    floor_slice = voxel_np[:, floor_j, :]
-    is_floor = np.logical_or(floor_slice == 2, floor_slice == 21)  # CONCRETE or SLIPPERY
-
-    # Create grid coordinate arrays
-    gi_arr = np.arange(128)
-    gk_arr = np.arange(128)
-    GI, GK = np.meshgrid(gi_arr, gk_arr, indexing='ij')
-    DI = GI - center
-    DK = GK - center
-
-    broken = np.zeros((128, 128), dtype=bool)
-
-    if pattern == 'strip':
-        angle = rng.uniform(0, math.pi)
-        dist = np.abs(DI * math.sin(angle) - DK * math.cos(angle))
-        broken = dist < BOARD_BREAK_STRIP_WIDTH / 2.0
-
-    elif pattern == 'cross':
-        angle = rng.uniform(0, math.pi / 2)
-        dist1 = np.abs(DI * math.sin(angle) - DK * math.cos(angle))
-        dist2 = np.abs(DI * math.cos(angle) + DK * math.sin(angle))
-        broken = np.logical_or(dist1 < BOARD_BREAK_CROSS_ARM / 2.0,
-                               dist2 < BOARD_BREAK_CROSS_ARM / 2.0)
-
-    elif pattern == 'wedges':
-        base_angle = rng.uniform(0, math.pi)
-        half_wedge = math.radians(BOARD_BREAK_WEDGE_ANGLE / 2.0)
-        cell_angles = np.arctan2(DK, DI)
-        diff1 = np.abs(((cell_angles - base_angle + math.pi) % (2 * math.pi)) - math.pi)
-        diff2 = np.abs(((cell_angles - (base_angle + math.pi) + math.pi) % (2 * math.pi)) - math.pi)
-        broken = np.logical_or(diff1 < half_wedge, diff2 < half_wedge)
-
-    elif pattern == 'ring':
-        dist = np.sqrt(DI * DI + DK * DK)
-        _bb_hs = simulation.arena_hazard_scale()  # ring radii follow arena size (1.0 today)
-        broken = np.logical_and(dist > BOARD_BREAK_RING_INNER * _bb_hs, dist < BOARD_BREAK_RING_OUTER * _bb_hs)
-
-    elif pattern == 'circles':
-        # Two random circles, same radius as the hole hazard, guaranteed spacing
-        r = HOLE_RADIUS
-        wander = 18.0
-        min_dist = r * 2.5  # minimum distance between circle centers
-        cx1 = center + rng.uniform(-wander, wander)
-        ck1 = center + rng.uniform(-wander, wander)
-        # Place second circle with minimum distance from first
-        for _attempt in range(20):
-            cx2 = center + rng.uniform(-wander, wander)
-            ck2 = center + rng.uniform(-wander, wander)
-            if math.sqrt((cx2 - cx1) ** 2 + (ck2 - ck1) ** 2) >= min_dist:
+    cut = None
+    for _try in range(BB_MAX_TRIES):
+        pick = rng.uniform(0, wsum)
+        kind = weights[-1][0]
+        for k, w in weights:
+            if pick < w:
+                kind = k
                 break
-        d1 = np.sqrt((GI - cx1) ** 2 + (GK - ck1) ** 2)
-        d2 = np.sqrt((GI - cx2) ** 2 + (GK - ck2) ** 2)
-        broken = np.logical_or(d1 < r, d2 < r)
+            pick -= w
+        _raw = _bb_shape(kind, rng, floor, GI, GK, cx, ck, r0) & floor
+        _rf = _raw.sum() / total   # cheap pre-check: skip the (costly) cleanup for hopeless rolls
+        if not ((0.40 <= _rf <= 0.85) if kind == 'island' else (0.15 <= _rf <= 0.52)):
+            continue
+        c = _bb_clean(_raw, floor, thin_orig)
+        frac = c.sum() / total
+        _L, _labs, _cnts = _bb_stats(floor & ~c)
+        main = float(_cnts[0]) / total if len(_cnts) else 0.0
+        lo, hi, need = (0.45, 0.80, 0.18) if kind == 'island' else (0.20, 0.45, 0.40)
+        if lo <= frac <= hi and main >= need:
+            cut = c
+            break
+    if cut is None:   # always-valid fallback: half split through the middle
+        a = rng.uniform(0, 2 * math.pi)
+        cut = _bb_clean(((GI - cx) * math.cos(a) + (GK - ck) * math.sin(a)) > 0, floor, thin_orig)
 
-    elif pattern == 'smiley':
-        # Smiley or frowny face — randomly chosen each cycle
-        is_frown = rng.random() < 0.5
-        eye_r = 10.0
-        eye_spread = 15.0
-        eye_up = 12.0
-        # Left eye
-        d_left = np.sqrt((DI + eye_spread) ** 2 + (DK + eye_up) ** 2)
-        broken = np.logical_or(broken, d_left < eye_r)
-        # Right eye
-        d_right = np.sqrt((DI - eye_spread) ** 2 + (DK + eye_up) ** 2)
-        broken = np.logical_or(broken, d_right < eye_r)
-        if not is_frown:
-            # Smile: arc bottom + flat top
-            mouth_cy = -4.0
-            mouth_outer = 26.0
-            d_mouth = np.sqrt(DI ** 2 + (DK - mouth_cy) ** 2)
-            mouth_top_z = 8.0
-            inside_arc = d_mouth < mouth_outer
-            below_line = DK > mouth_top_z
-            mouth_mask = np.logical_and(inside_arc, below_line)
-        else:
-            # Frown: arc top + flat bottom (inverted smile), shifted down from eyes
-            mouth_cy = 34.0  # arc center further below
-            mouth_outer = 26.0
-            d_mouth = np.sqrt(DI ** 2 + (DK - mouth_cy) ** 2)
-            mouth_bottom_z = 18.0  # flat line across the bottom
-            inside_arc = d_mouth < mouth_outer
-            above_line = DK < mouth_bottom_z
-            mouth_mask = np.logical_and(inside_arc, above_line)
-        broken = np.logical_or(broken, mouth_mask)
-
-    elif pattern == 'heart':
-        # Big heart shape — two overlapping circles on top + triangle bottom
-        heart_scale = 24.0  # fills most of the arena
-        lobe_r = heart_scale * 0.5  # radius of each lobe
-        lobe_spread = heart_scale * 0.42  # horizontal offset for each lobe
-        lobe_up = 4.0  # lobes sit above center
-        # Left lobe
-        d_ll = np.sqrt((DI + lobe_spread) ** 2 + (DK + lobe_up) ** 2)
-        broken = np.logical_or(broken, d_ll < lobe_r)
-        # Right lobe
-        d_rl = np.sqrt((DI - lobe_spread) ** 2 + (DK + lobe_up) ** 2)
-        broken = np.logical_or(broken, d_rl < lobe_r)
-        # V-shape below lobes — starts where lobes end, matches their width
-        lobe_bottom = -lobe_up + lobe_r  # DK where lobes end (bottom of circles)
-        tip_z = lobe_bottom + heart_scale * 0.55  # point below lobes
-        # At lobe_bottom, width = 2 * lobe_spread (circles have zero radius there)
-        v_top_half_width = lobe_spread
-        below_lobes = DK > lobe_bottom
-        above_tip = DK < tip_z
-        # Linear taper from lobe_spread at lobe_bottom to 0 at tip_z
-        frac = np.clip((DK - lobe_bottom) / (tip_z - lobe_bottom), 0.0, 1.0)
-        half_w = v_top_half_width * (1.0 - frac)
-        in_taper = np.abs(DI) < half_w
-        tri_mask = in_taper & below_lobes & above_tip
-        broken = np.logical_or(broken, tri_mask)
-
-    elif pattern == 'checkerboard':
-        # Checkerboard: 2x2 grid that evenly divides the arena into 4 big squares
-        # Anchor to center so pattern covers full floor with no slivers
-        square_size = 38
-        si = (GI.astype(int) - 64 + square_size) // square_size
-        sk = (GK.astype(int) - 64 + square_size) // square_size
-        broken = (si + sk) % 2 == 0
-
-    # Intersect with actual floor voxels
-    mask = np.logical_and(broken, is_floor).astype(np.int32)
-
-    # Collect pattern spots
+    mask = cut.astype(np.int32)
     pattern_spots = list(zip(*np.where(mask == 1)))
 
     # Edge spots: broken cells with at least one non-broken neighbor
@@ -18695,25 +19979,22 @@ def generate_board_break_pattern(rng=None):
 
     # Sort edge spots into perimeter order using nearest-neighbor chain
     # so sawblade cursors travel smoothly along the cut line
-    edge_set = set(edge_spots_raw)
     remaining = set(edge_spots_raw)
     edge_spots = []
     while remaining:
-        # Start a new chain from an arbitrary remaining spot
-        start = next(iter(remaining))
+        start = min(remaining)            # deterministic start (set order isn't)
         chain = [start]
         remaining.remove(start)
         while True:
-            ci, ck = chain[-1]
-            # Find nearest unvisited neighbor (8-connectivity first, then wider)
+            ci, ck2 = chain[-1]
             best = None
-            best_dist = 999999.0
-            for ni, nk in remaining:
-                d = abs(ni - ci) + abs(nk - ck)  # Manhattan for speed
-                if d < best_dist:
-                    best_dist = d
-                    best = (ni, nk)
-            if best is None or best_dist > 3:  # gap too large = new component
+            # nearest remaining edge cell within Manhattan 3 (offsets pre-sorted by
+            # distance then position = the old full scan's choice, O(24) not O(n))
+            for di, dk in _BB_CHAIN_OFFS:
+                if (ci + di, ck2 + dk) in remaining:
+                    best = (ci + di, ck2 + dk)
+                    break
+            if best is None:
                 break
             chain.append(best)
             remaining.remove(best)
@@ -18723,7 +20004,7 @@ def generate_board_break_pattern(rng=None):
 
 
 @ti.kernel
-def spawn_board_break_telegraph(spot_x: ti.f32, spot_z: ti.f32, phase: ti.f32):
+def spawn_board_break_telegraph(spot_x: ti.f32, spot_z: ti.f32, phase: ti.f32, life_cap: ti.f32):
     """Spawn a single tight warning particle at a board break edge spot — flashing red"""
     floor_y = RENDER_Y_OFFSET + 0.5
     pulse = 0.5 + 0.5 * ti.sin(phase * 6.0)
@@ -18745,7 +20026,11 @@ def spawn_board_break_telegraph(spot_x: ti.f32, spot_z: ti.f32, phase: ti.f32):
         cg = 0.08 + (1.0 - flash) * 0.22 + pulse * 0.1
         cb = 0.02 + ti.random() * 0.03
         simulation.debris_material[idx] = ti.math.vec3(cr, cg, cb)
-        simulation.debris_lifetime[idx] = 0.12 + ti.random() * 0.12
+        _life = 0.12 + ti.random() * 0.12
+        if life_cap < _life:          # last moments of the warning: full color, gone AT the break
+            _life = ti.max(0.01, life_cap)
+            simulation.debris_glow[idx] = 1
+        simulation.debris_lifetime[idx] = _life
 
 
 @ti.kernel
@@ -18786,7 +20071,10 @@ def spawn_board_break_saw(spot_x: ti.f32, spot_z: ti.f32, dir_x: ti.f32, dir_z: 
                 simulation.debris_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
                 # Solid bright red blade
                 simulation.debris_material[idx] = ti.math.vec3(0.95, 0.05, 0.02)
-                simulation.debris_lifetime[idx] = 0.45  # above 0.4 fade threshold so color renders full
+                # short life + glow (full color without a long life): a crisp moving
+                # blade, no 0.45s trail lingering after the break (2026-12-21)
+                simulation.debris_glow[idx] = 1
+                simulation.debris_lifetime[idx] = 0.07
 
     # --- Contact sparks where blade tips meet the floor ---
     for i in range(num_sparks):
@@ -18812,11 +20100,11 @@ def spawn_board_break_saw(spot_x: ti.f32, spot_z: ti.f32, dir_x: ti.f32, dir_z: 
             cg = 0.7 + ti.random() * 0.3
             cb = 0.1 + ti.random() * 0.2
             simulation.debris_material[idx] = ti.math.vec3(cr, cg, cb)
-            simulation.debris_lifetime[idx] = 0.12 + ti.random() * 0.15
+            simulation.debris_lifetime[idx] = 0.10 + ti.random() * 0.08
 
 
 @ti.kernel
-def spawn_board_break_vibrate(spot_x: ti.f32, spot_z: ti.f32):
+def spawn_board_break_vibrate(spot_x: ti.f32, spot_z: ti.f32, life_cap: ti.f32):
     """Spawn a small stone-colored particle vibrating on the floor surface"""
     floor_y = RENDER_Y_OFFSET + 0.5
     idx = ti.atomic_add(simulation.num_debris[None], 1)
@@ -18836,7 +20124,11 @@ def spawn_board_break_vibrate(spot_x: ti.f32, spot_z: ti.f32):
         grey = 0.05 + ti.random() * 0.85  # very wide: near-black (0.05) to bright (0.90)
         simulation.debris_material[idx] = ti.math.vec3(grey, grey * 0.95, grey * 0.9)
         simulation.debris_radius[idx] = 0.0  # use default radius (won't corrupt other particles)
-        simulation.debris_lifetime[idx] = 0.15 + ti.random() * 0.1
+        _vlife = 0.15 + ti.random() * 0.1
+        if life_cap < _vlife:   # last moments: full color, gone AT the break
+            _vlife = ti.max(0.01, life_cap)
+            simulation.debris_glow[idx] = 1
+        simulation.debris_lifetime[idx] = _vlife
 
 
 @ti.kernel
@@ -20125,6 +21417,10 @@ def check_spray_hits_all(slot_mask: ti.i32, n_slots: ti.i32):
                                 hit = 1
                     if hit == 1:
                         mask = mask | (1 << s)
+        if act != 0:
+            # shooter slot rides along in bits 8+ (owner+1; 0 = none) for kill
+            # + ball-goal credit — the hit bits 0-3 are unchanged
+            mask = mask | ((ti.max(simulation.spray_owner[idx], -1) + 1) << 8)
         spray_pack[idx, 0] = ti.cast(mask, ti.f32)
         spray_pack[idx, 1] = sp[0]
         spray_pack[idx, 2] = sp[1]
@@ -23623,6 +24919,8 @@ HAZARD_MODES = [
     ('BOARD BREAK', 'board_break'),
     ('BOMB', 'bomb'),
     ('MINES', 'mines'),
+    ('CHAIN MINES', 'chain_mines'),
+    ('GEYSERS', 'geyser'),
     ('SHRINK EDGE', 'shrink'),
 ]
 
@@ -24202,6 +25500,8 @@ def _overlay_get_state():
             'board_break': board_break_mode,
             'bomb': bomb_mode,
             'mines': mine_mode,
+            'chain_mines': chain_mine_mode,
+            'geyser': geyser_mode,
             'shrink': shrink_mode,
         },
         'bg_states': frozenset(simulation.active_themes),
@@ -25367,14 +26667,21 @@ hole_center_z[None] = 0.0
 # check_comet_collision — the per-comet kernels the batched comet path
 # replaced; nothing calls them any more)
 spawn_comet_body(0.0, -100.0, 0.0, 0.0, 0.0, 0.0)
-spawn_comet_impact(0.0, -100.0, 0.0)
+spawn_comet_impact(0.0, -100.0, 0.0, 1.0)
+spawn_comet_smoke(0.0, -100.0, 0.0, 18.0)   # warmup
+spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 0)   # warmup: fuse dots
+spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 1)   # warmup: fuse spark
+simulation.chain_mine_mask[0, 0] = 0   # warmup: first Python write to the chain-mine mask
+geyser_column_scan(0.0, 0.0, 5.0, 0, 1)   # warmup: geyser column scan
+_ = geyser_scan_out.to_numpy()
+spawn_geyser_fx_batch(np.array([[0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32), 0)   # warmup (n=0: compiles, spawns nothing)
 check_comet_collision_batch(0)  # warm the batched comet kernels (perf_bigwins B)
 spawn_comet_fx_batch(0)
 spawn_comet_telegraph_batch(0, 4.0, 0.0)
 boot_mark("  P2k hole + comets")
 # Board break hazard warmup (debris-based kernels)
-spawn_board_break_telegraph(0.0, -100.0, 0.0)
-spawn_board_break_vibrate(0.0, -100.0)
+spawn_board_break_telegraph(0.0, -100.0, 0.0, 10.0)
+spawn_board_break_vibrate(0.0, -100.0, 10.0)
 spawn_board_break_saw(0.0, -100.0, 1.0, 0.0, 0.0)
 spawn_board_break_saw_explode(0.0, -100.0)
 spawn_board_break_debris(0.0, -100.0, 1.0)
@@ -25485,6 +26792,9 @@ _warm_silk_state = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 8, 4, 0.0, 0
 check_silk_beetle_collisions([_warm_silk_state] * 4)
 check_silk_ball_collision(0.0, -100.0, 0.0, 4.0, 0.0, 0.0, 0.0)
 count_floor_silk_under_all()
+release_beetle_silk(0)                 # death/respawn silk drop (no silk yet = no-op)
+simulation.stripe_edge_mix[0] = 0.0    # spider silk-tank edge mix (first Python write)
+simulation.warm_shape_arena()          # clover/hexagon/gear builder (dry: floor untouched)
 cleanup_dead_silk()
 simulation.batch_silk_counts()
 update_loading(7)
@@ -26417,7 +27727,7 @@ try:
         # every ~2s: 26 bytes, and the guest's apply acts only on CHANGES,
         # so repeats are free. Self-heals late joins and missed toggles.
         if network_manager.is_host and physics_frame % 120 == 0:
-            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
         # v7 Phase 3: re-announce live mines every ~4s (guests ignore ids they
         # already have) — a late joiner or a guest that enabled mines after
         # they spawned still gets the full field. <=4 mines x 18 bytes
@@ -26426,7 +27736,19 @@ try:
         if network_manager.is_host and ufo_mode and physics_frame % 30 == 15:
             network_manager.send_hazard_event(NET_HZ_UFO_STATE, struct.pack(
                 '>fffBf', ufo_time, ufo_x, ufo_z, ufo_abduct_state & 0xFF, ufo_abduct_timer))
-        if network_manager.is_host and mine_mode and mines and physics_frame % 240 == 60:
+        # Hazard clocks ~1/s (2026-12-19): tornado / sandstorm / ice / hole /
+        # comet / board break only reset on toggle and then free-ran — a late
+        # or mid-match toggle left the guest offset for good (wrong hole spot =
+        # falls the host never had). 44 bytes, reliable.
+        if (network_manager.is_host and physics_frame % 60 == 30
+                and (tornado_mode or sandstorm_mode or ice_mode or hole_mode or comet_mode or board_break_mode
+                     or geyser_mode)):
+            network_manager.send_hazard_event(NET_HZ_CLOCKS, struct.pack(
+                '>ffffffIffIffI', tornado_time, tornado_phase, sandstorm_time, ice_time, hole_time,
+                comet_time, comet_cycle_count, comet_current_cycle_len,
+                board_break_time, board_break_cycle_count, board_break_current_cycle_len, geyser_time,
+                geyser_epoch & 0xFFFFFFFF))
+        if network_manager.is_host and (mine_mode or chain_mine_mode) and mines and physics_frame % 240 == 60:
             for _am in mines:
                 if 'id' in _am and not _am.get('dead'):
                     network_manager.send_hazard_event(NET_HZ_MINE_SPAWN, _mine_spawn_payload(_am))
@@ -27044,7 +28366,8 @@ try:
             if network_manager.is_host:
                 _t_ns = time.perf_counter()
                 network_manager.send_inputs_all(input_buffer.current_frame,
-                                                list(enumerate(frame_inputs)))
+                                                list(enumerate(frame_inputs)),
+                                                silk_speed_net)
                 _physics_timing['net_send'] += (time.perf_counter() - _t_ns) * 1000
 
             # === DEBUG: Network responsiveness logging (every 120 frames = ~2 sec) ===
@@ -27203,6 +28526,13 @@ try:
                                            min(1.0 + SILK_MAX_BOOST, silk_slowdown[slot] * floor_modifier[slot]))
                 else:
                     speed_mult[slot] = 1.0  # No silk = no slowdown
+                silk_speed_net[slot] = speed_mult[slot]   # host -> guests (INPUTS_ALL, v11)
+                # GUEST: use the HOST's silk speed (silk isn't networked; the
+                # local strand count differs = rubber-banding when webbed)
+                if network_manager and network_manager.connected and not network_manager.is_host:
+                    _hsm = network_manager.host_silk_mult[slot] if slot < 4 else None
+                    if _hsm is not None:
+                        speed_mult[slot] = _hsm
                 if beetle.no_floor_below:
                     # SCRAMBLE GRIP (EDGE TUNING): while tipping, drive force +
                     # speed cap scale with legs still touching floor. Was full
@@ -27840,8 +29170,9 @@ try:
                             if g['red_score_delay_timer'] <= 0:
                                 g['red_score_delay_timer'] = SCORE_ANIMATION_DELAY  # Start delay timer only if not already running
                             g['red_score_pending'] += 1  # Score will be added after delay
+                            _gf = ball_goal_flash(_mb_ball)   # 3-4P: whoever knocked it in flashes
                             if game_state == GAME_STATE_ONLINE_PLAY and network_manager and network_manager.is_host:
-                                network_manager.send_score(1, score_type=1)  # Red scores (ball goal)
+                                network_manager.send_score(1, score_type=1, killer=_gf)  # Red scores (ball goal)
                             print(f"RED SCORES!")
                             simulation.trigger_stadium_excitement()
                         elif _mb_ball.x > 30:  # Red goal pit (east, incl. mouth corners) - BLUE scores
@@ -27851,8 +29182,9 @@ try:
                             if g['blue_score_delay_timer'] <= 0:
                                 g['blue_score_delay_timer'] = SCORE_ANIMATION_DELAY  # Start delay timer only if not already running
                             g['blue_score_pending'] += 1  # Score will be added after delay
+                            _gf = ball_goal_flash(_mb_ball)   # 3-4P: whoever knocked it in flashes
                             if game_state == GAME_STATE_ONLINE_PLAY and network_manager and network_manager.is_host:
-                                network_manager.send_score(0, score_type=1)  # Blue scores (ball goal)
+                                network_manager.send_score(0, score_type=1, killer=_gf)  # Blue scores (ball goal)
                             print(f"BLUE SCORES!")
                             simulation.trigger_stadium_excitement()
             # NOTE: _mb_ball.scored_this_fall is only reset on ball respawn, not when ball goes above ground
@@ -27936,6 +29268,8 @@ try:
                     if close_to_ball[slot] and not beetles[slot].is_falling:
                         beetle_collision(beetles[slot], _mb_ball, physics_params,
                                          precomputed_collision=_ballpair_hit[(_mb_ball.index, slot)])
+                        if _ballpair_hit[(_mb_ball.index, slot)]:
+                            _mb_ball.last_touch = (slot, physics_frame)   # goal credit
                         collision_stats['ball_resp_calls'] += 1
                 _physics_timing['ball_responses'] += ((time.perf_counter() - _t_resp) * 1000
                                                       - (_physics_timing['ball_manifold'] - _mani_before))
@@ -28120,6 +29454,7 @@ try:
 
         # === DELAYED ARENA SWITCH ===
         update_pending_arena_switch(PHYSICS_TIMESTEP)
+        tick_blast_waves(PHYSICS_TIMESTEP)   # bomb shockwave reaching targets
 
         # === WEAPON EMITTERS, ALL 4 SLOTS (2026-12-15: were hardcoded to
         # slots 0/1 — P3/P4 bombardiers/scorpions/spiders charged their
@@ -28371,7 +29706,15 @@ try:
                     if _lg is not None and _lg[5] > 0:
                         _edge_slide_off(_fb, _lg[6], _lg[7], float(_fb.x), float(_fb.z), PHYSICS_TIMESTEP)
         for slot in range(active_player_count):
-            if beetles[slot].active and not beetles[slot].is_falling and beetles[slot].y < POINT_OF_NO_RETURN:
+            if geyser_save_t[slot] > 0.0:
+                geyser_save_t[slot] -= PHYSICS_TIMESTEP
+                if beetles[slot].on_ground and beetles[slot].y > -0.5:
+                    geyser_save_t[slot] = 0.0          # landed: grace over
+                elif beetles[slot].vy < 0.0 and beetles[slot].y < POINT_OF_NO_RETURN:
+                    geyser_save_t[slot] = 0.0          # the save FAILED (falling again below the no-return line):
+                                                       # normal death fall at once (explosion/life/respawn intact)
+            if (beetles[slot].active and not beetles[slot].is_falling and beetles[slot].y < POINT_OF_NO_RETURN
+                    and geyser_save_t[slot] <= 0.0):
                 beetles[slot].is_falling = True
                 edge_lip_time[slot] = 0.0  # respawn starts with no 'was tipping' latch
                 print(f"BEETLE {slot} IS FALLING!")
@@ -28396,6 +29739,10 @@ try:
                 score_type = score_event['score_type']  # 0=beetle death, 1=ball goal
                 is_beetle_death = (score_type == 0)
                 victim = score_event.get('victim', 255)
+                # Host-credited killer / ball scorer (3-4P) -> victory flash
+                _gk = score_event.get('killer', 255)
+                if active_player_count > 2 and _gk < active_player_count:
+                    start_victory_flash(_gk)
 
                 if scorer == 255:
                     # FFA-LIVES death (3-4P): victim loses a life, no credit,
@@ -28825,7 +30172,20 @@ try:
                 net_host_mine_mode = opts.get('mine_mode', False)
                 if net_host_mine_mode != mine_mode:
                     mine_mode = net_host_mine_mode
+                    if not mine_mode:
+                        clear_mines_of(False)
                     print(f"Mines {'ENABLED' if mine_mode else 'disabled'} (from host)")
+                if opts.get('geyser_mode', False) != geyser_mode:
+                    geyser_mode = opts.get('geyser_mode', False)
+                    geyser_time = 0.0
+                    geyser_spots = None
+                    print(f"Geysers {'ENABLED' if geyser_mode else 'disabled'} (from host)")
+                _net_chain = opts.get('chain_mine_mode', False)
+                if _net_chain != chain_mine_mode:
+                    chain_mine_mode = _net_chain
+                    if not chain_mine_mode:
+                        clear_mines_of(True)
+                    print(f"Chain mines {'ENABLED' if chain_mine_mode else 'disabled'} (from host)")
 
             # v7: host-decided hazard events (reliable + ordered)
             if network_manager.pending_hazard_events:
@@ -28839,7 +30199,7 @@ try:
                         if bomb_mode:
                             net_guest_bomb_explode(_hz_payload)
                     elif _hz_sub == NET_HZ_MINE_SPAWN:
-                        if mine_mode:
+                        if mine_mode or chain_mine_mode:
                             net_guest_mine_spawn(_hz_payload)
                     elif _hz_sub == NET_HZ_MINE_DETONATE:
                         # Even if mines just got toggled off: the boom still
@@ -28856,6 +30216,8 @@ try:
                     elif _hz_sub == NET_HZ_UFO_STATE:
                         if ufo_mode:
                             net_guest_ufo_state(_hz_payload)
+                    elif _hz_sub == NET_HZ_CLOCKS:
+                        net_guest_hazard_clocks(_hz_payload)
 
         # Determine if we should detect deaths locally
         # Network mode: only host detects, then sends to guest
@@ -28900,8 +30262,14 @@ try:
                             print(f"BEETLE {slot} IS ELIMINATED!")
                     if not eliminated[slot]:
                         respawn_timers[slot] = BEETLE_RESPAWN_DELAY
+                    # Kill credit: last toucher (within KILL_CREDIT_WINDOW) flashes
+                    _killer = kill_credit(slot)
+                    if 0 <= _killer < active_player_count:
+                        start_victory_flash(_killer)   # (no flash if the killer is dying too)
+                        print(f"BEETLE {_killer} KNOCKED OUT BEETLE {slot}")
                     if game_state == GAME_STATE_ONLINE_PLAY and network_manager and network_manager.is_host:
-                        network_manager.send_score(255, score_type=0, death_x=b.x, death_z=b.z, victim=slot)
+                        network_manager.send_score(255, score_type=0, death_x=b.x, death_z=b.z, victim=slot,
+                                                   killer=_killer if _killer >= 0 else 255)
                     # Last beetle standing wins
                     _alive = [s for s in range(active_player_count) if not eliminated[s]]
                     if len(_alive) == 1 and win_banner_slot is None:
@@ -29361,8 +30729,18 @@ try:
                 dx_o = ob.x - downwash_x[slot]
                 dz_o = ob.z - downwash_z[slot]
                 dist_o = math.sqrt(dx_o * dx_o + dz_o * dz_o)
-                if ob.active and not ob.is_falling and dist_o < DOWNWASH_RADIUS and dist_o > 0.1:
-                    falloff = 1.0 - dist_o / DOWNWASH_RADIUS
+                if ob.active and not ob.is_falling and dist_o < DOWNWASH_RADIUS:
+                    if dist_o <= 0.1:
+                        # DEAD CENTER (standing exactly on the spawn spot, e.g. an idle
+                        # beetle that respawned there): no away-direction exists, and the
+                        # old guard skipped it entirely (immune to the wind). Blow it
+                        # FORWARD, the way its horn points (2026-12-21)
+                        dx_o = math.cos(ob.rotation)
+                        dz_o = math.sin(ob.rotation)
+                        dist_o = 1.0
+                        falloff = 1.0
+                    else:
+                        falloff = 1.0 - dist_o / DOWNWASH_RADIUS
                     push_mag = DOWNWASH_PUSH_FORCE * strength * falloff * PHYSICS_TIMESTEP
                     ob.vx += (dx_o / dist_o) * push_mag
                     ob.vz += (dz_o / dist_o) * push_mag
@@ -30064,20 +31442,40 @@ try:
                     cos_a = math.cos(comet_strip_angle)
                     sin_a = math.sin(comet_strip_angle)
                     fall_time = COMET_SPAWN_HEIGHT / COMET_FALL_SPEED
-                    # Pick a random spawn pattern each cycle
-                    pattern = comet_rng.randint(0, 2)
-                    for i in range(COMET_COUNT):
+                    # Wave size 3 or 5 (50/50) + a random spawn pattern each cycle
+                    comet_wave_n = COMET_WAVE_SIZES[comet_rng.randint(0, len(COMET_WAVE_SIZES) - 1)]
+                    pattern = comet_rng.randint(0, 4)
+                    for i in range(comet_wave_n):
                         if pattern == 0:
-                            # LINE — comets along a rotated strip (original)
-                            t_along = (i + 0.5) / COMET_COUNT - 0.5
-                            local_x = t_along * COMET_STRIP_LENGTH * _cm_hs
+                            # LINE — comets along a rotated strip (3 = a shorter strip)
+                            t_along = (i + 0.5) / comet_wave_n - 0.5
+                            local_x = t_along * COMET_STRIP_LENGTH * _cm_hs * (comet_wave_n / COMET_COUNT)
                             local_z = (comet_rng.random() - 0.5) * COMET_STAGGER_RANGE * 2.0 * _cm_hs
                         elif pattern == 1:
-                            # CIRCLE — ring of comets
+                            # CIRCLE — ring of comets (3 = a triangle)
                             ring_radius = (26.0 + comet_rng.uniform(-3.0, 3.0)) * _cm_hs
-                            angle_i = (i / COMET_COUNT) * 6.2832 + comet_rng.uniform(-0.15, 0.15)
+                            angle_i = (i / comet_wave_n) * 6.2832 + comet_rng.uniform(-0.15, 0.15)
                             local_x = math.cos(angle_i) * ring_radius
                             local_z = math.sin(angle_i) * ring_radius
+                        elif pattern == 3:
+                            # PLUS — one dead center + the rest evenly around it
+                            if i == 0:
+                                local_x, local_z = 0.0, 0.0
+                            else:
+                                _pr = 18.0 * _cm_hs
+                                _pa = ((i - 1) / (comet_wave_n - 1)) * 6.2832
+                                local_x, local_z = math.cos(_pa) * _pr, math.sin(_pa) * _pr
+                        elif pattern == 4:
+                            # SPREAD — far apart anywhere on the board (no safe middle)
+                            _min_sq = (20.0 * _cm_hs) ** 2
+                            for _attempt in range(30):
+                                _sr = math.sqrt(comet_rng.random()) * 30.0 * _cm_hs
+                                _sa = comet_rng.uniform(0, 6.2832)
+                                local_x, local_z = math.cos(_sa) * _sr, math.sin(_sa) * _sr
+                                _wx = comet_strip_cx + local_x * cos_a - local_z * sin_a
+                                _wz = comet_strip_cz + local_x * sin_a + local_z * cos_a
+                                if all((_wx - _ps[0]) ** 2 + (_wz - _ps[1]) ** 2 >= _min_sq for _ps in comet_landing_spots):
+                                    break
                         else:
                             # CLUSTER — tight group around center, with minimum spacing
                             min_spacing_sq = (COMET_SPOT_RADIUS * 2.0) ** 2
@@ -30099,6 +31497,14 @@ try:
                                     break
                         world_x = comet_strip_cx + local_x * cos_a - local_z * sin_a
                         world_z = comet_strip_cz + local_x * sin_a + local_z * cos_a
+                        # keep it inside the arena's real reach (the line pattern
+                        # x a big hazard scale would otherwise run off the grid)
+                        _reach = simulation.HAZARD_REACH_LIVE
+                        if _reach:
+                            _wr = math.hypot(world_x, world_z)
+                            if _wr > _reach:
+                                world_x *= _reach / _wr
+                                world_z *= _reach / _wr
                         comet_landing_spots.append((world_x, world_z))
                         # Random approach direction at 5-20° from vertical
                         approach_angle = comet_rng.uniform(0, 6.2832)
@@ -30108,11 +31514,11 @@ try:
                         hvz = math.sin(approach_angle) * horiz_speed
                         comet_horiz_vels.append((hvx, hvz))
                     # Randomize spawn order and jitter timing
-                    comet_spawn_order = list(range(COMET_COUNT))
+                    comet_spawn_order = list(range(comet_wave_n))
                     comet_rng.shuffle(comet_spawn_order)
                     comet_spawn_times = []
-                    for i in range(COMET_COUNT):
-                        base_time = i / COMET_COUNT
+                    for i in range(comet_wave_n):
+                        base_time = i / comet_wave_n
                         jitter = comet_rng.uniform(-COMET_TIMING_JITTER, COMET_TIMING_JITTER)
                         comet_spawn_times.append(max(0.0, min(0.95, base_time + jitter)))
                     comet_spawn_times.sort()
@@ -30143,7 +31549,7 @@ try:
             if 0.5 <= cycle_pos < 0.5 + COMET_RAIN_DURATION and comet_landing_spots:
                 rain_progress = (cycle_pos - 0.5) / COMET_RAIN_DURATION
 
-                for i in range(COMET_COUNT):
+                for i in range(min(comet_wave_n, len(comet_spawn_times))):
                     if rain_progress >= comet_spawn_times[i] and i not in comet_spawned_indices:
                         comet_spawned_indices.append(i)
                         spot_idx = comet_spawn_order[i]
@@ -30211,6 +31617,12 @@ try:
                         if any(_ch for _cb, _ch, _cp in _comet_slots):
                             hit_beetle = True
                             impact[3] = True
+                            _comet_blasted = False   # one blast per comet even if it touches 2 beetles
+                            _cdx = []   # TEMP comet diag: who was hit, how far from their body, at what height
+                            for _csi, (_cbh, _chh, _cph) in enumerate(_comet_slots):
+                                if _chh:
+                                    _cdx.append(f"slot{_csi} {_cbh.horn_type} bodydist {math.hypot(_cbh.x - float(_cph[0]), _cbh.z - float(_cph[2])):.1f} hit_y {float(_cph[1]) - RENDER_Y_OFFSET:.1f} beetle_y {_cbh.y:.1f} active {_cbh.active} falling {_cbh.is_falling}")
+                            _comet_diag_event('beetle_hit', cx, cz, extra='; '.join(_cdx))
                             # Apply force using exact hit point (like bombardier spray)
                             for beetle, was_hit, hit_pos in _comet_slots:
                                 if was_hit and beetle.active and not beetle.is_falling:
@@ -30231,7 +31643,19 @@ try:
                                     _bx = hx - dir_x * 3.0
                                     _bz = hz - dir_z * 3.0
                                     _px, _pz = -dir_z * 2.5, dir_x * 2.5
-                                    spawn_comet_impact(_bx, hy + 1.0, _bz)
+                                    spawn_comet_impact(_bx, hy + 1.0, _bz, COMET_VISUAL_SCALE)
+                                    spawn_comet_smoke(_bx, hy + 1.0, _bz, float(COMET_BLAST_RADIUS))
+                                    # A direct hit ALSO sets off the normal comet blast
+                                    # (perf-log diag 2026-12-20: 13/27 comets ended on a
+                                    # horn/leg and nobody nearby got blasted). The struck
+                                    # beetle still gets its extra direct-hit kick below.
+                                    if not _comet_blasted:
+                                        _comet_blasted = True
+                                        queue_blast_wave(hx, hy - RENDER_Y_OFFSET, hz, COMET_BLAST_RADIUS,
+                                                         MINE_BLAST_PUSH * COMET_BLAST_MULT, MINE_BLAST_LIFT * COMET_BLAST_MULT,
+                                                         MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
+                                                         MINE_SHOVE_FORCE * COMET_BLAST_MULT,
+                                                         wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
                                     spawn_spray_explosion(_bx + _px, hy + 1.0, _bz + _pz, 1.0, 0.6, 0.1, 1.0)
                                     spawn_spray_explosion(_bx - _px, hy + 3.0, _bz - _pz, 1.0, 0.4, 0.05, 1.0)
                                     mult = COMET_DIRECT_HIT_MULT
@@ -30292,7 +31716,14 @@ try:
                                     if dx * dx + dz * dz < (COMET_HIT_RADIUS + _cb.radius) ** 2:
                                         hit_beetle = True
                                         impact[3] = True
-                                        spawn_comet_impact(float(cx), float(current_y), float(cz))
+                                        _comet_diag_event('ball_hit', cx, cz)   # TEMP comet diag
+                                        spawn_comet_impact(float(cx), float(current_y), float(cz), COMET_VISUAL_SCALE)
+                                        spawn_comet_smoke(float(cx), float(current_y), float(cz), float(COMET_BLAST_RADIUS))
+                                        queue_blast_wave(cx, current_y - RENDER_Y_OFFSET, cz, COMET_BLAST_RADIUS,
+                                                         MINE_BLAST_PUSH * COMET_BLAST_MULT, MINE_BLAST_LIFT * COMET_BLAST_MULT,
+                                                         MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
+                                                         MINE_SHOVE_FORCE * COMET_BLAST_MULT,
+                                                         wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
                                         dist = math.sqrt(dx * dx + dz * dz)
                                         if dist > 0.5:
                                             dir_x, dir_z = dx / dist, dz / dist
@@ -30344,6 +31775,27 @@ try:
                             if 0 <= gx < 128 and 0 <= gz < 128:
                                 if floor_height_np[gx, gz] < -500.0:
                                     in_hole = True
+                                elif shrink_radius is not None and shrink_mask_np[gx, gz]:
+                                    in_hole = True   # shrink-removed ring
+                                elif board_break_active and bb_mask_np[gx, gz]:
+                                    in_hole = True   # board break gap
+                            else:
+                                in_hole = True   # off the grid = no floor (used to count as floor
+                                                 # and blast beetles near the edge on big arenas)
+                        if in_hole and len(impact) < 7:   # TEMP comet diag: log once per comet
+                            impact.append(True)
+                            _gx2, _gz2 = int(cx + 64.0), int(cz + 64.0)
+                            if hole_mode and not beetle_ball.active and (cx - hole_x) ** 2 + (cz - hole_z) ** 2 < HOLE_RADIUS * HOLE_RADIUS:
+                                _hk = 'moving_hole'
+                            elif not (0 <= _gx2 < 128 and 0 <= _gz2 < 128):
+                                _hk = 'off_grid'
+                            elif floor_height_np[_gx2, _gz2] < -500.0:
+                                _hk = 'arena_hole'
+                            elif shrink_radius is not None and shrink_mask_np[_gx2, _gz2]:
+                                _hk = 'shrink_ring'
+                            else:
+                                _hk = 'bb_gap'
+                            _comet_diag_event(_hk, cx, cz)
                         if in_hole:
                             # Keep falling through the hole, spawn trail as it
                             # goes down (hole-fallers have no check row — append
@@ -30362,8 +31814,18 @@ try:
                                 impact[3] = True
                         else:
                             impact[3] = True
-                            spawn_comet_impact(float(cx), float(RENDER_Y_OFFSET + 0.5), float(cz))
-                            apply_comet_knockback(cx, cz, COMET_IMPACT_RADIUS)
+                            _cd_b0 = int(simulation.num_debris[None])   # TEMP comet diag
+                            spawn_comet_impact(float(cx), float(RENDER_Y_OFFSET + 0.5), float(cz), COMET_VISUAL_SCALE)
+                            spawn_comet_smoke(float(cx), float(RENDER_Y_OFFSET + 0.5), float(cz), float(COMET_BLAST_RADIUS))
+                            _comet_diag_event('floor', cx, cz, _cd_b0, int(simulation.num_debris[None]))
+                            # Mine-style blast (2026-12-20): same forces + snappy wave as a
+                            # landmine, radius = the comet explosion's VISUAL reach (~15)
+                            queue_blast_wave(cx, 0.5, cz, COMET_BLAST_RADIUS,
+                                             MINE_BLAST_PUSH * COMET_BLAST_MULT, MINE_BLAST_LIFT * COMET_BLAST_MULT,
+                                             MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
+                                             MINE_SHOVE_FORCE * COMET_BLAST_MULT,
+                                             # same SPREAD SPEED as a mine's wave (radius / time)
+                                             wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
 
                 # ONE fx launch for every flagged row (airborne trails +
                 # hole-fallers) — launch-only, no readback
@@ -30515,8 +31977,8 @@ try:
 
         _hz_now = time.perf_counter(); _physics_timing['hz_bomb'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
 
-        # === LANDMINE HAZARD ===
-        if mine_mode:
+        # === LANDMINE HAZARD (normal + CHAIN mines) ===
+        if mine_mode or chain_mine_mode:
             # Shared blink (all mines pulse in sync, one scalar write per frame)
             mine_pulse_phase += PHYSICS_TIMESTEP * 1.1
             if physics_iterations_this_frame == 0:
@@ -30526,13 +31988,42 @@ try:
             # HZ_MINE_* events (the blink above is the guest's only local job)
             _mine_guest = _is_net_guest()
             # Spawn up to the cap, never on top of anyone
-            if not _mine_guest:
+            if not _mine_guest and mine_mode:
                 mine_spawn_timer += PHYSICS_TIMESTEP
-            if not _mine_guest and mine_spawn_timer >= MINE_SPAWN_INTERVAL and len(mines) < MINE_MAX:
+            # Two independent spawners: singles (MINES) + chains (CHAIN MINES,
+            # a bit less often). Singles cap at MINE_MAX singles; chains fit
+            # under MINE_TOTAL_CAP live mines overall
+            if not _mine_guest and chain_mine_mode:
+                chain_spawn_timer += PHYSICS_TIMESTEP
+                if chain_spawn_timer >= MINE_CHAIN_SPAWN_INTERVAL and len(mines) + 3 <= MINE_TOTAL_CAP:
+                    chain_spawn_timer = 0.0
+                    _t_hzm = time.perf_counter()
+                    spawn_mine_chain(min(random.choice(MINE_CHAIN_SIZES), MINE_TOTAL_CAP - len(mines)))
+                    _physics_timing['hzm_spawn'] += (time.perf_counter() - _t_hzm) * 1000
+            _singles = sum(1 for _sm in mines if not _sm.get('chain_id'))
+            if (not _mine_guest and mine_mode and mine_spawn_timer >= MINE_SPAWN_INTERVAL
+                    and _singles < MINE_MAX and len(mines) < MINE_TOTAL_CAP):
                 mine_spawn_timer = 0.0
                 _t_hzm = time.perf_counter()
                 spawn_mine()
                 _physics_timing['hzm_spawn'] += (time.perf_counter() - _t_hzm) * 1000
+            # Dotted FUSE LINE between linked chain mines (every PC; one launch
+            # per refresh for all links, only when chains exist)
+            if physics_iterations_this_frame == 0:
+                mine_fuse_timer += PHYSICS_TIMESTEP
+                if mine_fuse_timer >= MINE_FUSE_DOT_INTERVAL:
+                    mine_fuse_timer = 0.0
+                    _frows = []
+                    for _fm in mines:
+                        if _fm.get('chain_id') and not _fm.get('dead'):
+                            for _lid in _fm.get('links', ()):
+                                if _lid > _fm['id'] or (_fm['id'] - _lid) > 30000:   # each link once
+                                    _fn = _mine_by_id(_lid)
+                                    if _fn is not None and not _fn.get('dead'):
+                                        _frows.append((_fm['x'], float(_fm['gy']) + 0.4, _fm['z'],
+                                                       _fn['x'], _fn['z'], MINE_FUSE_DOT_INTERVAL + 0.08))
+                    if _frows:
+                        spawn_fuse_fx_batch(np.asarray(_frows, dtype=np.float32), len(_frows), 0)
             _mine_boom = []
             for _m in ([] if _mine_guest else mines):
                 _m['age'] += PHYSICS_TIMESTEP
@@ -30608,6 +32099,11 @@ try:
         elif mines:
             clear_all_mines()  # Hazard switched off: sweep the field
 
+        # === GEYSERS ===
+        if geyser_mode and not beetle_ball.active:
+            geyser_time += PHYSICS_TIMESTEP
+            geyser_step(physics_iterations_this_frame == 0)
+
         # === BOARD BREAK HAZARD ===
         _hz_now = time.perf_counter(); _physics_timing['hz_mines'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
 
@@ -30634,7 +32130,11 @@ try:
                     # Pre-load mask to GPU (inactive until break phase)
                     # Keep board break's pattern in its own mask; the renderer gets
                     # it OR'd with the shrinking edge's cells (upload_removed_floor_mask)
-                    bb_mask_np = (np.asarray(mask_np) > 0).astype(np.uint8)
+                    bb_pattern_np = (np.asarray(mask_np) > 0).astype(np.uint8)
+                    bb_mask_np = bb_pattern_np.copy()
+                    bb_layer_np, bb_layer_max = _bb_compute_layers(bb_pattern_np > 0)
+                    bb_rebuild_t = -1.0
+                    bb_lockin_done = False
                     board_break_active = False
                     board_break_saws_exploded = False
                     upload_removed_floor_mask()  # shrink cells stay; bb pattern inactive until break
@@ -30642,33 +32142,37 @@ try:
                     board_break_edge_idx = 0
 
                 # Vibrating stone particles on the interior of the cutout area
-                if board_break_pattern_spots:
+                # (stop 0.25s early: their 0.15-0.25s life ends AS the floor drops)
+                if board_break_pattern_spots:   # until the drop; lifetimes capped to the time left
                     n_vibrate = min(15, len(board_break_pattern_spots))
                     for _ in range(n_vibrate):
                         vi = board_break_rng.randint(0, len(board_break_pattern_spots) - 1)
                         gi_v, gk_v = board_break_pattern_spots[vi]
                         wx_v = float(gi_v) - 64.0
                         wz_v = float(gk_v) - 64.0
-                        spawn_board_break_vibrate(float(wx_v), float(wz_v))
+                        spawn_board_break_vibrate(float(wx_v), float(wz_v), float(t_telegraph_end - cycle_bb))
 
                 # Spawn telegraph particles at edge spots — stride evenly around perimeter
                 board_break_dust_timer += PHYSICS_TIMESTEP
                 if board_break_dust_timer >= BOARD_BREAK_PARTICLE_INTERVAL and board_break_edge_spots:
                     board_break_dust_timer = 0.0
                     n_edge = len(board_break_edge_spots)
+                    _outline_on = True   # until the drop; lifetimes capped to the time left
                     # 1 particle per spot, many spots per tick → clean outline
                     num_to_spawn = min(20, n_edge)
                     stride = max(1, n_edge // num_to_spawn)
-                    for s in range(num_to_spawn):
+                    for s in (range(num_to_spawn) if _outline_on else ()):
                         ei = (board_break_edge_idx + s * stride) % n_edge
                         gi, gk = board_break_edge_spots[ei]
                         wx = float(gi) - 64.0
                         wz = float(gk) - 64.0
-                        spawn_board_break_telegraph(float(wx), float(wz), float(board_break_time))
+                        spawn_board_break_telegraph(float(wx), float(wz), float(board_break_time),
+                                                    float(t_telegraph_end - cycle_bb))
                     board_break_edge_idx = (board_break_edge_idx + 1) % n_edge
 
-                    # Sawblade cursors — stop 0.5s before end so particles die before break
-                    if cycle_bb < t_telegraph_end - 0.5:
+                    # Sawblade cursors — run right up to the break (they explode AS the
+                    # floor drops; used to stop + burst 0.5s early = out of sync)
+                    if cycle_bb < t_telegraph_end - BB_SAW_EXPLODE_LEAD - 0.02:
                         n_saws = 5
                         saw_speed = n_edge / (BOARD_BREAK_TELEGRAPH_DURATION * 2.0)
                         saw_window = min(5, n_edge // 4)
@@ -30690,8 +32194,9 @@ try:
                             wz_s = float(gk_s) - 64.0
                             spawn_board_break_saw(float(wx_s), float(wz_s), float(dx), float(dz), float(board_break_time))
 
-                # Explode saws 0.5s before telegraph ends (same moment saws stop)
-                if not board_break_saws_exploded and cycle_bb >= t_telegraph_end - 0.5 and board_break_edge_spots:
+                # Explode the saws on the LAST warning step = the instant the floor drops
+                if (not board_break_saws_exploded and cycle_bb >= t_telegraph_end - BB_SAW_EXPLODE_LEAD
+                        and board_break_edge_spots):
                     board_break_saws_exploded = True
                     n_edge = len(board_break_edge_spots)
                     n_saws = 5
@@ -30707,6 +32212,7 @@ try:
                 # --- BREAK PHASE --- quick destruction burst
                 if not board_break_active:
                     board_break_active = True
+                    bb_mask_np = bb_pattern_np.copy()
                     renderer.board_break_mask_active[None] = 1
                     renderer.set_board_break_active(True)
                     upload_removed_floor_mask()  # bb pattern + any shrink cells
@@ -30722,20 +32228,54 @@ try:
                 # --- GAP PHASE --- floor is missing, beetles fall through
                 pass  # Mask stays active, floor drop handled below
 
-            elif cycle_bb < t_respawn_end:
-                # --- RESPAWN PHASE --- clear mask, burst upward particles
-                if board_break_active:
-                    board_break_active = False
-                    renderer.board_break_mask_active[None] = 0
-                    renderer.set_board_break_active(False)
-                    upload_removed_floor_mask()  # bb cells back; shrink cells stay
-                    # Upward debris burst
-                    num_burst = min(40, len(board_break_edge_spots))
-                    burst_spots = board_break_rng.sample(board_break_edge_spots, num_burst) if len(board_break_edge_spots) > num_burst else board_break_edge_spots
-                    for gi, gk in burst_spots:
-                        wx = float(gi) - 64.0
-                        wz = float(gk) - 64.0
-                        spawn_board_break_debris(float(wx), float(wz), 1.0)
+            elif cycle_bb < t_respawn_end and board_break_active:
+                # --- REBUILD --- the gap closes from its edges inward. Physics
+                # and the drawn floor share bb_mask_np (+ one re-bake per
+                # layer), so a cell is drawn exactly when it is solid. Tiles
+                # launch SHRINK_TILE_LEAD ahead and land as their cell appears.
+                bb_rebuild_t = cycle_bb - t_gap_end
+                _lead = SHRINK_TILE_LEAD
+
+                _bb_dur = rebuild_time(bb_layer_max)
+
+                def _bb_sweep(_t):   # layers restored after _t of sweep time (smoothstep)
+                    _f = max(0.0, min(1.0, _t / _bb_dur))
+                    return bb_layer_max * (_f * _f * (3.0 - 2.0 * _f))
+
+                _bc = simulation.board_color[None]
+                _fx_rows = []
+                _l_launch = _bb_sweep(bb_rebuild_t)
+                if _l_launch > bb_rebuild_tiles_layer + 0.01 or bb_rebuild_t <= PHYSICS_TIMESTEP * 1.5:
+                    if bb_rebuild_t <= PHYSICS_TIMESTEP * 1.5:
+                        bb_rebuild_tiles_layer = 0.0
+                    _band = np.argwhere((bb_layer_np > bb_rebuild_tiles_layer) & (bb_layer_np <= max(1.0, _l_launch))
+                                        & (bb_pattern_np > 0))
+                    if len(_band):
+                        _nc = min(SHRINK_TILES_MAX, int(len(_band) * SHRINK_TILE_FRACTION))
+                        for _gi, _gk in (_band[np.random.choice(len(_band), _nc, replace=False)] if _nc > 0 else []):
+                            _fx_rows.append((float(_gi) - 64.0, float(_gk) - 64.0, 0.0))
+                    bb_rebuild_tiles_layer = max(1.0, _l_launch)
+                _sw = bb_rebuild_t - _lead
+                _restored = int(_bb_sweep(_sw)) if _sw > 0.0 else 0
+                if _sw > 0.0:
+                    # SEAM: glow on the edge that is closing right now
+                    _seam = np.argwhere((bb_layer_np == _restored + 1) & (bb_pattern_np > 0))
+                    if len(_seam):
+                        for _gi, _gk in _seam[np.random.choice(len(_seam), min(SHRINK_SEAM_PER_FRAME, len(_seam)), replace=False)]:
+                            _fx_rows.append((float(_gi) - 64.0, float(_gk) - 64.0, 1.0))
+                if _fx_rows:
+                    spawn_rebuild_fx_batch(np.asarray(_fx_rows, dtype=np.float32), len(_fx_rows),
+                                           float(_bc[0]), float(_bc[1]), float(_bc[2]), float(_lead))
+                if _sw > 0.0 and _bb_sweep(_sw) >= BB_LOCKIN_FRAC * bb_layer_max:
+                    _bb_lockin_splash()           # as the board visually completes
+                if _restored != bb_rebuild_layer and _restored < bb_layer_max:
+                    bb_rebuild_layer = _restored
+                    bb_mask_np = ((bb_pattern_np > 0) & (bb_layer_np > _restored)).astype(np.uint8)
+                    upload_removed_floor_mask()   # these layers: solid AND drawn, together
+                elif _restored >= bb_layer_max:
+                    _bb_rebuild_finish()
+            elif board_break_active:
+                _bb_rebuild_finish()   # (a skipped frame past the window: finish cleanly)
             # else: COOLDOWN — nothing happens
 
         # === SHRINKING EDGE HAZARD (plans/shrink_edge_plan.md Phase 1) ===
@@ -30776,6 +32316,7 @@ try:
                     shrink_regrow_from = shrink_radius
                     shrink_regrow_t = 0.0
                     shrink_regrow_tiles_r = shrink_radius
+                    shrink_regrow_dur = rebuild_time((shrink_r0 + 1.0) - shrink_radius)
                     _bc = simulation.board_color[None]
                     shrink_regrow_color = (float(_bc[0]), float(_bc[1]), float(_bc[2]))
             if shrink_regrow_t >= 0.0:
@@ -30791,7 +32332,7 @@ try:
                 _span = (shrink_r0 + 1.0) - shrink_regrow_from
 
                 def _regrow_r(_t):  # sweep radius after _t seconds of SWEEP time
-                    _f = max(0.0, min(1.0, _t / SHRINK_REGROW_TIME))
+                    _f = max(0.0, min(1.0, _t / shrink_regrow_dur))
                     return shrink_regrow_from + _span * (_f * _f * (3.0 - 2.0 * _f))
 
                 # TILES: cells whose re-appear radius the sweep reaches LEAD
@@ -30802,8 +32343,8 @@ try:
                     _band = np.argwhere((shrink_mask_np > 0) & (SHRINK_CEIL_DIST > shrink_regrow_tiles_r)
                                         & (SHRINK_CEIL_DIST <= _r_launch))
                     if len(_band):
-                        _nc = min(SHRINK_TILES_MAX, max(1, int(len(_band) * SHRINK_TILE_FRACTION)))
-                        for _gi, _gk in _band[np.random.choice(len(_band), _nc, replace=False)]:
+                        _nc = min(SHRINK_TILES_MAX, int(len(_band) * SHRINK_TILE_FRACTION))
+                        for _gi, _gk in (_band[np.random.choice(len(_band), _nc, replace=False)] if _nc > 0 else []):
                             _fx_rows.append((float(_gi) - 64.0, float(_gk) - 64.0, 0.0))
                     shrink_regrow_tiles_r = _r_launch
                 # SEAM: a soft glow riding the visible growing edge
@@ -30818,7 +32359,7 @@ try:
                                            shrink_regrow_color[0], shrink_regrow_color[1], shrink_regrow_color[2],
                                            float(SHRINK_TILE_LEAD))
                 # Floor: the sweep, LEAD behind the launches
-                if shrink_regrow_t >= SHRINK_TILE_LEAD + SHRINK_REGROW_TIME:
+                if shrink_regrow_t >= SHRINK_TILE_LEAD + shrink_regrow_dur:
                     # Done: full floor, one soft dust ring at the outer edge
                     shrink_set_radius(None)
                     _rim = np.argwhere((np.abs(SHRINK_DIST - shrink_r0) < 1.0) & (floor_height_np > -500.0))
@@ -30837,8 +32378,9 @@ try:
                 if shrink_time >= SHRINK_GRACE:
                     if shrink_radius is None:
                         shrink_r0 = shrink_measure_r0()
+                        shrink_min_r_eff = shrink_measure_min_r()
                     _steps_due = int((shrink_time - SHRINK_GRACE) / SHRINK_STEP_INTERVAL) + 1
-                    _target = max(SHRINK_MIN_R, shrink_r0 - _steps_due)
+                    _target = max(shrink_min_r_eff, shrink_r0 - _steps_due)
                     _cur = shrink_r0 if shrink_radius is None else shrink_radius
                     if _target < _cur:
                         # STEP: the next 1-voxel ring drops (normal physics on it)
@@ -30855,9 +32397,9 @@ try:
                     # WARNING: the ring that goes next glows for SHRINK_WARN_TIME
                     _next_t = SHRINK_GRACE + _steps_due * SHRINK_STEP_INTERVAL
                     _r_now = _target if _target < _cur else _cur
-                    if _next_t - shrink_time <= SHRINK_WARN_TIME and _r_now > SHRINK_MIN_R:
+                    if _next_t - shrink_time <= SHRINK_WARN_TIME and _r_now > shrink_min_r_eff:
                         if not shrink_ring_cells:
-                            _rn = max(SHRINK_MIN_R, _r_now - 1.0)
+                            _rn = max(shrink_min_r_eff, _r_now - 1.0)
                             shrink_ring_cells = [tuple(c) for c in np.argwhere(
                                 (SHRINK_DIST > _rn) & (SHRINK_DIST <= _r_now) & (floor_height_np > -500.0))]
                         shrink_warn_timer += PHYSICS_TIMESTEP
@@ -30865,7 +32407,7 @@ try:
                             shrink_warn_timer = 0.0
                             for _ci in np.random.choice(len(shrink_ring_cells), min(14, len(shrink_ring_cells)), replace=False):
                                 _gi, _gk = shrink_ring_cells[_ci]
-                                spawn_board_break_telegraph(float(_gi) - 64.0, float(_gk) - 64.0, float(shrink_time))
+                                spawn_board_break_telegraph(float(_gi) - 64.0, float(_gk) - 64.0, float(shrink_time), 10.0)
         elif shrink_radius is not None or shrink_regrow_t >= 0.0 or shrink_regrow_pending or shrink_visual_np.any():
             shrink_full_reset()  # hazard off / ball mode / online: give the floor back
 
@@ -30905,7 +32447,9 @@ try:
                     if hdx * hdx + hdz * hdz < HOLE_FLOOR_DROP_RADIUS * HOLE_FLOOR_DROP_RADIUS:
                         floor_y_by_slot[slot] = -1000.0
                 # Board break override: drop floor when beetle center is over a broken cell
-                if board_break_active and not beetle_ball.active and spawn_immunity[slot] <= 0 and floor_y_by_slot[slot] > -100.0:
+                if (board_break_active and not beetle_ball.active and spawn_immunity[slot] <= 0
+                        and floor_y_by_slot[slot] > -100.0
+                        and not (EDGE_SUPPORT_WEIGHT and cog_floor_y[slot] is not None)):
                     bb_gi = int(beetles[slot].x + 64.0)
                     bb_gk = int(beetles[slot].z + 64.0)
                     if 0 <= bb_gi < 128 and 0 <= bb_gk < 128:
@@ -30927,7 +32471,8 @@ try:
                 # -> the floor can't catch it mid-fall (no clamp yank back up)
                 # (bridging = legs planted all around the COG: a REAL catch,
                 # exempt — the trace showed it detected a few frames into the sink)
-                if floor_y_by_slot[slot] > -100.0 and edge_lip_time[slot] > 0.0 and not edge_bridged[slot]:
+                if (floor_y_by_slot[slot] > -100.0 and edge_lip_time[slot] > 0.0 and not edge_bridged[slot]
+                        and geyser_save_t[slot] <= 0.0):
                     _rb = beetles[slot]
                     _rtilt = math.degrees(math.acos(max(-1.0, min(1.0, math.cos(_rb.pitch) * math.cos(_rb.roll)))))
                     # SUNK = only possible over the void. Steep tilt blocks
@@ -30980,7 +32525,9 @@ try:
                     floor_surface = floor_y_by_slot[slot] + 0.5  # Top of floor voxel surface
                     # Cache lift for the air-traction nerf (input block reads it next step)
                     beetles[slot].air_gap = max(0.0, lowest_point - floor_surface)
-                    if lowest_point < floor_surface:
+                    if lowest_point < floor_surface and _is_pole_support(beetles[slot], lowest_point):
+                        pass   # NO POGO: a horn/neck/tail pole can't hold the beetle up
+                    elif lowest_point < floor_surface:
                         # Penetration detected - use small instant correction to prevent sinking
                         penetration_depth = floor_surface - lowest_point
 
@@ -31454,7 +33001,8 @@ try:
                 if float(_cg[2]) < 0.5:
                     cog_floor_y[slot] = -1000.0  # sunk below the scan band: no support
                 else:
-                    cog_floor_y[slot] = _cog_floor_height(float(_cg[0]), float(_cg[1]))
+                    cog_floor_y[slot] = _cog_floor_height(float(_cg[0]), float(_cg[1]),
+                                                      bb_immune=spawn_immunity[slot] > 0)
                     edge_bridged[slot] = False
                     if cog_floor_y[slot] <= -100.0 and EDGE_BRIDGE_SUPPORT:
                         # COG over the void — but BRIDGING? (legs touching the
@@ -31551,6 +33099,9 @@ try:
                         _cluster_np = cluster_batch_pack.to_numpy()
                 for _pi, (_bi, _bj) in enumerate(_active_pairs):
                     pair_collision_last[(_bi, _bj)] = int(_pair_results[_pi])
+                    if _pair_results[_pi]:
+                        note_touch(_bi, _bj)
+                        note_touch(_bj, _bi)
                     _t_pair_start = time.perf_counter()
                     # ANCHORED DESCENT: snapshot a dropping beetle so the
                     # collision can't move/spin it; its displacement and
@@ -32000,6 +33551,9 @@ try:
     confetti_height = 50.0  # High above the arena
 
     # BLUE's independent celebration
+    if blue_celebrating and blue_pulse_timer < VICTORY_PULSE_DURATION and len(beetles) > 0 \
+            and (not beetles[0].active or beetles[0].is_falling):
+        blue_pulse_timer = VICTORY_PULSE_DURATION   # scorer died too: no flash (colors restore below)
     if blue_celebrating and blue_pulse_timer < VICTORY_PULSE_DURATION:
         blue_pulse_timer += frame_dt
         # Fade out intensity over duration (1.0 at start, 0.0 at end)
@@ -32025,6 +33579,9 @@ try:
         # (scorpion venom tip = weapon readiness: NOT victory-pulsed, 2026-12-19)
 
     # RED's independent celebration
+    if red_celebrating and red_pulse_timer < VICTORY_PULSE_DURATION and len(beetles) > 1 \
+            and (not beetles[1].active or beetles[1].is_falling):
+        red_pulse_timer = VICTORY_PULSE_DURATION   # scorer died too: no flash (colors restore below)
     if red_celebrating and red_pulse_timer < VICTORY_PULSE_DURATION:
         red_pulse_timer += frame_dt
         # Fade out intensity over duration (1.0 at start, 0.0 at end)
@@ -32243,16 +33800,15 @@ try:
     # === ALL-SLOT COLORS (2026-12-19): match-win victory flash for any slot +
     # weapon readiness colors for P3/P4 (P1/P2 readiness handled above). Runs
     # AFTER the P1/P2 blocks so a winner's pulse wins the frame.
-    if win_banner_slot is not None and _win_flash_seen[0] != win_banner_slot:
-        if 0 <= win_banner_slot < active_player_count:
-            win_flash_t[win_banner_slot] = 0.001
-    _win_flash_seen[0] = win_banner_slot
+    # (match-winner flash removed 2026-12-19: the flash is ONLY kills + goals)
     for _cs in range(active_player_count):
         _cf, _ck = _slot_color_fields(_cs)
         _cpal = _slot_identity(_cs)
         _cht = beetles[_cs].horn_type_id
         _flashing = False
         _wt = win_flash_t[_cs]
+        if _wt > 0.0 and (not beetles[_cs].active or beetles[_cs].is_falling):
+            _wt = VICTORY_PULSE_DURATION   # killer/scorer died: flash over (restore below)
         if _wt > 0.0:
             _wt += frame_dt
             if _wt < VICTORY_PULSE_DURATION:
@@ -33326,7 +34882,7 @@ try:
 
                         print(f"Arena -> {label}")
                         if network_manager and network_manager.is_host:
-                            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
                         break  # Only handle one button click
 
             elif overlay_active_tab == 'world' and OVR_CONTENT_Y0 <= my <= OVR_TAB_Y0 and OVR_X0 <= mx <= OVR_X1:
@@ -33441,8 +34997,20 @@ try:
                             # Local/host-side only (net sync = Phase D, see
                             # 4_player_steam.md)
                             mine_mode = not mine_mode
-                            clear_all_mines()
+                            clear_mines_of(False)   # only the singles (chains have their own toggle)
+                            mine_spawn_timer = 0.0
                             print(f"Mines {'ON' if mine_mode else 'OFF'}")
+                        elif haz_id == 'chain_mines':
+                            chain_mine_mode = not chain_mine_mode
+                            clear_mines_of(True)
+                            chain_spawn_timer = 0.0
+                            print(f"Chain mines {'ON' if chain_mine_mode else 'OFF'}")
+                        elif haz_id == 'geyser':
+                            geyser_mode = not geyser_mode
+                            geyser_time = 0.0
+                            geyser_spots = None
+                            geyser_epoch = random.randrange(1, 1 << 30)   # new layout each time
+                            print(f"Geysers {'ON' if geyser_mode else 'OFF'}")
                         elif haz_id == 'shrink':
                             # Offline only until shrink_edge_plan.md Phase 3
                             shrink_mode = not shrink_mode
@@ -33452,7 +35020,7 @@ try:
 
                         # Sync to guest
                         if network_manager and network_manager.is_host:
-                            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                            network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
                         break
 
                 # --- Biome buttons ---
@@ -34256,7 +35824,7 @@ try:
                 print("CIRCLE ARENA - classic ring!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === BALL MODE ===
             ball_button_text = "BEETLE BALL: ON" if beetle_ball.active else "BEETLE BALL: OFF"
@@ -34350,7 +35918,7 @@ try:
                     queue_arena_switch('ball')
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === DONUT MODE ===
             donut_button_text = "DONUT: ON" if donut_mode else "DONUT: OFF"
@@ -34411,7 +35979,7 @@ try:
                     print("DONUT ARENA ENABLED - watch the center pit!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === X STAGE MODE ===
             x_stage_button_text = "X STAGE: ON" if x_stage_mode else "X STAGE: OFF"
@@ -34472,7 +36040,7 @@ try:
                     print("X STAGE ARENA ENABLED - watch the corners!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === BARBELL MODE ===
             barbell_button_text = "BARBELL: ON" if barbell_mode else "BARBELL: OFF"
@@ -34533,7 +36101,7 @@ try:
                     print("BARBELL ARENA ENABLED - watch the bridge!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === FIGURE 8 MODE ===
             figure8_button_text = "FIGURE 8: ON" if figure8_mode else "FIGURE 8: OFF"
@@ -34594,7 +36162,7 @@ try:
                     print("FIGURE 8 ARENA ENABLED - infinity symbol!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === YIN-YANG MODE ===
             yinyang_button_text = "YIN-YANG: ON" if yinyang_mode else "YIN-YANG: OFF"
@@ -34655,7 +36223,7 @@ try:
                     print("YIN-YANG ARENA ENABLED - mind the curves!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === HOURGLASS MODE ===
             hourglass_button_text = "HOURGLASS: ON" if hourglass_mode else "HOURGLASS: OFF"
@@ -34716,7 +36284,7 @@ try:
                     print("HOURGLASS ARENA ENABLED - fight at the waist!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === SQUARE BRIDGE MODE ===
             square_bridge_button_text = "SQUARE BRIDGE: ON" if square_bridge_mode else "SQUARE BRIDGE: OFF"
@@ -34778,7 +36346,7 @@ try:
                     print("SQUARE BRIDGE ARENA ENABLED - fight for the bridge!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === SQUARE MODE ===
             square_button_text = "SQUARE: ON" if square_mode else "SQUARE: OFF"
@@ -34840,7 +36408,7 @@ try:
                     print("SQUARE ARENA ENABLED - flat platform!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === CUT SQUARE MODE ===
             cut_square_button_text = "CUT SQUARE: ON" if cut_square_mode else "CUT SQUARE: OFF"
@@ -34905,7 +36473,7 @@ try:
                     print("CUT SQUARE ARENA ENABLED - ring with diagonal bridge!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === SQUIGGLE MODE ===
             squiggle_button_text = "SQUIGGLE: ON" if squiggle_mode else "SQUIGGLE: OFF"
@@ -34964,7 +36532,7 @@ try:
                     print("SQUIGGLE ARENA ENABLED - navigate the serpentine!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === STAR MODE ===
             star_button_text = "STAR: ON" if star_mode else "STAR: OFF"
@@ -35027,7 +36595,7 @@ try:
                     print("STAR ARENA ENABLED - 5-pointed star platform!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
             # === TRI-PAD MODE ===
             tripad_button_text = "TRI-PAD: ON" if tripad_mode else "TRI-PAD: OFF"
             if window.GUI.button(tripad_button_text):
@@ -35088,7 +36656,7 @@ try:
                     print("TRI-PAD ARENA ENABLED - three pads + bridges!")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === HAZARDS ===
             window.GUI.text("")
@@ -35113,7 +36681,7 @@ try:
                     print("Tornado hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             sandstorm_button_text = "SANDSTORM: ON" if sandstorm_mode else "SANDSTORM: OFF"
             if window.GUI.button(sandstorm_button_text):
@@ -35130,7 +36698,7 @@ try:
                     print("Sandstorm hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             ufo_button_text = "UFO LASER: ON" if ufo_mode else "UFO LASER: OFF"
             if window.GUI.button(ufo_button_text):
@@ -35164,7 +36732,7 @@ try:
                     print("UFO laser hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             ice_button_text = "ICE PATCHES: ON" if ice_mode else "ICE PATCHES: OFF"
             if window.GUI.button(ice_button_text):
@@ -35183,7 +36751,7 @@ try:
                     print("Ice patches hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             hole_button_text = "MOVING HOLE: ON" if hole_mode else "MOVING HOLE: OFF"
             if window.GUI.button(hole_button_text):
@@ -35208,7 +36776,7 @@ try:
                     print("Moving hole hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # Shrinking edge (plans/shrink_edge_plan.md) — offline only until Phase 3
             shrink_button_text = "SHRINK EDGE: ON" if shrink_mode else "SHRINK EDGE: OFF"
@@ -35249,7 +36817,7 @@ try:
                     print("Comet rain hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             board_break_button_text = "BOARD BREAK: ON" if board_break_mode else "BOARD BREAK: OFF"
             if window.GUI.button(board_break_button_text):
@@ -35277,7 +36845,7 @@ try:
                     print("Board break hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
-                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                    network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
         # === ARENA COLORS (personal settings, not networked) ===
         window.GUI.text("")
@@ -35857,7 +37425,7 @@ try:
                             _xb.active = True
                     # v7: guests mirror the live count (options carry it)
                     if network_manager and network_manager.is_host and game_state == GAME_STATE_ONLINE_PLAY:
-                        network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=mine_mode, ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
+                        network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
                 new_ball_radius = window.GUI.slider_int("Ball Radius", int(beetle_ball.radius), 3, 10)
                 if new_ball_radius != int(beetle_ball.radius):
                     # Clear the OLD stamped ball with the OLD cache FIRST —

@@ -40,7 +40,7 @@ except Exception as e:
 # Protocol version - bump whenever a packet format changes incompatibly.
 # Carried in MSG_READY (guest->host) and MSG_START (host->guest); a mismatch
 # refuses the match with a clear message instead of desyncing silently.
-PROTOCOL_VERSION = 10  # v10 (2026-12-19): star byte 3/4/5 = CLOVER / HEXAGON / GEAR; v9 (2026-12-19): star byte 0/1/2 (2 = TRI-STAR); v8: +tripad_mode (27 bytes);
+PROTOCOL_VERSION = 13  # v13 (2026-12-20): hazard-bits byte +GEYSERS (bit2), clocks +geyser_time; v12 (2026-12-20): mine spawn payload + chain id/links (CHAIN MINES); v11 (2026-12-19): INPUTS_ALL carries the host's silk speed byte per player; v10 (2026-12-19): star byte 3/4/5 = CLOVER / HEXAGON / GEAR; v9 (2026-12-19): star byte 0/1/2 (2 = TRI-STAR); v8: +tripad_mode (27 bytes);
                       # arena table resize (donut/x-stage/barbell/figure8/
                       # hourglass) — mixed builds would build different floors.
                       # v7 (2026-12-16, HAZARD SYNC v7 Phase 1): state sync
@@ -711,17 +711,28 @@ class NetworkManager:
         data = struct.pack('>BIB', MSG_INPUT, frame, inputs)
         return self._send_packet(data, reliable=False)  # Inputs can be unreliable for speed
 
-    def send_inputs_all(self, frame, slot_bits):
+    host_silk_mult = [None, None, None, None]   # guest: latest host silk speed per slot (v11)
+    host_silk_frame = [-1, -1, -1, -1]
+
+    def reset_host_silk(self):
+        self.host_silk_mult = [None, None, None, None]
+        self.host_silk_frame = [-1, -1, -1, -1]
+
+    def send_inputs_all(self, frame, slot_bits, silk_mults=None):
         """
         Host broadcasts every player's input for a frame to all guests, so
         guests predict ALL beetles with the same last-known-input model.
-        Packet: [type:1][frame:4][count:1] + [slot:1][bits:1] per player (~11B at 4P)
+        Packet (v11): [type:1][frame:4][count:1] + [slot:1][bits:1][silk:1] per
+        player (~15B at 4P). silk = host's silk speed multiplier x100 (0-255):
+        silk isn't networked, so guests use the HOST's value instead of their
+        own local strand count (was rubber-banding when webbed / on web).
         """
         if not self.is_host or not self.peers:
             return
         parts = [struct.pack('>BIB', MSG_INPUTS_ALL, frame, len(slot_bits))]
         for slot, bits in slot_bits:
-            parts.append(struct.pack('>BB', slot, bits))
+            _sm = silk_mults[slot] if silk_mults is not None and slot < len(silk_mults) else 1.0
+            parts.append(struct.pack('>BBB', slot, bits, max(0, min(255, int(round(_sm * 100.0))))))
         self._broadcast(b''.join(parts), reliable=False)
 
     def send_ready(self):
@@ -923,7 +934,7 @@ class NetworkManager:
         self._broadcast(data, reliable=True)
         print(f"[Network] Sent beetle config (slot {player_id}): horn={horn_type_id}, sizes={shaft}/{prong}/{back_body}/{body_len}/{body_width}/{leg_len}")
 
-    def send_score(self, scorer, score_type=0, death_x=0.0, death_z=0.0, victim=None):
+    def send_score(self, scorer, score_type=0, death_x=0.0, death_z=0.0, victim=None, killer=255):
         """
         Host sends authoritative score event to guests.
 
@@ -938,7 +949,8 @@ class NetworkManager:
             return
         if victim is None:
             victim = 1 - scorer if scorer in (0, 1) else 255
-        data = struct.pack('>BBBBff', MSG_SCORE, scorer, victim, score_type, death_x, death_z)
+        # + killer (FFA last-touch credit, 255 = none): optional trailing byte
+        data = struct.pack('>BBBBffB', MSG_SCORE, scorer, victim, score_type, death_x, death_z, killer & 0xFF)
         self._broadcast(data, reliable=True)
         type_str = "death" if score_type == 0 else "ball goal"
         print(f"[Network] Sent score event: slot {scorer} scores ({type_str}), victim slot {victim} at ({death_x:.1f}, {death_z:.1f})")
@@ -990,7 +1002,7 @@ class NetworkManager:
                           teams_packed,
                           lives_per_player & 0xFF,
                           1 if bomb_mode else 0,
-                          1 if mine_mode else 0,
+                          (int(mine_mode) & 0xFF) if mine_mode else 0,   # v12: bit0 mines, bit1 CHAIN mines
                           max(1, min(3, int(ball_count))),
                           1 if tripad_mode else 0)  # v8
         self._broadcast(data, reliable=True)
@@ -1296,10 +1308,13 @@ class NetworkManager:
                 _, frame, count = struct.unpack('>BIB', data[:6])
                 offset = 6
                 for _i in range(count):
-                    if offset + 2 > len(data):
+                    if offset + 3 > len(data):
                         break
-                    slot, bits = data[offset], data[offset + 1]
-                    offset += 2
+                    slot, bits, silk = data[offset], data[offset + 1], data[offset + 2]
+                    offset += 3
+                    if slot < 4 and frame >= self.host_silk_frame[slot]:
+                        self.host_silk_mult[slot] = silk / 100.0   # latest host silk speed
+                        self.host_silk_frame[slot] = frame
                     if slot != self.my_slot:
                         input_buffer.add_remote(slot, frame, bits)
 
@@ -1491,7 +1506,8 @@ class NetworkManager:
             if len(data) >= 12 and not self.is_host:
                 _, scorer, victim, score_type, death_x, death_z = struct.unpack('>BBBBff', data[:12])
                 self.pending_scores.append({'scorer': scorer, 'victim': victim, 'score_type': score_type,
-                                            'death_x': death_x, 'death_z': death_z})
+                                            'death_x': death_x, 'death_z': death_z,
+                                            'killer': data[12] if len(data) >= 13 else 255})
                 type_str = "death" if score_type == 0 else "ball goal"
                 print(f"[Network] Received score event: slot {scorer} scores ({type_str}), victim slot {victim} at ({death_x:.1f}, {death_z:.1f})")
 
@@ -1536,7 +1552,9 @@ class NetworkManager:
                     'star_mode': star_mode >= 1,
             'star_variant': {2: 'tristar', 3: 'clover', 4: 'hexagon', 5: 'gear'}.get(star_mode, 'star'),  # v9/v10
                     'bomb_mode': bomb_mode == 1,
-                    'mine_mode': mine_mode == 1,
+                    'mine_mode': (mine_mode & 1) != 0,
+            'chain_mine_mode': (mine_mode & 2) != 0,   # v12
+            'geyser_mode': (mine_mode & 4) != 0,       # v13
                     'ball_count': ball_count,
                     'tripad_mode': tripad_mode == 1,
                 }

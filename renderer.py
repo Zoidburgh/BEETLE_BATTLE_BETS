@@ -585,6 +585,12 @@ def get_voxel_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.
     # Landmine housing: static dark gunmetal (pad + corner prongs)
     elif voxel_type == 77:  # MINE
         color = ti.math.vec3(0.26, 0.27, 0.31)
+        # CHAIN mine: amber pad edge + prongs (simulation.chain_mine_mask)
+        _ci = ti.cast(world_x + 64.0, ti.i32)
+        _ck = ti.cast(world_z + 64.0, ti.i32)
+        if 0 <= _ci < 128 and 0 <= _ck < 128:
+            if simulation.chain_mine_mask[_ci, _ck] == 1:
+                color = ti.math.vec3(0.95, 0.55, 0.10)
     # Landmine sensor eye: blinks to hot red (shared mine_pulse, CPU-driven;
     # bright enough to read over floor silk)
     elif voxel_type == 78:  # MINE_CORE
