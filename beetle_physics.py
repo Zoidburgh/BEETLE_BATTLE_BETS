@@ -1818,7 +1818,7 @@ BEETLE_TYPE_STATS = [  # indexed by horn_type_id (NOTE: BEETLE_STATS is taken �
     dict(name="hercules", fwd=0.812, back=0.884, turn=1.168, tilt=1.066, yaw=1.386, pitch_up=40.0, pitch_dn=2.0, yaw_max=28.0, yaw_min=-28.0, accel=1.24, charge=1.0, ramp_time=1.189, weight=1.769, turn_nerf=0.3),
     dict(name="scorpion", fwd=0.67, back=0.8571, turn=0.68, tilt=0.92, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.118, charge=0.926, ramp_time=1.0, weight=1.687, turn_nerf=0.256),
     dict(name="atlas", fwd=0.934, back=0.945, turn=1.0, tilt=1.187, yaw=1.258, pitch_up=28.548, pitch_dn=-38.226, yaw_max=20.0, yaw_min=-20.0, accel=1.402, charge=2.453, ramp_time=1.311, weight=1.345, turn_nerf=0.684),
-    dict(name="bombardier", fwd=1.362, back=1.728, turn=1.464, tilt=1.0, yaw=1.0, pitch_up=0.0, pitch_dn=0.0, yaw_max=0.0, yaw_min=0.0, accel=1.321, charge=1.347, ramp_time=0.456, weight=0.812, turn_nerf=0.516),
+    dict(name="bombardier", fwd=1.189, back=1.728, turn=1.464, tilt=1.0, yaw=1.0, pitch_up=0.0, pitch_dn=0.0, yaw_max=0.0, yaw_min=0.0, accel=1.321, charge=1.347, ramp_time=0.456, weight=0.812, turn_nerf=0.516),
     dict(name="spider", fwd=1.199, back=1.433, turn=1.504, tilt=1.0, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.769, charge=0.684, ramp_time=1.0, weight=0.784, turn_nerf=0.14),
     dict(name="giraffe", fwd=0.782, back=1.25, turn=1.0, tilt=0.575, yaw=1.7391, pitch_up=15.0, pitch_dn=-56.806, yaw_max=55.0, yaw_min=-55.0, accel=1.0, charge=2.074, ramp_time=2.247, weight=0.962, turn_nerf=0.112),
 ]
@@ -3236,6 +3236,9 @@ GEYSER_SAVE_GRACE = 1.5       # s after a geyser fling: can't be re-flagged as f
                               # refused (the save used to be undone the NEXT step: still below -5 = falling
                               # again, falling beetles get no floor -> fell through the board)
 geyser_save_t = [0.0, 0.0, 0.0, 0.0]
+GEYSER_LAUNCH_UP = 65.0       # STAGE launch geysers (lily pads): upward speed of the launch arc ...
+GEYSER_LAUNCH_LAND = 0.35     # ... landing point: this share of the target pad's radius in from its near edge side
+GEYSER_HAZARD_MIN_EXTRA = 2   # GEYSERS hazard on an arena WITH stage geysers: at least this many extras
 GEYSER_CENTER_DEAD = 2.0      # fallen in within this of the geyser center: use the nearest-solid-floor dir
 GEYSER_TUMBLE_IN_MULT = 1.7   # caught while TUMBLING (tipping over the edge / falling / spinning):
                               # the push back toward the board is this much stronger
@@ -4797,7 +4800,7 @@ STAR_VARIANT = 'star'   # 'star' (5 points) or 'tristar' (3 prongs) while star_m
 
 # Star-mode variants (each is its own arena in the menu): the star byte in
 # game options carries which one (protocol v10)
-STAR_FAMILY = {'star': 1, 'tristar': 2, 'clover': 3, 'hexagon': 4, 'gear': 5, 'bubbles': 6}
+STAR_FAMILY = {'star': 1, 'tristar': 2, 'clover': 3, 'hexagon': 4, 'gear': 5, 'bubbles': 6, 'lily': 7}
 
 
 def _star_net():
@@ -4890,6 +4893,12 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         slot = 0 if for_blue else 1
     if player_count is None:
         player_count = active_player_count
+
+    if slot >= 2 and star_mode and STAR_VARIANT == 'lily':
+        # LILY PADS: players 3/4 start on outer pads, facing the center pad
+        _lp = simulation.lily_pad_list()
+        _sx, _sz = _lp[1][:2] if slot == 2 else _lp[2][:2]
+        return (_sx, _sz, math.atan2(-_sz, -_sx))
 
     if slot >= 2 and star_mode and STAR_VARIANT == 'bubbles':
         # BUBBLES: players 3/4 take the END bubbles (the ring search finds no
@@ -4991,6 +5000,13 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         _tp = simulation.tripad_pad_centers()
         _me, _them = (_tp[1], _tp[2]) if for_blue else (_tp[2], _tp[1])
         return (_me[0], _me[1], math.atan2(_them[1] - _me[1], _them[0] - _me[0]))
+    elif star_mode and STAR_VARIANT == 'lily':
+        # LILY PADS: players 1/2 on the two outer pads left/right of the back
+        # (the hub is small since the ring layout), facing the hub; same pads
+        # for respawns
+        _lp = simulation.lily_pad_list()
+        _sx, _sz = _lp[3][:2] if for_blue else _lp[5][:2]
+        return (_sx, _sz, math.atan2(-_sz, -_sx))
     elif star_mode and STAR_VARIANT == 'bubbles':
         # BUBBLES: the S-wave moves bubbles off the x axis (+-20,0 is a GAP).
         # Start in the bubbles either side of the middle, facing each other;
@@ -5578,6 +5594,23 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
     # Weight resists the linear channels only — torques below already divide by
     # weight-scaled inertia, so push_force/lift_force stay undivided for torque math
     _hw = hazard_weight(target_beetle)
+    # STACK CAP (2026-12-21): a hit can push the target up to its OWN carry cap
+    # (or keep a faster target at its current speed) but never stack past it.
+    # Before, the spray kept a bigger earlier window (geyser ~65, ram, bomb) so a
+    # burst on an airborne beetle stacked every particle up to THAT cap, and lift
+    # stacked past the 20 upward cap inside a geyser's launch allowance
+    _pre_h = math.hypot(target_beetle.vx, target_beetle.vz)
+    _pre_vy = target_beetle.vy
+
+    def _stack_cap(_own_cap):
+        _lim = max(_pre_h, _own_cap)
+        _now = math.hypot(target_beetle.vx, target_beetle.vz)
+        if _now > _lim:
+            target_beetle.vx *= _lim / _now
+            target_beetle.vz *= _lim / _now
+        _vlim = max(_pre_vy, MAX_VERTICAL_VELOCITY)
+        if target_beetle.vy > _vlim:
+            target_beetle.vy = _vlim
 
     if is_venom:
         # === VENOM: Low push, high topple AWAY FROM THE SHOT ===
@@ -5588,6 +5621,7 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
 
         # Minimal vertical lift
         target_beetle.vy += 0.05 * leverage_mult * VENOM_HIT_MULT / _hw
+        _stack_cap(VENOM_KNOCKBACK_CAP)
 
         # Topple away from the venom's travel direction, rotated into the
         # victim's body frame (same proven idiom as the hazard tip torques —
@@ -5639,6 +5673,7 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         # Vertical lift (based on spray's vertical velocity)
         lift_force = max(0.0, spray_vy * 0.3) * leverage_mult
         target_beetle.vy += (lift_force + 3.0) / _hw
+        _stack_cap(SPRAY_KNOCKBACK_CAP)
 
         # Pitch torque (nose up/down)
         pitch_torque = lever_z * lift_force * 2.0
@@ -5905,12 +5940,12 @@ drop_anchor = [None, None, None, None]
 BACK_LAND_ON = True
 BACK_LAND_MIN_FALL = 6.0      # closing fall speed (u/s) that counts as landing on a back
 BACK_LAND_ABOVE = 3.0         # top beetle center must be this far above the bottom's
-BACK_LAND_BOUNCE = 0.075      # share of the fall speed returned as a small upward bounce
-BACK_LAND_SLIDE = 8.0         # base sideways slide-off speed ...
-BACK_LAND_SLIDE_PER = 0.125   # ... + this x the fall speed
-BACK_LAND_SLIDE_MAX = 16.0   # (bounce + slide -50%, user 2026-12-21)
-BACK_LAND_TIP = 2.5           # tip-off spin on the top beetle (rad/s at a 20 u/s landing)
-BACK_LAND_JOLT = 1.2          # dip spin on the bottom beetle where it was landed on
+BACK_LAND_BOUNCE = 0.0375      # share of the fall speed returned as a small upward bounce
+BACK_LAND_SLIDE = 4.0         # base sideways slide-off speed ...
+BACK_LAND_SLIDE_PER = 0.0625   # ... + this x the fall speed
+BACK_LAND_SLIDE_MAX = 8.0    # (bounce + slide -50%, then ALL forces -50% again, user 2026-12-21)
+BACK_LAND_TIP = 1.25          # tip-off spin on the top beetle (rad/s at a 20 u/s landing)
+BACK_LAND_JOLT = 0.6          # dip spin on the bottom beetle where it was landed on
 BACK_LAND_COOLDOWN = 0.3      # s: one impact per landing
 spawn_immunity[0] = 0.0  # Seconds of board break tipping immunity after spawn
 spawn_immunity[1] = 0.0
@@ -6340,15 +6375,41 @@ def _mine_net():
     return (1 if mine_mode else 0) | (2 if chain_mine_mode else 0) | (4 if geyser_mode else 0)
 
 
+def _arena_has_stage_geysers():
+    return bool(simulation.arena_fixed_geysers())
+
+
 def geyser_place():
     """Deterministic geyser spots for the current floor (same floor + seed on
-    every PC = same spots, no network event): void cells GEYSER_GAP from the
-    floor, spread out by farthest-point sampling."""
-    global geyser_spots, _geyser_floor_ref
+    every PC = same spots, no network event). TWO sources, one system
+    (2026-12-21): STAGE geysers from the arena table (always on, e.g. lily
+    pad launches) + HAZARD geysers (GEYSERS toggle): void cells GEYSER_GAP
+    from the floor, spread by farthest-point sampling AWAY from the stage ones.
+    Spot = (x, z, inward_x, inward_z, fixed, targets, phase)."""
+    global geyser_spots, _geyser_floor_ref, _geyser_solid_pts
     _geyser_floor_ref = floor_height_np
     fl = floor_height_np > -500.0
     if not fl.any():
         geyser_spots = []
+        return
+    # save/launch aim: landable (thick) floor, world xz
+    _solid = _bb_erode(fl, 4)
+    floor_pts = np.argwhere(_solid if _solid.any() else fl).astype(np.float32)
+    _geyser_solid_pts = floor_pts - 64.0 + 0.5
+
+    def _inward(cx, cz):     # grid cell -> unit dir to the nearest landable floor
+        d = ((floor_pts - (cx, cz)) ** 2).sum(axis=1)
+        nf = floor_pts[int(np.argmin(d))]
+        ix, iz = float(nf[0] - cx), float(nf[1] - cz)
+        il = max(1e-3, math.hypot(ix, iz))
+        return ix / il, iz / il
+
+    out = []
+    for _fg in simulation.arena_fixed_geysers():
+        _fix, _fiz = _inward(_fg['x'] + 64.0 - 0.5, _fg['z'] + 64.0 - 0.5)
+        out.append((float(_fg['x']), float(_fg['z']), _fix, _fiz, True, _fg['targets'], _fg['phase']))
+    if not geyser_mode:
+        geyser_spots = out
         return
     _g0, _g1 = int(GEYSER_GAP[0]), int(GEYSER_GAP[1])
     cand = ~fl & _bb_dilate(fl, _g1) & ~_bb_dilate(fl, _g0)
@@ -6358,8 +6419,13 @@ def geyser_place():
     cand[:, :_m] = False
     cand[:, -_m:] = False
     pts = np.argwhere(cand)
+    if len(out) and len(pts):
+        # keep clear of the stage geysers
+        _fc = np.array([(o[0] + 64.0 - 0.5, o[1] + 64.0 - 0.5) for o in out], dtype=np.float32)
+        _fd = np.sqrt(((pts[:, None, :] - _fc[None, :, :]) ** 2).sum(axis=2)).min(axis=1)
+        pts = pts[_fd >= 2.0 * GEYSER_RADIUS + 4.0]
     if len(pts) == 0:
-        geyser_spots = []
+        geyser_spots = out
         return
     rng = random.Random(hazard_seed * 7919 + len(pts) + geyser_epoch * 104729)
     # HOLES first: void enclosed by floor (not connected to the grid border).
@@ -6373,7 +6439,11 @@ def geyser_place():
     else:
         chosen = [pts[rng.randrange(len(pts))]]
     dmin = np.sqrt(((pts - chosen[0]) ** 2).sum(axis=1))
+    for o in out:   # spread away from the stage geysers too
+        dmin = np.minimum(dmin, np.sqrt(((pts - (o[0] + 64.0 - 0.5, o[1] + 64.0 - 0.5)) ** 2).sum(axis=1)))
     _want = geyser_target_count()
+    if out:
+        _want = max(GEYSER_HAZARD_MIN_EXTRA, _want - len(out))   # the tier counts BOTH sources
     while len(chosen) < _want:
         k = int(np.argmax(dmin))
         if dmin[k] < 2.0 * GEYSER_RADIUS + 4.0:
@@ -6382,17 +6452,9 @@ def geyser_place():
         dmin = np.minimum(dmin, np.sqrt(((pts - pts[k]) ** 2).sum(axis=1)))
     # save push aims at the nearest SOLID floor (thick enough to land on), not a
     # thin tip it would overshoot (star / tri-star / hourglass points)
-    global _geyser_solid_pts
-    _solid = _bb_erode(fl, 4)
-    floor_pts = np.argwhere(_solid if _solid.any() else fl).astype(np.float32)
-    _geyser_solid_pts = floor_pts - 64.0 + 0.5      # world xz of landable floor
-    out = []
     for c in chosen:
-        d = ((floor_pts - c) ** 2).sum(axis=1)
-        nf = floor_pts[int(np.argmin(d))]
-        ix, iz = float(nf[0] - c[0]), float(nf[1] - c[1])
-        il = max(1e-3, math.hypot(ix, iz))
-        out.append((float(c[0]) - 64.0 + 0.5, float(c[1]) - 64.0 + 0.5, ix / il, iz / il))
+        ix, iz = _inward(float(c[0]), float(c[1]))
+        out.append((float(c[0]) - 64.0 + 0.5, float(c[1]) - 64.0 + 0.5, ix, iz, False, None, 0.0))
     geyser_spots = out
 
 
@@ -6400,7 +6462,12 @@ def _geyser_phase(i):
     """(state, value, cycle): state 0 dormant, 1 build (value = progress 0-1),
     2 erupting (value = seconds into the eruption)."""
     period = GEYSER_DORMANT + GEYSER_BUILD + GEYSER_ERUPT
-    t = geyser_time - i * period / max(1, len(geyser_spots or ())) + period   # stagger
+    _sp = geyser_spots[i]
+    if _sp[4]:
+        t = geyser_time - _sp[6] * period + period            # STAGE geyser: its table offset
+    else:
+        _hz = [k for k, _q in enumerate(geyser_spots) if not _q[4]]
+        t = geyser_time - _hz.index(i) * period / max(1, len(_hz)) + period   # stagger the hazard ones
     cyc = int(t // period)
     ph = t - cyc * period
     if ph < GEYSER_DORMANT:
@@ -6432,15 +6499,17 @@ def geyser_step(fx_frame):
     if ring_tick:
         _geyser_ring_t = 0.0
     targets = None
-    for gi, (gx, gz, ix, iz) in enumerate(geyser_spots):
+    for gi, _gsp in enumerate(geyser_spots):
+        gx, gz, ix, iz, g_fixed, g_targets = _gsp[:6]
         st, val, cyc = _geyser_phase(gi)
+        _tint = 2.0 if g_fixed else 1.0     # stage geysers: teal-green ring (route, not danger)
         if st == 0:
             if ring_tick:
-                fx_rows.append((gx, gz, GEYSER_RADIUS, 0.0, 0.0, 0.0, 1.0))
+                fx_rows.append((gx, gz, GEYSER_RADIUS, 0.0, 0.0, 0.0, _tint))
             continue
         if st == 1:
             if fx_frame:
-                fx_rows.append((gx, gz, GEYSER_RADIUS, 1.0, val, 0.0, 1.0))
+                fx_rows.append((gx, gz, GEYSER_RADIUS, 1.0, val, 0.0, _tint))
             continue
         # ---- ERUPTING
         if _geyser_cycle_seen.get(gi) != cyc:
@@ -6599,7 +6668,7 @@ def geyser_step(fx_frame):
                     b.is_falling = False                 # SAVED: back to normal play
                     edge_lip_time[s] = 0.0
                     geyser_diag['saves'] += 1
-        # balls + bomb: center inside the column
+        # balls + bomb: center inside the column (stage launch: toward the far pad)
         for t in targets:
             if t.horn_type != "ball" or not t.active:
                 continue
@@ -6616,6 +6685,38 @@ def geyser_step(fx_frame):
                 t.vz += _bpz * GEYSER_FLING_IN * _btp
     if fx_rows:
         spawn_geyser_fx_batch(np.asarray(fx_rows, dtype=np.float32), len(fx_rows))
+
+
+def _geyser_launch(b, s, gx, gz, g_targets):
+    """STAGE launch geyser: a fixed, aimed arc ACROSS the gap to the pad on
+    the other side (the target FARTHER from the beetle), landing GEYSER_LAUNCH_LAND
+    of a radius inside it. Not weight-scaled: a launch pad is a route."""
+    tx, tz, tr = max(g_targets, key=lambda _q: (_q[0] - b.x) ** 2 + (_q[1] - b.z) ** 2)
+    ux, uz = gx - tx, gz - tz
+    ul = max(1e-3, math.hypot(ux, uz))
+    lx = tx + ux / ul * tr * GEYSER_LAUNCH_LAND
+    lz = tz + uz / ul * tr * GEYSER_LAUNCH_LAND
+    b.vy = GEYSER_LAUNCH_UP
+    b.launch_vy_cap = b.vy
+    b.launch_vy_timer = 0.6
+    _g = max(1.0, physics_params.get("GRAVITY", 112.0))
+    _air = max(0.3, (b.vy + math.sqrt(max(0.0, b.vy * b.vy + 2.0 * _g * float(b.y)))) / _g)
+    b.vx = (lx - b.x) / _air
+    b.vz = (lz - b.z) / _air
+    def _wrap(_a):
+        return (_a + math.pi) % (2.0 * math.pi) - math.pi
+    b.pitch_velocity = -_wrap(b.pitch) * GEYSER_RIGHTING     # fly level, land on your feet
+    b.roll_velocity = -_wrap(b.roll) * GEYSER_RIGHTING
+    _pkb = getattr(b, 'knockback_cap_hit', 0.0) if getattr(b, 'knockback_timer', 0.0) > 0.0 else 0.0
+    b.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), math.hypot(b.vx, b.vz) + 1.0, _pkb)
+    b.knockback_timer = max(getattr(b, 'knockback_timer', 0.0), _air + 0.1)
+    b.on_ground = False
+    edge_lip_time[s] = 0.0
+    geyser_save_t[s] = GEYSER_SAVE_GRACE
+    geyser_diag['launches'] = geyser_diag.get('launches', 0) + 1
+    if b.is_falling:
+        b.is_falling = False                 # caught in the gap: launched out = saved
+        geyser_diag['saves'] += 1
 
 
 def clear_mines_of(chain):
@@ -7047,7 +7148,7 @@ def net_guest_hazard_clocks(payload):
     global geyser_epoch, geyser_spots
     if len(payload) < 44:
         return
-    if len(payload) >= 48 and geyser_mode:
+    if len(payload) >= 48 and (geyser_mode or _arena_has_stage_geysers()):
         geyser_time = struct.unpack('>f', payload[44:48])[0] + _net_one_way_s()
     if len(payload) >= 52 and geyser_mode:
         _ge = struct.unpack('>I', payload[48:52])[0]
@@ -19393,6 +19494,8 @@ def spawn_geyser_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i3
                     simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ra) * r, floor_y, z + ti.sin(ra) * r)
                     simulation.debris_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
                     simulation.debris_material[idx] = ti.math.vec3(0.35 * bright, 0.75 * bright, 1.0 * bright)
+                    if rows[row, 6] > 1.5:    # STAGE geyser: teal-green ring
+                        simulation.debris_material[idx] = ti.math.vec3(0.3 * bright, 1.0 * bright, 0.65 * bright)
                     simulation.debris_radius[idx] = 0.2
                     simulation.debris_glow[idx] = 1
                     simulation.debris_vortex[idx] = 4
@@ -25002,6 +25105,7 @@ ARENA_MODES = [
     ('HEXAGON', 'hexagon'),
     ('GEAR', 'gear'),
     ('BUBBLES', 'bubbles'),
+    ('LILY PADS', 'lily'),
 ]
 
 # Background theme definitions
@@ -27800,7 +27904,7 @@ try:
         # falls the host never had). 44 bytes, reliable.
         if (network_manager.is_host and physics_frame % 60 == 30
                 and (tornado_mode or sandstorm_mode or ice_mode or hole_mode or comet_mode or board_break_mode
-                     or geyser_mode)):
+                     or geyser_mode or _arena_has_stage_geysers())):
             network_manager.send_hazard_event(NET_HZ_CLOCKS, struct.pack(
                 '>ffffffIffIffI', tornado_time, tornado_phase, sandstorm_time, ice_time, hole_time,
                 comet_time, comet_cycle_count, comet_current_cycle_len,
@@ -32162,7 +32266,7 @@ try:
             clear_all_mines()  # Hazard switched off: sweep the field
 
         # === GEYSERS ===
-        if geyser_mode and not beetle_ball.active:
+        if (geyser_mode or _arena_has_stage_geysers()) and not beetle_ball.active:
             geyser_time += PHYSICS_TIMESTEP
             geyser_step(physics_iterations_this_frame == 0)
 

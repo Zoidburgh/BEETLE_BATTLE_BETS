@@ -1107,10 +1107,81 @@ ARENAS = {
     # radius r_mid in the middle -> r_end at the ends, joints SMOOTHED into
     # rounded necks (smooth-min, `smooth` = fillet size). Necks >= 12 wide
     'bubbles':       dict(kind=4, r_end=14.0, r_mid=14.0, count=5, spacing=22.0, wave=14.0, smooth=4.0,
-                          rot_deg=35.0),   # rotated so the chain runs DIAGONALLY in the fixed camera (user 2026-12-21)  # r 50 -> 47 (user: a tiny bit smaller); inlets stay 32 wide
+                          rot_deg=35.0),   # rotated so the chain runs DIAGONALLY in the fixed camera (user 2026-12-21)
+    # LILY PADS (2026-12-21): separate round pads, NO bridges. pads = (angle_deg,
+    # dist, r) around the arena center. launch = STAGE geysers (always on, part
+    # of the arena — the GEYSERS hazard only adds extras): (pad_a, pad_b, phase)
+    # puts a launch geyser in the middle of the a-b gap that throws you ACROSS
+    # to the other pad; phase = its offset in the pulse cycle (0-1)
+    # 2026-12-21 (user): 5 outer pads EVENLY around the big one (72 deg apart; a
+    # gap between two of them faces the camera at +z), a stage geyser in each gap
+    # + a RING of stage geysers between neighboring outer pads (10 total).
+    # Sizes swapped (user): BIG hub 17, outer pads 11.3. An optional 4th launch
+    # value pushes that geyser OUTWARD (away from the arena center) by N voxels
+    'lily':          dict(kind=5, pads=((0.0, 0.0, 17.0), (54.0, 38.3, 13.3), (126.0, 38.3, 13.3), (198.0, 38.3, 13.3),
+                                        (270.0, 38.3, 13.3), (342.0, 38.3, 13.3)),   # outer r +2 (user)
+                          # spoke geysers (hub <-> outer pad) removed (user): only the RING remains
+                          launch=((1, 2, 0.0, -4.4), (2, 3, 0.2, -4.4), (3, 4, 0.4, -4.4), (4, 5, 0.6, -4.4), (5, 1, 0.8, -4.4)),   # -4.4 = IN: centered between the 2 pads + hub (user)
+                          # TINY bridges (user): each outer pad -> the hub along the spoke
+                          # (pad_a, pad_b), half-width bridge_half
+                          bridges=((0, 1), (0, 2), (0, 3), (0, 4), (0, 5)), bridge_half=3.5),  # r 50 -> 47 (user: a tiny bit smaller); inlets stay 32 wide
 }
 
-SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles')
+SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily')
+LILY_MAX_PADS = 8
+lily_pads = ti.field(ti.f32, shape=(LILY_MAX_PADS, 3))   # world (x, z, r) of each pad (shape kind 5)
+lily_bridges = ti.field(ti.f32, shape=(LILY_MAX_PADS * 2, 5))   # (ax, az, bx, bz, half_width) per bridge
+
+
+def lily_pad_list(a=None):
+    """World (x, z, r) of every LILY PADS pad."""
+    import math as _m
+    a = a or ARENAS['lily']
+    return [(d * _m.cos(_m.radians(ang)), d * _m.sin(_m.radians(ang)), r) for (ang, d, r) in a['pads']]
+
+
+def upload_lily_pads():
+    _np = __import__('numpy')
+    arr = _np.zeros((LILY_MAX_PADS, 3), dtype=_np.float32)
+    for i, pad in enumerate(lily_pad_list()[:LILY_MAX_PADS]):
+        arr[i] = pad
+    lily_pads.from_numpy(arr)
+    a = ARENAS['lily']
+    pads = lily_pad_list()
+    br = _np.zeros((LILY_MAX_PADS * 2, 5), dtype=_np.float32)
+    for i, (ia, ib) in enumerate(a.get('bridges', ())[:LILY_MAX_PADS * 2]):
+        br[i] = (pads[ia][0], pads[ia][1], pads[ib][0], pads[ib][1], a.get('bridge_half', 3.5))
+    lily_bridges.from_numpy(br)
+
+
+def arena_fixed_geysers(name=None):
+    """STAGE geysers of an arena (always on; the GEYSERS hazard adds extras):
+    [dict(x, z, phase, targets=[(x, z, r), (x, z, r)])]. Today: LILY PADS launch
+    geysers, centered in the gap between two pads (a launch throws you to the
+    pad on the OTHER side)."""
+    import math as _m
+    name = name or CURRENT_ARENA
+    a = ARENAS.get(name, {})
+    if 'launch' not in a:
+        return []
+    pads = lily_pad_list(a)
+    out = []
+    for _ln in a['launch']:
+        ia, ib, ph = _ln[:3]
+        _outw = float(_ln[3]) if len(_ln) > 3 else 0.0
+        ax, az, ar = pads[ia]
+        bx, bz, br = pads[ib]
+        dl = _m.hypot(bx - ax, bz - az)
+        ux, uz = (bx - ax) / dl, (bz - az) / dl
+        g0 = ar                       # gap from a's edge ...
+        g1 = dl - br                  # ... to b's edge, along a->b
+        mid = (g0 + g1) / 2.0
+        gx, gz = ax + ux * mid, az + uz * mid
+        if _outw:
+            _gl = max(1e-3, _m.hypot(gx, gz))
+            gx, gz = gx + gx / _gl * _outw, gz + gz / _gl * _outw
+        out.append(dict(x=gx, z=gz, phase=float(ph), targets=[(ax, az, ar), (bx, bz, br)]))
+    return out
 
 
 def shape_params(name):
@@ -1124,6 +1195,8 @@ def shape_params(name):
     if a['kind'] == 4:
         return (4, a['r_end'], a['r_mid'], float(a['count']), a['spacing'], a['wave'], a['smooth'],
                 _m.radians(a.get('rot_deg', 0.0)))
+    if a['kind'] == 5:
+        return (5, float(len(a['pads'])), float(len(a.get('bridges', ()))), 0.0, 0.0, 0.0, 0.0, 0.0)   # pads/bridges live in fields
     return (3, a['r'], a['bay_r'], float(a['bays']), _m.radians(a['rot_deg']), a['r'], 0.0, 0.0)
 
 
@@ -1181,6 +1254,8 @@ def _arena_extent(name, a):
         return float(a['r'])
     if name == 'bubbles':
         return float((a['count'] - 1) / 2.0 * a['spacing'] + a['r_end'])
+    if name == 'lily':
+        return float(max(d + r for (_ang, d, r) in a['pads']))
     return 32.0
 
 
@@ -1193,7 +1268,7 @@ ARENA_REF_EXTENT = {
     'circle': 32.0, 'donut': 32.0, 'x_stage': 32.0, 'barbell': 42.0, 'figure8': 42.0,
     'yinyang': 38.0, 'hourglass': 32.0, 'square_bridge': 38.0, 'square': 32.0,
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
-    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
+    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0, 'lily': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
@@ -1759,7 +1834,8 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     the arena center. kind 1 CLOVER (a0 lobe_r, a1 lobe_dist, a2 lobes, a3 rot),
     2 HEXAGON/regular N-gon (a0 circumradius, a1 sides, a2 corner rot),
     3 GEAR (a0 r, a1 bay_r, a2 bays, a3 rot, a4 bay center radius),
-    4 BUBBLES (a0 r_end, a1 r_mid, a2 count, a3 spacing, a4 wave, a5 smooth, a6 rot).
+    4 BUBBLES (a0 r_end, a1 r_mid, a2 count, a3 spacing, a4 wave, a5 smooth, a6 rot),
+    5 LILY PADS (a0 pad count, a1 bridge count; from the lily_pads / lily_bridges fields).
     Shared by the builder (voxels) and the renderer (smooth border snap)."""
     d = 999.0
     if kind == 1:
@@ -1812,6 +1888,20 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
                 hh = ti.max(a5 - ti.abs(dm - di), 0.0) / ti.max(a5, 1e-6)
                 dm = ti.min(dm, di) - hh * hh * a5 * 0.25
         d = dm
+    elif kind == 5:
+        n = ti.cast(a0, ti.i32)
+        dm = 999.0
+        for kk in range(n):
+            dm = ti.min(dm, ti.sqrt((x - lily_pads[kk, 0]) ** 2 + (z - lily_pads[kk, 1]) ** 2) - lily_pads[kk, 2])
+        nb = ti.cast(a1, ti.i32)
+        for kk in range(nb):
+            bax = lily_bridges[kk, 0]
+            baz = lily_bridges[kk, 1]
+            bdx = lily_bridges[kk, 2] - bax
+            bdz = lily_bridges[kk, 3] - baz
+            bt = ti.max(0.0, ti.min(1.0, ((x - bax) * bdx + (z - baz) * bdz) / ti.max(1e-6, bdx * bdx + bdz * bdz)))
+            dm = ti.min(dm, ti.sqrt((x - bax - bt * bdx) ** 2 + (z - baz - bt * bdz) ** 2) - lily_bridges[kk, 4])
+        d = dm
     return d
 
 
@@ -1833,9 +1923,11 @@ def _build_shape_arena(kind: ti.i32, a0: ti.f32, a1: ti.f32, a2: ti.f32, a3: ti.
 
 
 def init_shape_arena(name):
-    """CLOVER / HEXAGON / GEAR / BUBBLES (see ARENAS)."""
+    """CLOVER / HEXAGON / GEAR / BUBBLES / LILY PADS (see ARENAS)."""
     global CURRENT_ARENA
     CURRENT_ARENA = name
+    if name == 'lily':
+        upload_lily_pads()
     _k, _a0, _a1, _a2, _a3, _a4, _a5, _a6 = shape_params(name)
     _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), float(_a5),
                        float(_a6), 0)
