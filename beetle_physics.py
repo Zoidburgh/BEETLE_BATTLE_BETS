@@ -1806,37 +1806,20 @@ HORN_TYPE_IDS = {"rhino": 0, "stag": 1, "hercules": 2, "scorpion": 3, "atlas": 4
 # tables the physics loop reads via rebuild_horn_limit_tables().
 # ============================================================================
 BEETLE_TYPE_STATS = [  # indexed by horn_type_id (NOTE: BEETLE_STATS is taken — genetics UI defs)
-    # Values baked from user's beetle_tuning.json 2026-07-12 (in-game slider tune)
+    # Values baked from user's beetle_tuning.json 2026-12-21 (in-game slider tune)
     # IDENTITY KEYS (2026-12-10, plans/beetle_identity_plan.md — all 1.0/1.5
     # defaults = old global feel): accel = drive-force mult (MOVE_FORCE);
     # charge = forward hold-bonus cap (was hardcoded 1.50 for all); ramp_time
     # = SPEED_RAMP_TIME mult; weight = received-response divisor (linear shove
     # + lift drain + all 3 inertia axes via apply_weight_to_beetles)
-    dict(name="rhino",      fwd=1.0,      back=1.0,      turn=1.0,  tilt=1.01, yaw=1.258, # faster yaw sweep
-         pitch_up=49.06, pitch_dn=-5.0,  yaw_max=27.26, yaw_min=-27.26,
-         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
-    dict(name="stag",       fwd=1.0,      back=1.0,      turn=1.0,  tilt=1.15, yaw=1.393, # snappier pincers, wide open
-         pitch_up=46.74, pitch_dn=2.0,   yaw_max=53.0,  yaw_min=-14.39,
-         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
-    dict(name="hercules",   fwd=1.0,      back=1.0,      turn=1.0,  tilt=1.066, yaw=1.386, # jaw speeds re-tuned in-game 2026-07-13
-         pitch_up=40.0,  pitch_dn=2.0,   yaw_max=28.0,  yaw_min=-28.0,
-         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
-    dict(name="scorpion",   fwd=9.0/12.5, back=6.0/7.0,  turn=1.0,  tilt=0.92, yaw=1.0,   # slower claws; yaw unused (tail)
-         pitch_up=58.0,  pitch_dn=-18.0, yaw_max=20.0,  yaw_min=-20.0,
-         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
-    dict(name="atlas",      fwd=1.0,      back=1.0,      turn=1.0,  tilt=1.187, yaw=1.258, # pitch re-tuned in-game 2026-07-19
-         pitch_up=28.55, pitch_dn=-38.23, yaw_max=20.0, yaw_min=-20.0,
-         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
-    dict(name="bombardier", fwd=1.0,      back=1.0,      turn=1.0,  tilt=1.0,  yaw=1.0,   # no horn (ranges unused)
-         pitch_up=0.0,   pitch_dn=0.0,   yaw_max=0.0,   yaw_min=0.0,
-         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
-    dict(name="spider",     fwd=8.0/12.5, back=6.0/7.0,  turn=1.35, tilt=1.0,  yaw=1.0,   # slow mover, agile turner
-         pitch_up=58.0,  pitch_dn=-18.0, yaw_max=20.0,  yaw_min=-20.0,
-         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
-    dict(name="giraffe",    fwd=1.0,      back=1.0,      turn=1.0,
-         tilt=HORN_YAW_SPEED/HORN_TILT_SPEED, yaw=HORN_TILT_SPEED/HORN_YAW_SPEED,         # neck: pitch at yaw speed & vice versa
-         pitch_up=15.0,  pitch_dn=-56.81, yaw_max=55.0, yaw_min=-55.0,                    # deep down-reach tune; ±55° yaw
-         accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.30),
+    dict(name="rhino", fwd=1.0, back=1.0, turn=1.0, tilt=1.01, yaw=1.258, pitch_up=49.065, pitch_dn=-5.0, yaw_max=27.258, yaw_min=-27.258, accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.3),
+    dict(name="stag", fwd=0.914, back=1.0, turn=0.66, tilt=1.15, yaw=1.393, pitch_up=46.742, pitch_dn=2.0, yaw_max=53.0, yaw_min=-14.387, accel=1.209, charge=1.284, ramp_time=0.588, weight=1.195, turn_nerf=0.211),
+    dict(name="hercules", fwd=0.812, back=0.884, turn=1.168, tilt=1.066, yaw=1.386, pitch_up=40.0, pitch_dn=2.0, yaw_max=28.0, yaw_min=-28.0, accel=1.24, charge=1.0, ramp_time=1.189, weight=1.769, turn_nerf=0.3),
+    dict(name="scorpion", fwd=0.67, back=0.8571, turn=0.68, tilt=0.92, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.118, charge=0.926, ramp_time=1.0, weight=1.687, turn_nerf=0.256),
+    dict(name="atlas", fwd=0.934, back=0.945, turn=1.0, tilt=1.187, yaw=1.258, pitch_up=28.548, pitch_dn=-38.226, yaw_max=20.0, yaw_min=-20.0, accel=1.402, charge=2.453, ramp_time=1.311, weight=1.345, turn_nerf=0.684),
+    dict(name="bombardier", fwd=1.362, back=1.728, turn=1.464, tilt=1.0, yaw=1.0, pitch_up=0.0, pitch_dn=0.0, yaw_max=0.0, yaw_min=0.0, accel=1.321, charge=1.347, ramp_time=0.456, weight=0.812, turn_nerf=0.516),
+    dict(name="spider", fwd=1.199, back=1.433, turn=1.504, tilt=1.0, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.769, charge=0.684, ramp_time=1.0, weight=0.784, turn_nerf=0.14),
+    dict(name="giraffe", fwd=0.782, back=1.25, turn=1.0, tilt=0.575, yaw=1.7391, pitch_up=15.0, pitch_dn=-56.806, yaw_max=55.0, yaw_min=-55.0, accel=1.0, charge=2.074, ramp_time=2.247, weight=0.962, turn_nerf=0.112),
 ]
 
 # Pristine CODE defaults, snapshotted BEFORE beetle_tuning.json merges over the
