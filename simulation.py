@@ -1062,7 +1062,7 @@ ARENAS = {
     # grid allows (measured) — tip_fill made it worse, so 0
     # +1 voxel wider everywhere (user 2026-12-19): ring 10 -> 11 (outer 50 -> 51),
     # S-bridge 10 -> 11 (half-width 5 -> 5.5; the builder takes a float now)
-    'yinyang':       dict(outer=52, inner=40, bridge=6.0, curve_factor=0.7, tip_fill=0.0),  # paths +1 (user): ring 11 -> 12 outward, S-bridge 11 -> 12
+    'yinyang':       dict(outer=52, inner=40, bridge=6.5, curve_factor=0.7, tip_fill=0.0),  # paths +1 (user): ring 11 -> 12 outward, S-bridge 11 -> 12 -> ~13 (bridge 6.0 -> 6.5, min step, user 2026-12-21)
     'hourglass':     dict(half_len=40, waist=8, tip=30),          # waist/tip = HALF-widths
     # back in the menu 2026-12-19, big: frame 13 wide, bridge 14 wide (half 7),
     # holes 32 tall x 78 long (was 38/25/28/15/5 -> holes only 10 tall)
@@ -1074,7 +1074,7 @@ ARENAS = {
     'square_bridge': dict(outer_x=44, outer_z=40, inner_x=32, inner_z=28, bridge=7),  # MIN PATH 12 (user): frame 12, bridge 15, holes unchanged
     'square':        dict(half=32),
     'cut_square':    dict(half=32, inner=22, bridge=5.0),
-    'star':          dict(outer=58.0, inner=23.0, bevel=0.5, points=5, tip_deg=-90.0, circle_r=0.0),
+    'star':          dict(outer=58.0, inner=23.0, bevel=0.5, points=5, tip_deg=-54.0, circle_r=0.0),  # -90 -> -54 (+36 = half a tip spacing): a NOTCH faces the camera, not a tip (user 2026-12-21)
     # TRI-STAR (2026-12-19): the star with 3 long thick prongs. Tips at 54 (grid-
     # comfortable), valleys 26; tips at 15/135/255 deg so no prong points at the
     # neutral camera (which looks from -X) and the axis reach stays ~52
@@ -1089,38 +1089,67 @@ ARENAS = {
     # middle between the pads is a pit.
     # biggest straight-bridge tri-pad in the grid (reach 52): middle pit 22 ->
     # 27 across. 32 needs bowed (arc) bridges or pads past the grid (measured)
-    'tripad':        dict(pad_r=15.0, pad_dist=37.0, bridge=6.0),  # was 16/32/5; bridges 10 -> 12 wide (MIN PATH 12, user 2026-12-19)
+    # 2026-12-21: uniform x1.115 (15/37/6 -> 16.7/41.3/6.7 = far pad at 58, the
+    # star's reach; a full 20% hit the grid edge) + ROTATED 180 deg so the
+    # default camera (at +z) sees a BRIDGE across the front, not a pad;
+    # then +20 deg (200) to frame better in the camera (user 2026-12-21)
+    'tripad':        dict(pad_r=16.7, pad_dist=41.3, bridge=6.7, rot_deg=200.0),  # was 16/32/5; bridges 10 -> 12 wide (MIN PATH 12, user 2026-12-19)
     # SHAPE ARENAS (2026-12-19, star-mode variants; one shared SDF =
     # shape_arena_sdf). No holes; reach 50.
     # CLOVER: 3 overlapping round lobes (radius lobe_r, centers lobe_dist out)
-    'clover':        dict(kind=1, lobe_r=26.0, lobe_dist=24.0, lobes=3, rot_deg=90.0),
+    'clover':        dict(kind=1, lobe_r=26.0, lobe_dist=24.0, lobes=3, rot_deg=150.0),  # 90 -> 150 (+60): the dip between 2 lobes faces the camera (user 2026-12-21)
     # HEXAGON: regular hexagon, circumradius r (corner reach), a corner at rot_deg
     'hexagon':       dict(kind=2, r=47.0, sides=6, rot_deg=0.0),  # r 50 -> 47 (user: a tiny bit smaller)
     # GEAR: circle r with `bays` round inlets (radius bay_r, centered on the rim)
-    'gear':          dict(kind=3, r=47.0, bay_r=16.0, bays=5, rot_deg=90.0),  # r 50 -> 47 (user: a tiny bit smaller); inlets stay 32 wide
+    'gear':          dict(kind=3, r=47.0, bay_r=16.0, bays=5, rot_deg=90.0),
+    # BUBBLES (2026-12-21): `count` circles in a chain along x (left-right in
+    # the default camera), centers `spacing` apart on a gentle S (`wave`),
+    # radius r_mid in the middle -> r_end at the ends, joints SMOOTHED into
+    # rounded necks (smooth-min, `smooth` = fillet size). Necks >= 12 wide
+    'bubbles':       dict(kind=4, r_end=14.0, r_mid=14.0, count=5, spacing=22.0, wave=14.0, smooth=4.0,
+                          rot_deg=35.0),   # rotated so the chain runs DIAGONALLY in the fixed camera (user 2026-12-21)  # r 50 -> 47 (user: a tiny bit smaller); inlets stay 32 wide
 }
 
-SHAPE_ARENAS = ('clover', 'hexagon', 'gear')
+SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles')
 
 
 def shape_params(name):
-    """(kind, a0, a1, a2, a3, a4) for shape_arena_sdf from the ARENAS table."""
+    """(kind, a0, a1, a2, a3, a4, a5, a6) for shape_arena_sdf from the ARENAS table."""
     import math as _m
     a = ARENAS[name]
     if a['kind'] == 1:
-        return (1, a['lobe_r'], a['lobe_dist'], float(a['lobes']), _m.radians(a['rot_deg']), 0.0)
+        return (1, a['lobe_r'], a['lobe_dist'], float(a['lobes']), _m.radians(a['rot_deg']), 0.0, 0.0, 0.0)
     if a['kind'] == 2:
-        return (2, a['r'], float(a['sides']), _m.radians(a['rot_deg']), 0.0, 0.0)
-    return (3, a['r'], a['bay_r'], float(a['bays']), _m.radians(a['rot_deg']), a['r'])
+        return (2, a['r'], float(a['sides']), _m.radians(a['rot_deg']), 0.0, 0.0, 0.0, 0.0)
+    if a['kind'] == 4:
+        return (4, a['r_end'], a['r_mid'], float(a['count']), a['spacing'], a['wave'], a['smooth'],
+                _m.radians(a.get('rot_deg', 0.0)))
+    return (3, a['r'], a['bay_r'], float(a['bays']), _m.radians(a['rot_deg']), a['r'], 0.0, 0.0)
 
-TRIPAD_PAD_ANGLES = (90.0, 210.0, 330.0)  # degrees; one pad north (+z), two south
+
+def bubble_centers(a=None):
+    """World (x, z) of every BUBBLES circle center, in chain order (rotation applied)."""
+    import math as _m
+    a = a or ARENAS['bubbles']
+    n = int(a['count'])
+    tmax = (n - 1) / 2.0
+    c, s = _m.cos(_m.radians(a.get('rot_deg', 0.0))), _m.sin(_m.radians(a.get('rot_deg', 0.0)))
+    out = []
+    for i in range(n):
+        t = i - tmax
+        lx, lz = t * a['spacing'], a['wave'] * _m.sin(t * _m.pi / 2.0)
+        out.append((lx * c - lz * s, lx * s + lz * c))
+    return out
+
+TRIPAD_PAD_ANGLES = (90.0, 210.0, 330.0)  # degrees BEFORE the arena's rot_deg (180 now: one pad -z, two +z)
 
 
 def tripad_pad_centers(a=None):
     """World (x, z) of the three Tri-Pad pad centers."""
     import math as _m
     a = a or ARENAS['tripad']
-    return [(a['pad_dist'] * _m.cos(_m.radians(d)), a['pad_dist'] * _m.sin(_m.radians(d)))
+    _r = a.get('rot_deg', 0.0)
+    return [(a['pad_dist'] * _m.cos(_m.radians(d + _r)), a['pad_dist'] * _m.sin(_m.radians(d + _r)))
             for d in TRIPAD_PAD_ANGLES]
 
 
@@ -1150,6 +1179,8 @@ def _arena_extent(name, a):
         return float(a['lobe_dist'] + a['lobe_r'])
     if name in ('hexagon', 'gear'):
         return float(a['r'])
+    if name == 'bubbles':
+        return float((a['count'] - 1) / 2.0 * a['spacing'] + a['r_end'])
     return 32.0
 
 
@@ -1162,7 +1193,7 @@ ARENA_REF_EXTENT = {
     'circle': 32.0, 'donut': 32.0, 'x_stage': 32.0, 'barbell': 42.0, 'figure8': 42.0,
     'yinyang': 38.0, 'hourglass': 32.0, 'square_bridge': 38.0, 'square': 32.0,
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
-    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
+    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
@@ -1723,11 +1754,12 @@ def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32, num_point
 
 
 @ti.func
-def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4):
+def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     """Signed distance (<0 inside) for the SHAPE arenas, world coords around
     the arena center. kind 1 CLOVER (a0 lobe_r, a1 lobe_dist, a2 lobes, a3 rot),
     2 HEXAGON/regular N-gon (a0 circumradius, a1 sides, a2 corner rot),
-    3 GEAR (a0 r, a1 bay_r, a2 bays, a3 rot, a4 bay center radius).
+    3 GEAR (a0 r, a1 bay_r, a2 bays, a3 rot, a4 bay center radius),
+    4 BUBBLES (a0 r_end, a1 r_mid, a2 count, a3 spacing, a4 wave, a5 smooth, a6 rot).
     Shared by the builder (voxels) and the renderer (smooth border snap)."""
     d = 999.0
     if kind == 1:
@@ -1758,12 +1790,34 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4):
             bz = a4 * ti.sin(th)
             db = ti.min(db, ti.sqrt((x - bx) * (x - bx) + (z - bz) * (z - bz)))
         d = ti.max(dist - a0, a1 - db)
+    elif kind == 4:
+        # chain of circles, smooth-min union (polynomial fillet of size a5);
+        # the query point is rotated into the chain's frame (a6 = rotation)
+        _c6 = ti.cos(a6)
+        _s6 = ti.sin(a6)
+        _lx = x * _c6 + z * _s6
+        _lz = -x * _s6 + z * _c6
+        n = ti.cast(a2, ti.i32)
+        tmax = (a2 - 1.0) * 0.5
+        dm = 999.0
+        for kk in range(n):
+            t = ti.cast(kk, ti.f32) - tmax
+            cx = t * a3
+            cz = a4 * ti.sin(t * 1.5707963)
+            rr = a1 + (a0 - a1) * ti.abs(t) / ti.max(tmax, 1e-6)
+            di = ti.sqrt((_lx - cx) * (_lx - cx) + (_lz - cz) * (_lz - cz)) - rr
+            if kk == 0:
+                dm = di
+            else:
+                hh = ti.max(a5 - ti.abs(dm - di), 0.0) / ti.max(a5, 1e-6)
+                dm = ti.min(dm, di) - hh * hh * a5 * 0.25
+        d = dm
     return d
 
 
 @ti.kernel
 def _build_shape_arena(kind: ti.i32, a0: ti.f32, a1: ti.f32, a2: ti.f32, a3: ti.f32, a4: ti.f32,
-                       dry: ti.i32):
+                       a5: ti.f32, a6: ti.f32, dry: ti.i32):
     """SHAPE arena floor (clover / hexagon / gear) from shape_arena_sdf.
     dry=1: compile + evaluate, write NOTHING (boot warm-up — the first switch
     to a shape arena used to JIT this kernel mid-session)."""
@@ -1773,24 +1827,26 @@ def _build_shape_arena(kind: ti.i32, a0: ti.f32, a1: ti.f32, a2: ti.f32, a3: ti.
     for i, k in ti.ndrange((4, 124), (4, 124)):
         dx = ti.cast(i, ti.f32) - 64.0
         dz = ti.cast(k, ti.f32) - 64.0
-        if shape_arena_sdf(dx, dz, kind, a0, a1, a2, a3, a4) <= 0.0 and dry == 0:
+        if shape_arena_sdf(dx, dz, kind, a0, a1, a2, a3, a4, a5, a6) <= 0.0 and dry == 0:
             voxel_type[i, 33, k] = CONCRETE
             voxel_type[i, 34, k] = EMPTY
 
 
 def init_shape_arena(name):
-    """CLOVER / HEXAGON / GEAR (see ARENAS)."""
+    """CLOVER / HEXAGON / GEAR / BUBBLES (see ARENAS)."""
     global CURRENT_ARENA
     CURRENT_ARENA = name
-    _k, _a0, _a1, _a2, _a3, _a4 = shape_params(name)
-    _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), 0)
+    _k, _a0, _a1, _a2, _a3, _a4, _a5, _a6 = shape_params(name)
+    _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), float(_a5),
+                       float(_a6), 0)
     print(f"{name.upper()} ARENA constructed")
 
 
 def warm_shape_arena():
     """Boot warm-up: compile the shape builder without touching the floor."""
-    _k, _a0, _a1, _a2, _a3, _a4 = shape_params('hexagon')
-    _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), 1)
+    _k, _a0, _a1, _a2, _a3, _a4, _a5, _a6 = shape_params('hexagon')
+    _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), float(_a5),
+                       float(_a6), 1)
 
 
 def init_star_arena(name='star'):
@@ -1870,7 +1926,7 @@ def _build_squiggle_arena(half_width: ti.f32, spacing: ti.f32, seg_half_len: ti.
 
 
 @ti.kernel
-def _build_tripad_arena(pad_r: ti.f32, pad_dist: ti.f32, bridge_half: ti.f32):
+def _build_tripad_arena(pad_r: ti.f32, pad_dist: ti.f32, bridge_half: ti.f32, rot: ti.f32):
     """
     TRI-PAD ARENA - three round pads in a triangle, joined pairwise by narrow
     bridges, with a pit in the middle. Built for 3-4 player brawls: fights
@@ -1881,12 +1937,12 @@ def _build_tripad_arena(pad_r: ti.f32, pad_dist: ti.f32, bridge_half: ti.f32):
 
     floor_y_offset = 33
     # Pad centers (world) at 90 / 210 / 330 degrees
-    c0x = pad_dist * ti.cos(1.5707963)
-    c0z = pad_dist * ti.sin(1.5707963)
-    c1x = pad_dist * ti.cos(3.6651914)
-    c1z = pad_dist * ti.sin(3.6651914)
-    c2x = pad_dist * ti.cos(5.7595865)
-    c2z = pad_dist * ti.sin(5.7595865)
+    c0x = pad_dist * ti.cos(1.5707963 + rot)
+    c0z = pad_dist * ti.sin(1.5707963 + rot)
+    c1x = pad_dist * ti.cos(3.6651914 + rot)
+    c1z = pad_dist * ti.sin(3.6651914 + rot)
+    c2x = pad_dist * ti.cos(5.7595865 + rot)
+    c2z = pad_dist * ti.sin(5.7595865 + rot)
     reach = ti.cast(pad_dist + pad_r, ti.i32) + 2
 
     for i in range(ti.max(0, 64 - reach), ti.min(n_grid, 64 + reach)):
@@ -1930,7 +1986,8 @@ def init_tripad_arena():
     global CURRENT_ARENA
     CURRENT_ARENA = 'tripad'
     _a = ARENAS['tripad']
-    _build_tripad_arena(_a['pad_r'], _a['pad_dist'], _a['bridge'])
+    import math as _m
+    _build_tripad_arena(_a['pad_r'], _a['pad_dist'], _a['bridge'], _m.radians(_a.get('rot_deg', 0.0)))
 
 
 def init_squiggle_arena():

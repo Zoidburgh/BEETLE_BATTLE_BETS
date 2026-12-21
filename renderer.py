@@ -396,11 +396,11 @@ def load_sdf_params():
     _st = A['tristar'] if getattr(simulation, 'CURRENT_ARENA', '') == 'tristar' else A['star']
     p[12, :5] = [_st['outer'], _st['inner'], _st['points'], np.radians(_st['tip_deg']), _st.get('circle_r', 0.0)]
     tp = A['tripad']
-    p[13, :3] = [tp['pad_r'], tp['pad_dist'], tp['bridge']]
+    p[13, :4] = [tp['pad_r'], tp['pad_dist'], tp['bridge'], np.radians(tp.get('rot_deg', 0.0))]
     # Mode 14: SHAPE arenas (clover / hexagon / gear) — the active one
     _sh = getattr(simulation, 'CURRENT_ARENA', '')
     if _sh in simulation.SHAPE_ARENAS:
-        p[14, :6] = list(simulation.shape_params(_sh))
+        p[14, :8] = list(simulation.shape_params(_sh))
     sdf_params.from_numpy(p)
 
 
@@ -966,12 +966,13 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
     elif mode == 13:
         # Tri-Pad: pads r=p0 (18) at distance p1 (26), angles 90/210/330 deg,
         # joined pairwise by bridges of half-width p2 (5)
-        c0x = p1 * ti.cos(1.5707963)
-        c0z = p1 * ti.sin(1.5707963)
-        c1x = p1 * ti.cos(3.6651914)
-        c1z = p1 * ti.sin(3.6651914)
-        c2x = p1 * ti.cos(5.7595865)
-        c2z = p1 * ti.sin(5.7595865)
+        # (+ p3 = the arena's rotation, rad)
+        c0x = p1 * ti.cos(1.5707963 + p3)
+        c0z = p1 * ti.sin(1.5707963 + p3)
+        c1x = p1 * ti.cos(3.6651914 + p3)
+        c1z = p1 * ti.sin(3.6651914 + p3)
+        c2x = p1 * ti.cos(5.7595865 + p3)
+        c2z = p1 * ti.sin(5.7595865 + p3)
         d_pads = ti.min(ti.sqrt((x - c0x) ** 2 + (z - c0z) ** 2),
                         ti.min(ti.sqrt((x - c1x) ** 2 + (z - c1z) ** 2),
                                ti.sqrt((x - c2x) ** 2 + (z - c2z) ** 2))) - p0
@@ -1013,7 +1014,8 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
             d = ti.min(d, dist - p4)  # tri-star: disc UNION star
     elif mode == 14:
         # SHAPE arenas: the SAME sdf the builder uses (simulation.shape_arena_sdf)
-        d = simulation.shape_arena_sdf(x, z, ti.cast(p0, ti.i32), p1, p2, p3, p4, sdf_params[mode, 5])
+        d = simulation.shape_arena_sdf(x, z, ti.cast(p0, ti.i32), p1, p2, p3, p4, sdf_params[mode, 5],
+                                       sdf_params[mode, 6], sdf_params[mode, 7])
     return d
 
 @ti.kernel

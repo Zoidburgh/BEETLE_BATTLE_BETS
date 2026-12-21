@@ -1507,6 +1507,7 @@ def save_perf_log():
     w(f"  ball_crossing_fires: {collision_stats.get('ball_crossing_fires', 0)} (D detector: horn-through-ball pass-throughs caught)")
     w(f"  horn_crossing_supp: contact={collision_stats.get('horn_crossing_supp_contact', 0)} mag={collision_stats.get('horn_crossing_supp_mag', 0)} (flips suppressed by gates)")
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
+    w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -4796,11 +4797,11 @@ STAR_VARIANT = 'star'   # 'star' (5 points) or 'tristar' (3 prongs) while star_m
 
 # Star-mode variants (each is its own arena in the menu): the star byte in
 # game options carries which one (protocol v10)
-STAR_FAMILY = {'star': 1, 'tristar': 2, 'clover': 3, 'hexagon': 4, 'gear': 5}
+STAR_FAMILY = {'star': 1, 'tristar': 2, 'clover': 3, 'hexagon': 4, 'gear': 5, 'bubbles': 6}
 
 
 def _star_net():
-    """Game-options star byte: 0 off, 1 star, 2 tri-star, 3 clover, 4 hexagon, 5 gear."""
+    """Game-options star byte: 0 off, 1 star, 2 tri-star, 3 clover, 4 hexagon, 5 gear, 6 bubbles (v14)."""
     if not star_mode:
         return False
     return STAR_FAMILY.get(STAR_VARIANT, 1)
@@ -4890,6 +4891,13 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
     if player_count is None:
         player_count = active_player_count
 
+    if slot >= 2 and star_mode and STAR_VARIANT == 'bubbles':
+        # BUBBLES: players 3/4 take the END bubbles (the ring search finds no
+        # floor above/below the thin chain), facing the middle
+        _bc = simulation.bubble_centers()
+        _sx, _sz = _bc[0] if slot == 2 else _bc[-1]
+        return (_sx, _sz, math.atan2(-_sz, -_sx))
+
     if slot >= 2:
         # Players 3/4: ring spawn facing center. Slot 0 is west and slot 1
         # east historically; evenly spacing from west keeps that pattern
@@ -4977,13 +4985,22 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         else:
             return (SQUIGGLE_SPAWN_X, 0.0, math.pi)  # Right end, face left
     elif tripad_mode:
-        # Tri-Pad: the two south pads (210 / 330 deg), facing each other;
-        # the north pad is the contested third territory
+        # Tri-Pad: pads 1 + 2 (the pair nearest the camera since the 180 deg
+        # rotation), FACING EACH OTHER (computed, so any rotation works); the
+        # third pad is the contested territory
         _tp = simulation.tripad_pad_centers()
-        if for_blue:
-            return (_tp[1][0], _tp[1][1], 0.0)        # SW pad, face +x
-        else:
-            return (_tp[2][0], _tp[2][1], math.pi)    # SE pad, face -x
+        _me, _them = (_tp[1], _tp[2]) if for_blue else (_tp[2], _tp[1])
+        return (_me[0], _me[1], math.atan2(_them[1] - _me[1], _them[0] - _me[0]))
+    elif star_mode and STAR_VARIANT == 'bubbles':
+        # BUBBLES: the S-wave moves bubbles off the x axis (+-20,0 is a GAP).
+        # Start in the bubbles either side of the middle, facing each other;
+        # respawn in the middle bubble
+        _bc = simulation.bubble_centers()
+        if is_initial:
+            _n2 = len(_bc) // 2
+            _me, _them = (_bc[_n2 - 1], _bc[_n2 + 1]) if for_blue else (_bc[_n2 + 1], _bc[_n2 - 1])
+            return (_me[0], _me[1], math.atan2(_them[1] - _me[1], _them[0] - _me[0]))
+        return (0.0, 0.0, 0.0 if for_blue else math.pi)
     elif star_mode:
         # Spawn in center like default circle arena
         if is_initial:
@@ -5883,6 +5900,18 @@ downwash_fade_timer = [0.0, 0.0, 0.0, 0.0]
 # handed back to the camper — and the downwash gust stays centered on the
 # spawn spot. None = not dropping, else (x, z).
 drop_anchor = [None, None, None, None]
+# BACK LANDING (2026-12-21): a beetle dropping onto a grounded beetle's back
+# gets ONE impact (no standing on backs): fall arrested, slid + tipped off
+BACK_LAND_ON = True
+BACK_LAND_MIN_FALL = 6.0      # closing fall speed (u/s) that counts as landing on a back
+BACK_LAND_ABOVE = 3.0         # top beetle center must be this far above the bottom's
+BACK_LAND_BOUNCE = 0.075      # share of the fall speed returned as a small upward bounce
+BACK_LAND_SLIDE = 8.0         # base sideways slide-off speed ...
+BACK_LAND_SLIDE_PER = 0.125   # ... + this x the fall speed
+BACK_LAND_SLIDE_MAX = 16.0   # (bounce + slide -50%, user 2026-12-21)
+BACK_LAND_TIP = 2.5           # tip-off spin on the top beetle (rad/s at a 20 u/s landing)
+BACK_LAND_JOLT = 1.2          # dip spin on the bottom beetle where it was landed on
+BACK_LAND_COOLDOWN = 0.3      # s: one impact per landing
 spawn_immunity[0] = 0.0  # Seconds of board break tipping immunity after spawn
 spawn_immunity[1] = 0.0
 SPAWN_IMMUNITY_DURATION = 3.0
@@ -23986,6 +24015,51 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     b1.pending_roll -= local1_x * b1_tilt / b1.roll_inertia
                     b2.pending_roll += local2_x * b2_tilt / b2.roll_inertia  # Opposite sign
 
+            # BACK LANDING (beetle dome response): airborne beetle coming DOWN on
+            # a grounded beetle's back. The vertical matrix below had no branch
+            # for it (fell INTO the body, then the anti-clip snapped both apart).
+            # One discrete impact: arrest + small bounce, slide + tip off the
+            # side it landed on (dead center: its facing), bottom beetle jolts
+            if (BACK_LAND_ON and not is_ball_collision and b1.on_ground != b2.on_ground
+                    and not b1.is_falling and not b2.is_falling):
+                _top, _bot = (b2, b1) if b1.on_ground else (b1, b2)
+                _fall = -_top.vy
+                if (_top.y > _bot.y + BACK_LAND_ABOVE and _fall > BACK_LAND_MIN_FALL
+                        and physics_frame - getattr(_top, 'back_land_frame', -100000)
+                        > BACK_LAND_COOLDOWN / PHYSICS_TIMESTEP):
+                    _top.back_land_frame = physics_frame
+                    _hx, _hz = _top.x - _bot.x, _top.z - _bot.z
+                    _hl = math.sqrt(_hx * _hx + _hz * _hz)
+                    if _hl > 0.5:
+                        _hx, _hz = _hx / _hl, _hz / _hl
+                    else:
+                        _hx, _hz = math.cos(_top.rotation), math.sin(_top.rotation)
+                    # arrest the fall: a small bounce off the back
+                    _top.vy = _fall * BACK_LAND_BOUNCE
+                    # slide off that side (knockback window so the walk clamp keeps it)
+                    _sl = min(BACK_LAND_SLIDE + _fall * BACK_LAND_SLIDE_PER, BACK_LAND_SLIDE_MAX)
+                    _sl /= max(0.3, hazard_weight(_top))
+                    _top.vx += _hx * _sl
+                    _top.vz += _hz * _sl
+                    _prev_bl = getattr(_top, 'knockback_cap_hit', 0.0) \
+                        if getattr(_top, 'knockback_timer', 0.0) > 0.0 else 0.0
+                    _top.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), _sl, _prev_bl)
+                    _top.knockback_timer = max(getattr(_top, 'knockback_timer', 0.0),
+                                               params.get("KNOCKBACK_GRACE", 0.5))
+                    # tip: the side over the back lifts, rolling it off (world-axis tilt)
+                    _tip = BACK_LAND_TIP * min(2.0, _fall / 20.0)
+                    _top.pitch_velocity += -_hx * _tip
+                    _top.roll_velocity += _hz * _tip
+                    # bottom: dips toward where it was landed on
+                    _jol = BACK_LAND_JOLT * min(2.0, _fall / 20.0) / max(0.3, hazard_weight(_bot))
+                    _bot.pitch_velocity += -_hx * _jol
+                    _bot.roll_velocity += _hz * _jol
+                    # a respawn drop pinned to its spot would cancel the slide
+                    for _bls in range(active_player_count):
+                        if beetles[_bls] is _top:
+                            drop_anchor[_bls] = None
+                    collision_stats['back_landings'] = collision_stats.get('back_landings', 0) + 1
+
             # VERTICAL SEPARATION - only when both beetles are airborne
             # This prevents floor voxel destruction and maintains symmetry
             if not b1.on_ground and not b2.on_ground:
@@ -24927,6 +25001,7 @@ ARENA_MODES = [
     ('CLOVER', 'clover'),
     ('HEXAGON', 'hexagon'),
     ('GEAR', 'gear'),
+    ('BUBBLES', 'bubbles'),
 ]
 
 # Background theme definitions
@@ -29470,6 +29545,10 @@ try:
                 _sfx = math.cos(_wb.rotation)
                 _sfz = math.sin(_wb.rotation)
                 spray_burst_dir[_ws] = (-_sfx, -_sfz) if spray_burst_back[_ws] else (_sfx, _sfz)
+                # LIVE vertical aim too (2026-12-21): W/S tilt mid-burst sweeps the
+                # stream up/down (was locked at the trigger; body tilted, stream didn't).
+                # Same signs as the trigger: back spray is inverted
+                spray_aim_y[_ws] = (-spray_aim[_ws] if spray_burst_back[_ws] else spray_aim[_ws]) * 14.0
                 # Twin streams: mirrored pair per frame at fixed +/-SPRAY_FAN_HALF
                 _fired = SPRAY_BURST_PARTICLES - spray_burst_remaining[_ws]
                 for _vi in range(particles_this_frame):
