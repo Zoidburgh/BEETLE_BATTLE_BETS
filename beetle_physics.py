@@ -8690,8 +8690,11 @@ def horn_terrain_contact(b, rest_y):
         segs = []
     pts = []
     for sg in segs:
-        pts.append((sg[3], sg[4], sg[5], 'horn'))
-        pts.append(((sg[0] + sg[3]) * 0.5, (sg[1] + sg[4]) * 0.5, (sg[2] + sg[5]) * 0.5, 'horn'))
+        # 5 points along each horn piece (was tip + middle: a curved jaw sagged
+        # between the 2 tested points, e.g. the Hercules bottom jaw)
+        for _f in (0.2, 0.4, 0.6, 0.8, 1.0):
+            pts.append((sg[0] + (sg[3] - sg[0]) * _f, sg[1] + (sg[4] - sg[1]) * _f,
+                        sg[2] + (sg[5] - sg[2]) * _f, 'horn'))
     # (BODY ENDS check removed 2026-12-22: guessed underside points sat just on
     # the slope -> rear-up flickered ~every step (715 rear-ups, 4-5 deg/step wobble).
     # Backward clipping needs the body's REAL lowest voxels instead)

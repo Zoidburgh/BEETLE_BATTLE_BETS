@@ -60,7 +60,11 @@ pile of tuning knobs. Flat arenas must stay byte-identical in behavior.
    Terrain settings: 10 -> 3 (Slope Gravity, Slope Ball Gravity, horn max tilt).
 2. **Re-walk the slope test with the trace**; confirm tilt lag ~0, no clipping.
    Then remove the trace.
-3. **Step-height limit (walls)**: ground under the LEADING feet more than ~2
+3. **DROPPED (2026-12-22, user)**: no in-arena walls / pillars / cliffs. Cliffs exist only at the\r
+   board EDGE (off the arena), where the edge system already works as intended. A walls\r
+   prototype (steepness-based, face-direction blocking) worked in sim but was reverted -\r
+   not worth it. Next: TUNE the current terrain.
+   (old text) **Step-height limit (walls)**: ground under the LEADING feet more than ~2
    above the stance = a wall (block motion into it), not an instant pop-up.
    Prerequisite for cliffs, plateaus and pillars.
 4. **Moving heights**: animate cells of the height map from the shared clock
@@ -79,3 +83,33 @@ pile of tuning knobs. Flat arenas must stay byte-identical in behavior.
 - One targeted change per problem; no stacked smoothing/snap band-aids.
 - Flat arenas unchanged (slope 0, floor height 0).
 - Perf: terrain sampling stays well under 0.5 ms/frame; batch lookups if needed.
+
+## Horn underside profiles (2026-12-22) - TRIED, REVERTED
+
+Result: transform port was exact (1e-5 voxel vs the GPU), but the profile took
+EVERY voxel ahead of the horn pivot (the drawing's rotate zone) - that includes
+the front of the HEAD at ground level (profile points at y 0) -> 576 rear-ups in
+1618 steps + 162 wall stops (5-sample lines: 268 in a 7200-step match). Back on
+the 5-samples-per-line check (works well). If revisited: keep only voxels that
+are really horn (above the head / past the face), not the whole rotate zone.
+
+Original plan:
+
+Problem: the horn-vs-ground check samples straight base->tip lines (the
+COMBAT collision segments). Curved/thick horns (Hercules bottom jaw) sag
+below the line -> clipping. Tried + reverted: a GPU every-horn-voxel pass
+(felt jittery). Plan:
+1. **Profile per beetle**, built from its own voxels on every geometry change
+   (type, horn/body size, slider rebuilds, remote configs): horn voxels by the
+   drawing's own per-type rules, split into arms (stag L/R, Hercules jaws,
+   rhino prongs, Atlas cephalic vs fixed, scorpion claws, giraffe chain), the
+   LOWEST voxel per slice base->tip, thinned to ~10 points per arm.
+2. **Per step**: numpy port of the drawing's horn transform (per-type pivots
+   and rotations + body yaw/pitch/roll), all points at once.
+3. **Offline proof**: every type, random poses, numpy transform vs the real GPU
+   transform must agree to a fraction of a voxel before it ships.
+4. **Use** in horn_terrain_contact (rest height, target tilt, same rear-up +
+   28 deg cap). Combat collision segments untouched.
+5. In-game test (Hercules turning/pitching, stag, giraffe, scorpion) + trace.
+Perf: ~20-30 points/beetle/step vectorized ~40-60us, terrain arenas only;
+profile build only on geometry change.
