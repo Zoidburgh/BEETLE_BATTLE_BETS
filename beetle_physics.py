@@ -8585,6 +8585,12 @@ floor_height_np = np.full((128, 128), -1000.0, dtype=np.float32)
 TERRAIN_ON = False
 TERRAIN_GRAD_D = 2.0          # gradient sample half-distance (voxels)
 HORN_TERRAIN_MAX_TILT = 0.5   # rad (~28 deg): most a horn may rear the beetle; past it the slope is a WALL
+HORN_REAR_RELEASE = 0.25      # share of a no-longer-needed rear-up released per step (rising is instant)
+# How far each type's drawn horn UNDERSIDE hangs below its stand-in line (the lines run
+# through the horn's middle). Measured offline from real geometry at 12 horn poses per type
+# (median of the per-pose worst; 2026-12-22). The check used a fixed 1 voxel -> every horn
+# could sink 1.5-3 voxels into slopes. Giraffe: not measurable offline -> 2.5
+HORN_UNDERSIDE_HANG = {0: 3.2, 1: 2.1, 2: 3.5, 3: 3.1, 4: 2.5, 5: 2.5, 7: 2.5}   # by horn_type_id
 
 
 def _solve3(m, r):
@@ -8684,6 +8690,7 @@ def horn_terrain_contact(b, rest_y):
     the live b.y: b.y bobs with the climbing push/gravity rhythm, and on a
     bump that bob switched the rear-up on/off -> tilt wobble (trace 15:56)."""
     _ref = rest_y - b.y
+    _hang = HORN_UNDERSIDE_HANG.get(getattr(b, 'horn_type_id', 0), 2.5)   # the horn's underside, not its middle
     try:
         segs = horn_collision_segments(b)
     except Exception:
@@ -8709,22 +8716,40 @@ def horn_terrain_contact(b, rest_y):
         surf = terrain_sample(qx, qz)
         if surf < -100.0:
             continue
-        surf += 1.0                       # surface top (+0.5) + half a voxel of clearance
+        surf += 0.5 + _hang                # surface top (+0.5) + how far this horn hangs below its line
         pen_t = surf - (qy + _ref + ox * b.slope_pitch - oz * b.slope_roll)   # at REST, TARGET tilt
         if pen_t > best:
             best, box, boz, btag = pen_t, ox, oz, tag
+    # REAR-UP needed this step (0 if the horn is clear), as an offset on the slope tilt
+    base_p, base_r = b.slope_pitch, b.slope_roll
+    need_p = need_r = 0.0
+    capped = False
+    if best > 0.0:
+        l2 = box * box + boz * boz
+        tp = base_p + best * box / l2         # minimal tilt that lifts that point by `best`
+        tr = base_r - best * boz / l2
+        mag = math.hypot(tp, tr)
+        capped = mag > HORN_TERRAIN_MAX_TILT
+        if capped:
+            tp, tr = tp * HORN_TERRAIN_MAX_TILT / mag, tr * HORN_TERRAIN_MAX_TILT / mag
+        need_p, need_r = tp - base_p, tr - base_r
+    # INSTANT UP, EASED DOWN (2026-12-22): more rear-up applies at once (the horn never
+    # sinks); less rear-up eases off over a few frames - the horn hovering at contact
+    # switched it on/off every few steps (trace: 212 flickers) = jitter
+    prev_p, prev_r = getattr(b, '_rear_off', (0.0, 0.0))
+    if math.hypot(need_p, need_r) >= math.hypot(prev_p, prev_r):
+        off_p, off_r = need_p, need_r
+    else:
+        off_p = prev_p + (need_p - prev_p) * HORN_REAR_RELEASE
+        off_r = prev_r + (need_r - prev_r) * HORN_REAR_RELEASE
+        if math.hypot(off_p, off_r) < 0.002:
+            off_p = off_r = 0.0
+    b._rear_off = (off_p, off_r)
+    b.slope_pitch, b.slope_roll = base_p + off_p, base_r + off_r
     if best <= 0.0:
         b._tr_rear = ('', 0.0, 0)
         return
-    l2 = box * box + boz * boz
-    tp = b.slope_pitch + best * box / l2      # minimal tilt that lifts that point by `best`
-    tr = b.slope_roll - best * boz / l2
-    mag = math.hypot(tp, tr)
-    capped = mag > HORN_TERRAIN_MAX_TILT
-    if capped:
-        tp, tr = tp * HORN_TERRAIN_MAX_TILT / mag, tr * HORN_TERRAIN_MAX_TILT / mag
-    b._tr_rear = (btag, math.degrees(math.hypot(tp - b.slope_pitch, tr - b.slope_roll)), int(capped))
-    b.slope_pitch, b.slope_roll = tp, tr
+    b._tr_rear = (btag, math.degrees(math.hypot(off_p, off_r)), int(capped))
     if capped:
         # too steep to rear over: the slope is a WALL for the horn's direction
         ol = math.sqrt(l2)
@@ -32939,7 +32964,10 @@ try:
                     _tb.slope_gx, _tb.slope_gz = _tgx, _tgz
                     _tb.slope_pitch = math.atan(_tgx)      # world-axis tilt: dy = x*pitch - z*roll
                     _tb.slope_roll = -math.atan(_tgz)
-                    _grounded = _th > -100.0 and _tb.on_ground and getattr(_tb, 'air_gap', 0.0) <= 1.0
+                    # on_ground (clears only on real launches/falls), not air_gap: rearing up
+                    # lifts the beetle a hair, and the old 'gap <= 1' gate then switched the
+                    # horn check + tilt-follow OFF -> tilt dropped -> horn back in (loop)
+                    _grounded = _th > -100.0 and _tb.on_ground
                     _tb._tr_rear = ('', 0.0, 0)
                     if _grounded and _sup is not None:
                         # horn rests on mounds, never through them (measured from the REST
