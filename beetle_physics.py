@@ -8690,9 +8690,9 @@ def horn_terrain_contact(b, rest_y):
         segs = []
     pts = []
     for sg in segs:
-        # 5 points along each horn piece (was tip + middle: a curved jaw sagged
-        # between the 2 tested points, e.g. the Hercules bottom jaw)
-        for _f in (0.2, 0.4, 0.6, 0.8, 1.0):
+        # 9 points along each horn piece (2 -> 5 -> 9: on CURVED ground - a dome is
+        # all 'corners' - the ground bulged up between samples ~3 voxels apart)
+        for _f in (0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0):
             pts.append((sg[0] + (sg[3] - sg[0]) * _f, sg[1] + (sg[4] - sg[1]) * _f,
                         sg[2] + (sg[5] - sg[2]) * _f, 'horn'))
     # (BODY ENDS check removed 2026-12-22: guessed underside points sat just on
