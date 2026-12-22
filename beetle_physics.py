@@ -1635,6 +1635,9 @@ def save_perf_log():
               f" | fall stopped (vy zeroed) {_ss['vy_zeroed']} | ground<->air flips {_ss['flips']}")
             w(f"         tilt error (actual vs target) avg {math.degrees(_ss['tilt_err_sum'] / _ss['steps']):.2f} deg"
               f" max {math.degrees(_ss['tilt_err_max']):.1f} deg at {_ss['tilt_err_at']}")
+            w(f"         voxel height jumps {_ss.get('vox_jumps', 0)} | REVERSALS (visible up-down hops) {_ss.get('vox_reversals', 0)}"
+              f" | rear-ups: horn {terrain_diag.get('rear_horn', 0)} body rear {terrain_diag.get('rear_rear', 0)}"
+              f" head {terrain_diag.get('rear_head', 0)} | walls {terrain_diag.get('walls', 0)}")
 
     if comet_diag['counts']:
         w("")
@@ -3651,9 +3654,14 @@ class Beetle:
         # the real ground signal (on_ground is sticky through launches);
         # lifts/launches (vy > 0) and edge walk-offs (air_gap grows on the
         # movement-triggered floor recheck) are unaffected.
+        # TERRAIN (2026-12-22): off for a beetle standing on terrain — its floor
+        # is sampled EVERY step (no amortized check to cover for), and on a slope
+        # the clamp held it above the descending ground until the gap passed 0.5,
+        # then it dropped below and got pushed back up (slope_trace reversals)
         if (self.horn_type != "ball" and self.on_ground
                 and self.air_gap <= 0.5 and self.vy < 0.0
-                and not getattr(self, 'no_floor_below', False)):
+                and not getattr(self, 'no_floor_below', False)
+                and not (TERRAIN_ON and getattr(self, '_ts_ok', False))):
             self.vy = 0.0
 
         # Apply vertical velocity
@@ -5021,7 +5029,7 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
     elif star_mode and STAR_VARIANT == 'slope_test':
         # SLOPE TEST: the flat middle (features sit around it)
         if is_initial:
-            return (-10.0, 0.0, 0.0) if for_blue else (10.0, 0.0, math.pi)
+            return (-10.0, -3.0, 0.0) if for_blue else (10.0, -3.0, math.pi)   # legs reach ~11 sideways
         return (0.0, 0.0, 0.0 if for_blue else math.pi)
     elif star_mode and STAR_VARIANT == 'lily':
         # LILY PADS: players 1/2 on the two outer pads left/right of the back
@@ -8575,68 +8583,83 @@ floor_height_np = np.full((128, 128), -1000.0, dtype=np.float32)
 # holds SMOOTH float heights and probes sample them bilinearly. Near any void
 # the old 7x7 window max is kept, so the tuned edge feel is unchanged.
 TERRAIN_ON = False
-TERRAIN_FOOT_R = 4.5          # the lowest foot sits this far downhill of the center (tilted onto the slope)
 TERRAIN_GRAD_D = 2.0          # gradient sample half-distance (voxels)
-TERRAIN_FOOT_L = 5.0          # leg corners: this far ahead of / behind the center ...
-TERRAIN_FOOT_W = 6.0          # ... and this far to each side (the legs' reach)
-TERRAIN_BELLY = 2.0           # the belly may sit at most this far below the feet's plane over a bump
-HORN_TERRAIN_PAD = 0.4        # horn points rest this far above the terrain surface
+HORN_TERRAIN_MAX_TILT = 0.5   # rad (~28 deg): most a horn may rear the beetle; past it the slope is a WALL
+
+
+def _solve3(m, r):
+    """3x3 linear solve (Cramer); None if singular."""
+    def det(a):
+        return (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
+                - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+                + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
+    d = det(m)
+    if abs(d) < 1e-6:
+        return None
+    out = []
+    for col in range(3):
+        mc = [list(row) for row in m]
+        for row in range(3):
+            mc[row][col] = r[row]
+        out.append(det(mc) / d)
+    return out
 
 
 def terrain_support(b):
-    """TERRAIN: how the beetle stands, from its FEET (2026-12-22). Ground is
-    sampled at the 4 leg corners (front/back x left/right of its facing) + under
-    the belly. Tilt = the corners' plane; height = that plane raised until no
-    foot is below the ground and the belly clears a bump. A dip narrower than
-    the legs is BRIDGED (feet on the walls) instead of the body sinking to the
-    bottom with the legs inside the walls.
-    Returns (center_h, gx, gz, contact_y) or None near a void."""
-    fx, fz = math.cos(b.rotation), math.sin(b.rotation)
-    rx, rz = -fz, fx
-    L, W = TERRAIN_FOOT_L, TERRAIN_FOOT_W
-    offs = ((L * fx + W * rx, L * fz + W * rz), (L * fx - W * rx, L * fz - W * rz),
-            (-L * fx + W * rx, -L * fz + W * rz), (-L * fx - W * rx, -L * fz - W * rz))
+    """TERRAIN: how the beetle stands, from its REAL FEET (2026-12-22). The
+    feet are the type's actual stance (_leg_strut_capsules: 6 legs, the
+    spider's 8, the bombardier's stilts...). Tilt = the best-fit plane through
+    the feet ON the floor; height = that plane raised until no foot is under
+    the ground and the belly (the legs' attach height) clears a bump. Dips
+    narrower than the legs are BRIDGED; at the board edge, feet over the void
+    give no support (the edge system owns falls).
+    Returns (center_h, gx, gz, contact_y) or None."""
     hc = terrain_sample(b.x, b.z)
     if hc < -500.0:
         b._ts_ok = False
         return None
-    # center slope, one-sided where a side is void (AT the board edge)
-    d = TERRAIN_GRAD_D
-    hxp, hxm = terrain_sample(b.x + d, b.z), terrain_sample(b.x - d, b.z)
-    hzp, hzm = terrain_sample(b.x, b.z + d), terrain_sample(b.x, b.z - d)
-    cgx = ((hxp - hxm) / (2 * d) if hxp > -500.0 and hxm > -500.0 else
-           (hxp - hc) / d if hxp > -500.0 else (hc - hxm) / d if hxm > -500.0 else 0.0)
-    cgz = ((hzp - hzm) / (2 * d) if hzp > -500.0 and hzm > -500.0 else
-           (hzp - hc) / d if hzp > -500.0 else (hc - hzm) / d if hzm > -500.0 else 0.0)
-    hs = []
-    real = []
-    for ox, oz in offs:
-        h = terrain_sample(b.x + ox, b.z + oz)
-        if h < -500.0:
-            # a foot over the VOID: no support from it; continue the slope there
-            # (the edge-tipping system decides falls, not this)
-            h = hc + cgx * ox + cgz * oz
-            real.append(False)
-        else:
-            real.append(True)
-        hs.append(h)
+    struts = _leg_strut_capsules(b)
+    offs = [(sg[3] - b.x, sg[5] - b.z) for sg in struts]
+    belly = min(sg[1] for sg in struts) - b.y          # body underside above the feet
+    hs = [terrain_sample(b.x + ox, b.z + oz) for ox, oz in offs]
+    real = [h > -500.0 for h in hs]
     if not any(real):
         b._ts_ok = False
         return None
-    # plane through the corners: slope along facing and along the right side
-    s_f = ((hs[0] + hs[1]) - (hs[2] + hs[3])) / (4.0 * L)
-    s_r = ((hs[0] + hs[2]) - (hs[1] + hs[3])) / (4.0 * W)
-    gx = s_f * fx + s_r * rx
-    gz = s_f * fz + s_r * rz
-    c = sum(hs) / 4.0
-    # raise the plane so no REAL foot is under the ground, and the belly clears a bump
+    n = sx = sz = sxx = szz = sxz = sh = shx = shz = 0.0
+    for (ox, oz), h, r in zip(offs, hs, real):
+        if r:
+            n += 1.0
+            sx += ox
+            sz += oz
+            sxx += ox * ox
+            szz += oz * oz
+            sxz += ox * oz
+            sh += h
+            shx += h * ox
+            shz += h * oz
+    fit = _solve3([[n, sx, sz], [sx, sxx, sxz], [sz, sxz, szz]], [sh, shx, shz]) if n >= 3.0 else None
+    if fit is None:
+        # too few feet on the floor to fit (edge): the slope at the center,
+        # one-sided where a side is void
+        d = TERRAIN_GRAD_D
+        hxp, hxm = terrain_sample(b.x + d, b.z), terrain_sample(b.x - d, b.z)
+        hzp, hzm = terrain_sample(b.x, b.z + d), terrain_sample(b.x, b.z - d)
+        gx = ((hxp - hxm) / (2 * d) if hxp > -500.0 and hxm > -500.0 else
+              (hxp - hc) / d if hxp > -500.0 else (hc - hxm) / d if hxm > -500.0 else 0.0)
+        gz = ((hzp - hzm) / (2 * d) if hzp > -500.0 and hzm > -500.0 else
+              (hzp - hc) / d if hzp > -500.0 else (hc - hzm) / d if hzm > -500.0 else 0.0)
+        c = hc
+    else:
+        c, gx, gz = fit
+    # raise the plane so no real foot is under the ground, and the belly clears a bump
     lift = 0.0
     src = -1
     for fi, ((ox, oz), h) in enumerate(zip(offs, hs)):
         if real[fi] and h - (c + gx * ox + gz * oz) > lift:
             lift, src = h - (c + gx * ox + gz * oz), fi
-    if hc - TERRAIN_BELLY - c > lift:
-        lift, src = hc - TERRAIN_BELLY - c, 4
+    if hc - belly - c > lift:
+        lift, src = hc - belly - c, 'B'
     c += lift
     # the LOWEST real foot of the raised plane is where the beetle's lowest point rests
     contact = 1e9
@@ -8647,54 +8670,58 @@ def terrain_support(b):
     b._ts_ok = True
     b._ts_lift_src, b._ts_low_foot, b._ts_real = src, low, sum(real)
     return c, gx, gz, contact
-HORN_TERRAIN_MAX_TILT = 0.5   # rad (~28 deg): most a horn may rear the beetle; past it the slope is a WALL
-HORN_TERRAIN_NUDGE = 0.06     # rad/step: direct tilt correction while the horn is IN the ground
 
 
-def horn_terrain_contact(b):
+def horn_terrain_contact(b, rest_y):
     """TERRAIN: keep the horn out of the ground. Every horn segment's tip and
     midpoint is checked against the terrain AS IF the beetle rested at its slope
-    tilt; if one would sit below the surface, the beetle's tilt target rears it
-    up just enough (the horn rests on the slope). Past HORN_TERRAIN_MAX_TILT
-    the slope is a wall in that direction. Segments are body-yaw only, so the
-    body's world-axis tilt is added here: dy = x*pitch - z*roll."""
+    tilt; if one would sit below the surface (+ half a voxel), the tilt target
+    rears the beetle up just enough (the horn rests on the slope; the tilt
+    FOLLOWS the target, so this is immediate). Past HORN_TERRAIN_MAX_TILT the
+    slope is a wall in that direction. Segments are body-yaw only, so the
+    body's world-axis tilt is added here: dy = x*pitch - z*roll.
+    Heights are measured from rest_y (where the beetle RESTS on its feet), not
+    the live b.y: b.y bobs with the climbing push/gravity rhythm, and on a
+    bump that bob switched the rear-up on/off -> tilt wobble (trace 15:56)."""
+    _ref = rest_y - b.y
     try:
         segs = horn_collision_segments(b)
     except Exception:
-        return
+        segs = []
+    pts = []
+    for sg in segs:
+        pts.append((sg[3], sg[4], sg[5], 'horn'))
+        pts.append(((sg[0] + sg[3]) * 0.5, (sg[1] + sg[4]) * 0.5, (sg[2] + sg[5]) * 0.5, 'horn'))
+    # (BODY ENDS check removed 2026-12-22: guessed underside points sat just on
+    # the slope -> rear-up flickered ~every step (715 rear-ups, 4-5 deg/step wobble).
+    # Backward clipping needs the body's REAL lowest voxels instead)
     best = 0.0
     box = boz = 0.0
-    now_pen = 0.0
-    for sg in segs:
-        for qx, qy, qz in ((sg[3], sg[4], sg[5]),
-                           ((sg[0] + sg[3]) * 0.5, (sg[1] + sg[4]) * 0.5, (sg[2] + sg[5]) * 0.5)):
-            ox = qx - b.x
-            oz = qz - b.z
-            if ox * ox + oz * oz < 9.0:
-                continue                      # near the center: the feet own it
-            surf = terrain_sample(qx, qz)
-            if surf < -100.0:
-                continue
-            surf += 0.5 + HORN_TERRAIN_PAD
-            pen_t = surf - (qy + ox * b.slope_pitch - oz * b.slope_roll)   # at the TARGET tilt
-            if pen_t > best:
-                best, box, boz = pen_t, ox, oz
-                now_pen = surf - (qy + ox * b.pitch - oz * b.roll)        # at the CURRENT tilt
+    btag = ''
+    for qx, qy, qz, tag in pts:
+        ox = qx - b.x
+        oz = qz - b.z
+        if ox * ox + oz * oz < 9.0:
+            continue                      # near the center: the feet own it
+        surf = terrain_sample(qx, qz)
+        if surf < -100.0:
+            continue
+        surf += 1.0                       # surface top (+0.5) + half a voxel of clearance
+        pen_t = surf - (qy + _ref + ox * b.slope_pitch - oz * b.slope_roll)   # at REST, TARGET tilt
+        if pen_t > best:
+            best, box, boz, btag = pen_t, ox, oz, tag
     if best <= 0.0:
+        b._tr_rear = ('', 0.0, 0)
         return
     l2 = box * box + boz * boz
-    dp = best * box / l2                      # minimal tilt that lifts that point by `best`
-    dr = -best * boz / l2
-    tp, tr = b.slope_pitch + dp, b.slope_roll + dr
+    tp = b.slope_pitch + best * box / l2      # minimal tilt that lifts that point by `best`
+    tr = b.slope_roll - best * boz / l2
     mag = math.hypot(tp, tr)
     capped = mag > HORN_TERRAIN_MAX_TILT
     if capped:
         tp, tr = tp * HORN_TERRAIN_MAX_TILT / mag, tr * HORN_TERRAIN_MAX_TILT / mag
-    b.slope_pitch, b.slope_roll = tp, tr      # the level-spring settles onto it
-    if now_pen > 0.0:
-        # in the ground RIGHT NOW (walked in fast): nudge the tilt directly
-        b.pitch += max(-HORN_TERRAIN_NUDGE, min(HORN_TERRAIN_NUDGE, tp - b.pitch))
-        b.roll += max(-HORN_TERRAIN_NUDGE, min(HORN_TERRAIN_NUDGE, tr - b.roll))
+    b._tr_rear = (btag, math.degrees(math.hypot(tp - b.slope_pitch, tr - b.slope_roll)), int(capped))
+    b.slope_pitch, b.slope_roll = tp, tr
     if capped:
         # too steep to rear over: the slope is a WALL for the horn's direction
         ol = math.sqrt(l2)
@@ -8704,6 +8731,9 @@ def horn_terrain_contact(b):
             b.vx -= ux * vin
             b.vz -= uz * vin
     terrain_diag['horn_rears'] = terrain_diag.get('horn_rears', 0) + 1
+    terrain_diag['rear_' + btag] = terrain_diag.get('rear_' + btag, 0) + 1
+    if capped:
+        terrain_diag['walls'] = terrain_diag.get('walls', 0) + 1
 terrain_diag = {'samples': 0, 'ms': 0.0, 'frames': 0}
 
 
@@ -8721,13 +8751,14 @@ def probe_floor_height(world_x, world_z):
     return float(_win.max())
 
 
-def probe_floor_contact(world_x, world_z):
-    """Floor height a beetle's FEET rest at: on terrain the lowest foot sits
-    downhill of the center (same rule as the local floor loop); flat = probe."""
-    _fy = probe_floor_height(world_x, world_z)
+def probe_floor_contact(b):
+    """Floor height a beetle's FEET rest at (the same feet support as the local
+    floor loop on terrain); flat arenas = the plain probe."""
+    _fy = probe_floor_height(b.x, b.z)
     if TERRAIN_ON and _fy > -100.0:
-        _gx, _gz = terrain_grad(world_x, world_z)
-        _fy -= TERRAIN_FOOT_R * math.hypot(_gx, _gz)
+        _s = terrain_support(b)
+        if _s is not None:
+            return _s[3]
     return _fy
 
 
@@ -8750,7 +8781,7 @@ def _slope_trace_flush():
             if not _slope_trace_header_done:
                 fh.write("frame,x,z,rot_deg,speed,y,vy_before,vy_after,contact,lowest,air_gap,push,vy_zeroed,"
                          "on_ground,airborne,pull,tgt_pitch,tgt_roll,pitch,roll,pitch_v,roll_v,"
-                         "lift_src,low_foot,real_feet,edge_cog\n")
+                         "lift_src,low_foot,real_feet,edge_cog,rear_src,rear_deg,wall,rest_clamp_off,vox_y\n")
                 _slope_trace_header_done = True
             for r in _slope_trace_rows:
                 fh.write(",".join(str(v) for v in r) + "\n")
@@ -28328,7 +28359,7 @@ try:
 
                 # Clamp to floor so corrections never leave us under the arena
                 if beetle.active:
-                    floor_y = probe_floor_contact(beetle.x, beetle.z)
+                    floor_y = probe_floor_contact(beetle)
                     if floor_y > -100.0:
                         floor_surface = floor_y + 0.5
                         if beetle.y < floor_surface:
@@ -28494,7 +28525,7 @@ try:
                     # Grounded vs airborne changes who owns the vertical axis:
                     # grounded -> local floor contact owns small y (blending fights
                     # it and shakes); airborne -> host trajectory owns y fully
-                    floor_y = probe_floor_contact(opp.x, opp.z)
+                    floor_y = probe_floor_contact(opp)
                     floor_surface = floor_y + 0.5 if floor_y > -100.0 else None
                     airborne = floor_surface is None or opp.y > floor_surface + 0.75 or tgt['y'] > floor_surface + 0.75
 
@@ -32825,14 +32856,29 @@ try:
                     _tb.slope_gx, _tb.slope_gz = _tgx, _tgz
                     _tb.slope_pitch = math.atan(_tgx)      # world-axis tilt: dy = x*pitch - z*roll
                     _tb.slope_roll = -math.atan(_tgz)
-                    if _th > -100.0 and getattr(_tb, 'air_gap', 0.0) <= 1.0:
-                        horn_terrain_contact(_tb)            # horn rests on mounds, never through them
+                    _grounded = _th > -100.0 and _tb.on_ground and getattr(_tb, 'air_gap', 0.0) <= 1.0
+                    _tb._tr_rear = ('', 0.0, 0)
+                    if _grounded and _sup is not None:
+                        # horn rests on mounds, never through them (measured from the REST
+                        # height: feet contact + surface + this pose's origin-above-lowest)
+                        horn_terrain_contact(_tb, _cy + 0.5 + getattr(_tb, '_y_above_low', 0.9))
+                    # TILT FOLLOWS THE GROUND: the slope target's change this step is
+                    # added straight to the tilt (no spring lag -> no legs/horn in the
+                    # slope while moving/turning); the spring only handles hit tilt
+                    _sfp = getattr(_tb, '_slope_follow_prev', None)
+                    if _grounded and _sfp is not None:
+                        _tb.pitch += _tb.slope_pitch - _sfp[0]
+                        _tb.roll += _tb.slope_roll - _sfp[1]
+                    _tb._slope_follow_prev = (_tb.slope_pitch, _tb.slope_roll) if _grounded else None
                     terrain_diag['samples'] += 1
                     terrain_diag['ms'] += (time.perf_counter() - _t0) * 1000.0
                 else:
                     if getattr(_tb, 'floor_h', 0.0) or getattr(_tb, 'slope_pitch', 0.0) or getattr(_tb, 'slope_roll', 0.0):
                         _tb.slope_pitch = _tb.slope_roll = _tb.slope_gx = _tb.slope_gz = 0.0
                         _tb.floor_h = 0.0
+                        _tb._slope_follow_prev = None
+                    if getattr(_tb, '_ts_ok', False):
+                        _tb._ts_ok = False                  # flat arena: rest clamp back on
                     # Check if we can reuse cached floor height
                     cache_x, cache_z, cache_y = floor_cache[slot]
                     if cache_x is not None:
@@ -32932,6 +32978,16 @@ try:
                 _tr_y0, _tr_vy0, _tr_air0 = beetles[slot].y, beetles[slot].vy, beetles[slot].airborne_h
                 if slot in _lp_vals:
                     lowest_point = _lp_vals[slot]
+                    if TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False):
+                        # EXACT lowest point on terrain: the kernel starts from int(y), so
+                        # the measured lowest point only moved in WHOLE voxels -> a resting
+                        # beetle free-fell unseen until it crossed a row, then got pushed up
+                        # (the old flat sawtooth the rest clamp only masked; on slopes the
+                        # downhill hang-then-drop). Add back the fraction int() dropped
+                        # (y is unchanged since the measurement). Flat arenas: unchanged
+                        _ly = float(beetles[slot].y)
+                        lowest_point += _ly - int(_ly)
+                    beetles[slot]._y_above_low = beetles[slot].y - lowest_point   # pose-only (no bob)
 
                     # Check if beetle penetrates floor (lowest point goes into or below floor)
                     floor_surface = floor_y_by_slot[slot] + 0.5  # Top of floor voxel surface
@@ -33001,13 +33057,27 @@ try:
                     _slope_trace_rows.append((
                         physics_frame, round(_rb.x, 2), round(_rb.z, 2), round(math.degrees(_rb.rotation) % 360.0, 1),
                         round(math.hypot(_rb.vx, _rb.vz), 2), round(_rb.y, 3), round(_tr_vy0, 2), round(_rb.vy, 2),
-                        round(floor_y_by_slot[slot], 3), round(_lp_vals[slot], 3) if slot in _lp_vals else '',
+                        round(floor_y_by_slot[slot], 3), round(_rb.y - getattr(_rb, '_y_above_low', 0.0), 3) if slot in _lp_vals else '',
                         round(_rb.air_gap, 3), round(_push, 3), int(_vz0), int(_rb.on_ground), int(_rb.airborne_h),
                         int(_rb.air_gap <= 0.5), round(math.degrees(getattr(_rb, 'slope_pitch', 0.0)), 2),
                         round(math.degrees(getattr(_rb, 'slope_roll', 0.0)), 2), round(math.degrees(_rb.pitch), 2),
                         round(math.degrees(_rb.roll), 2), round(_rb.pitch_velocity, 2), round(_rb.roll_velocity, 2),
                         getattr(_rb, '_ts_lift_src', ''), getattr(_rb, '_ts_low_foot', ''), getattr(_rb, '_ts_real', ''),
-                        int(EDGE_SUPPORT_WEIGHT and cog_floor_y[slot] is not None)))
+                        int(EDGE_SUPPORT_WEIGHT and cog_floor_y[slot] is not None),
+                        getattr(_rb, '_tr_rear', ('', 0.0, 0))[0], round(getattr(_rb, '_tr_rear', ('', 0.0, 0))[1], 2),
+                        getattr(_rb, '_tr_rear', ('', 0.0, 0))[2], int(getattr(_rb, '_ts_ok', False)),
+                        math.floor(_rb.y + 0.5)))
+                    # whole-voxel height changes while grounded (what the eye sees) +
+                    # REVERSALS (up then down / down then up = the visible hop)
+                    _vy_now = math.floor(_rb.y + 0.5)
+                    _vy_last = _ss.get('_vy_last')
+                    if _vy_last is not None and _vy_now != _vy_last and _rb.on_ground:
+                        _ss['vox_jumps'] = _ss.get('vox_jumps', 0) + 1
+                        _dirn = 1 if _vy_now > _vy_last else -1
+                        if _ss.get('_vy_dir') == -_dirn:
+                            _ss['vox_reversals'] = _ss.get('vox_reversals', 0) + 1
+                        _ss['_vy_dir'] = _dirn
+                    _ss['_vy_last'] = _vy_now
                     if len(_slope_trace_rows) >= 400:
                         _slope_trace_flush()
         _t_fl = time.perf_counter()
@@ -33731,6 +33801,13 @@ try:
             render_roll[slot] = _vt[1]
         else:
             vis_tilt_init[slot] = False
+        if TERRAIN_ON:
+            # TERRAIN: physics rests at the EXACT height, but the beetle is drawn at
+            # int(y) + round(each voxel's offset) and the stairs at round(h) -> the
+            # lowest leg sat >half a voxel INTO the stair ~50% of the time (+0.5) /
+            # 87% (+0). +1.0 balances it: ~12% sunk, ~13% hovering by >half a voxel
+            # (measured over all fractional heights). Draw-only; flat arenas unchanged
+            render_y[slot] += 1.0
 
     # === ANIMATION TIMING ===
     perf_monitor.start('animation')

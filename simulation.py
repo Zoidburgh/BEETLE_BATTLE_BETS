@@ -1156,14 +1156,15 @@ def terrain_height_grid(name=None):
     h = _np.zeros((128, 128), dtype=_np.float32)
     if a['terrain'] == 'slope_test':
         # (hexagon r 50: flat sides at z = +-43.3; spawns (+-10, 0) in a flat middle)
-        # NORTH RAMP (band along x): gentle 0.12 rise, steep 0.35 rise, +7
-        # plateau, 0.35 descent; flat top |z-24|<=6, sides over 11 (z 7..41)
-        prof = _np.piecewise(X, [X < -34.0, (X >= -34.0) & (X < -8.0), (X >= -8.0) & (X < 3.0),
-                                 (X >= 3.0) & (X < 8.0), (X >= 8.0) & (X < 28.0), X >= 28.0],
+        # NORTH RAMP (band along x): gentle 0.12 rise, steep 0.35 rise, +6
+        # plateau, 0.35 descent; flat top |z-26|<=9, sides over 8 (z 9..43)
+        # (2026-12-22: real stances are ~22 wide -> flat top 18 wide, plateau +6)
+        prof = _np.piecewise(X, [X < -34.0, (X >= -34.0) & (X < -8.0), (X >= -8.0) & (X < 0.0),
+                                 (X >= 0.0) & (X < 8.0), (X >= 8.0) & (X < 25.0), X >= 25.0],
                              [0.0, lambda x: (x + 34.0) * 0.12, lambda x: 3.12 + (x + 8.0) * 0.35,
-                              7.0, lambda x: 7.0 - (x - 8.0) * 0.35, 0.0])
-        prof = _np.clip(prof, 0.0, 7.0)
-        side = _np.clip(1.0 - (_np.abs(Z - 24.0) - 6.0) / 11.0, 0.0, 1.0)
+                              6.0, lambda x: 6.0 - (x - 8.0) * 0.35, 0.0])
+        prof = _np.clip(prof, 0.0, 6.0)
+        side = _np.clip(1.0 - (_np.abs(Z - 26.0) - 9.0) / 8.0, 0.0, 1.0)
         h = _np.maximum(h, prof * side)
         # SOUTH EDGE RAMP: rises toward the -z board edge, HIGHEST (+6) AT THE EDGE
         er = _np.clip((-Z - 16.0) / (43.3 - 16.0), 0.0, 1.0) * 6.0

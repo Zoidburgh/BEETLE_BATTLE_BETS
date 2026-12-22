@@ -32,6 +32,24 @@ pile of tuning knobs. Flat arenas must stay byte-identical in behavior.
   ground. Cause: the slope tilt rides the slow, heavily damped level-spring
   meant for combat recovery.
 
+## Progress (2026-12-22 evening)
+
+- **Step 1 DONE**: tilt follows the ground; feet = each type's real stance
+  (_leg_strut_capsules); terrain settings 10 -> 3.
+- Fixes found by the trace:
+  - horn check measured from the REST height (live y bobbed -> rear-up flicker);
+  - EXACT lowest point on terrain (the lowest-point kernel starts from int(y):
+    a resting beetle free-fell unseen until it crossed a voxel row = the old
+    flat sawtooth the rest clamp masked; rest clamp off on terrain);
+  - draw offset +1.0 on terrain (double rounding: int(y) + round(offset) vs
+    rounded stairs; measured: deep leg sinks 50% -> ~12%, ~13% hover).
+  - TRIED + REVERTED: smoothing/snap band-aids (made it worse); a body-end
+    check at guessed underside points (rear-ups flickered ~every step).
+- **Step 2 DONE**: solid on planes/ramps/dips. **Design rule**: convex
+  features must be much wider than a stance (~22 wide) - a dome the size of
+  a beetle pops (feet straddle the crest, the deciding foot keeps switching);
+  steepness alone is fine on planes, concave bowls are stable.
+
 ## Steps
 
 1. **Tilt follows the ground directly** (fixes the lag/clipping at the root):
