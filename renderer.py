@@ -1196,6 +1196,23 @@ def set_num_shadows(count):
     """Set number of active shadow discs (called from beetle_physics)"""
     num_shadow_discs[None] = min(count, MAX_SHADOW_DISCS)
 
+# TERRAIN floor mode (slope arenas): set by beetle_physics.build_floor_height_cache
+terrain_floor_mode = ti.field(ti.i32, shape=())
+TERRAIN_J_LO = 31      # terrain voxels live in grid rows 31..40 (world -2..+7)
+TERRAIN_J_HI = 40
+
+
+@ti.func
+def _col_top_j(voxel_field: ti.template(), i: ti.i32, k: ti.i32) -> ti.i32:
+    """Top floor row of column (i, k) in the terrain band, -1 = no floor."""
+    top = -1
+    for jj in range(TERRAIN_J_LO, TERRAIN_J_HI + 1):
+        vt = voxel_field[i, jj, k]
+        if vt == 2 or vt == 21:      # CONCRETE / SLIPPERY
+            top = jj
+    return top
+
+
 @ti.func
 def _emit_merged_quad(run_start: ti.i32, i_end: ti.i32, j: ti.i32, k: ti.i32,
                        half_grid: ti.f32, top_y: ti.f32, up: ti.math.vec3,
@@ -1239,9 +1256,18 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
     half_grid = float(n_grid) / 2.0
 
     # Scan floor_j through floor_j+2 to cover bowl perimeter raised voxels (j=34)
+    # (TERRAIN arenas: every terrain row, and runs up to 8)
+    _terr = terrain_floor_mode[None]
+    j_lo = floor_j
+    j_n = 3
+    max_run = 3
+    if _terr == 1:
+        j_lo = TERRAIN_J_LO
+        j_n = TERRAIN_J_HI - TERRAIN_J_LO + 1
+        max_run = 7
     for k in range(2, 126):
-        for j_off in range(3):
-            j = floor_j + j_off
+        for j_off in range(j_n):
+            j = j_lo + j_off
             top_y = float(j) + VOXEL_RADIUS
             run_start = -1
             for i in range(2, 126):
@@ -1256,7 +1282,14 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
                     n_pxmz = voxel_field[i + 1, j, k - 1]
                     n_pxpz = voxel_field[i + 1, j, k + 1]
                     n_mxpz = voxel_field[i - 1, j, k + 1]
-                    if (n_mx == CONCRETE or n_mx == SLIPPERY) and \
+                    if _terr == 1:
+                        # TERRAIN: interior = all 8 neighbor COLUMNS have floor (any height)
+                        if (_col_top_j(voxel_field, i - 1, k) >= 0 and _col_top_j(voxel_field, i + 1, k) >= 0 and
+                                _col_top_j(voxel_field, i, k - 1) >= 0 and _col_top_j(voxel_field, i, k + 1) >= 0 and
+                                _col_top_j(voxel_field, i - 1, k - 1) >= 0 and _col_top_j(voxel_field, i + 1, k - 1) >= 0 and
+                                _col_top_j(voxel_field, i + 1, k + 1) >= 0 and _col_top_j(voxel_field, i - 1, k + 1) >= 0):
+                            is_interior = 1
+                    elif (n_mx == CONCRETE or n_mx == SLIPPERY) and \
                        (n_px == CONCRETE or n_px == SLIPPERY) and \
                        (n_mz == CONCRETE or n_mz == SLIPPERY) and \
                        (n_pz == CONCRETE or n_pz == SLIPPERY) and \
@@ -1290,7 +1323,7 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
                 if is_interior:
                     if run_start < 0:
                         run_start = i
-                    if i - run_start >= 3:  # Max 4 cells per merged quad
+                    if i - run_start >= max_run:  # Max 4 cells per merged quad (8 on terrain)
                         vt0 = voxel_field[run_start, j, k]
                         vt1 = voxel_field[i, j, k]
                         _emit_merged_quad(run_start, i, j, k, half_grid, top_y, up, vt0, vt1)
@@ -1873,9 +1906,71 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                         is_floor_px = (n_px == CONCRETE or n_px == SLIPPERY)
                         is_floor_mz = (n_mz == CONCRETE or n_mz == SLIPPERY)
                         is_floor_pz = (n_pz == CONCRETE or n_pz == SLIPPERY)
+                        t_mx = -1
+                        t_px = -1
+                        t_mz = -1
+                        t_pz = -1
+                        if terrain_floor_mode[None] == 1:
+                            # TERRAIN: a neighbor COLUMN with floor at any height
+                            # is not an arena edge (stairs are not rims)
+                            t_mx = _col_top_j(voxel_field, i - 1, k)
+                            t_px = _col_top_j(voxel_field, i + 1, k)
+                            t_mz = _col_top_j(voxel_field, i, k - 1)
+                            t_pz = _col_top_j(voxel_field, i, k + 1)
+                            is_floor_mx = t_mx >= 0
+                            is_floor_px = t_px >= 0
+                            is_floor_mz = t_mz >= 0
+                            is_floor_pz = t_pz >= 0
                         all_cardinal = is_floor_mx and is_floor_px and is_floor_mz and is_floor_pz
 
                         top_y = world_y + VOXEL_RADIUS
+                        if terrain_floor_mode[None] == 1:
+                            # RISERS: one shaded side quad per step, on the side
+                            # facing LOWER floor, down to that neighbor's top
+                            r_col = color * SKIRT_SHADE
+                            for rs in ti.static(range(4)):
+                                nt = t_mx
+                                if ti.static(rs == 1):
+                                    nt = t_px
+                                elif ti.static(rs == 2):
+                                    nt = t_mz
+                                elif ti.static(rs == 3):
+                                    nt = t_pz
+                                if 0 <= nt < j:
+                                    rbot = float(nt) + VOXEL_RADIUS
+                                    rqi = ti.atomic_add(num_floor_quads[None], 1)
+                                    if rqi < MAX_FLOOR_QUADS:
+                                        rb = rqi * 4
+                                        ax = world_x - HALF
+                                        az = world_z - HALF
+                                        bx = world_x - HALF
+                                        bz = world_z + HALF
+                                        rn = ti.math.vec3(-1.0, 0.0, 0.0)
+                                        if ti.static(rs == 1):
+                                            ax = world_x + HALF
+                                            az = world_z + HALF
+                                            bx = world_x + HALF
+                                            bz = world_z - HALF
+                                            rn = ti.math.vec3(1.0, 0.0, 0.0)
+                                        elif ti.static(rs == 2):
+                                            ax = world_x + HALF
+                                            az = world_z - HALF
+                                            bx = world_x - HALF
+                                            bz = world_z - HALF
+                                            rn = ti.math.vec3(0.0, 0.0, -1.0)
+                                        elif ti.static(rs == 3):
+                                            ax = world_x - HALF
+                                            az = world_z + HALF
+                                            bx = world_x + HALF
+                                            bz = world_z + HALF
+                                            rn = ti.math.vec3(0.0, 0.0, 1.0)
+                                        floor_vertices[rb + 0] = ti.math.vec3(ax, rbot, az)
+                                        floor_vertices[rb + 1] = ti.math.vec3(bx, rbot, bz)
+                                        floor_vertices[rb + 2] = ti.math.vec3(bx, top_y, bz)
+                                        floor_vertices[rb + 3] = ti.math.vec3(ax, top_y, az)
+                                        for rv in ti.static(range(4)):
+                                            floor_normals[rb + rv] = rn
+                                            floor_colors[rb + rv] = r_col
                         up = ti.math.vec3(0.0, 1.0, 0.0)
 
                         if all_cardinal:
@@ -1888,6 +1983,11 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                        (n_pxmz == CONCRETE or n_pxmz == SLIPPERY) and \
                                        (n_pxpz == CONCRETE or n_pxpz == SLIPPERY) and \
                                        (n_mxpz == CONCRETE or n_mxpz == SLIPPERY)
+                            if terrain_floor_mode[None] == 1:
+                                all_diag = (_col_top_j(voxel_field, i - 1, k - 1) >= 0 and
+                                            _col_top_j(voxel_field, i + 1, k - 1) >= 0 and
+                                            _col_top_j(voxel_field, i + 1, k + 1) >= 0 and
+                                            _col_top_j(voxel_field, i - 1, k + 1) >= 0)
                             if all_diag:
                                 pass  # Fully interior — merge kernel handles
                             else:

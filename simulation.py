@@ -1124,10 +1124,81 @@ ARENAS = {
                           launch=((1, 2, 0.0, -4.4), (2, 3, 0.2, -4.4), (3, 4, 0.4, -4.4), (4, 5, 0.6, -4.4), (5, 1, 0.8, -4.4)),   # -4.4 = IN: centered between the 2 pads + hub (user)
                           # TINY bridges (user): each outer pad -> the hub along the spoke
                           # (pad_a, pad_b), half-width bridge_half
-                          bridges=((0, 1), (0, 2), (0, 3), (0, 4), (0, 5)), bridge_half=3.5),  # r 50 -> 47 (user: a tiny bit smaller); inlets stay 32 wide
+                          bridges=((0, 1), (0, 2), (0, 3), (0, 4), (0, 5)), bridge_half=3.5),
+    # SLOPE TEST (2026-12-22): slope fundamentals sandbox. Footprint = a flat
+    # circle r; `terrain` names a smooth HEIGHT MAP (terrain_height_grid):
+    # physics stands on the smooth heights, voxels draw them as stairs
+    # 2026-12-22: on a big HEXAGON (corners at r, flat side toward the camera)
+    'slope_test':    dict(kind=6, r=50.0, terrain='slope_test'),  # r 50 -> 47 (user: a tiny bit smaller); inlets stay 32 wide
 }
 
-SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily')
+SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test')
+TERRAIN_MIN_H = -2.0     # terrain voxels live in grid rows 31..40 (every arena builder clears 30..40)
+TERRAIN_MAX_H = 7.0
+
+
+def _smooth01(t):
+    import numpy as _np
+    t = _np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def terrain_height_grid(name=None):
+    """(128, 128) float32 world floor heights for a TERRAIN arena (-1000 = no
+    floor), or None for flat arenas. Cell (i, k) center = (i - 63.5, k - 63.5)."""
+    import numpy as _np
+    name = name or CURRENT_ARENA
+    a = ARENAS.get(name, {})
+    if 'terrain' not in a:
+        return None
+    c = _np.arange(128, dtype=_np.float32) - 63.5
+    X, Z = _np.meshgrid(c, c, indexing='ij')
+    h = _np.zeros((128, 128), dtype=_np.float32)
+    if a['terrain'] == 'slope_test':
+        # (hexagon r 50: flat sides at z = +-43.3; spawns (+-10, 0) in a flat middle)
+        # NORTH RAMP (band along x): gentle 0.12 rise, steep 0.35 rise, +7
+        # plateau, 0.35 descent; flat top |z-24|<=6, sides over 11 (z 7..41)
+        prof = _np.piecewise(X, [X < -34.0, (X >= -34.0) & (X < -8.0), (X >= -8.0) & (X < 3.0),
+                                 (X >= 3.0) & (X < 8.0), (X >= 8.0) & (X < 28.0), X >= 28.0],
+                             [0.0, lambda x: (x + 34.0) * 0.12, lambda x: 3.12 + (x + 8.0) * 0.35,
+                              7.0, lambda x: 7.0 - (x - 8.0) * 0.35, 0.0])
+        prof = _np.clip(prof, 0.0, 7.0)
+        side = _np.clip(1.0 - (_np.abs(Z - 24.0) - 6.0) / 11.0, 0.0, 1.0)
+        h = _np.maximum(h, prof * side)
+        # SOUTH EDGE RAMP: rises toward the -z board edge, HIGHEST (+6) AT THE EDGE
+        er = _np.clip((-Z - 16.0) / (43.3 - 16.0), 0.0, 1.0) * 6.0
+        eside = _np.clip(1.0 - (_np.abs(X) - 12.0) / 8.0, 0.0, 1.0)
+        h = _np.maximum(h, er * eside)
+        # BUMP: smooth +5 mound at (30, -14), radius 11
+        h = _np.maximum(h, 5.0 * _smooth01(1.0 - _np.hypot(X - 30.0, Z + 14.0) / 11.0))
+        # DIP: smooth -2.5 bowl at (-30, -14), radius 11
+        h = h - 2.5 * _smooth01(1.0 - _np.hypot(X + 30.0, Z + 14.0) / 11.0)
+    h = _np.clip(h, TERRAIN_MIN_H, TERRAIN_MAX_H)
+    foot = TERRAIN_FOOT_MASK.get(name)
+    if foot is None:    # (only before the arena's first build) the builder's footprint, analytic
+        k, a0, a1, a2, a3, a4, a5, a6 = shape_params(name)
+        apo = a0 * _np.cos(_np.pi / 6.0)
+        dm = _np.full(X.shape, -999.0)
+        for kk in range(6):
+            th = _np.pi / 6.0 + kk * _np.pi / 3.0
+            dm = _np.maximum(dm, _np.cos(th) * (X - 0.5) + _np.sin(th) * (Z - 0.5))
+        foot = dm <= apo
+    return _np.where(foot, h, -1000.0).astype(_np.float32)
+
+
+TERRAIN_FOOT_MASK = {}   # name -> the BUILT floor's footprint (exact match with the voxels)
+
+
+@ti.kernel
+def _apply_terrain_voxels(hgrid: ti.types.ndarray(dtype=ti.i32, ndim=2), dry: ti.i32):
+    """Lift/lower each floor column's voxel to its terrain height (top voxel
+    only: one floor quad per cell, same count as a flat arena)."""
+    for i, k in ti.ndrange(128, 128):
+        h = hgrid[i, k]
+        if dry == 0 and h != 0 and voxel_type[i, 33, k] == CONCRETE:
+            voxel_type[i, 33, k] = EMPTY
+            voxel_type[i, 33 + h, k] = CONCRETE
+            voxel_type[i, 34 + h, k] = EMPTY
 LILY_MAX_PADS = 8
 lily_pads = ti.field(ti.f32, shape=(LILY_MAX_PADS, 3))   # world (x, z, r) of each pad (shape kind 5)
 lily_bridges = ti.field(ti.f32, shape=(LILY_MAX_PADS * 2, 5))   # (ax, az, bx, bz, half_width) per bridge
@@ -1197,6 +1268,8 @@ def shape_params(name):
                 _m.radians(a.get('rot_deg', 0.0)))
     if a['kind'] == 5:
         return (5, float(len(a['pads'])), float(len(a.get('bridges', ()))), 0.0, 0.0, 0.0, 0.0, 0.0)   # pads/bridges live in fields
+    if a['kind'] == 6:
+        return (6, a['r'], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)                 # terrain arena footprint: hexagon, corners at r
     return (3, a['r'], a['bay_r'], float(a['bays']), _m.radians(a['rot_deg']), a['r'], 0.0, 0.0)
 
 
@@ -1256,6 +1329,8 @@ def _arena_extent(name, a):
         return float((a['count'] - 1) / 2.0 * a['spacing'] + a['r_end'])
     if name == 'lily':
         return float(max(d + r for (_ang, d, r) in a['pads']))
+    if name == 'slope_test':
+        return float(a['r'])
     return 32.0
 
 
@@ -1268,7 +1343,7 @@ ARENA_REF_EXTENT = {
     'circle': 32.0, 'donut': 32.0, 'x_stage': 32.0, 'barbell': 42.0, 'figure8': 42.0,
     'yinyang': 38.0, 'hourglass': 32.0, 'square_bridge': 38.0, 'square': 32.0,
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
-    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0, 'lily': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
+    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0, 'lily': 38.0, 'slope_test': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
@@ -1835,7 +1910,8 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     2 HEXAGON/regular N-gon (a0 circumradius, a1 sides, a2 corner rot),
     3 GEAR (a0 r, a1 bay_r, a2 bays, a3 rot, a4 bay center radius),
     4 BUBBLES (a0 r_end, a1 r_mid, a2 count, a3 spacing, a4 wave, a5 smooth, a6 rot),
-    5 LILY PADS (a0 pad count, a1 bridge count; from the lily_pads / lily_bridges fields).
+    5 LILY PADS (a0 pad count, a1 bridge count; from the lily_pads / lily_bridges fields),
+    6 TERRAIN footprint hexagon (a0 corner radius, a flat side toward +z).
     Shared by the builder (voxels) and the renderer (smooth border snap)."""
     d = 999.0
     if kind == 1:
@@ -1902,6 +1978,13 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
             bt = ti.max(0.0, ti.min(1.0, ((x - bax) * bdx + (z - baz) * bdz) / ti.max(1e-6, bdx * bdx + bdz * bdz)))
             dm = ti.min(dm, ti.sqrt((x - bax - bt * bdx) ** 2 + (z - baz - bt * bdz) ** 2) - lily_bridges[kk, 4])
         d = dm
+    elif kind == 6:
+        apo6 = a0 * ti.cos(3.14159265 / 6.0)
+        dm6 = -999.0
+        for kk in range(6):
+            th6 = 3.14159265 / 6.0 + 3.14159265 / 3.0 * ti.cast(kk, ti.f32)
+            dm6 = ti.max(dm6, ti.cos(th6) * x + ti.sin(th6) * z)
+        d = dm6 - apo6
     return d
 
 
@@ -1931,6 +2014,13 @@ def init_shape_arena(name):
     _k, _a0, _a1, _a2, _a3, _a4, _a5, _a6 = shape_params(name)
     _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), float(_a5),
                        float(_a6), 0)
+    if 'terrain' in ARENAS[name]:
+        TERRAIN_FOOT_MASK[name] = voxel_type.to_numpy()[:, 33, :] == CONCRETE   # exact built footprint
+    _tg = terrain_height_grid(name)
+    if _tg is not None:
+        import numpy as _np
+        _hi = _np.where(_tg > -500.0, _np.rint(_tg), 0).astype(_np.int32)
+        _apply_terrain_voxels(_hi, 0)
     print(f"{name.upper()} ARENA constructed")
 
 
@@ -1939,6 +2029,8 @@ def warm_shape_arena():
     _k, _a0, _a1, _a2, _a3, _a4, _a5, _a6 = shape_params('hexagon')
     _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), float(_a5),
                        float(_a6), 1)
+    import numpy as _np
+    _apply_terrain_voxels(_np.zeros((128, 128), dtype=_np.int32), 1)   # compile the terrain writer too
 
 
 def init_star_arena(name='star'):
