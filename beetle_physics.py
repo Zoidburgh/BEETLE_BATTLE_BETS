@@ -1819,7 +1819,7 @@ BEETLE_TYPE_STATS = [  # indexed by horn_type_id (NOTE: BEETLE_STATS is taken â€
     dict(name="scorpion", fwd=0.67, back=0.8571, turn=0.68, tilt=0.92, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.118, charge=0.926, ramp_time=1.0, weight=1.687, turn_nerf=0.256),
     dict(name="atlas", fwd=0.934, back=0.945, turn=1.0, tilt=1.187, yaw=1.258, pitch_up=28.548, pitch_dn=-38.226, yaw_max=20.0, yaw_min=-20.0, accel=1.402, charge=2.453, ramp_time=1.311, weight=1.345, turn_nerf=0.684),
     dict(name="bombardier", fwd=1.189, back=1.728, turn=1.464, tilt=1.0, yaw=1.0, pitch_up=0.0, pitch_dn=0.0, yaw_max=0.0, yaw_min=0.0, accel=1.321, charge=1.347, ramp_time=0.456, weight=0.812, turn_nerf=0.516),
-    dict(name="spider", fwd=1.199, back=1.433, turn=1.504, tilt=1.0, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.769, charge=0.684, ramp_time=1.0, weight=0.784, turn_nerf=0.14),
+    dict(name="spider", fwd=1.382, back=1.433, turn=1.504, tilt=1.0, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.769, charge=0.684, ramp_time=1.0, weight=0.784, turn_nerf=0.14),
     dict(name="giraffe", fwd=0.782, back=1.25, turn=1.0, tilt=0.575, yaw=1.7391, pitch_up=15.0, pitch_dn=-56.806, yaw_max=55.0, yaw_min=-55.0, accel=1.0, charge=2.074, ramp_time=2.247, weight=0.962, turn_nerf=0.112),
 ]
 
@@ -3214,7 +3214,7 @@ GEYSER_FALL = 0.35            # s the jet takes to DISSIPATE at the end (top bur
 GEYSER_JET_GUSH = 1.9         # jet density at the start of a pulse (x the base streak count) ...
 GEYSER_JET_DECAY = 0.16       # ...thinning out with this time constant (s): dense gush -> natural taper
 GEYSER_VISUAL_TRIM = 3.0      # drawn jet tops out this much BELOW the push zone's top (visual only)
-GEYSER_FLING_DELAY = 0.12     # s after the pulse starts before the fling (the streaks need a moment to
+GEYSER_FLING_DELAY = 0.09     # s after the pulse starts before the fling (the streaks need a moment to
                               # visibly fill the column â€” the fling used to land before the jet looked there)
 GEYSER_FLING_WINDOW = 0.18    # s (after the delay) in which you get flung: 0.12-0.30s = the dense part of the
                               # jet (user 2026-12-21; was 0.1). Still ONCE per pulse per beetle/ball
@@ -3236,8 +3236,6 @@ GEYSER_SAVE_GRACE = 1.5       # s after a geyser fling: can't be re-flagged as f
                               # refused (the save used to be undone the NEXT step: still below -5 = falling
                               # again, falling beetles get no floor -> fell through the board)
 geyser_save_t = [0.0, 0.0, 0.0, 0.0]
-GEYSER_LAUNCH_UP = 65.0       # STAGE launch geysers (lily pads): upward speed of the launch arc ...
-GEYSER_LAUNCH_LAND = 0.35     # ... landing point: this share of the target pad's radius in from its near edge side
 GEYSER_HAZARD_MIN_EXTRA = 2   # GEYSERS hazard on an arena WITH stage geysers: at least this many extras
 GEYSER_CENTER_DEAD = 2.0      # fallen in within this of the geyser center: use the nearest-solid-floor dir
 GEYSER_TUMBLE_IN_MULT = 1.7   # caught while TUMBLING (tipping over the edge / falling / spinning):
@@ -6685,38 +6683,6 @@ def geyser_step(fx_frame):
                 t.vz += _bpz * GEYSER_FLING_IN * _btp
     if fx_rows:
         spawn_geyser_fx_batch(np.asarray(fx_rows, dtype=np.float32), len(fx_rows))
-
-
-def _geyser_launch(b, s, gx, gz, g_targets):
-    """STAGE launch geyser: a fixed, aimed arc ACROSS the gap to the pad on
-    the other side (the target FARTHER from the beetle), landing GEYSER_LAUNCH_LAND
-    of a radius inside it. Not weight-scaled: a launch pad is a route."""
-    tx, tz, tr = max(g_targets, key=lambda _q: (_q[0] - b.x) ** 2 + (_q[1] - b.z) ** 2)
-    ux, uz = gx - tx, gz - tz
-    ul = max(1e-3, math.hypot(ux, uz))
-    lx = tx + ux / ul * tr * GEYSER_LAUNCH_LAND
-    lz = tz + uz / ul * tr * GEYSER_LAUNCH_LAND
-    b.vy = GEYSER_LAUNCH_UP
-    b.launch_vy_cap = b.vy
-    b.launch_vy_timer = 0.6
-    _g = max(1.0, physics_params.get("GRAVITY", 112.0))
-    _air = max(0.3, (b.vy + math.sqrt(max(0.0, b.vy * b.vy + 2.0 * _g * float(b.y)))) / _g)
-    b.vx = (lx - b.x) / _air
-    b.vz = (lz - b.z) / _air
-    def _wrap(_a):
-        return (_a + math.pi) % (2.0 * math.pi) - math.pi
-    b.pitch_velocity = -_wrap(b.pitch) * GEYSER_RIGHTING     # fly level, land on your feet
-    b.roll_velocity = -_wrap(b.roll) * GEYSER_RIGHTING
-    _pkb = getattr(b, 'knockback_cap_hit', 0.0) if getattr(b, 'knockback_timer', 0.0) > 0.0 else 0.0
-    b.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), math.hypot(b.vx, b.vz) + 1.0, _pkb)
-    b.knockback_timer = max(getattr(b, 'knockback_timer', 0.0), _air + 0.1)
-    b.on_ground = False
-    edge_lip_time[s] = 0.0
-    geyser_save_t[s] = GEYSER_SAVE_GRACE
-    geyser_diag['launches'] = geyser_diag.get('launches', 0) + 1
-    if b.is_falling:
-        b.is_falling = False                 # caught in the gap: launched out = saved
-        geyser_diag['saves'] += 1
 
 
 def clear_mines_of(chain):
