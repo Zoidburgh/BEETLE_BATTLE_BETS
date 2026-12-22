@@ -8784,7 +8784,7 @@ def _slope_trace_flush():
             if not _slope_trace_header_done:
                 fh.write("frame,x,z,rot_deg,speed,y,vy_before,vy_after,contact,lowest,air_gap,push,vy_zeroed,"
                          "on_ground,airborne,pull,tgt_pitch,tgt_roll,pitch,roll,pitch_v,roll_v,"
-                         "lift_src,low_foot,real_feet,edge_cog,rear_src,rear_deg,wall,rest_clamp_off,vox_y\n")
+                         "lift_src,low_foot,real_feet,edge_cog,rear_src,rear_deg,wall,rest_clamp_off,vox_y,clear_part\n")
                 _slope_trace_header_done = True
             for r in _slope_trace_rows:
                 fh.write(",".join(str(v) for v in r) + "\n")
@@ -12819,6 +12819,30 @@ lip_point_kernels = [make_lip_point_kernel(_s) for _s in range(4)]
 # Inner loops sit under a runtime mask branch (serial) — deliberate: we are
 # batching the launch overhead, not parallelizing the work.
 lowest_point_batch = ti.field(dtype=ti.f32, shape=4)
+# TERRAIN: min clearance of any body/leg/tip voxel above the ground under it,
+# and which part set it (0 body, 1 leg, 2 leg tip; -1 none = all over the void)
+lowest_clear_batch = ti.field(dtype=ti.f32, shape=4)
+lowest_clear_part = ti.field(dtype=ti.i32, shape=4)
+
+
+@ti.func
+def _ground_bilinear(x, z):
+    """Smooth floor height at world (x, z) from floor_height_cache; -1000 if any
+    of the 4 cells is void (the edge system owns those)."""
+    fx = x + 63.5
+    fz = z + 63.5
+    i0 = ti.max(0, ti.min(126, ti.cast(ti.floor(fx), ti.i32)))
+    k0 = ti.max(0, ti.min(126, ti.cast(ti.floor(fz), ti.i32)))
+    tx = ti.max(0.0, ti.min(1.0, fx - float(i0)))
+    tz = ti.max(0.0, ti.min(1.0, fz - float(k0)))
+    h00 = floor_height_cache[i0, k0]
+    h10 = floor_height_cache[i0 + 1, k0]
+    h01 = floor_height_cache[i0, k0 + 1]
+    h11 = floor_height_cache[i0 + 1, k0 + 1]
+    out = -1000.0
+    if ti.min(ti.min(h00, h10), ti.min(h01, h11)) > -500.0:
+        out = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
+    return out
 
 def make_lowest_point_batch_kernel():
     _g = [beetle_geo[_s] for _s in range(4)]
@@ -12842,29 +12866,46 @@ def make_lowest_point_batch_kernel():
                              y0: ti.f32, r0: ti.f32, p0: ti.f32, q0: ti.f32,
                              y1: ti.f32, r1: ti.f32, p1: ti.f32, q1: ti.f32,
                              y2: ti.f32, r2: ti.f32, p2: ti.f32, q2: ti.f32,
-                             y3: ti.f32, r3: ti.f32, p3: ti.f32, q3: ti.f32):
+                             y3: ti.f32, r3: ti.f32, p3: ti.f32, q3: ti.f32,
+                             x0: ti.f32, z0: ti.f32, x1: ti.f32, z1: ti.f32,
+                             x2: ti.f32, z2: ti.f32, x3: ti.f32, z3: ti.f32,
+                             h0: ti.i32, h1: ti.i32, h2: ti.i32, h3: ti.i32, terrain: ti.i32):
         for s in range(4):
             lowest_point_batch[s] = 9999.0
+            lowest_clear_batch[s] = 9999.0
+            lowest_clear_part[s] = -1
         for slot in ti.static(range(4)):
             wy = y0
             rot = r0
             pit = p0
             rol = q0
+            wx = x0
+            wz = z0
+            hty = h0
             if ti.static(slot == 1):
                 wy = y1
                 rot = r1
                 pit = p1
                 rol = q1
+                wx = x1
+                wz = z1
+                hty = h1
             if ti.static(slot == 2):
                 wy = y2
                 rot = r2
                 pit = p2
                 rol = q2
+                wx = x2
+                wz = z2
+                hty = h2
             if ti.static(slot == 3):
                 wy = y3
                 rot = r3
                 pit = p3
                 rol = q3
+                wx = x3
+                wz = z3
+                hty = h3
             if (need_mask & ti.static(1 << slot)) != 0:
                 base_y = int(wy)
                 cos_yaw = ti.cos(rot)
@@ -12874,6 +12915,8 @@ def make_lowest_point_batch_kernel():
                 cos_roll = ti.cos(rol)
                 sin_roll = ti.sin(rol)
                 lowest_y = 9999.0
+                clear = 9999.0
+                cpart = -1
 
                 # Body voxels (same math as make_lowest_point_kernel)
                 for i in range(_bsize[slot][None]):
@@ -12889,6 +12932,23 @@ def make_lowest_point_batch_kernel():
                     grid_y = float(base_y) + final_y
                     if grid_y < lowest_y:
                         lowest_y = grid_y
+                    if terrain == 1:
+                        # TERRAIN CLEARANCE (exact height, smooth ground under the
+                        # voxel). The horn zone is left to the horn rear-up check
+                        is_horn = local_x >= 3.0
+                        if hty == 3:
+                            is_horn = local_x >= 2.0 and ti.abs(local_z) > 2.0
+                        if hty == 6:
+                            is_horn = False
+                        if not is_horn:
+                            gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
+                            gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
+                            gh = _ground_bilinear(gx_, gz_)
+                            if gh > -500.0:
+                                c_ = wy + final_y - gh
+                                if c_ < clear:
+                                    clear = c_
+                                    cpart = 0
 
                 # Leg voxels
                 for leg_id in range(8):
@@ -12905,6 +12965,15 @@ def make_lowest_point_batch_kernel():
                         grid_y = float(base_y) + final_y
                         if grid_y < lowest_y:
                             lowest_y = grid_y
+                        if terrain == 1:
+                            gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
+                            gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
+                            gh = _ground_bilinear(gx_, gz_)
+                            if gh > -500.0:
+                                c_ = wy + final_y - gh
+                                if c_ < clear:
+                                    clear = c_
+                                    cpart = 1
 
                 # Leg tip voxels
                 for leg_id in range(8):
@@ -12921,8 +12990,19 @@ def make_lowest_point_batch_kernel():
                         grid_y = float(base_y) + final_y
                         if grid_y < lowest_y:
                             lowest_y = grid_y
+                        if terrain == 1:
+                            gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
+                            gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
+                            gh = _ground_bilinear(gx_, gz_)
+                            if gh > -500.0:
+                                c_ = wy + final_y - gh
+                                if c_ < clear:
+                                    clear = c_
+                                    cpart = 2
 
                 lowest_point_batch[slot] = lowest_y
+                lowest_clear_batch[slot] = clear
+                lowest_clear_part[slot] = cpart
 
     return lowest_point_batch_k
 
@@ -27052,7 +27132,7 @@ spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 
 # (boot_time_plan.md 2026-12-17: dropped check_floor_collision — replaced by the
 # numpy probe_floor_height, never called — and calculate_beetle_lowest_point,
 # an alias of lowest_point_kernels[0] already warmed in the per-slot loop)
-lowest_point_batch_kernel(0, *([0.0] * 16))
+lowest_point_batch_kernel(0, *([0.0] * 16), *([0.0] * 8), 0, 0, 0, 0, 0)
 clear_ufo_bounded(0.0, -100.0, 0.0)
 place_ufo_kernel(0.0, -100.0, 0.0, 0.0)
 clear_ufo_beam_bounded(0.0, 0.0, 30.0)
@@ -32951,21 +33031,33 @@ try:
         # Nothing between the lookup loop above and the apply loop below
         # mutates beetle state, so results are identical to the inline calls.
         _lp_vals = {}
-        if len(_lp_slots) >= 2:
+        _lp_clear = {}
+        if len(_lp_slots) >= 2 or (TERRAIN_ON and _lp_slots):
             _lp_mask = 0
             for _s in _lp_slots:
                 _lp_mask |= 1 << _s
             _lp_args = []
+            _lp_xz = []
+            _lp_ht = []
             for _s in range(4):
                 if _s < len(beetles):
                     _lp_args += [float(beetles[_s].y), float(beetles[_s].rotation),
                                  float(beetles[_s].pitch), float(beetles[_s].roll)]
+                    _lp_xz += [float(beetles[_s].x), float(beetles[_s].z)]
+                    _lp_ht.append(int(getattr(beetles[_s], 'horn_type_id', 0)))
                 else:
                     _lp_args += [0.0, 0.0, 0.0, 0.0]
-            lowest_point_batch_kernel(_lp_mask, *_lp_args)
+                    _lp_xz += [0.0, 0.0]
+                    _lp_ht.append(0)
+            lowest_point_batch_kernel(_lp_mask, *_lp_args, *_lp_xz, *_lp_ht, 1 if TERRAIN_ON else 0)
             _lp_np = lowest_point_batch.to_numpy()
+            if TERRAIN_ON:
+                _lc_np = lowest_clear_batch.to_numpy()
+                _lcp_np = lowest_clear_part.to_numpy()
             for _s in _lp_slots:
                 _lp_vals[_s] = float(_lp_np[_s])
+                if TERRAIN_ON and _lcp_np[_s] >= 0:
+                    _lp_clear[_s] = (float(_lc_np[_s]), int(_lcp_np[_s]))
         elif _lp_slots:
             _s = _lp_slots[0]
             # float() wraps: a numpy scalar here (e.g. state-synced values
@@ -32981,7 +33073,15 @@ try:
                 _tr_y0, _tr_vy0, _tr_air0 = beetles[slot].y, beetles[slot].vy, beetles[slot].airborne_h
                 if slot in _lp_vals:
                     lowest_point = _lp_vals[slot]
-                    if TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False):
+                    if TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False) and slot in _lp_clear \
+                            and floor_y_by_slot[slot] > -100.0:
+                        # PER-VOXEL GROUND CLEARANCE (2026-12-22): every body/leg/tip voxel
+                        # vs the ground directly under it (exact height, smooth ground);
+                        # the worst one decides. As a lowest point vs this floor_y, so the
+                        # push / gap / pole check / horn rest height all read it unchanged
+                        lowest_point = floor_y_by_slot[slot] + _lp_clear[slot][0]
+                        beetles[slot]._clr_part = _lp_clear[slot][1]
+                    elif TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False):
                         # EXACT lowest point on terrain: the kernel starts from int(y), so
                         # the measured lowest point only moved in WHOLE voxels -> a resting
                         # beetle free-fell unseen until it crossed a row, then got pushed up
@@ -33069,7 +33169,7 @@ try:
                         int(EDGE_SUPPORT_WEIGHT and cog_floor_y[slot] is not None),
                         getattr(_rb, '_tr_rear', ('', 0.0, 0))[0], round(getattr(_rb, '_tr_rear', ('', 0.0, 0))[1], 2),
                         getattr(_rb, '_tr_rear', ('', 0.0, 0))[2], int(getattr(_rb, '_ts_ok', False)),
-                        math.floor(_rb.y + 0.5)))
+                        math.floor(_rb.y + 0.5), ('body', 'leg', 'tip')[_rb._clr_part] if getattr(_rb, '_clr_part', -1) in (0, 1, 2) else ''))
                     # whole-voxel height changes while grounded (what the eye sees) +
                     # REVERSALS (up then down / down then up = the visible hop)
                     _vy_now = math.floor(_rb.y + 0.5)

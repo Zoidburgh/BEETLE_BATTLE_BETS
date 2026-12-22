@@ -113,3 +113,48 @@ below the line -> clipping. Tried + reverted: a GPU every-horn-voxel pass
 5. In-game test (Hercules turning/pitching, stag, giraffe, scorpion) + trace.
 Perf: ~20-30 points/beetle/step vectorized ~40-60us, terrain arenas only;
 profile build only on geometry change.
+
+## Per-voxel ground clearance (2026-12-22) - DONE, works
+
+Result (log 22:44): body + legs feel great, tilt error 2.2 -> 1.3 deg, the SMALL MOUND no
+longer pops (big pushes 3% of steps) -> small mounds ARE fine now (the old 'convex features
+must be wider than a stance' rule is obsolete). Remaining: horn clips on curved ground (a dome
+is all 'corners'; 5 samples per horn line leave ~3-voxel gaps) -> 9 samples.
+
+Original plan:
+
+**Gap:** floor contact = the beetle's real lowest voxel (body + legs + leg tips,
+rotated) vs ONE floor height. Exact on flat boards; on terrain the ground differs
+under each part, so every terrain fix so far patched one part (feet plane, horn
+samples) while legs over higher ground, the abdomen, head and leg middles still
+sink. Log 22:36: floor push on 70% of steps, horn rear-ups 19% of steps.
+
+**Fix:** measure each voxel's clearance above the ground DIRECTLY UNDER IT and
+rest the beetle so the worst one sits on its ground. Height only - tilt keeps
+the feet plane + follow (driving tilt from voxels was what made the horn voxel
+pass jittery). Horn zone excluded (the 5-sample rear-up owns the horn, so a
+horn on a slope can't lift the whole body).
+
+Steps:
+1. **Kernel**: extend the existing lowest-point batch pass (same voxels, same
+   launch). Per voxel also compute its world x/z, bilinear ground height from
+   floor_height_cache (4 reads; voxels over the void skipped - the edge system
+   owns falls), clearance = voxel y - ground. Output per slot: old lowest y AND
+   min clearance + which part decided it (body/leg/tip). Terrain arenas use the
+   batch pass even for a single beetle (no change to the per-slot kernels).
+2. **Contact**: on terrain, penetration = 0.5 - min clearance (same push, same
+   1.2 cap, same exact-height measurement). floor_y stays as the void/edge
+   presence signal. rest_y for the horn check = y + 0.5 - min clearance.
+3. **Keep**: feet plane tilt + tilt-follow, horn 5-sample rear-up, edge system,
+   rest-clamp-off on terrain. Flat arenas: the old path, byte-identical.
+4. **Offline proof** (before any in-game test): real geometry for every type,
+   Python reference vs kernel clearance must match; cases: flat (= old result),
+   ramp, dip (bridged on the walls), bump straddle (belly), backing into a rise
+   (abdomen), edge ramp at the drop.
+5. **Trace**: clearance + deciding part per step; perf: fl_beetles timing.
+6. **Then simplify** if it holds: the feet-plane "contact" (lowest modeled
+   foot) becomes unused for height; keep it for tilt only.
+
+Risks: animated legs vs the static leg cache (small); a deciding voxel switching
+between parts on bumpy ground (height-only + the 1.2 cap keeps it a push, not a
+pop). Perf: same pass + 4 reads per voxel, measured in the log.
