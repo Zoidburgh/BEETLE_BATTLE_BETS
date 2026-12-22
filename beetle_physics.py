@@ -8590,7 +8590,10 @@ HORN_REAR_RELEASE = 0.25      # share of a no-longer-needed rear-up released per
 # through the horn's middle). Measured offline from real geometry at 12 horn poses per type
 # (median of the per-pose worst; 2026-12-22). The check used a fixed 1 voxel -> every horn
 # could sink 1.5-3 voxels into slopes. Giraffe: not measurable offline -> 2.5
-HORN_UNDERSIDE_HANG = {0: 3.2, 1: 2.1, 2: 3.5, 3: 3.1, 4: 2.5, 5: 2.5, 7: 2.5}   # by horn_type_id
+HORN_UNDERSIDE_HANG = {0: 2.9, 1: 2.1, 2: 3.5, 3: 3.1, 4: 2.5, 5: 2.5, 7: 2.5}   # by horn_type_id, at prong 3
+# + this much per prong voxel above 3 (measured over shaft 8-15 x prong 3-6: shaft length never
+# mattered; prong length does for the rhino + stag, whose prongs are the hanging parts)
+HORN_UNDERSIDE_HANG_PER_PRONG = {0: 0.2, 1: 0.33}
 
 
 def _solve3(m, r):
@@ -8690,7 +8693,9 @@ def horn_terrain_contact(b, rest_y):
     the live b.y: b.y bobs with the climbing push/gravity rhythm, and on a
     bump that bob switched the rear-up on/off -> tilt wobble (trace 15:56)."""
     _ref = rest_y - b.y
-    _hang = HORN_UNDERSIDE_HANG.get(getattr(b, 'horn_type_id', 0), 2.5)   # the horn's underside, not its middle
+    _hid = getattr(b, 'horn_type_id', 0)
+    _hang = (HORN_UNDERSIDE_HANG.get(_hid, 2.5)                          # the horn's underside, not its middle
+             + HORN_UNDERSIDE_HANG_PER_PRONG.get(_hid, 0.0) * max(0.0, float(getattr(b, 'horn_prong_len', 3)) - 3.0))
     try:
         segs = horn_collision_segments(b)
     except Exception:
@@ -33101,12 +33106,18 @@ try:
                 _tr_y0, _tr_vy0, _tr_air0 = beetles[slot].y, beetles[slot].vy, beetles[slot].airborne_h
                 if slot in _lp_vals:
                     lowest_point = _lp_vals[slot]
+                    _pole_low = None
                     if TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False) and slot in _lp_clear \
                             and floor_y_by_slot[slot] > -100.0:
                         # PER-VOXEL GROUND CLEARANCE (2026-12-22): every body/leg/tip voxel
                         # vs the ground directly under it (exact height, smooth ground);
                         # the worst one decides. As a lowest point vs this floor_y, so the
                         # push / gap / pole check / horn rest height all read it unchanged
+                        # NO-POGO is built in here: the clearance leaves the HORN out, so only
+                        # body/legs/tips hold the beetle up. The old pole rule (no support when
+                        # tilted past 80 deg over a low point) refused ALL support to a beetle
+                        # knocked onto its SIDE (horn pointing down) -> sank + fell through
+                        _pole_low = 'off'
                         lowest_point = floor_y_by_slot[slot] + _lp_clear[slot][0]
                         beetles[slot]._clr_part = _lp_clear[slot][1]
                     elif TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False):
@@ -33129,7 +33140,8 @@ try:
                         _sgv = physics_params.get("SLOPE_GRAVITY", 0.5) * physics_params["GRAVITY"] * PHYSICS_TIMESTEP
                         beetles[slot].vx -= getattr(beetles[slot], 'slope_gx', 0.0) * _sgv
                         beetles[slot].vz -= getattr(beetles[slot], 'slope_gz', 0.0) * _sgv
-                    if lowest_point < floor_surface and _is_pole_support(beetles[slot], lowest_point):
+                    if (lowest_point < floor_surface and _pole_low != 'off'
+                            and _is_pole_support(beetles[slot], lowest_point if _pole_low is None else _pole_low)):
                         pass   # NO POGO: a horn/neck/tail pole can't hold the beetle up
                     elif lowest_point < floor_surface:
                         # Penetration detected - use small instant correction to prevent sinking
