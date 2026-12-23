@@ -1205,7 +1205,7 @@ def _hex_edge_dist(X, Z, r):
     return apo - dm
 
 
-def terrain_height_grid(name=None):
+def terrain_height_grid(name=None, extended=False):
     """(128, 128) float32 world floor heights for a TERRAIN arena (-1000 = no
     floor), or None for flat arenas. Cell (i, k) center = (i - 63.5, k - 63.5)."""
     import numpy as _np
@@ -1213,7 +1213,11 @@ def terrain_height_grid(name=None):
     a = ARENAS.get(name, {})
     if 'terrain' not in a:
         return None
-    c = _np.arange(128, dtype=_np.float32) - 63.5
+    # FORMULAS IN THE OUTLINE'S FRAME (2026-12-23): the footprint / outline (and
+    # the drawing) place cell i at i - 64; evaluated at the physics center i - 63.5
+    # every terrain shape sat half a voxel diagonally off its own outline (funnel:
+    # the hole off-center in the cone = its rim swung +-1.6 around the ring)
+    c = _np.arange(128, dtype=_np.float32) - 64.0
     X, Z = _np.meshgrid(c, c, indexing='ij')
     h = _np.zeros((128, 128), dtype=_np.float32)
     if a['terrain'] == 'slope_test':
@@ -1285,7 +1289,9 @@ def terrain_height_grid(name=None):
         h = 7.0 + 0.005 * X * X - 0.0062 * Z * Z
     elif a['terrain'] == 'funnel':
         # one smooth surface, steepening toward the hole
-        tt = _np.clip((_np.hypot(X, Z) - a['hole_r']) / (a['r'] - a['hole_r']), 0.0, 1.0)
+        # (t < 0 inside the hole: the curve CONTINUES down past the edge - the
+        # unmasked map gives the rim the real steep wall, not a flat 0)
+        tt = _np.minimum((_np.hypot(X, Z) - a['hole_r']) / (a['r'] - a['hole_r']), 1.0)
         h = a['rim'] * (1.0 - (1.0 - tt) ** a['bend'])
     elif a['terrain'] == 'halfpipe':
         apo = a['r'] * _np.cos(_np.pi / 6.0)
@@ -1301,10 +1307,15 @@ def terrain_height_grid(name=None):
         dip = 0.8 * (_smooth01(1.0 - _np.abs(Z - 14.0) / 10.0) + _smooth01(1.0 - _np.abs(Z + 14.0) / 10.0))
         h = spine * (1.0 - _np.clip(dip, 0.0, 0.8))
     h = _np.clip(h, TERRAIN_MIN_H, TERRAIN_MAX_H)
+    if extended:
+        # UNMASKED: the arena's ground continued past the floor's edge. Used only
+        # where floor meets void (rim heights = the real surface there instead of
+        # an average of the floor cells, which zig-zagged on steep edges)
+        return h.astype(_np.float32)
     foot = TERRAIN_FOOT_MASK.get(name)
     if foot is None:    # (only before the arena's first build) the builder's footprint, analytic
         k, a0, a1, a2, a3, a4, a5, a6 = shape_params(name)
-        Xb, Zb = X - 0.5, Z - 0.5          # builder samples cell (i, k) at (i - 64, k - 64)
+        Xb, Zb = X, Z                      # builder samples cell (i, k) at (i - 64, k - 64) = X, Z now
         if k == 8:
             rr = _np.hypot(Xb, Zb)
             foot = _np.maximum(rr - a0, a1 - rr) <= 0.0

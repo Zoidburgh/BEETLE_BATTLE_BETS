@@ -1326,6 +1326,7 @@ terrain_col_top = ti.field(ti.i32, shape=(128, 128))
 # draws each cell's top as a quad whose corners sit ON that surface (corner =
 # mean of the cells sharing it: exact on straight slopes), shaded by slope.
 terrain_h = ti.field(ti.f32, shape=(128, 128))    # exact terrain height per column (-1000 = none)
+terrain_h_ext = ti.field(ti.f32, shape=(128, 128))  # the ground continued past the floor's edge (rims)
 terrain_smooth = ti.field(ti.i32, shape=())       # 1 = smooth, 0 = stairs (old look)
 terrain_smooth_py = True                          # host copy (picks the merge kernel)
 _terrain_mode_py = False                          # host copy of terrain_floor_mode
@@ -1444,30 +1445,20 @@ def _surface_y(wx: ti.f32, wz: ti.f32) -> ti.f32:
     h10 = terrain_h[i0 + 1, k0]
     h01 = terrain_h[i0, k0 + 1]
     h11 = terrain_h[i0 + 1, k0 + 1]
-    # next to a missing cell: the SMOOTH continuation of the cells that exist
-    # (weights renormalized) - the same value the inner cells' shared corners use
-    # (mean of existing cells), so rim and inner pieces meet with no crack
-    w00 = (1.0 - tx) * (1.0 - tz)
-    w10 = tx * (1.0 - tz)
-    w01 = (1.0 - tx) * tz
-    w11 = tx * tz
-    sw = 0.0
-    sh = 0.0
-    if h00 > -500.0:
-        sw += w00
-        sh += w00 * h00
-    if h10 > -500.0:
-        sw += w10
-        sh += w10 * h10
-    if h01 > -500.0:
-        sw += w01
-        sh += w01 * h01
-    if h11 > -500.0:
-        sw += w11
-        sh += w11 * h11
+    # next to a missing cell: the missing cells take the arena's ground CONTINUED
+    # past the edge (terrain_h_ext) - the rim is drawn at the real surface (an
+    # average of the floor cells zig-zagged on steep edges: funnel hole, halfpipe)
     h = ti.max(ti.max(h00, h10), ti.max(h01, h11))
-    if sw > 1e-6:
-        h = sh / sw
+    if h > -500.0:
+        if h00 <= -500.0:
+            h00 = terrain_h_ext[i0, k0]
+        if h10 <= -500.0:
+            h10 = terrain_h_ext[i0 + 1, k0]
+        if h01 <= -500.0:
+            h01 = terrain_h_ext[i0, k0 + 1]
+        if h11 <= -500.0:
+            h11 = terrain_h_ext[i0 + 1, k0 + 1]
+        h = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
     return 33.0 + h + VOXEL_RADIUS
 
 

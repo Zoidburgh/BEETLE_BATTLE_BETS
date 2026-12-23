@@ -8586,6 +8586,10 @@ def build_floor_height_cache_kernel():
 # makes every probe a ~2us window-max with zero launches. The kernel remains
 # defined as the instant revert.
 floor_height_np = np.full((128, 128), -1000.0, dtype=np.float32)
+# TERRAIN: the arena's ground continued past the floor's edge (unmasked); used
+# only where floor meets void (terrain_sample / _ground_bilinear / the drawing)
+floor_height_ext_np = np.zeros((128, 128), dtype=np.float32)
+floor_height_ext = ti.field(ti.f32, shape=(128, 128))
 
 # TERRAIN (slope fundamentals, 2026-12-22): on a terrain arena floor_height_np
 # holds SMOOTH float heights and probes sample them bilinearly. Near any void
@@ -8866,19 +8870,21 @@ def terrain_sample(x, z):
     h01 = floor_height_np[i0, k0 + 1]
     h11 = floor_height_np[i0 + 1, k0 + 1]
     if min(h00, h10, h01, h11) < -500.0:
-        # next to a missing cell: the SMOOTH continuation of the cells that exist
-        # (weights renormalized). Was 'highest of the 4': on a sloped rim that
-        # jumped up to a whole step (2.5 on a 68 deg side); flat floor = same value.
-        # Also what the smooth terrain drawing uses, so the rim is drawn as it is.
-        sw = sh = 0.0
-        for h_, w_ in ((h00, (1.0 - tx) * (1.0 - tz)), (h10, tx * (1.0 - tz)),
-                       (h01, (1.0 - tx) * tz), (h11, tx * tz)):
-            if h_ > -500.0:
-                sw += w_
-                sh += w_ * h_
-        if sw > 1e-6:
-            return float(sh / sw)
-        return float(max(h00, h10, h01, h11))
+        # next to a missing cell: the missing cells take the arena's ground
+        # CONTINUED past the edge (unmasked map) - the rim is the real surface
+        # there. (Was: the average of the cells that exist - on a steep edge that
+        # leaned on the higher cells, by a different amount at every spot = a
+        # zig-zag rim; before that 'highest of the 4' = steps up to 2.5.)
+        if max(h00, h10, h01, h11) < -500.0:
+            return float(max(h00, h10, h01, h11))
+        if h00 < -500.0:
+            h00 = float(floor_height_ext_np[i0, k0])
+        if h10 < -500.0:
+            h10 = float(floor_height_ext_np[i0 + 1, k0])
+        if h01 < -500.0:
+            h01 = float(floor_height_ext_np[i0, k0 + 1])
+        if h11 < -500.0:
+            h11 = float(floor_height_ext_np[i0 + 1, k0 + 1])
     return float((h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz)
 
 
@@ -8982,7 +8988,7 @@ def _arena_watch_tick(state_name):
 
 def build_floor_height_cache():
     """Build/rebuild the floor height cache (call after arena init or ball mode toggle)"""
-    global floor_cache_ball, bomb_landing_spots, floor_height_np
+    global floor_cache_ball, bomb_landing_spots, floor_height_np, floor_height_ext_np
     bomb_landing_spots = None  # Arena changed: bomb landing-spot list is stale
     global TERRAIN_ON
     build_floor_height_cache_kernel()
@@ -8999,6 +9005,10 @@ def build_floor_height_cache():
             np.where(_tg > -500.0, 33 + np.rint(_tg), -1).astype(np.int32))
         # exact heights for the SMOOTH terrain drawing (the physics surface)
         renderer.terrain_h.from_numpy(np.where(_tg > -500.0, _tg, -1000.0).astype(np.float32))
+        # the ground continued past the floor's edge (rims: real heights, not averages)
+        floor_height_ext_np = simulation.terrain_height_grid(simulation.CURRENT_ARENA, extended=True)
+        floor_height_ext.from_numpy(floor_height_ext_np)
+        renderer.terrain_h_ext.from_numpy(floor_height_ext_np)
         renderer.set_terrain_smooth(TERRAIN_SMOOTH_DRAW)
         scan_extra_rows[None] = int(math.ceil(max(0.0, float(_tg[_tg > -500.0].max()))))   # combat scans reach the summit
     else:
@@ -12950,31 +12960,24 @@ def _ground_bilinear(x, z):
     h10 = floor_height_cache[i0 + 1, k0]
     h01 = floor_height_cache[i0, k0 + 1]
     h11 = floor_height_cache[i0 + 1, k0 + 1]
-    w00 = (1.0 - tx) * (1.0 - tz)
-    w10 = tx * (1.0 - tz)
-    w01 = (1.0 - tx) * tz
-    w11 = tx * tz
-    sw = 0.0
-    sh = 0.0
-    if h00 > -500.0:
-        sw += w00
-        sh += w00 * h00
-    if h10 > -500.0:
-        sw += w10
-        sh += w10 * h10
-    if h01 > -500.0:
-        sw += w01
-        sh += w01 * h01
-    if h11 > -500.0:
-        sw += w11
-        sh += w11 * h11
+    # next to a missing cell: the missing cells take the arena's ground CONTINUED
+    # past the edge (unmasked map) - same rule as terrain_sample and the drawing
+    any_floor = ti.max(ti.max(h00, h10), ti.max(h01, h11)) > -500.0
+    if h00 <= -500.0:
+        h00 = floor_height_ext[i0, k0]
+    if h10 <= -500.0:
+        h10 = floor_height_ext[i0 + 1, k0]
+    if h01 <= -500.0:
+        h01 = floor_height_ext[i0, k0 + 1]
+    if h11 <= -500.0:
+        h11 = floor_height_ext[i0 + 1, k0 + 1]
     out = -1000.0
     # only where the cell the point is IN has floor (a cell covers +-0.5 around
     # its center): the continuation must not extend the board past its edge
     ci = ti.max(0, ti.min(127, ti.cast(ti.round(fx), ti.i32)))
     ck = ti.max(0, ti.min(127, ti.cast(ti.round(fz), ti.i32)))
-    if sw > 1e-6 and floor_height_cache[ci, ck] > -500.0:
-        out = sh / sw
+    if any_floor and floor_height_cache[ci, ck] > -500.0:
+        out = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
     return out
 
 def make_lowest_point_batch_kernel():

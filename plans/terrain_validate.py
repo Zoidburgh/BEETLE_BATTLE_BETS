@@ -33,6 +33,9 @@ import renderer as R  # noqa: E402
 MAX_SLOPE = 2.5
 
 
+ext_g = None   # unmasked ground of the arena being checked
+
+
 def tsamp(tg, x, z):
     """physics ground (beetle_physics.terrain_sample rule) at world (x, z)"""
     fx, fz = x + 63.5, z + 63.5
@@ -44,15 +47,17 @@ def tsamp(tg, x, z):
     ok = [v > -500 for v in h]
     if not any(ok):
         return None
-    sw = sum(b for b, o in zip(w, ok) if o)
-    if sw < 1e-6:
-        return max(v for v in h if v > -500)
-    return sum(a * b for a, b, o in zip(h, w, ok) if o) / sw
+    # missing cells: the ground continued past the edge (same rule as the game)
+    hx = [ext_g[i0, k0], ext_g[i0 + 1, k0], ext_g[i0, k0 + 1], ext_g[i0 + 1, k0 + 1]]
+    h = [a if o else e for a, o, e in zip(h, ok, hx)]
+    return sum(a * b for a, b in zip(h, w))
 
 
 def check(name):
+    global ext_g
     sim.init_shape_arena(name)
     tg = sim.terrain_height_grid(name)
+    ext_g = sim.terrain_height_grid(name, extended=True)
     on = tg > -500
     # steepest rise between floor neighbors (straight + diagonal per unit length)
     worst = 0.0
@@ -78,6 +83,7 @@ def check(name):
     R.load_sdf_params(); R.set_arena_snap(14); R.set_terrain_mode(True); R.set_terrain_smooth(True)
     R.terrain_col_top.from_numpy(np.where(on, 33 + np.rint(tg), -1).astype(np.int32))
     R.terrain_h.from_numpy(np.where(on, tg, -1000.0).astype(np.float32))
+    R.terrain_h_ext.from_numpy(ext_g)
 
     def build():
         R.num_floor_quads[None] = 0
