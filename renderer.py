@@ -1212,6 +1212,18 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
                     if (rvt == CONCRETE_T or rvt == SLIPPERY_T) and float(jj) > c_lift:
                         c_lift = float(jj)
         center_pos = ti.math.vec3(cx, top_y + c_lift, cz)
+        # TERRAIN (2026-12-23): the disc DRAPES over the ground - every point at
+        # the ground height under it (the row-window search above only reached
+        # +2, so raised ground had no shadow, and a flat disc cut into slopes)
+        _terr_sh = terrain_floor_mode[None] == 1
+        if _terr_sh:
+            center_on_floor = 0
+            tci = ti.cast(ti.floor(cx + n_grid / 2.0 + 0.5), ti.i32)
+            tck = ti.cast(ti.floor(cz + n_grid / 2.0 + 0.5), ti.i32)
+            if 0 <= tci < 128 and 0 <= tck < 128:
+                if terrain_h[tci, tck] > -500.0:
+                    center_on_floor = 1
+            center_pos = ti.math.vec3(cx, _surface_y(cx, cz) + TERRAIN_SHADOW_LIFT, cz)
         if hp_s[2] > 0.0:
             sdx = cx - hp_s[0]
             sdz = cz - hp_s[1]
@@ -1251,10 +1263,17 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
                         # Same stepped-floor window as the center check (the
                         # whole disc rides c_lift, the disc's max layer)
                         v_found = 0
-                        for jj in ti.static(range(3)):
-                            vt = voxel_field[gi, floor_j + jj, gk]
-                            if vt == CONCRETE_T or vt == SLIPPERY_T:
-                                v_found = 1
+                        if _terr_sh:
+                            tgi = ti.cast(ti.floor(vx + n_grid / 2.0 + 0.5), ti.i32)
+                            tgk = ti.cast(ti.floor(vz + n_grid / 2.0 + 0.5), ti.i32)
+                            if 0 <= tgi < 128 and 0 <= tgk < 128:
+                                if terrain_h[tgi, tgk] > -500.0:
+                                    v_found = 1
+                        else:
+                            for jj in ti.static(range(3)):
+                                vt = voxel_field[gi, floor_j + jj, gk]
+                                if vt == CONCRETE_T or vt == SLIPPERY_T:
+                                    v_found = 1
                         if v_found == 1:
                             # Also check this point isn't inside the hole or board break
                             in_hole_s = 0
@@ -1268,7 +1287,10 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
                                     if board_break_mask[gi, gk] != 0:
                                         in_hole_s = 1
                             if in_hole_s == 0:
-                                tverts[base + 1 + s] = ti.math.vec3(vx, top_y + c_lift, vz)
+                                vy_s = top_y + c_lift
+                                if _terr_sh:
+                                    vy_s = _surface_y(vx, vz) + TERRAIN_SHADOW_LIFT
+                                tverts[base + 1 + s] = ti.math.vec3(vx, vy_s, vz)
                                 placed = 1
                                 break
 
@@ -1988,6 +2010,7 @@ def _rim_vert(x: ti.f32, z: ti.f32, col: ti.math.vec3) -> ti.math.vec4:
     return ti.math.vec4(_surface_y(x, z), col[0], col[1], col[2])
 
 
+TERRAIN_SHADOW_LIFT = 0.16      # shadow discs above the terrain (covers the drawing's ~0.1 on bends)
 TERRAIN_UNDERLAY_BLOCK = 4      # cells per side of one backing tile
 TERRAIN_UNDERLAY_DROP = 0.15    # clearance below the ground
 TERRAIN_UNDERLAY_SHADE = 0.92   # the floor's color, a touch darker (reads as shade)
