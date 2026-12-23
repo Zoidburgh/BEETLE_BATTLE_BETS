@@ -33244,8 +33244,11 @@ try:
                     else:
                         # near a void: the old edge probe owns it (tuned edge feel).
                         # Tilt target = the ground under the feet that ARE on it (was
-                        # 0 = level: hanging over the funnel hole it snapped flat)
-                        _tgx, _tgz = 0.0, 0.0
+                        # 0 = level: hanging over the funnel hole it snapped flat).
+                        # Feet can't tell (< 3 on the ground): KEEP the last target -
+                        # no information = no change (was: level)
+                        _tgx = getattr(_tb, 'slope_gx', 0.0)
+                        _tgz = getattr(_tb, 'slope_gz', 0.0)
                         _fti = terrain_feet_tilt(_tb)
                         if _fti is not None:
                             _tgx, _tgz = _fti
@@ -33271,10 +33274,16 @@ try:
                     # TILT FOLLOWS THE GROUND: the slope target's change this step is
                     # added straight to the tilt (no spring lag -> no legs/horn in the
                     # slope while moving/turning); the spring only handles hit tilt
+                    # ...only while the target comes from the SAME source as last step:
+                    # switching (feet support <-> edge-owned at the funnel hole) is not
+                    # the ground turning - followed, it turned the body -40 -> 0 deg in
+                    # ONE step (clip_trace 2026-12-24); the settle spring takes it instead
                     _sfp = getattr(_tb, '_slope_follow_prev', None)
-                    if _grounded and _sfp is not None:
+                    _ssrc = 1 if _sup is not None else 2
+                    if _grounded and _sfp is not None and getattr(_tb, '_slope_follow_src', 0) == _ssrc:
                         _tb.pitch += _tb.slope_pitch - _sfp[0]
                         _tb.roll += _tb.slope_roll - _sfp[1]
+                    _tb._slope_follow_src = _ssrc
                     _tb._slope_follow_prev = (_tb.slope_pitch, _tb.slope_roll) if _grounded else None
                     terrain_diag['samples'] += 1
                     terrain_diag['ms'] += (time.perf_counter() - _t0) * 1000.0
