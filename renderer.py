@@ -88,8 +88,8 @@ owner_frac_offset = ti.Vector.field(3, dtype=ti.f32, shape=10)  # 0-3 beetles, 4
 # Capacity kept tight: scene.mesh() uploads the FULL vertex buffer every frame
 # regardless of vertex_count, so slack costs milliseconds. Observed peak across
 # arenas ~1500 quads; render() warns if a rebuild ever overflows this.
-MAX_FLOOR_QUADS = 8000   # BUILD target (2026-12-23: 3 draw tiers - SMALL 1700 / MED 4800 / BIG 8000;
-                         # each frame draws the smallest tier that fits, so only a floor that
+MAX_FLOOR_QUADS = 8000   # BUILD target (2026-12-23: 3 draw tiers - SMALL 1700 / MED 4800 / BIG 8000;
+                         # each frame draws the smallest tier that fits, so only a floor that
                          # NEEDS > 4800 quads pays the big upload)
 MAX_FLOOR_VERTS = MAX_FLOOR_QUADS * 4
 
