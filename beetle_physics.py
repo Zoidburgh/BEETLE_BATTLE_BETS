@@ -8675,8 +8675,11 @@ def horn_terrain_contact(b, rest_y):
     tilt; if one would sit below the surface (+ half a voxel), the tilt target
     rears the beetle up just enough (the horn rests on the slope; the tilt
     FOLLOWS the target, so this is immediate). Past HORN_TERRAIN_MAX_TILT the
-    slope is a wall in that direction. Segments are body-yaw only, so the
-    body's world-axis tilt is added here: dy = x*pitch - z*roll.
+    slope is a wall in that direction. Segments are body-yaw only; the body's
+    tilt is applied here with the EXACT rotation the drawing uses (pitch, then
+    roll) - the old small-angle shortcut (dy = x*pitch - z*roll, ground read at
+    the unrotated spot) put the horn 4-7 voxels too high and read the ground
+    9-13 voxels away on CORNERS (tilted two ways), so horns clipped there.
     Heights are measured from rest_y (where the beetle RESTS on its feet), not
     the live b.y: b.y bobs with the climbing push/gravity rhythm, and on a
     bump that bob switched the rear-up on/off -> tilt wobble (trace 15:56)."""
@@ -8698,34 +8701,65 @@ def horn_terrain_contact(b, rest_y):
     # (BODY ENDS check removed 2026-12-22: guessed underside points sat just on
     # the slope -> rear-up flickered ~every step (715 rear-ups, 4-5 deg/step wobble).
     # Backward clipping needs the body's REAL lowest voxels instead)
+    # EXACT rotation at the TARGET tilt (the drawing's order: pitch, then roll)
+    _cp, _sp = math.cos(b.slope_pitch), math.sin(b.slope_pitch)
+    _cr, _sr = math.cos(b.slope_roll), math.sin(b.slope_roll)
     best = 0.0
     box = boz = 0.0
+    bjp = bjr = 0.0
+    best_ang = 0.0
     btag = ''
     for qx, qy, qz, tag in pts:
-        ox = qx - b.x
+        ox = qx - b.x                     # yaw-only offsets from the body origin
         oz = qz - b.z
+        # the horn's UNDERSIDE hangs below its line in the BEETLE's frame (its
+        # 'down' tilts with it): applied before the rotation, so on a roll / pitch
+        # the underside point shifts sideways / forward with the body, as drawn
+        ly = qy - b.y - _hang
+        t2x = ox * _cp - ly * _sp         # after pitch
+        t2y = ox * _sp + ly * _cp
+        fy = t2y * _cr - oz * _sr         # after roll: height ...
+        fz = t2y * _sr + oz * _cr         # ... and sideways position
         if ox * ox + oz * oz < 9.0:
-            continue                      # near the center: the feet own it
-        surf = terrain_sample(qx, qz)
+            continue                      # near the center: the body clearance owns it
+        surf = terrain_sample(b.x + t2x, b.z + fz)   # the ground where the horn REALLY is
         if surf < -100.0:
             continue
-        surf += 0.5 + _hang                # surface top (+0.5) + how far this horn hangs below its line
-        pen_t = surf - (qy + _ref + ox * b.slope_pitch - oz * b.slope_roll)   # at REST, TARGET tilt
-        if pen_t > best:
-            best, box, boz, btag = pen_t, ox, oz, tag
+        surf += 0.5                       # surface top
+        pen_t = surf - (rest_y + fy)      # underside at REST height, TARGET tilt
+        if pen_t <= 0.0:
+            continue
+        # height gained per radian of pitch / roll at this point (same rotation)
+        jp, jr = t2x * _cr, -fz
+        jj = jp * jp + jr * jr
+        if jj <= 1e-6:
+            continue
+        # rank by the TILT this point needs (depth / lift per radian), not its depth:
+        # a point near the pivot rises little per degree, so after rearing up enough
+        # for the deep tip, the horn BASE was still in the slope (steep ramps)
+        ang = pen_t / math.sqrt(jj)
+        if ang > best_ang:
+            best_ang = ang
+            best, box, boz, btag = pen_t, t2x, fz, tag
+            bjp, bjr = jp, jr
     # REAR-UP needed this step (0 if the horn is clear), as an offset on the slope tilt
     base_p, base_r = b.slope_pitch, b.slope_roll
     need_p = need_r = 0.0
     capped = False
-    if best > 0.0:
+    if best > 0.0 and bjp * bjp + bjr * bjr > 1e-6:
         l2 = box * box + boz * boz
-        tp = base_p + best * box / l2         # minimal tilt that lifts that point by `best`
-        tr = base_r - best * boz / l2
-        mag = math.hypot(tp, tr)
+        # the minimal EXTRA tilt (on top of the slope) that lifts that point by `best`
+        # (= best * (x, -z) / (x^2 + z^2) on flat ground, the old formula)
+        _jj = bjp * bjp + bjr * bjr
+        need_p = best * bjp / _jj
+        need_r = best * bjr / _jj
+        # CAP THE REAR-UP, not the total tilt (2026-12-23): capping slope + rear-up
+        # at 28 deg pulled a beetle on a steeper slope BELOW the slope (front + horn
+        # into the climb) and fired the horn wall straight up it
+        mag = math.hypot(need_p, need_r)
         capped = mag > HORN_TERRAIN_MAX_TILT
         if capped:
-            tp, tr = tp * HORN_TERRAIN_MAX_TILT / mag, tr * HORN_TERRAIN_MAX_TILT / mag
-        need_p, need_r = tp - base_p, tr - base_r
+            need_p, need_r = need_p * HORN_TERRAIN_MAX_TILT / mag, need_r * HORN_TERRAIN_MAX_TILT / mag
     # INSTANT UP, EASED DOWN (2026-12-22): more rear-up applies at once (the horn never
     # sinks); less rear-up eases off over a few frames - the horn hovering at contact
     # switched it on/off every few steps (trace: 212 flickers) = jitter
@@ -8739,7 +8773,7 @@ def horn_terrain_contact(b, rest_y):
             off_p = off_r = 0.0
     b._rear_off = (off_p, off_r)
     b.slope_pitch, b.slope_roll = base_p + off_p, base_r + off_r
-    if best <= 0.0:
+    if best <= 0.0 or bjp * bjp + bjr * bjr <= 1e-6:
         b._tr_rear = ('', 0.0, 0)
         return
     b._tr_rear = (btag, math.degrees(math.hypot(off_p, off_r)), int(capped))
