@@ -34297,7 +34297,7 @@ try:
             # steps at crests / downhill, toggling 3 <-> 9 = stuttering legs. Now
             # the latched airborne flag (hysteresis) AND 0.15s in the air first;
             # paddle 9 -> 6
-            _anim_floor = 6.0 if getattr(b, '_air_anim_t', 0.0) >= 0.15 else 3.0
+            _anim_floor = 4.0 if getattr(b, '_air_anim_t', 0.0) >= 0.25 else 3.0   # (user 2026-12-24: 6/0.15s still spazzy -> 4/0.25s)
             _anim_speed = p_speed
             if p_moving and _anim_speed < _anim_floor:
                 _anim_speed = _anim_floor
