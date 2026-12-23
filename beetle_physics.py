@@ -8733,9 +8733,16 @@ def horn_terrain_contact(b, rest_y):
     # (BODY ENDS check removed 2026-12-22: guessed underside points sat just on
     # the slope -> rear-up flickered ~every step (715 rear-ups, 4-5 deg/step wobble).
     # Backward clipping needs the body's REAL lowest voxels instead)
-    # EXACT rotation at the TARGET tilt (the drawing's order: pitch, then roll)
-    _cp, _sp = math.cos(b.slope_pitch), math.sin(b.slope_pitch)
-    _cr, _sr = math.cos(b.slope_roll), math.sin(b.slope_roll)
+    # EXACT rotation at the tilt the beetle WILL HAVE this step (the drawing's order:
+    # pitch, then roll): the slope target + the HIT tilt still on it. The tilt
+    # follows the target's change, so actual = target + (tilt now - last target).
+    # Measured at the bare target, a hit that knocked the head down (still on the
+    # ground, mid-ramp) left the real horn in the slope (2026-12-23 saddle).
+    _sfp = getattr(b, '_slope_follow_prev', None)
+    _hit_p = (b.pitch - _sfp[0]) if _sfp is not None else 0.0
+    _hit_r = (b.roll - _sfp[1]) if _sfp is not None else 0.0
+    _cp, _sp = math.cos(b.slope_pitch + _hit_p), math.sin(b.slope_pitch + _hit_p)
+    _cr, _sr = math.cos(b.slope_roll + _hit_r), math.sin(b.slope_roll + _hit_r)
     best = 0.0
     box = boz = 0.0
     bjp = bjr = 0.0
