@@ -1575,6 +1575,8 @@ def save_perf_log():
     w("")
     if TIP_TRACE:
         _tip_trace_flush()  # --tiptrace: leftover rows land with every perf-log save
+    if CLIP_TRACE:
+        _clip_trace_flush()   # TEMPORARY clip trace: rows land with every perf-log save
     w("--- Arena Watch (render floor vanished while physics floor exists) ---")
     if not _arena_vanish_log:
         w("  no vanishes this session")
@@ -7437,6 +7439,49 @@ def edge_tuning_load():
         print(f"[EdgeTuning] load failed: {e}")
 edge_lip_time = [0.0] * 4      # per slot: seconds tipping (hinge window)
 TIP_TRACE = '--notiptrace' not in sys.argv  # ON while the lip hinge is being tuned (rows only while tipping)
+# CLIP TRACE - TEMPORARY (2026-12-24, user: body/horn clipping inside the funnel).
+# Rows only on terrain, only when a voxel center is INSIDE the ground (body /
+# legs / tips: clear < 0; horn zone: hclear < 0). Remove once the cause is fixed
+CLIP_TRACE = True
+_clip_trace_rows = []
+_clip_trace_header_done = False
+
+
+def _clip_trace_step(slot, clr, hclr, corr, horn_air):
+    b = beetles[slot]
+    c, part = clr
+    if c >= 0.0 and hclr >= 0.0:
+        return
+    _sf = getattr(b, '_slope_follow_prev', None) or (0.0, 0.0)
+    _hit = math.hypot(b.pitch - _sf[0], b.roll - _sf[1])
+    _clip_trace_rows.append((
+        physics_frame, slot, round(b.x, 2), round(b.z, 2), round(math.hypot(b.x, b.z), 2), round(b.y, 3),
+        round(terrain_sample(b.x, b.z), 3), round(b.vx, 2), round(b.vy, 2), round(b.vz, 2),
+        round(math.degrees(b.rotation) % 360.0, 1), round(math.degrees(b.pitch), 1), round(math.degrees(b.roll), 1),
+        round(math.degrees(_sf[0]), 1), round(math.degrees(_sf[1]), 1), round(math.degrees(_hit), 1),
+        round(math.degrees(b.horn_pitch), 1), round(b.pitch_velocity, 2), round(b.roll_velocity, 2),
+        1 if b.on_ground else 0, horn_air, ('body', 'leg', 'tip')[part] if 0 <= part <= 2 else part,
+        round(c, 3), round(hclr, 3), round(corr, 3), round(c + corr, 3),
+        1 if getattr(b, 'is_lifted_high', False) else 0))
+    if len(_clip_trace_rows) >= 400:
+        _clip_trace_flush()
+
+
+def _clip_trace_flush():
+    global _clip_trace_header_done
+    if not _clip_trace_rows:
+        return
+    try:
+        with open(log_path("clip_trace.csv"), "a" if _clip_trace_header_done else "w", encoding="utf-8") as fh:
+            if not _clip_trace_header_done:
+                fh.write("frame,slot,x,z,dist,y,ground,vx,vy,vz,rot_deg,pitch_deg,roll_deg,slope_p_deg,slope_r_deg,"
+                         "hit_deg,horn_pitch_deg,pitch_v,roll_v,on_ground,horn_air,part,clear,horn_clear,corr,clear_after,lifted\n")
+                _clip_trace_header_done = True
+            for r in _clip_trace_rows:
+                fh.write(",".join(str(v) for v in r) + "\n")
+    except OSError:
+        pass
+    _clip_trace_rows.clear()
 _tip_trace_rows = []
 _tip_trace_header_done = False
 
@@ -12940,6 +12985,7 @@ lowest_point_batch = ti.field(dtype=ti.f32, shape=4)
 # and which part set it (0 body, 1 leg, 2 leg tip; -1 none = all over the void)
 lowest_clear_batch = ti.field(dtype=ti.f32, shape=4)
 lowest_clear_part = ti.field(dtype=ti.i32, shape=4)
+lowest_horn_clear = ti.field(dtype=ti.f32, shape=4)  # CLIP TRACE (temporary): horn-zone clearance, measured only
 
 
 @ti.func
@@ -13011,6 +13057,7 @@ def make_lowest_point_batch_kernel():
             lowest_point_batch[s] = 9999.0
             lowest_clear_batch[s] = 9999.0
             lowest_clear_part[s] = -1
+            lowest_horn_clear[s] = 9999.0
         for slot in ti.static(range(4)):
             wy = y0
             rot = r0
@@ -13054,6 +13101,7 @@ def make_lowest_point_batch_kernel():
                 lowest_y = 9999.0
                 clear = 9999.0
                 cpart = -1
+                hclear = 9999.0
 
                 # Body voxels (same math as make_lowest_point_kernel)
                 for i in range(_bsize[slot][None]):
@@ -13083,15 +13131,17 @@ def make_lowest_point_batch_kernel():
                         # already count every voxel; 2026-12-23 dunes tumble clip)
                         if (horn_air & ti.static(1 << slot)) != 0:
                             is_horn = False
-                        if not is_horn:
-                            gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
-                            gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
-                            gh = _ground_bilinear(gx_, gz_)
-                            if gh > -500.0:
-                                c_ = wy + final_y - gh
+                        gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
+                        gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
+                        gh = _ground_bilinear(gx_, gz_)
+                        if gh > -500.0:
+                            c_ = wy + final_y - gh
+                            if not is_horn:
                                 if c_ < clear:
                                     clear = c_
                                     cpart = 0
+                            elif c_ < hclear:   # CLIP TRACE (temporary): horn zone, measured only
+                                hclear = c_
 
                 # Leg voxels
                 for leg_id in range(8):
@@ -13146,6 +13196,7 @@ def make_lowest_point_batch_kernel():
                 lowest_point_batch[slot] = lowest_y
                 lowest_clear_batch[slot] = clear
                 lowest_clear_part[slot] = cpart
+                lowest_horn_clear[slot] = hclear
 
     return lowest_point_batch_k
 
@@ -33285,6 +33336,7 @@ try:
             if TERRAIN_ON:
                 _lc_np = lowest_clear_batch.to_numpy()
                 _lcp_np = lowest_clear_part.to_numpy()
+                _lhc_np = lowest_horn_clear.to_numpy() if CLIP_TRACE else None
             for _s in _lp_slots:
                 _lp_vals[_s] = float(_lp_np[_s])
                 if TERRAIN_ON and _lcp_np[_s] >= 0:
@@ -33337,6 +33389,10 @@ try:
                         _sgv = physics_params.get("SLOPE_GRAVITY", 0.5) * physics_params["GRAVITY"] * PHYSICS_TIMESTEP
                         beetles[slot].vx -= getattr(beetles[slot], 'slope_gx', 0.0) * _sgv
                         beetles[slot].vz -= getattr(beetles[slot], 'slope_gz', 0.0) * _sgv
+                    if CLIP_TRACE and _pole_low == 'off':
+                        _clip_trace_step(slot, _lp_clear[slot], float(_lhc_np[slot]),
+                                         max(0.0, min(floor_surface - lowest_point, 1.2)),
+                                         (_lp_air >> slot) & 1)
                     if (lowest_point < floor_surface and _pole_low != 'off'
                             and _is_pole_support(beetles[slot], lowest_point if _pole_low is None else _pole_low)):
                         pass   # NO POGO: a horn/neck/tail pole can't hold the beetle up
