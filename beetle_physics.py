@@ -1575,7 +1575,6 @@ def save_perf_log():
     w("")
     if TIP_TRACE:
         _tip_trace_flush()  # --tiptrace: leftover rows land with every perf-log save
-        _slope_trace_flush()  # slope trace (temporary): leftover rows too
     w("--- Arena Watch (render floor vanished while physics floor exists) ---")
     if not _arena_vanish_log:
         w("  no vanishes this session")
@@ -1627,17 +1626,6 @@ def save_perf_log():
         w(f"  beetle floor samples {terrain_diag['samples']} | total {terrain_diag['ms']:.2f}ms"
           f" | avg {terrain_diag['ms'] * 1000.0 / max(1, terrain_diag['samples']):.1f}us per sample"
           f" (height + slope + horn check, per beetle per substep) | horn rear-ups {terrain_diag.get('horn_rears', 0)}")
-        _ss = slope_trace_sum
-        if _ss['steps']:
-            w(f"  TRACE (slot 0, temporary -> logs\\slope_trace.csv): steps {_ss['steps']}"
-              f" | floor pushes {_ss['pushes']} ({100.0 * _ss['pushes'] / _ss['steps']:.1f}% of steps)"
-              f" max {_ss['push_max']:.2f} at {_ss['push_max_at']}"
-              f" | fall stopped (vy zeroed) {_ss['vy_zeroed']} | ground<->air flips {_ss['flips']}")
-            w(f"         tilt error (actual vs target) avg {math.degrees(_ss['tilt_err_sum'] / _ss['steps']):.2f} deg"
-              f" max {math.degrees(_ss['tilt_err_max']):.1f} deg at {_ss['tilt_err_at']}")
-            w(f"         voxel height jumps {_ss.get('vox_jumps', 0)} | REVERSALS (visible up-down hops) {_ss.get('vox_reversals', 0)}"
-              f" | rear-ups: horn {terrain_diag.get('rear_horn', 0)} body rear {terrain_diag.get('rear_rear', 0)}"
-              f" head {terrain_diag.get('rear_head', 0)} | walls {terrain_diag.get('walls', 0)}")
 
     if comet_diag['counts']:
         w("")
@@ -8793,34 +8781,6 @@ def probe_floor_contact(b):
         if _s is not None:
             return _s[3]
     return _fy
-
-
-# SLOPE TRACE (TEMPORARY, 2026-12-22): per-step floor contact of slot 0 on
-# terrain arenas -> logs\slope_trace.csv + a perf-log summary. Remove once the
-# slope jitter is understood. --noslopetrace turns it off.
-SLOPE_TRACE = '--noslopetrace' not in sys.argv
-_slope_trace_rows = []
-_slope_trace_header_done = False
-slope_trace_sum = {'steps': 0, 'pushes': 0, 'push_max': 0.0, 'push_max_at': None, 'flips': 0,
-                   'tilt_err_sum': 0.0, 'tilt_err_max': 0.0, 'tilt_err_at': None, 'vy_zeroed': 0}
-
-
-def _slope_trace_flush():
-    global _slope_trace_header_done
-    if not _slope_trace_rows:
-        return
-    try:
-        with open(log_path("slope_trace.csv"), "a" if _slope_trace_header_done else "w", encoding="utf-8") as fh:
-            if not _slope_trace_header_done:
-                fh.write("frame,x,z,rot_deg,speed,y,vy_before,vy_after,contact,lowest,air_gap,push,vy_zeroed,"
-                         "on_ground,airborne,pull,tgt_pitch,tgt_roll,pitch,roll,pitch_v,roll_v,"
-                         "lift_src,low_foot,real_feet,edge_cog,rear_src,rear_deg,wall,rest_clamp_off,vox_y,clear_part\n")
-                _slope_trace_header_done = True
-            for r in _slope_trace_rows:
-                fh.write(",".join(str(v) for v in r) + "\n")
-    except OSError:
-        pass
-    _slope_trace_rows.clear()
 
 
 def terrain_sample(x, z):
@@ -33103,7 +33063,6 @@ try:
 
         for slot in range(active_player_count):
             if beetles[slot].active and not beetles[slot].is_falling and not hovering[slot]:
-                _tr_y0, _tr_vy0, _tr_air0 = beetles[slot].y, beetles[slot].vy, beetles[slot].airborne_h
                 if slot in _lp_vals:
                     lowest_point = _lp_vals[slot]
                     _pole_low = None
@@ -33179,50 +33138,6 @@ try:
                         beetles[slot].airborne_h = False
                 elif beetles[slot].air_gap > _agl_h * (1.0 + _ahy):
                     beetles[slot].airborne_h = True
-                if TERRAIN_ON and SLOPE_TRACE and slot == 0:
-                    _rb = beetles[slot]
-                    _push = _rb.y - _tr_y0
-                    _vz0 = _tr_vy0 < 0.0 and _rb.vy == 0.0
-                    _te = math.hypot(_rb.pitch - getattr(_rb, 'slope_pitch', 0.0), _rb.roll - getattr(_rb, 'slope_roll', 0.0))
-                    _ss = slope_trace_sum
-                    _ss['steps'] += 1
-                    if _push > 0.01:
-                        _ss['pushes'] += 1
-                        if _push > _ss['push_max']:
-                            _ss['push_max'], _ss['push_max_at'] = _push, (round(_rb.x, 1), round(_rb.z, 1))
-                    if _vz0:
-                        _ss['vy_zeroed'] += 1
-                    if _rb.airborne_h != _tr_air0:
-                        _ss['flips'] += 1
-                    _ss['tilt_err_sum'] += _te
-                    if _te > _ss['tilt_err_max']:
-                        _ss['tilt_err_max'], _ss['tilt_err_at'] = _te, (round(_rb.x, 1), round(_rb.z, 1))
-                    _slope_trace_rows.append((
-                        physics_frame, round(_rb.x, 2), round(_rb.z, 2), round(math.degrees(_rb.rotation) % 360.0, 1),
-                        round(math.hypot(_rb.vx, _rb.vz), 2), round(_rb.y, 3), round(_tr_vy0, 2), round(_rb.vy, 2),
-                        round(floor_y_by_slot[slot], 3), round(_rb.y - getattr(_rb, '_y_above_low', 0.0), 3) if slot in _lp_vals else '',
-                        round(_rb.air_gap, 3), round(_push, 3), int(_vz0), int(_rb.on_ground), int(_rb.airborne_h),
-                        int(_rb.air_gap <= 0.5), round(math.degrees(getattr(_rb, 'slope_pitch', 0.0)), 2),
-                        round(math.degrees(getattr(_rb, 'slope_roll', 0.0)), 2), round(math.degrees(_rb.pitch), 2),
-                        round(math.degrees(_rb.roll), 2), round(_rb.pitch_velocity, 2), round(_rb.roll_velocity, 2),
-                        getattr(_rb, '_ts_lift_src', ''), getattr(_rb, '_ts_low_foot', ''), getattr(_rb, '_ts_real', ''),
-                        int(EDGE_SUPPORT_WEIGHT and cog_floor_y[slot] is not None),
-                        getattr(_rb, '_tr_rear', ('', 0.0, 0))[0], round(getattr(_rb, '_tr_rear', ('', 0.0, 0))[1], 2),
-                        getattr(_rb, '_tr_rear', ('', 0.0, 0))[2], int(getattr(_rb, '_ts_ok', False)),
-                        math.floor(_rb.y + 0.5), ('body', 'leg', 'tip')[_rb._clr_part] if getattr(_rb, '_clr_part', -1) in (0, 1, 2) else ''))
-                    # whole-voxel height changes while grounded (what the eye sees) +
-                    # REVERSALS (up then down / down then up = the visible hop)
-                    _vy_now = math.floor(_rb.y + 0.5)
-                    _vy_last = _ss.get('_vy_last')
-                    if _vy_last is not None and _vy_now != _vy_last and _rb.on_ground:
-                        _ss['vox_jumps'] = _ss.get('vox_jumps', 0) + 1
-                        _dirn = 1 if _vy_now > _vy_last else -1
-                        if _ss.get('_vy_dir') == -_dirn:
-                            _ss['vox_reversals'] = _ss.get('vox_reversals', 0) + 1
-                        _ss['_vy_dir'] = _dirn
-                    _ss['_vy_last'] = _vy_now
-                    if len(_slope_trace_rows) >= 400:
-                        _slope_trace_flush()
         _t_fl = time.perf_counter()
         _physics_timing['fl_beetles'] += (_t_fl - _t_hazards_end) * 1000
 
