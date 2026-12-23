@@ -8882,6 +8882,19 @@ def terrain_sample(x, z):
     return float((h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz)
 
 
+def _dust_ground(x, z):
+    """(ground height, slope x, slope z) under a foot for dust: the terrain on
+    terrain arenas, (0, 0, 0) on flat ones (dust spawned at height 0 hid inside
+    hills / floated over dips, and its flat kick dove into uphill slopes)."""
+    if not TERRAIN_ON:
+        return 0.0, 0.0, 0.0
+    g = terrain_sample(x, z)
+    if g < -100.0:
+        return 0.0, 0.0, 0.0
+    gx, gz = terrain_grad(x, z)
+    return float(g), float(gx), float(gz)
+
+
 def terrain_grad(x, z):
     """(dh/dx, dh/dz) of the smooth terrain at (x, z); 0 near a void."""
     d = TERRAIN_GRAD_D
@@ -17257,8 +17270,10 @@ def spawn_leg_dust_staggered(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
                               color_r: ti.f32, color_g: ti.f32, color_b: ti.f32,
                               rand_offset_x: ti.f32, rand_offset_z: ti.f32,
                               stagger_scale: ti.f32, num_particles: ti.i32,
-                              height_mult: ti.f32):
-    """Spawn staggered dust particles kicked up from leg tip at ~20° angle"""
+                              height_mult: ti.f32, slope_x: ti.f32, slope_z: ti.f32):
+    """Spawn staggered dust particles kicked up from leg tip at ~20° angle.
+    slope_x/z = the ground's rise per unit x/z under the foot (terrain; 0 flat):
+    each particle starts ON the slope and its kick follows it (skims the surface)"""
     # 20° angle: tan(20°) ≈ 0.364, so vertical = horizontal * 0.364
     # height_mult scales vertical velocity (1.0 = normal, 1.5 = 50% higher at max speed bonus)
     upward_ratio = 0.364 * height_mult
@@ -17276,7 +17291,8 @@ def spawn_leg_dust_staggered(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
             spawn_x = pos_x + dir_x * stagger + rand_offset_x * stagger_scale + (ti.random() - 0.5) * 0.8 * stagger_scale - dir_z * lateral_spread
             spawn_z = pos_z + dir_z * stagger + rand_offset_z * stagger_scale + (ti.random() - 0.5) * 0.8 * stagger_scale + dir_x * lateral_spread
 
-            simulation.debris_pos[idx] = ti.math.vec3(spawn_x, pos_y, spawn_z)
+            simulation.debris_pos[idx] = ti.math.vec3(
+                spawn_x, pos_y + (spawn_x - pos_x) * slope_x + (spawn_z - pos_z) * slope_z, spawn_z)
 
             # Kick outward at 45° angle - consistent speed for smooth motion.
             # Falloff NORMALIZED by count (2026-07-18): the old per-index
@@ -17290,6 +17306,7 @@ def spawn_leg_dust_staggered(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
             vx = dir_x * rand_speed + rand_angle * dir_z * rand_speed
             vz = dir_z * rand_speed - rand_angle * dir_x * rand_speed
             vy = rand_speed * upward_ratio * (0.9 + ti.random() * 0.2)  # Less vertical variance
+            vy += vx * slope_x + vz * slope_z   # terrain: the kick follows the slope
 
             simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
             # Dust color with slight variation
@@ -17311,8 +17328,9 @@ def spawn_spin_dust_puff(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
                           dir_x: ti.f32, dir_z: ti.f32,
                           color_r: ti.f32, color_g: ti.f32, color_b: ti.f32,
                           scale: ti.f32, num_particles: ti.i32,
-                          height_mult: ti.f32, speed_mult: ti.f32):
-    """Spawn 2 dust particles in narrow cone spread - for spinning"""
+                          height_mult: ti.f32, speed_mult: ti.f32, slope_x: ti.f32, slope_z: ti.f32):
+    """Spawn 2 dust particles in narrow cone spread - for spinning
+    (slope_x/z: the ground's rise under the foot - terrain; 0 flat)"""
     for i in range(num_particles):  # was hardcoded 2 — ramp scales count now
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
@@ -17323,7 +17341,8 @@ def spawn_spin_dust_puff(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
             spawn_x = pos_x + (ti.random() - 0.5) * spread
             spawn_z = pos_z + (ti.random() - 0.5) * spread
 
-            simulation.debris_pos[idx] = ti.math.vec3(spawn_x, pos_y, spawn_z)
+            simulation.debris_pos[idx] = ti.math.vec3(
+                spawn_x, pos_y + (spawn_x - pos_x) * slope_x + (spawn_z - pos_z) * slope_z, spawn_z)
 
             # Outward kick - very slow so they fall very close
             outward_speed = (1.5 + ti.random() * 0.8) * speed_mult  # ramp-scaled kick
@@ -17334,7 +17353,7 @@ def spawn_spin_dust_puff(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
             drift_angle = side * cone_angle + (ti.random() - 0.5) * 0.1  # Narrow cone with tiny random
             vx = dir_x * outward_speed + drift_angle * dir_z * outward_speed
             vz = dir_z * outward_speed - drift_angle * dir_x * outward_speed
-            vy = upward_speed
+            vy = upward_speed + vx * slope_x + vz * slope_z   # terrain: follows the slope
 
             simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
             # Dust color - blend toward white/light for less visual noise against arena
@@ -27262,8 +27281,8 @@ check_mine_contact(64, 2, 64)  # Warm the landmine contact kernel (read-only sca
 renderer.copy_voxels_to_small(0)  # Warm the particle small-tier copy kernel
 spawn_sandstorm_dust(1.0, 0.0, 1.0, 0.0, 1)
 boot_mark("  P2h downwash/tornado/portal/bomb/mine/sandstorm")
-spawn_leg_dust_staggered(0.0, -100.0, 0.0, 1.0, 0.0, 10.0, 0.45, 0.40, 0.35, 0.0, 0.0, 1.0, 1, 1.0)
-spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 1.0)
+spawn_leg_dust_staggered(0.0, -100.0, 0.0, 1.0, 0.0, 10.0, 0.45, 0.40, 0.35, 0.0, 0.0, 1.0, 1, 1.0, 0.0, 0.0)
+spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 1.0, 0.0, 0.0)
 # (boot_time_plan.md 2026-12-17: dropped check_floor_collision — replaced by the
 # numpy probe_floor_height, never called — and calculate_beetle_lowest_point,
 # an alias of lowest_point_kernels[0] already warmed in the per-slot loop)
@@ -34262,9 +34281,11 @@ try:
                             # comes from SPEED, not lifetime)
                             _dust_spd = DUST_SPEED_WALK * (0.65 + _spd_frac * 4.4)  # top slope 3.2→4.4 2026-07-18: full-charge particles ~26 u/s, speed reads in the trail
                             # Spawn height sinks toward the floor at low speed
-                            _dust_y = RENDER_Y_OFFSET + 0.15 + _spd_frac * 0.62
+                            _dg, _dgx, _dgz = _dust_ground(tip_x, tip_z)
+                            _dust_y = RENDER_Y_OFFSET + _dg + 0.15 + _spd_frac * 0.62
                             spawn_leg_dust_staggered(tip_x, _dust_y, tip_z, dir_x, dir_z, _dust_spd,
-                                                    DUST_COLOR[0], DUST_COLOR[1], DUST_COLOR[2], rand_x, rand_z, stagger_scale, dust_count, height_mult)
+                                                    DUST_COLOR[0], DUST_COLOR[1], DUST_COLOR[2], rand_x, rand_z, stagger_scale, dust_count, height_mult,
+                                                    _dgx, _dgz)
 
             # Spinning: spawn dust from back leg on opposite side
             # Left turn (side=-1): back RIGHT leg (leg 5, and 7 for scorpion)
@@ -34293,11 +34314,12 @@ try:
                                 if dir_len > 0:
                                     dir_x /= dir_len
                                     dir_z /= dir_len
-                                spawn_spin_dust_puff(tip_x, RENDER_Y_OFFSET + 0.5, tip_z, dir_x, dir_z,
+                                _dg, _dgx, _dgz = _dust_ground(tip_x, tip_z)
+                                spawn_spin_dust_puff(tip_x, RENDER_Y_OFFSET + _dg + 0.5, tip_z, dir_x, dir_z,
                                                     DUST_COLOR[0], DUST_COLOR[1], DUST_COLOR[2],
                                                     stagger_scale, 2 + int(_tr_frac * 2.0),
                                                     0.4 + _tr_frac * 1.0 + _tr_frac * _tr_frac * 4.6,
-                                                    1.0 + _tr_frac * 1.2)  # low scuffs -> fast tall streaks; contrast IS the ramp language
+                                                    1.0 + _tr_frac * 1.2, _dgx, _dgz)  # low scuffs -> fast tall streaks; contrast IS the ramp language
 
                         # FRONT leg on SAME side of turn
                         # Left turn -> leg 0 (front_left)
@@ -34311,11 +34333,12 @@ try:
                             if dir_len > 0:
                                 dir_x /= dir_len
                                 dir_z /= dir_len
-                            spawn_spin_dust_puff(tip_x, RENDER_Y_OFFSET + 0.5, tip_z, dir_x, dir_z,
+                            _dg, _dgx, _dgz = _dust_ground(tip_x, tip_z)
+                            spawn_spin_dust_puff(tip_x, RENDER_Y_OFFSET + _dg + 0.5, tip_z, dir_x, dir_z,
                                                 DUST_COLOR[0], DUST_COLOR[1], DUST_COLOR[2],
                                                 stagger_scale, 2 + int(_tr_frac * 2.0),
                                                 0.4 + _tr_frac * 1.0 + _tr_frac * _tr_frac * 4.6,
-                                                1.0 + _tr_frac * 1.2)  # low scuffs -> fast tall streaks
+                                                1.0 + _tr_frac * 1.2, _dgx, _dgz)  # low scuffs -> fast tall streaks
             else:
                 b.spin_dust_timer = 0.0  # Reset timer when not spinning
 
