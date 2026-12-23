@@ -8821,9 +8821,18 @@ def horn_terrain_contact(b, rest_y):
         # at 28 deg pulled a beetle on a steeper slope BELOW the slope (front + horn
         # into the climb) and fired the horn wall straight up it
         mag = math.hypot(need_p, need_r)
-        capped = mag > HORN_TERRAIN_MAX_TILT
+        # ...plus UNDOING the hit: a hit that knocked the head down may always be
+        # undone back to the slope pose (that's just the ground stopping the horn);
+        # the 28.6 deg cap (beyond it the slope is a WALL) counts from the slope
+        # pose. Climbing: no hit tilt = unchanged. horn_trace: hits just under the
+        # cap left the rear-up short (hercules 28 deg head-down, horn 13 in)
+        _undo = 0.0
+        if mag > 1e-9:
+            _undo = max(0.0, -(_hit_p * need_p + _hit_r * need_r) / mag)
+        _cap = HORN_TERRAIN_MAX_TILT + _undo
+        capped = mag > _cap
         if capped:
-            need_p, need_r = need_p * HORN_TERRAIN_MAX_TILT / mag, need_r * HORN_TERRAIN_MAX_TILT / mag
+            need_p, need_r = need_p * _cap / mag, need_r * _cap / mag
     # INSTANT UP, EASED DOWN (2026-12-22): more rear-up applies at once (the horn never
     # sinks); less rear-up eases off over a few frames - the horn hovering at contact
     # switched it on/off every few steps (trace: 212 flickers) = jitter
@@ -33289,7 +33298,7 @@ try:
                             round(math.degrees(_hb.pitch - _hsf[0]), 1) if _hsf else '',
                             round(math.degrees(_hb.roll - _hsf[1]), 1) if _hsf else '',
                             _htr[0], round(float(_htr[1]), 1), int(_htr[2]),
-                            int(not _hb.on_ground), round(math.degrees(float(getattr(_hb, 'horn_pitch', 0.0))), 1),
+                            int((_lp_air >> _s) & 1), round(math.degrees(float(getattr(_hb, 'horn_pitch', 0.0))), 1),
                             round(_hb.vx, 2), round(_hb.vz, 2), round(_hb.vy, 2)))
                         if len(_horn_trace_rows) >= 400:
                             _horn_trace_flush()
