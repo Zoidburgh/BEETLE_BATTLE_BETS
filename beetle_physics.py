@@ -34424,8 +34424,17 @@ try:
     # Shadow discs for airborne beetles (mesh-based, no voxel grid stamping)
     shadow_idx = 0
     for slot in range(active_player_count):
-        if beetles[slot].active and render_y[slot] > SHADOW_HEIGHT_THRESHOLD:
-            height_factor = min((render_y[slot] - SHADOW_HEIGHT_THRESHOLD) / (SHADOW_MAX_HEIGHT - SHADOW_HEIGHT_THRESHOLD), 1.0)
+        # height ABOVE THE GROUND under the beetle (terrain: standing 20 up the
+        # mountain read as 20 in the air -> a full-size shadow under a standing
+        # beetle); over the void: above the ground it last stood on. Flat: ground 0
+        _sh_y = render_y[slot]
+        if TERRAIN_ON:
+            _sh_g = terrain_sample(render_x[slot], render_z[slot])
+            if _sh_g < -100.0:
+                _sh_g = getattr(beetles[slot], 'fall_ref', 0.0)
+            _sh_y = render_y[slot] - _sh_g
+        if beetles[slot].active and _sh_y > SHADOW_HEIGHT_THRESHOLD:
+            height_factor = min((_sh_y - SHADOW_HEIGHT_THRESHOLD) / (SHADOW_MAX_HEIGHT - SHADOW_HEIGHT_THRESHOLD), 1.0)
             radius_float = SHADOW_BASE_RADIUS + height_factor * (SHADOW_MAX_RADIUS - SHADOW_BASE_RADIUS)
             # Offset shadow 2 voxels toward the butt (opposite of facing direction)
             shadow_x = render_x[slot] - 2 * math.cos(render_rotation[slot])
