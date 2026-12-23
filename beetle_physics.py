@@ -8738,6 +8738,33 @@ def terrain_support(b):
     return c, gx, gz, contact
 
 
+def terrain_feet_tilt(b):
+    """TERRAIN: the ground's tilt from the REAL FEET alone - the same best-fit
+    plane terrain_support uses, without needing floor under the center. For
+    the edge-owned state (center over the void): the slope target there was 0
+    = LEVEL, so the settle spring pulled a beetle hanging nose-first over the
+    funnel hole flat while its feet stood on the steep wall (2026-12-24 trace:
+    pitch exactly 0 at the hole). Returns (gx, gz) or None (< 3 feet on ground)."""
+    n = sx = sz = sxx = szz = sxz = sh = shx = shz = 0.0
+    for sg in _leg_strut_capsules(b):
+        ox, oz = sg[3] - b.x, sg[5] - b.z
+        h = terrain_sample(b.x + ox, b.z + oz)
+        if h > -500.0:
+            n += 1.0
+            sx += ox
+            sz += oz
+            sxx += ox * ox
+            szz += oz * oz
+            sxz += ox * oz
+            sh += h
+            shx += h * ox
+            shz += h * oz
+    if n < 3.0:
+        return None
+    fit = _solve3([[n, sx, sz], [sx, sxx, sxz], [sz, sxz, szz]], [sh, shx, shz])
+    return None if fit is None else (fit[1], fit[2])
+
+
 def horn_terrain_contact(b, rest_y):
     """TERRAIN: keep the horn out of the ground. Every horn segment's tip and
     midpoint is checked against the terrain AS IF the beetle rested at its slope
@@ -33215,8 +33242,13 @@ try:
                         _tb.floor_h = _ch
                         floor_y_by_slot[slot] = _cy
                     else:
-                        # near a void: the old edge probe owns it (tuned edge feel)
+                        # near a void: the old edge probe owns it (tuned edge feel).
+                        # Tilt target = the ground under the feet that ARE on it (was
+                        # 0 = level: hanging over the funnel hole it snapped flat)
                         _tgx, _tgz = 0.0, 0.0
+                        _fti = terrain_feet_tilt(_tb)
+                        if _fti is not None:
+                            _tgx, _tgz = _fti
                         _tb.floor_h = _th if _th > -100.0 else 0.0
                         floor_y_by_slot[slot] = _th
                     _tb.slope_gx, _tb.slope_gz = _tgx, _tgz
