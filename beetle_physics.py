@@ -12905,8 +12905,12 @@ lowest_clear_part = ti.field(dtype=ti.i32, shape=4)
 
 @ti.func
 def _ground_bilinear(x, z):
-    """Smooth floor height at world (x, z) from floor_height_cache; -1000 if any
-    of the 4 cells is void (the edge system owns those)."""
+    """Smooth floor height at world (x, z) from floor_height_cache; -1000 only
+    where ALL 4 cells are void. Next to the void: the SMOOTH continuation of the
+    cells that exist (weights renormalized) - same rule as terrain_sample and the
+    drawn rim (2026-12-23). Was -1000 if ANY cell was void: clearance switched off
+    one cell from the edge, legs sank into raised rim ground (dunes bumps at the
+    edge: a leg 2.3 inside) and the edge lip rules launched the beetle out."""
     fx = x + 63.5
     fz = z + 63.5
     i0 = ti.max(0, ti.min(126, ti.cast(ti.floor(fx), ti.i32)))
@@ -12917,9 +12921,31 @@ def _ground_bilinear(x, z):
     h10 = floor_height_cache[i0 + 1, k0]
     h01 = floor_height_cache[i0, k0 + 1]
     h11 = floor_height_cache[i0 + 1, k0 + 1]
+    w00 = (1.0 - tx) * (1.0 - tz)
+    w10 = tx * (1.0 - tz)
+    w01 = (1.0 - tx) * tz
+    w11 = tx * tz
+    sw = 0.0
+    sh = 0.0
+    if h00 > -500.0:
+        sw += w00
+        sh += w00 * h00
+    if h10 > -500.0:
+        sw += w10
+        sh += w10 * h10
+    if h01 > -500.0:
+        sw += w01
+        sh += w01 * h01
+    if h11 > -500.0:
+        sw += w11
+        sh += w11 * h11
     out = -1000.0
-    if ti.min(ti.min(h00, h10), ti.min(h01, h11)) > -500.0:
-        out = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
+    # only where the cell the point is IN has floor (a cell covers +-0.5 around
+    # its center): the continuation must not extend the board past its edge
+    ci = ti.max(0, ti.min(127, ti.cast(ti.round(fx), ti.i32)))
+    ck = ti.max(0, ti.min(127, ti.cast(ti.round(fz), ti.i32)))
+    if sw > 1e-6 and floor_height_cache[ci, ck] > -500.0:
+        out = sh / sw
     return out
 
 def make_lowest_point_batch_kernel():
