@@ -27269,6 +27269,7 @@ renderer.merge_interior_floor(simulation.voxel_type, 128, int(RENDER_Y_OFFSET)) 
 renderer.merge_terrain_smooth(simulation.voxel_type, 128)  # smooth-terrain merge warmup (no terrain at boot = no quads)
 renderer.emit_terrain_rim(simulation.voxel_type, 128)      # smooth-terrain rim warmup
 renderer.merge_terrain_rects(simulation.voxel_type, 128)   # 2D merge warmup
+renderer.emit_terrain_underlay(simulation.voxel_type, 128)  # backing layer warmup
 simulation.update_ice_patches(0.0, 0.0, 0.0, 0.0, 16.0)  # Ice patches warmup
 simulation.clear_ice_patches()  # Ice patches cleanup warmup
 boot_mark("  P2j floor merge + ice")

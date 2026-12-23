@@ -1988,6 +1988,81 @@ def _rim_vert(x: ti.f32, z: ti.f32, col: ti.math.vec3) -> ti.math.vec4:
     return ti.math.vec4(_surface_y(x, z), col[0], col[1], col[2])
 
 
+TERRAIN_UNDERLAY_BLOCK = 4      # cells per side of one backing tile
+TERRAIN_UNDERLAY_DROP = 0.15    # clearance below the ground
+TERRAIN_UNDERLAY_SHADE = 0.92   # the floor's color, a touch darker (reads as shade)
+
+
+@ti.kernel
+def emit_terrain_underlay(voxel_field: ti.template(), n_grid: ti.i32):
+    """BACKING LAYER under the smooth terrain floor (2026-12-23): where two floor
+    tiles meet with a sub-0.1 sliver (a big tile's straight edge vs a small
+    neighbor's exact corner), the background showed through as a dark hairline.
+    One floor-colored tile per 4x4 block follows the ground just below it (corners
+    on the surface, dropped by the most the surface dips under the tile + 0.15) -
+    it never pokes through, and through a sliver you now see floor. Blocks touching the edge
+    (any missing cell in the block + border) are skipped: it never sticks out."""
+    B = ti.static(TERRAIN_UNDERLAY_BLOCK)
+    half_grid = float(n_grid) / 2.0
+    for bi, bk in ti.ndrange(128 // B, 128 // B):
+        i0 = bi * B
+        k0 = bk * B
+        ok = 1
+        for di, dk in ti.ndrange(B + 2, B + 2):
+            ci = i0 - 1 + di
+            ck = k0 - 1 + dk
+            h = _th(ci, ck)
+            if h < -500.0 or _col_top_j(voxel_field, ci, ck) < 0:
+                ok = 0
+        if ok == 1 and board_break_mask_active[None] == 1:
+            for di, dk in ti.ndrange(B + 2, B + 2):
+                if board_break_mask[i0 - 1 + di, k0 - 1 + dk] != 0:
+                    ok = 0
+        if ok == 1:
+            wx0 = float(i0) - half_grid - 0.5
+            wx1 = float(i0 + B - 1) - half_grid + 0.5
+            wz0 = float(k0) - half_grid - 0.5
+            wz1 = float(k0 + B - 1) - half_grid + 0.5
+            # FOLLOWS THE SLOPE: corners on the ground at the block corners, then
+            # dropped just enough to stay under the surface everywhere inside (a
+            # flat tile at the block's lowest point sat ~10 below a steep slope -
+            # a gap's line of sight never reached it)
+            ya = _surface_y(wx0, wz0)
+            yb = _surface_y(wx1, wz0)
+            yc = _surface_y(wx1, wz1)
+            yd = _surface_y(wx0, wz1)
+            over = 0.0
+            for di, dk in ti.ndrange(2 * B + 1, 2 * B + 1):   # cell centers + corners
+                fx = float(di) / float(2 * B)
+                fz = float(dk) / float(2 * B)
+                px = wx0 + (wx1 - wx0) * fx
+                pz = wz0 + (wz1 - wz0) * fz
+                q = (ya * (1.0 - fx) + yb * fx) * (1.0 - fz) + (yd * (1.0 - fx) + yc * fx) * fz
+                over = ti.max(over, q - _surface_y(px, pz))
+            drop = over + ti.abs((ya + yc) - (yb + yd)) * 0.25 + TERRAIN_UNDERLAY_DROP
+            ya -= drop
+            yb -= drop
+            yc -= drop
+            yd -= drop
+            # the floor's own color at the block center (stone texture + slope
+            # shade), a touch darker - a gap then shows nearly the same color
+            cmid = i0 + B // 2
+            kmid = k0 + B // 2
+            col = stone_texture_color(get_floor_color(2, 0.5 * (wx0 + wx1), 0.5 * (wz0 + wz1)), cmid, kmid) * \
+                _smooth_corner(cmid, kmid, -1, -1)[1] * TERRAIN_UNDERLAY_SHADE
+            qi = ti.atomic_add(num_floor_quads[None], 1)
+            if qi < MAX_FLOOR_QUADS:
+                base = qi * 4
+                up = ti.math.vec3(0.0, 1.0, 0.0)
+                floor_vertices[base + 0] = ti.math.vec3(wx0, ya, wz0)
+                floor_vertices[base + 1] = ti.math.vec3(wx1, yb, wz0)
+                floor_vertices[base + 2] = ti.math.vec3(wx1, yc, wz1)
+                floor_vertices[base + 3] = ti.math.vec3(wx0, yd, wz1)
+                for v in ti.static(range(4)):
+                    floor_normals[base + v] = up
+                    floor_colors[base + v] = col
+
+
 @ti.kernel
 def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
     """SMOOTH TERRAIN RIM (2026-12-23): every floor cell that is not fully interior,
@@ -3428,6 +3503,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             merge_terrain_smooth(voxel_field, n_grid)
             merge_terrain_rects(voxel_field, n_grid)
             emit_terrain_rim(voxel_field, n_grid)
+            emit_terrain_underlay(voxel_field, n_grid)   # backing layer: hides hairline seams
         else:
             merge_interior_floor(voxel_field, n_grid, 33)
     _t_merge1 = time.perf_counter()

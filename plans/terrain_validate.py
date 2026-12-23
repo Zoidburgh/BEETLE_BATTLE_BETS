@@ -85,13 +85,15 @@ def check(name):
         R.merge_terrain_smooth(sim.voxel_type, 128)
         R.merge_terrain_rects(sim.voxel_type, 128)
         R.emit_terrain_rim(sim.voxel_type, 128)
-        return R.num_floor_quads[None]
+        n_surface = R.num_floor_quads[None]          # the floor itself (accuracy is measured on these)
+        R.emit_terrain_underlay(sim.voxel_type, 128)  # + backing layer (deliberately below the ground)
+        return R.num_floor_quads[None], n_surface
     build()
     t0 = time.perf_counter()
-    n = build()
+    n, n_surf = build()
     dt = (time.perf_counter() - t0) * 1000.0
     # drawn vs physics on interior cells (sample cell centers + quarter points)
-    V = R.floor_vertices.to_numpy()[:min(n, R.MAX_FLOOR_QUADS) * 4].reshape(-1, 4, 3)
+    V = R.floor_vertices.to_numpy()[:min(n_surf, R.MAX_FLOOR_QUADS) * 4].reshape(-1, 4, 3)
     errs = []
     for q in range(len(V)):
         p = V[q]
@@ -109,7 +111,7 @@ def check(name):
     if n > R.MAX_FLOOR_QUADS:
         flag.append('QUAD OVERFLOW')
     print(f"{name:11s} r{a.get('r', 0):4.0f} | slope max {worst:4.2f} | height {hmin:+5.1f}..{hmax:+5.1f} | "
-          f"quads {n:5d} -> {R.pick_floor_tier(n):5s} ({dt:.1f}ms) | drawn p99 {np.percentile(errs, 99):.3f} "
+          f"quads {n:5d} (+{n - n_surf} backing) -> {R.pick_floor_tier(n):5s} ({dt:.1f}ms) | drawn p99 {np.percentile(errs, 99):.3f} "
           f"max {errs.max():.3f} | {'OK' if not flag else ' '.join(flag)}")
     print(f"{'':11s} spawns: " + '  '.join(sp))
 
