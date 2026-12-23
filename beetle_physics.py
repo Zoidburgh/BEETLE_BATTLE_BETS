@@ -1575,6 +1575,7 @@ def save_perf_log():
     w("")
     if TIP_TRACE:
         _tip_trace_flush()  # --tiptrace: leftover rows land with every perf-log save
+    _horn_trace_flush()     # TEMP horn trace
     w("--- Arena Watch (render floor vanished while physics floor exists) ---")
     if not _arena_vanish_log:
         w("  no vanishes this session")
@@ -7441,6 +7442,30 @@ _tip_trace_rows = []
 _tip_trace_header_done = False
 
 
+# TEMP HORN TRACE (2026-12-23, saddle: "leave the ground a bit, the hit turns me,
+# horn into the ground"): a row whenever a terrain beetle's horn zone is > 0.25
+# into the ground. Remove once the cause is fixed.
+_horn_trace_rows = []
+_horn_trace_header_done = False
+
+
+def _horn_trace_flush():
+    global _horn_trace_header_done
+    if not _horn_trace_rows:
+        return
+    try:
+        with open(log_path("horn_trace.csv"), "a" if _horn_trace_header_done else "w", encoding="utf-8") as fh:
+            if not _horn_trace_header_done:
+                fh.write("frame,slot,arena,horn,x,z,y,ground,horn_in,on_ground,air_gap,yaw_deg,yaw_rate,"
+                         "pitch,roll,target_p,target_r,hit_p,hit_r,rear,rear_deg,wall,horn_counted,horn_pitch,vx,vz,vy\n")
+                _horn_trace_header_done = True
+            for r in _horn_trace_rows:
+                fh.write(",".join(str(v) for v in r) + "\n")
+    except OSError:
+        pass
+    _horn_trace_rows.clear()
+
+
 def _tip_trace_flush():
     """--tiptrace: append buffered rows to tip_trace.csv in the logs folder."""
     global _tip_trace_header_done
@@ -12909,6 +12934,7 @@ lowest_point_batch = ti.field(dtype=ti.f32, shape=4)
 # and which part set it (0 body, 1 leg, 2 leg tip; -1 none = all over the void)
 lowest_clear_batch = ti.field(dtype=ti.f32, shape=4)
 lowest_clear_part = ti.field(dtype=ti.i32, shape=4)
+lowest_horn_clear = ti.field(dtype=ti.f32, shape=4)   # TEMP TRACE: horn zone's clearance (resting horn shape)
 
 
 @ti.func
@@ -13030,6 +13056,7 @@ def make_lowest_point_batch_kernel():
                 lowest_y = 9999.0
                 clear = 9999.0
                 cpart = -1
+                hclear = 9999.0   # TEMP TRACE
 
                 # Body voxels (same math as make_lowest_point_kernel)
                 for i in range(_bsize[slot][None]):
@@ -13053,6 +13080,12 @@ def make_lowest_point_batch_kernel():
                             is_horn = local_x >= 2.0 and ti.abs(local_z) > 2.0
                         if hty == 6:
                             is_horn = False
+                        if is_horn:   # TEMP TRACE: how deep is the horn zone in the ground
+                            hgx = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
+                            hgz = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
+                            hgh = _ground_bilinear(hgx, hgz)
+                            if hgh > -500.0:
+                                hclear = ti.min(hclear, wy + final_y - hgh)
                         # AIRBORNE / TUMBLING (not on_ground): the horn rear-up check
                         # is off, so the horn counts like any part - it lands on
                         # the ground instead of passing through (flat arenas
@@ -13121,6 +13154,7 @@ def make_lowest_point_batch_kernel():
 
                 lowest_point_batch[slot] = lowest_y
                 lowest_clear_batch[slot] = clear
+                lowest_horn_clear[slot] = hclear   # TEMP TRACE
                 lowest_clear_part[slot] = cpart
 
     return lowest_point_batch_k
@@ -33222,6 +33256,28 @@ try:
             if TERRAIN_ON:
                 _lc_np = lowest_clear_batch.to_numpy()
                 _lcp_np = lowest_clear_part.to_numpy()
+                _hc_np = lowest_horn_clear.to_numpy()     # TEMP TRACE
+                for _s in _lp_slots:
+                    if _hc_np[_s] < -0.25 and _hc_np[_s] > -9000.0:
+                        _hb = beetles[_s]
+                        _hsf = getattr(_hb, '_slope_follow_prev', None)
+                        _htr = getattr(_hb, '_tr_rear', ('', 0.0, 0))
+                        _horn_trace_rows.append((
+                            physics_frame, _s, getattr(simulation, 'CURRENT_ARENA', ''), _hb.horn_type,
+                            round(_hb.x, 2), round(_hb.z, 2), round(_hb.y, 2),
+                            round(terrain_sample(_hb.x, _hb.z), 2), round(-float(_hc_np[_s]), 2),
+                            int(_hb.on_ground), round(float(getattr(_hb, 'air_gap', 0.0)), 2),
+                            round(math.degrees(_hb.rotation) % 360.0, 1), round(float(_hb.angular_velocity), 2),
+                            round(math.degrees(_hb.pitch), 1), round(math.degrees(_hb.roll), 1),
+                            round(math.degrees(getattr(_hb, 'slope_pitch', 0.0)), 1),
+                            round(math.degrees(getattr(_hb, 'slope_roll', 0.0)), 1),
+                            round(math.degrees(_hb.pitch - _hsf[0]), 1) if _hsf else '',
+                            round(math.degrees(_hb.roll - _hsf[1]), 1) if _hsf else '',
+                            _htr[0], round(float(_htr[1]), 1), int(_htr[2]),
+                            int(not _hb.on_ground), round(math.degrees(float(getattr(_hb, 'horn_pitch', 0.0))), 1),
+                            round(_hb.vx, 2), round(_hb.vz, 2), round(_hb.vy, 2)))
+                        if len(_horn_trace_rows) >= 400:
+                            _horn_trace_flush()
             for _s in _lp_slots:
                 _lp_vals[_s] = float(_lp_np[_s])
                 if TERRAIN_ON and _lcp_np[_s] >= 0:
