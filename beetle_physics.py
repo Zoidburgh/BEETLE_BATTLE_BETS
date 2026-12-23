@@ -8888,10 +8888,13 @@ def _dust_ground(x, z):
     hills / floated over dips, and its flat kick dove into uphill slopes)."""
     if not TERRAIN_ON:
         return 0.0, 0.0, 0.0
-    g = terrain_sample(x, z)
+    # particles are drawn at their exact position, the floor half a voxel off
+    # its physics cells: the DRAWN ground under a particle is the physics ground
+    # at +0.5 (same rule as the particle ground collision)
+    g = terrain_sample(x + 0.5, z + 0.5)
     if g < -100.0:
         return 0.0, 0.0, 0.0
-    gx, gz = terrain_grad(x, z)
+    gx, gz = terrain_grad(x + 0.5, z + 0.5)
     return float(g), float(gx), float(gz)
 
 
@@ -17089,7 +17092,11 @@ def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
         # floating ones (tornado, buoyant, smoke, sparks) untouched. Flat: off
         if renderer.terrain_floor_mode[None] == 1 and simulation.debris_vortex[idx] == 0:
             pp = simulation.debris_pos[idx]
-            gh = _ground_bilinear(pp.x, pp.z)
+            # particles are DRAWN at their exact position, the floor half a voxel
+            # off its physics cells (cell i drawn at i-64, physics i-63.5): the
+            # ground a particle sits on, as drawn, is the physics ground at +0.5
+            # (unshifted, dust sank ~0.85 into a 1.7 slope rising toward +x/+z)
+            gh = _ground_bilinear(pp.x + 0.5, pp.z + 0.5)
             if gh > -500.0:
                 ground_y = RENDER_Y_OFFSET + gh + 0.45
                 if pp.y < ground_y:
@@ -34220,7 +34227,9 @@ try:
         # Only when on/near ground (within 5 voxels) - measured from the ground
         # UNDER the beetle on terrain (absolute y < 5 meant no dust anywhere above
         # ~+3.6: the saddle middle, tilt board, KOTH, halfpipe walls)
-        _dust_gy = _dust_ground(b.x, b.z)[0]
+        _dust_gy = terrain_sample(b.x, b.z) if TERRAIN_ON else 0.0   # the beetle's own (physics) ground
+        if _dust_gy < -100.0:
+            _dust_gy = 0.0
         if b.active and b.y - _dust_gy < 5.0:
             # Walking: legs kick dust on touchdown (back legs when forward, front legs when backward)
             if b.is_moving and not b.is_rotating_only:
