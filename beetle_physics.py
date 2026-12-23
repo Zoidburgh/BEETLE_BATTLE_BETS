@@ -30186,7 +30186,8 @@ try:
         if EDGE_FALL_SLIDE:
             for slot in range(active_player_count):
                 _fb = beetles[slot]
-                if _fb.active and _fb.is_falling and -20.0 < _fb.y < 3.0:
+                _fr = getattr(_fb, 'fall_ref', 0.0)
+                if _fb.active and _fb.is_falling and -20.0 + _fr < _fb.y < 3.0 + _fr:
                     lip_grid_scan(float(_fb.x), float(_fb.z), simulation.PLAYER_VOXEL_IDS[slot][0])
                     _lg = lip_grid_read(_fb)
                     if _lg is not None and _lg[5] > 0:
@@ -30199,7 +30200,8 @@ try:
                 elif beetles[slot].vy < 0.0 and beetles[slot].y < POINT_OF_NO_RETURN:
                     geyser_save_t[slot] = 0.0          # the save FAILED (falling again below the no-return line):
                                                        # normal death fall at once (explosion/life/respawn intact)
-            if (beetles[slot].active and not beetles[slot].is_falling and beetles[slot].y < POINT_OF_NO_RETURN
+            if (beetles[slot].active and not beetles[slot].is_falling
+                    and beetles[slot].y < POINT_OF_NO_RETURN + getattr(beetles[slot], 'fall_ref', 0.0)
                     and geyser_save_t[slot] <= 0.0):
                 beetles[slot].is_falling = True
                 edge_lip_time[slot] = 0.0  # respawn starts with no 'was tipping' latch
@@ -30714,7 +30716,8 @@ try:
         # (score credit is 2P-only here; FFA attribution arrives in Phase 5)
         for slot in range(active_player_count):
             b = beetles[slot]
-            if is_host_or_local and b.is_falling and not b.has_exploded and b.y < EXPLOSION_TRIGGER_Y:
+            if (is_host_or_local and b.is_falling and not b.has_exploded
+                    and b.y < EXPLOSION_TRIGGER_Y + getattr(b, 'fall_ref', 0.0)):
                 # Start explosion - store position
                 b.explosion_pos_x = b.x
                 b.explosion_pos_y = b.y + 30.0
@@ -30766,7 +30769,7 @@ try:
                 print(f"BEETLE {slot} EXPLOSION STARTED! (debris: {simulation.num_debris[None]})")
 
             # Guest-side explosion (triggered after receiving death event from host)
-            if b.guest_death_falling and not b.has_exploded and b.y < EXPLOSION_TRIGGER_Y:
+            if b.guest_death_falling and not b.has_exploded and b.y < EXPLOSION_TRIGGER_Y + getattr(b, 'fall_ref', 0.0):
                 b.explosion_pos_x = b.x
                 b.explosion_pos_y = b.y + 30.0
                 b.explosion_pos_z = b.z
@@ -30965,7 +30968,7 @@ try:
         # This prevents desync where guest sees death that host doesn't
         if is_host_or_local:
             for slot in range(active_player_count):
-                if beetles[slot].active and beetles[slot].y < FALL_DEATH_Y:
+                if beetles[slot].active and beetles[slot].y < FALL_DEATH_Y + getattr(beetles[slot], 'fall_ref', 0.0):
                     beetles[slot].active = False
                     print(f"BEETLE {slot} FELL INTO THE ABYSS!")
                     simulation.trigger_stadium_excitement()
@@ -31113,6 +31116,7 @@ try:
                         drop_anchor[slot] = (spawn_x, spawn_z)  # anchored descent
                         downwash_dust_timer[slot] = 0.0
                         downwash_fade_timer[slot] = 0.0
+                        beetles[slot].fall_ref = 0.0
                         print(f"Beetle {slot} respawned!")
 
             # Hover phase (flying to spawn point with goofy spinning)
@@ -31199,6 +31203,7 @@ try:
                     downwash_dust_timer[slot] = 0.0
                     downwash_fade_timer[slot] = 0.0
                     drop_anchor[slot] = (hover_target_x[slot], hover_target_z[slot])  # anchored descent
+                    beetles[slot].fall_ref = 0.0
                     print(f"Beetle {slot} respawned!")
 
         # === RESPAWN TIMERS TIMING END ===
@@ -33012,8 +33017,9 @@ try:
                     # re-support only while ALSO below standing height — tilt
                     # alone refused the floor to beetles tumbling ON the board
                     # (2026-12-19 trace: 1.4-2.4s pops, climbing to y 15)
-                    if (_rb.y < EDGE_RESUPPORT_MIN_Y
-                            or (_rtilt > EDGE_RESUPPORT_MAX_TILT and _rb.y < 1.0)):
+                    _rfr = getattr(_rb, 'fall_ref', 0.0)   # sunk below the ground last stood on
+                    if (_rb.y < EDGE_RESUPPORT_MIN_Y + _rfr
+                            or (_rtilt > EDGE_RESUPPORT_MAX_TILT and _rb.y < 1.0 + _rfr)):
                         floor_y_by_slot[slot] = -1000.0
                 if floor_y_by_slot[slot] > -100.0:  # Floor detected under beetle (world space, floor is at Y=0)
                     _lp_slots.append(slot)
@@ -33123,6 +33129,11 @@ try:
                     # over the board — hanging over the rim or sliding off the
                     # ledge is not "in the air" and must not trigger the slow
                     pass
+                # FALL REFERENCE (terrain plan step 5): the ground last stood on, so the
+                # death-fall thresholds measure from the edge you went off (a +6 edge
+                # ramp locked controls 11 below it, not 5). 0 on flat arenas = as before
+                if beetles[slot].on_ground and floor_y_by_slot[slot] > -100.0:
+                    beetles[slot].fall_ref = floor_y_by_slot[slot] if TERRAIN_ON else 0.0
                 # AIRBORNE HYSTERESIS (2026-07-20 smoothness audit): six
                 # combat/feel gates used bare air_gap ~ 1.0 cutoffs that all
                 # flipped together every substep for a beetle skimming at
