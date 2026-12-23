@@ -8882,6 +8882,16 @@ def terrain_sample(x, z):
     return float((h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz)
 
 
+def _spawn_ground(x, z):
+    """Terrain ground height at a spawn point (0 on flat arenas): respawn drops
+    and the assembly ghost start 16.5 above THIS, not above y = 0 (drain landings
+    sit at ~+14 - a fixed 16.5 barely dropped, higher ground spawned inside it)."""
+    if not TERRAIN_ON:
+        return 0.0
+    g = terrain_sample(x, z)
+    return float(g) if g > -100.0 else 0.0
+
+
 def _dust_ground(x, z):
     """(ground height, slope x, slope z) under a foot for dust: the terrain on
     terrain arenas, (0, 0, 0) on flat ones (dust spawned at height 0 hid inside
@@ -31274,7 +31284,7 @@ try:
                     else:
                         # Normal mode - spawn directly
                         beetles[slot].x = spawn_x
-                        beetles[slot].y = 16.5  # Drop from above
+                        beetles[slot].y = 16.5 + _spawn_ground(spawn_x, spawn_z)  # Drop from above (terrain: above the ground there)
                         beetles[slot].z = spawn_z
                         beetles[slot].vx = 0.0
                         beetles[slot].vy = 0.0
@@ -34822,7 +34832,7 @@ try:
                 # facing the spawn rotation, at the exact 16.5 drop-in render
                 # height — seamless handoff (user-verified match)
                 _asx, _asz, _asrot = assembly_spawn[slot]
-                render_beetle_assembly_fast(slot, _asx, 16.5 + RENDER_Y_OFFSET, _asz, progress, _asrot)
+                render_beetle_assembly_fast(slot, _asx, 16.5 + _spawn_ground(_asx, _asz) + RENDER_Y_OFFSET, _asz, progress, _asrot)
 
     # Render ball assembly animation (voxel rain effect) — per ball (MB4),
     # each ghost forms at ITS ball's own spawn point

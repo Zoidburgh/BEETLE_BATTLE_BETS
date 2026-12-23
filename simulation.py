@@ -1162,7 +1162,10 @@ ARENAS = {
                    spawn=((-10.0, 0.0), (10.0, 0.0)), respawn=((-10.0, 0.0), (10.0, 0.0))),
     # DRAIN: a funnel - ring footprint (outer r, hole hole_r): ground falls from
     # +8 at the rim to 0 at the central hole, with 3 spiral grooves; flat landings
-    'drain':  dict(kind=8, r=44.0, hole_r=12.0, terrain='drain', rim=12.0,   # (user: deeper, bigger hole; were 8 / 8)
+    # (2026-12-23 user: a real DRAIN - gentle at the rim, bending steeper toward the
+    # hole, a smooth steep wall into it; the whole funnel raised for room: rim +16,
+    # profile 1 - (1 - t)^4, steepest 2.0 at the hole edge; hole r 12 -> 13)
+    'drain':  dict(kind=8, r=44.0, hole_r=13.0, terrain='drain', rim=16.0, bend=4.0,
                    spawn=((-26.0, 0.0), (26.0, 0.0)), respawn=((-26.0, 0.0), (26.0, 0.0))),
     # HALFPIPE: flat channel floor (|z| < 10) running east-west, walls curving up
     # (cubic: steeper toward the lip) to +18 north / +8 south (camera side)
@@ -1284,7 +1287,8 @@ def terrain_height_grid(name=None):
     elif a['terrain'] == 'drain':
         rho = _np.hypot(X, Z)
         hr = a['hole_r']
-        base = a.get('rim', 8.0) * _np.clip((rho - hr) / (a['r'] - hr), 0.0, 1.0)
+        tt = _np.clip((rho - hr) / (a['r'] - hr), 0.0, 1.0)
+        base = a.get('rim', 8.0) * (1.0 - (1.0 - tt) ** a.get('bend', 1.0))   # bends steeper toward the hole
         # 3 spiral grooves winding down to the hole (phase turns with radius)
         th = _np.arctan2(Z, X)
         grooves = 0.7 * _np.cos(3.0 * th - 2.0 * _np.pi * rho / 14.0)
@@ -1292,7 +1296,8 @@ def terrain_height_grid(name=None):
         h = base + grooves * fade
         for sx_, sz_ in a['spawn']:       # flat landings at the spawns
             pad = _smooth01(1.0 - (_np.hypot(X - sx_, Z - sz_) - 4.0) / 4.0)
-            hp = a.get('rim', 8.0) * (_np.hypot(sx_, sz_) - hr) / (a['r'] - hr)
+            tp = (_np.hypot(sx_, sz_) - hr) / (a['r'] - hr)
+            hp = a.get('rim', 8.0) * (1.0 - (1.0 - tp) ** a.get('bend', 1.0))
             h = h * (1.0 - pad) + hp * pad
     elif a['terrain'] == 'halfpipe':
         apo = a['r'] * _np.cos(_np.pi / 6.0)
@@ -1304,7 +1309,8 @@ def terrain_height_grid(name=None):
         # (2026-12-23 user: ridge twice as tall AND wide - +10, base half-width 12,
         # same 1.0 side slope)
         spine = _np.clip(10.0 - _np.maximum(0.0, _np.abs(X) - 2.0) * 1.0, 0.0, 10.0)
-        dip = 0.8 * (_smooth01(1.0 - _np.abs(Z - 14.0) / 7.0) + _smooth01(1.0 - _np.abs(Z + 14.0) / 7.0))
+        # passes widened 2026-12-23 (user: a few voxels): half-width 7 -> 10
+        dip = 0.8 * (_smooth01(1.0 - _np.abs(Z - 14.0) / 10.0) + _smooth01(1.0 - _np.abs(Z + 14.0) / 10.0))
         h = spine * (1.0 - _np.clip(dip, 0.0, 0.8))
     h = _np.clip(h, TERRAIN_MIN_H, TERRAIN_MAX_H)
     foot = TERRAIN_FOOT_MASK.get(name)
