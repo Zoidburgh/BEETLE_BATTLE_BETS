@@ -8933,6 +8933,29 @@ def terrain_sample(x, z):
     return float((h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz)
 
 
+def _seat_beetles_on_terrain():
+    """ARENA SWITCH onto terrain (2026-12-24, clip_trace): beetles kept the flat
+    stage's height (y ~1) with the new ground 12-14 above them - they started
+    BURIED and climbed out 1.2 per step. Stand each one on the ground under its
+    feet, tilted with it (the rest height the feet support gives)."""
+    if not TERRAIN_ON:
+        return
+    for b in beetles:
+        if not b.active or b.is_falling:
+            continue
+        sup = terrain_support(b)
+        if sup is None:
+            continue
+        _ch, gx, gz, cy = sup
+        y_rest = cy + 0.5 + getattr(b, '_y_above_low', 0.9)
+        if b.y < y_rest:
+            b.y = b.prev_y = y_rest
+            b.vy = 0.0
+            b.pitch = b.prev_pitch = math.atan(gx)
+            b.roll = b.prev_roll = -math.atan(gz)
+            b._slope_follow_prev = (b.pitch, b.roll)
+
+
 def _spawn_ground(x, z):
     """Terrain ground height at a spawn point (0 on flat arenas): respawn drops
     and the assembly ghost start 16.5 above THIS, not above y = 0 (drain landings
@@ -18269,6 +18292,7 @@ def update_pending_arena_switch(dt):
             simulation.render_bowl_perimeter()
             simulation.clear_goal_pit_floor()
         build_floor_height_cache()
+        _seat_beetles_on_terrain()
         renderer.invalidate_static_extract()  # arena rebuild = static voxels may have been added
     else:
         # Still waiting
@@ -33369,6 +33393,19 @@ try:
                         _pole_low = 'off'
                         lowest_point = floor_y_by_slot[slot] + _lp_clear[slot][0]
                         beetles[slot]._clr_part = _lp_clear[slot][1]
+                    elif TERRAIN_ON and slot in _lp_clear and floor_y_by_slot[slot] > -100.0 \
+                            and not getattr(beetles[slot], '_ts_ok', False):
+                        # EDGE-OWNED (center over the void, the old edge system supplies
+                        # ONE floor height - the rim's) - KEEP THE GROUND CHECK TOO: where
+                        # the ground rises behind the lip (funnel hole wall) the legs on it
+                        # sank 5-9 in, then climbed out 1.2/step once the center was back
+                        # over floor (clip_trace 2026-12-24). Parts over the void are not
+                        # counted; the edge support/tipping logic is unchanged
+                        _lpc = floor_y_by_slot[slot] + _lp_clear[slot][0]
+                        if _lpc < lowest_point:
+                            lowest_point = _lpc
+                            _pole_low = 'off'
+                            beetles[slot]._clr_part = _lp_clear[slot][1]
                     elif TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False):
                         # EXACT lowest point on terrain: the kernel starts from int(y), so
                         # the measured lowest point only moved in WHOLE voxels -> a resting
