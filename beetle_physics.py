@@ -12973,7 +12973,8 @@ def make_lowest_point_batch_kernel():
                              y3: ti.f32, r3: ti.f32, p3: ti.f32, q3: ti.f32,
                              x0: ti.f32, z0: ti.f32, x1: ti.f32, z1: ti.f32,
                              x2: ti.f32, z2: ti.f32, x3: ti.f32, z3: ti.f32,
-                             h0: ti.i32, h1: ti.i32, h2: ti.i32, h3: ti.i32, terrain: ti.i32):
+                             h0: ti.i32, h1: ti.i32, h2: ti.i32, h3: ti.i32, terrain: ti.i32,
+                             horn_air: ti.i32):
         for s in range(4):
             lowest_point_batch[s] = 9999.0
             lowest_clear_batch[s] = 9999.0
@@ -13043,6 +13044,12 @@ def make_lowest_point_batch_kernel():
                         if hty == 3:
                             is_horn = local_x >= 2.0 and ti.abs(local_z) > 2.0
                         if hty == 6:
+                            is_horn = False
+                        # AIRBORNE / TUMBLING (not on_ground): the horn rear-up check
+                        # is off, so the horn counts like any part - it lands on
+                        # the ground instead of passing through (flat arenas
+                        # already count every voxel; 2026-12-23 dunes tumble clip)
+                        if (horn_air & ti.static(1 << slot)) != 0:
                             is_horn = False
                         if not is_horn:
                             gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
@@ -27254,7 +27261,7 @@ spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 
 # (boot_time_plan.md 2026-12-17: dropped check_floor_collision — replaced by the
 # numpy probe_floor_height, never called — and calculate_beetle_lowest_point,
 # an alias of lowest_point_kernels[0] already warmed in the per-slot loop)
-lowest_point_batch_kernel(0, *([0.0] * 16), *([0.0] * 8), 0, 0, 0, 0, 0)
+lowest_point_batch_kernel(0, *([0.0] * 16), *([0.0] * 8), 0, 0, 0, 0, 0, 0)
 clear_ufo_bounded(0.0, -100.0, 0.0)
 place_ufo_kernel(0.0, -100.0, 0.0, 0.0)
 clear_ufo_beam_bounded(0.0, 0.0, 30.0)
@@ -33195,7 +33202,11 @@ try:
                     _lp_args += [0.0, 0.0, 0.0, 0.0]
                     _lp_xz += [0.0, 0.0]
                     _lp_ht.append(0)
-            lowest_point_batch_kernel(_lp_mask, *_lp_args, *_lp_xz, *_lp_ht, 1 if TERRAIN_ON else 0)
+            _lp_air = 0      # slots whose horn counts in the clearance (not grounded)
+            for _s in _lp_slots:
+                if not beetles[_s].on_ground:
+                    _lp_air |= 1 << _s
+            lowest_point_batch_kernel(_lp_mask, *_lp_args, *_lp_xz, *_lp_ht, 1 if TERRAIN_ON else 0, _lp_air)
             _lp_np = lowest_point_batch.to_numpy()
             if TERRAIN_ON:
                 _lc_np = lowest_clear_batch.to_numpy()
