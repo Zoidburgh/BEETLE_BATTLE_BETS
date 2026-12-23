@@ -1552,7 +1552,7 @@ class NetworkManager:
                     'star_mode': star_mode >= 1,
             'star_variant': {2: 'tristar', 3: 'clover', 4: 'hexagon', 5: 'gear', 6: 'bubbles', 7: 'lily', 8: 'slope_test',
                             9: 'crater', 10: 'koth', 11: 'tilt', 12: 'dunes', 13: 'ridge',
-                            14: 'saddle', 15: 'drain', 16: 'halfpipe'}.get(star_mode, 'star'),  # v9/v10/v14/v15/v16
+                            14: 'saddle', 15: 'funnel', 16: 'halfpipe'}.get(star_mode, 'star'),  # v9/v10/v14/v15/v16
                     'bomb_mode': bomb_mode == 1,
                     'mine_mode': (mine_mode & 1) != 0,
             'chain_mine_mode': (mine_mode & 2) != 0,   # v12

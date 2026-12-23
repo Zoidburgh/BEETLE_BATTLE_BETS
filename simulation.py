@@ -1160,12 +1160,11 @@ ARENAS = {
     # at once; high (hard) east/west edges, low (slide-off) north/south edges
     'saddle': dict(kind=6, r=44.0, terrain='saddle',
                    spawn=((-10.0, 0.0), (10.0, 0.0)), respawn=((-10.0, 0.0), (10.0, 0.0))),
-    # DRAIN: a funnel - ring footprint (outer r, hole hole_r): ground falls from
-    # +8 at the rim to 0 at the central hole, with 3 spiral grooves; flat landings
-    # (2026-12-23 user: a real DRAIN - gentle at the rim, bending steeper toward the
-    # hole, a smooth steep wall into it; the whole funnel raised for room: rim +16,
-    # profile 1 - (1 - t)^4, steepest 2.0 at the hole edge; hole r 12 -> 13)
-    'drain':  dict(kind=8, r=44.0, hole_r=13.0, terrain='drain', rim=16.0, bend=4.0,
+    # FUNNEL (was 'drain'; 2026-12-23 user: "just think funnel"): ring footprint
+    # (outer r, hole hole_r), ONE smooth surface from +16 at the rim down to the
+    # central hole; the slope increases toward the hole (profile 1 - (1 - t)^4.6:
+    # flat at the rim, 2.4 at the hole edge) so the hole is basically walled
+    'funnel': dict(kind=8, r=44.0, hole_r=13.0, terrain='funnel', rim=16.0, bend=4.6,
                    spawn=((-26.0, 0.0), (26.0, 0.0)), respawn=((-26.0, 0.0), (26.0, 0.0))),
     # HALFPIPE: flat channel floor (|z| < 10) running east-west, walls curving up
     # (cubic: steeper toward the lip) to +18 north / +8 south (camera side)
@@ -1173,7 +1172,7 @@ ARENAS = {
                      spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-20.0, 0.0), (20.0, 0.0))),
 }
 
-TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'drain', 'halfpipe')
+TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe')
 SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test') + TERRAIN_PROTOTYPES
 TERRAIN_MIN_H = -2.0     # terrain voxels live in grid rows 31..57 (builders clear 30..40;
 TERRAIN_MAX_H = 24.0     # clear_terrain_high_rows wipes 41..60 on every arena switch)
@@ -1284,21 +1283,10 @@ def terrain_height_grid(name=None):
         # (2026-12-23 user: the down-sloping sides a bit steeper - z term x1.5;
         # whole saddle +3 so the low edges still reach ~-2 instead of clipping)
         h = 7.0 + 0.005 * X * X - 0.0062 * Z * Z
-    elif a['terrain'] == 'drain':
-        rho = _np.hypot(X, Z)
-        hr = a['hole_r']
-        tt = _np.clip((rho - hr) / (a['r'] - hr), 0.0, 1.0)
-        base = a.get('rim', 8.0) * (1.0 - (1.0 - tt) ** a.get('bend', 1.0))   # bends steeper toward the hole
-        # 3 spiral grooves winding down to the hole (phase turns with radius)
-        th = _np.arctan2(Z, X)
-        grooves = 0.7 * _np.cos(3.0 * th - 2.0 * _np.pi * rho / 14.0)
-        fade = _smooth01((rho - hr - 1.0) / 4.0) * _smooth01((a['r'] - 1.0 - rho) / 4.0)
-        h = base + grooves * fade
-        for sx_, sz_ in a['spawn']:       # flat landings at the spawns
-            pad = _smooth01(1.0 - (_np.hypot(X - sx_, Z - sz_) - 4.0) / 4.0)
-            tp = (_np.hypot(sx_, sz_) - hr) / (a['r'] - hr)
-            hp = a.get('rim', 8.0) * (1.0 - (1.0 - tp) ** a.get('bend', 1.0))
-            h = h * (1.0 - pad) + hp * pad
+    elif a['terrain'] == 'funnel':
+        # one smooth surface, steepening toward the hole
+        tt = _np.clip((_np.hypot(X, Z) - a['hole_r']) / (a['r'] - a['hole_r']), 0.0, 1.0)
+        h = a['rim'] * (1.0 - (1.0 - tt) ** a['bend'])
     elif a['terrain'] == 'halfpipe':
         apo = a['r'] * _np.cos(_np.pi / 6.0)
         t = _np.clip((_np.abs(Z) - 10.0) / (apo - 10.0), 0.0, 1.0)
@@ -1511,7 +1499,7 @@ ARENA_REF_EXTENT = {
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
     'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0, 'lily': 38.0, 'slope_test': 38.0,
     'crater': 38.0, 'koth': 38.0, 'tilt': 38.0, 'dunes': 38.0, 'ridge': 38.0,   # terrain prototypes (hazards scale with r/38)
-    'saddle': 38.0, 'drain': 38.0, 'halfpipe': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
+    'saddle': 38.0, 'funnel': 38.0, 'halfpipe': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
