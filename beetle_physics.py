@@ -34203,7 +34203,11 @@ try:
         # Leg dust
         leg_len = getattr(window, ('leg_length_value', 'red_leg_length_value')[slot], 8) if slot < 2 else 8
         stagger_scale = leg_len / 6.0  # Scale stagger based on leg length (6 is min)
-        if b.active and b.y < 5.0:  # Only when on/near ground (within 5 voxels)
+        # Only when on/near ground (within 5 voxels) - measured from the ground
+        # UNDER the beetle on terrain (absolute y < 5 meant no dust anywhere above
+        # ~+3.6: the saddle middle, tilt board, KOTH, halfpipe walls)
+        _dust_gy = _dust_ground(b.x, b.z)[0]
+        if b.active and b.y - _dust_gy < 5.0:
             # Walking: legs kick dust on touchdown (back legs when forward, front legs when backward)
             if b.is_moving and not b.is_rotating_only:
                 # Scale dust with ACTUAL speed (2026-07-17: was hold-bonus
