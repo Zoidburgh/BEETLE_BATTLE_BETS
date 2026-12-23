@@ -1463,6 +1463,17 @@ def _surface_y(wx: ti.f32, wz: ti.f32) -> ti.f32:
 
 
 @ti.func
+def _th_ext(i: ti.i32, k: ti.i32, h: ti.f32) -> ti.f32:
+    """A cell's height, or (missing / off-grid) the ground continued past the edge."""
+    out = h
+    if h <= -500.0:
+        ci = ti.max(0, ti.min(127, i))
+        ck = ti.max(0, ti.min(127, k))
+        out = terrain_h_ext[ci, ck]
+    return out
+
+
+@ti.func
 def _smooth_corner(i: ti.i32, k: ti.i32, sx: ti.i32, sz: ti.i32) -> ti.math.vec2:
     """(draw y, slope shade) of the smooth terrain at cell (i, k)'s corner toward
     (sx, sz) = +-1: height = mean of the up-to-4 cells sharing the corner; shade
@@ -1486,24 +1497,15 @@ def _smooth_corner(i: ti.i32, k: ti.i32, sx: ti.i32, sz: ti.i32) -> ti.math.vec2
         s += hd
         n += 1.0
     h = s / ti.max(n, 1.0)
-    gx = 0.0
-    nx = 0.0
-    gz = 0.0
-    nz = 0.0
-    if ha > -500.0 and hb > -500.0:
-        gx += (hb - ha) * float(sx)
-        nx += 1.0
-    if hc > -500.0 and hd > -500.0:
-        gx += (hd - hc) * float(sx)
-        nx += 1.0
-    if ha > -500.0 and hc > -500.0:
-        gz += (hc - ha) * float(sz)
-        nz += 1.0
-    if hb > -500.0 and hd > -500.0:
-        gz += (hd - hb) * float(sz)
-        nz += 1.0
-    gx = gx / ti.max(nx, 1.0)
-    gz = gz / ti.max(nz, 1.0)
+    # SLOPE SHADE from all 4 cells - a missing (void) cell takes the ground
+    # continued past the edge: from the existing cells alone, a corner at a steep
+    # edge read as flatter = shaded LIGHTER (light fans at the funnel's hole)
+    ea = _th_ext(i, k, ha)
+    eb = _th_ext(i + sx, k, hb)
+    ec = _th_ext(i, k + sz, hc)
+    ed = _th_ext(i + sx, k + sz, hd)
+    gx = 0.5 * ((eb - ea) + (ed - ec)) * float(sx)
+    gz = 0.5 * ((ec - ea) + (ed - eb)) * float(sz)
     nrm = ti.math.vec3(-gx, 1.0, -gz).normalized()
     L = ti.math.vec3(TERRAIN_LIGHT[0], TERRAIN_LIGHT[1], TERRAIN_LIGHT[2])
     shade = ti.math.clamp(nrm.dot(L) / L[1], TERRAIN_SHADE_MIN, TERRAIN_SHADE_MAX)
@@ -2273,10 +2275,17 @@ def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
                                 floor_vertices[sb + 1] = ti.math.vec3(px[qn], py[qn] - SKIRT_DEPTH, pz[qn])
                                 floor_vertices[sb + 2] = ti.math.vec3(px[qn], py[qn], pz[qn])
                                 floor_vertices[sb + 3] = ti.math.vec3(px[q], py[q], pz[q])
-                                dark = ti.math.vec3(pr[q], pg[q], pb[q]) * SKIRT_SHADE
+                                # colored PER END (blends along the piece): one flat color per
+                                # piece took the stone texture at one end -> neighbours
+                                # differed = vertical stripes in the skirt band
+                                dk_a = ti.math.vec3(pr[q], pg[q], pb[q]) * SKIRT_SHADE
+                                dk_b = ti.math.vec3(pr[qn], pg[qn], pb[qn]) * SKIRT_SHADE
+                                floor_colors[sb + 0] = dk_a
+                                floor_colors[sb + 1] = dk_b
+                                floor_colors[sb + 2] = dk_b
+                                floor_colors[sb + 3] = dk_a
                                 for v4 in ti.static(range(4)):
                                     floor_normals[sb + v4] = up
-                                    floor_colors[sb + v4] = dark
 
 
 # ============================================================================
