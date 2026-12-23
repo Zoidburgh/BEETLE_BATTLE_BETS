@@ -34256,6 +34256,8 @@ try:
         p_rotating = (p_inputs & INPUT_LEFT) or (p_inputs & INPUT_RIGHT)
         p_moving = (p_inputs & INPUT_FORWARD) or (p_inputs & INPUT_BACKWARD)
         p_speed = math.sqrt(b.vx**2 + b.vz**2)
+        # time continuously airborne (latched flag) - gates the leg paddle below
+        b._air_anim_t = (getattr(b, '_air_anim_t', 0.0) + frame_dt) if getattr(b, 'airborne_h', False) else 0.0
 
         # Check if rotating without moving forward/backward
         if p_rotating and not p_moving:
@@ -34288,9 +34290,14 @@ try:
             # opponent (shoving matches!) or paddling mid-air with drive
             # nerfed. Holding a key now guarantees a scramble-rate minimum;
             # direction comes from the KEY when velocity is too small to trust
-            # Grounded shove-scramble 3.0; AIRBORNE paddle much faster (a
-            # launched beetle pumping its legs reads frantic, not strolling)
-            _anim_floor = 9.0 if getattr(b, 'air_gap', 0.0) > 1.0 else 3.0
+            # Grounded shove-scramble 3.0; AIRBORNE paddle faster (a launched
+            # beetle pumping its legs reads frantic, not strolling).
+            # 2026-12-24 (user: legs spazzing around KOTH / slopes): was a raw
+            # 'air_gap > 1.0' test - on slopes the gap flickers over 1 for a few
+            # steps at crests / downhill, toggling 3 <-> 9 = stuttering legs. Now
+            # the latched airborne flag (hysteresis) AND 0.15s in the air first;
+            # paddle 9 -> 6
+            _anim_floor = 6.0 if getattr(b, '_air_anim_t', 0.0) >= 0.15 else 3.0
             _anim_speed = p_speed
             if p_moving and _anim_speed < _anim_floor:
                 _anim_speed = _anim_floor
