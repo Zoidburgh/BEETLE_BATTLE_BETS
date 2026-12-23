@@ -17083,6 +17083,20 @@ def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
 
         simulation.debris_pos[idx] += simulation.debris_vel[idx] * dt
 
+        # TERRAIN (2026-12-23): falling particles LAND on the ground instead of
+        # passing into it (dust kicked along a steep halfpipe wall curved down
+        # into the wall and fell through the board). Only gravity particles;
+        # floating ones (tornado, buoyant, smoke, sparks) untouched. Flat: off
+        if renderer.terrain_floor_mode[None] == 1 and simulation.debris_vortex[idx] == 0:
+            pp = simulation.debris_pos[idx]
+            gh = _ground_bilinear(pp.x, pp.z)
+            if gh > -500.0:
+                ground_y = RENDER_Y_OFFSET + gh + 0.45
+                if pp.y < ground_y:
+                    simulation.debris_pos[idx].y = ground_y
+                    vv = simulation.debris_vel[idx]
+                    simulation.debris_vel[idx] = ti.math.vec3(vv.x * 0.85, ti.max(vv.y, 0.0), vv.z * 0.85)
+
 @ti.kernel
 def cleanup_dead_debris():
     """Remove dead particles by compacting array (serial due to compaction)"""
