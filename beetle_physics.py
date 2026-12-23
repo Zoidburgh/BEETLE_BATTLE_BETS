@@ -8886,6 +8886,9 @@ def build_floor_height_cache():
         floor_height_np = _tg.copy()
         floor_height_cache.from_numpy(floor_height_np)
         TERRAIN_ON = True
+        # renderer column-height map (top floor row per column; -1 = no floor)
+        renderer.terrain_col_top.from_numpy(
+            np.where(_tg > -500.0, 33 + np.rint(_tg), -1).astype(np.int32))
     else:
         TERRAIN_ON = False
     renderer.terrain_floor_mode[None] = 1 if TERRAIN_ON else 0   # terrain floor mesh path
@@ -17935,6 +17938,7 @@ def update_pending_arena_switch(dt):
         # Execute the arena switch now
         pending_arena_switch = None
         _arena_event(f"arena switch EXECUTED: {mode_name}")
+        simulation.clear_terrain_high_rows()   # tall terrain columns must not survive a switch
 
         if mode_name == 'normal':
             simulation.init_beetle_arena()
@@ -30202,7 +30206,10 @@ try:
                                                        # normal death fall at once (explosion/life/respawn intact)
             if (beetles[slot].active and not beetles[slot].is_falling
                     and beetles[slot].y < POINT_OF_NO_RETURN + getattr(beetles[slot], 'fall_ref', 0.0)
-                    and geyser_save_t[slot] <= 0.0):
+                    and geyser_save_t[slot] <= 0.0
+                    # TERRAIN: a death fall only starts with NO floor under you (dropping
+                    # off a cliff onto board floor read as '5 below the ledge' = death)
+                    and (not TERRAIN_ON or getattr(beetles[slot], 'no_floor_below', False))):
                 beetles[slot].is_falling = True
                 edge_lip_time[slot] = 0.0  # respawn starts with no 'was tipping' latch
                 print(f"BEETLE {slot} IS FALLING!")
@@ -30717,7 +30724,7 @@ try:
         for slot in range(active_player_count):
             b = beetles[slot]
             if (is_host_or_local and b.is_falling and not b.has_exploded
-                    and b.y < EXPLOSION_TRIGGER_Y + getattr(b, 'fall_ref', 0.0)):
+                    and b.y < EXPLOSION_TRIGGER_Y):   # same level for every fall (higher edge = longer fall)
                 # Start explosion - store position
                 b.explosion_pos_x = b.x
                 b.explosion_pos_y = b.y + 30.0
@@ -30769,7 +30776,7 @@ try:
                 print(f"BEETLE {slot} EXPLOSION STARTED! (debris: {simulation.num_debris[None]})")
 
             # Guest-side explosion (triggered after receiving death event from host)
-            if b.guest_death_falling and not b.has_exploded and b.y < EXPLOSION_TRIGGER_Y + getattr(b, 'fall_ref', 0.0):
+            if b.guest_death_falling and not b.has_exploded and b.y < EXPLOSION_TRIGGER_Y:
                 b.explosion_pos_x = b.x
                 b.explosion_pos_y = b.y + 30.0
                 b.explosion_pos_z = b.z
@@ -30968,7 +30975,7 @@ try:
         # This prevents desync where guest sees death that host doesn't
         if is_host_or_local:
             for slot in range(active_player_count):
-                if beetles[slot].active and beetles[slot].y < FALL_DEATH_Y + getattr(beetles[slot], 'fall_ref', 0.0):
+                if beetles[slot].active and beetles[slot].y < FALL_DEATH_Y:
                     beetles[slot].active = False
                     print(f"BEETLE {slot} FELL INTO THE ABYSS!")
                     simulation.trigger_stadium_excitement()

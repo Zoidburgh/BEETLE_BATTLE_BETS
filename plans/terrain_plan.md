@@ -158,3 +158,50 @@ Steps:
 Risks: animated legs vs the static leg cache (small); a deciding voxel switching
 between parts on bumpy ground (height-only + the 1.2 cap keeps it a push, not a
 pop). Perf: same pass + 4 reads per voxel, measured in the log.
+
+## Interior cliffs (2026-12-23, DESIGN - user wants to test them after all)
+
+Test feature: SLOPE TEST north plateau (+6) now ends in a sheer cliff at x = 20
+over open floor (x 20..35). Climb the ramp to walk/charge off it; approach the
+face from the floor side.
+
+**Today (baseline)**: walking off = you hang on while ANY leg/body voxel is over
+the top (edge tipping only knows void), then drop straight down and land fine
+(fall_ref follows the ground under you, so it's not a death fall). Walking in
+from below = popped up the cliff (floor push up to 1.2/step) unless a long
+horn hits the face first (rear-up cap 28 deg -> horn wall).
+
+**A. Stopping - steep faces push SIDEWAYS** (do first):
+- Build a per-cell "too steep" mask + slope-direction field with the height map
+  (Taichi fields, terrain arenas only; > 45 deg = steep).
+- In the clearance pass: a body/leg/tip voxel that is in the ground over a
+  STEEP cell whose ground is clearly above the beetle's support is a FACE
+  contact: it does not count toward the vertical push; instead it adds a
+  horizontal push-out along the face's downhill direction (depth-weighted).
+- Python: remove velocity into the face + a capped positional nudge out.
+- Horns stay out (rear-up owns them; a long horn poking a face is acceptable).
+- Result: bump into cliffs from any angle, slide along them; gentle slopes
+  unaffected (no steep cells).
+
+**B. Falling off - big drops act like the board edge** (after A is tested):
+- The edge system (edge-near, COG support, lip scans, tipping kernel shape
+  fallback) treats "void" as floor <= -100. Generalize per beetle: ground more
+  than ~2 below the ground it stands on (fall_ref) counts as an edge.
+- Result: walking off a cliff tips you over it like the board edge (same tuned
+  timing/hinge), then you land on the floor below instead of dying.
+- Risk: touches the most-tuned system; flat arenas must stay byte-identical.
+
+Perf: A adds 1 field read per voxel in the existing pass; B reuses the edge
+system's scans with a per-beetle reference height.
+
+## ARENA DESIGN RULES for terrain (user, 2026-12-23 - after testing)
+
+- **Interior slopes: max 2.5 height per voxel (~68 deg).** Climbable, hard but
+  worth it, reads naturally (tested: the plateau sides + the steep drop).
+  Interior sheer cliffs / walls / pillars: NOT used (a 20-high sheer face popped
+  you up from below; the sideways-push "cliff face" system was built + reverted).
+- **Sides facing OFF the board edge can be fully vertical** (falling off works;
+  deaths only start over the void, burst/removal at fixed levels).
+- Small domes/bumps are fine (per-voxel clearance fixed the pop).
+- Tall terrain: up to +24 (cleanup on arena switch covers rows 41-60); floor
+  quads cap 4800 - a 68 deg face costs a riser per cell, check the count.

@@ -1133,8 +1133,17 @@ ARENAS = {
 }
 
 SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test')
-TERRAIN_MIN_H = -2.0     # terrain voxels live in grid rows 31..40 (every arena builder clears 30..40)
-TERRAIN_MAX_H = 7.0
+TERRAIN_MIN_H = -2.0     # terrain voxels live in grid rows 31..57 (builders clear 30..40;
+TERRAIN_MAX_H = 24.0     # clear_terrain_high_rows wipes 41..60 on every arena switch)
+
+
+@ti.kernel
+def clear_terrain_high_rows():
+    """Wipe floor voxels above the rows every arena builder clears (41..60):
+    only terrain arenas put floor there, and it must not survive a switch."""
+    for i, j, k in ti.ndrange(n_grid, (41, 61), n_grid):
+        if voxel_type[i, j, k] == CONCRETE or voxel_type[i, j, k] == SLIPPERY:
+            voxel_type[i, j, k] = EMPTY
 
 
 def _smooth01(t):
@@ -1159,12 +1168,17 @@ def terrain_height_grid(name=None):
         # NORTH RAMP (band along x): gentle 0.12 rise, steep 0.35 rise, +6
         # plateau, 0.35 descent; flat top |z-26|<=9, sides over 8 (z 9..43)
         # (2026-12-22: real stances are ~22 wide -> flat top 18 wide, plateau +6)
-        prof = _np.piecewise(X, [X < -34.0, (X >= -34.0) & (X < -8.0), (X >= -8.0) & (X < 0.0),
-                                 (X >= 0.0) & (X < 8.0), (X >= 8.0) & (X < 25.0), X >= 25.0],
-                             [0.0, lambda x: (x + 34.0) * 0.12, lambda x: 3.12 + (x + 8.0) * 0.35,
-                              6.0, lambda x: 6.0 - (x - 8.0) * 0.35, 0.0])
-        prof = _np.clip(prof, 0.0, 6.0)
-        side = _np.clip(1.0 - (_np.abs(Z - 26.0) - 9.0) / 8.0, 0.0, 1.0)
+        # (2026-12-23: the plateau ends in a SHEER CLIFF at x = 20 over open floor;
+        # doubled to 12, then LENGTHENED to a 20-high cliff with no steeper slopes:
+        # gentle 0.24 from x -34, steep 0.7 from x -10.5, +20 plateau x 10..20)
+        # (the sheer cliff is now a STEEP DROP like the plateau's sides: 20 down over
+        # 8 voxels, 2.5 per voxel ~68 deg - user test, 2026-12-23)
+        prof = _np.piecewise(X, [X < -34.0, (X >= -34.0) & (X < -10.5), (X >= -10.5) & (X < 10.0),
+                                 (X >= 10.0) & (X < 20.0), (X >= 20.0) & (X < 28.0), X >= 28.0],
+                             [0.0, lambda x: (x + 34.0) * 0.24, lambda x: 5.64 + (x + 10.5) * 0.7,
+                              20.0, lambda x: 20.0 - (x - 20.0) * 2.5, 0.0])
+        prof = _np.clip(prof, 0.0, 20.0)
+        side = _np.clip(1.0 - (_np.abs(Z - 26.0) - 9.0) / 8.0, 0.0, 1.0)   # (back next to the north rim: tests a tall ledge AT the board edge)
         h = _np.maximum(h, prof * side)
         # SOUTH EDGE RAMP: rises toward the -z board edge, HIGHEST (+6) AT THE EDGE
         er = _np.clip((-Z - 16.0) / (43.3 - 16.0), 0.0, 1.0) * 6.0
@@ -2010,6 +2024,7 @@ def init_shape_arena(name):
     """CLOVER / HEXAGON / GEAR / BUBBLES / LILY PADS (see ARENAS)."""
     global CURRENT_ARENA
     CURRENT_ARENA = name
+    clear_terrain_high_rows()       # a previous terrain build's tall columns
     if name == 'lily':
         upload_lily_pads()
     _k, _a0, _a1, _a2, _a3, _a4, _a5, _a6 = shape_params(name)
@@ -2032,6 +2047,7 @@ def warm_shape_arena():
                        float(_a6), 1)
     import numpy as _np
     _apply_terrain_voxels(_np.zeros((128, 128), dtype=_np.int32), 1)   # compile the terrain writer too
+    clear_terrain_high_rows()                                          # and the tall-column cleanup
 
 
 def init_star_arena(name='star'):

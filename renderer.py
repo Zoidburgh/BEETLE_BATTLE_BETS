@@ -87,7 +87,7 @@ owner_frac_offset = ti.Vector.field(3, dtype=ti.f32, shape=10)  # 0-3 beetles, 4
 # Capacity kept tight: scene.mesh() uploads the FULL vertex buffer every frame
 # regardless of vertex_count, so slack costs milliseconds. Observed peak across
 # arenas ~1500 quads; render() warns if a rebuild ever overflows this.
-MAX_FLOOR_QUADS = 4000
+MAX_FLOOR_QUADS = 4800   # 4000 -> 4800 (2026-12-23: the slope test's 20-high cliff needed 3981; big-floor arenas only)
 MAX_FLOOR_VERTS = MAX_FLOOR_QUADS * 4
 
 # Sky dome vertices ride in the TAIL of the floor mesh fields (indices
@@ -1198,18 +1198,21 @@ def set_num_shadows(count):
 
 # TERRAIN floor mode (slope arenas): set by beetle_physics.build_floor_height_cache
 terrain_floor_mode = ti.field(ti.i32, shape=())
-TERRAIN_J_LO = 31      # terrain voxels live in grid rows 31..40 (world -2..+7)
-TERRAIN_J_HI = 40
+TERRAIN_J_LO = 31      # terrain voxels live in grid rows 31..57 (world -2..+24)
+TERRAIN_J_HI = 57       # (+24 max terrain height)
+# COLUMN-HEIGHT MAP (2026-12-23): top floor row per column, filled when terrain is
+# built (beetle_physics.build_floor_height_cache) - one read instead of scanning
+# every height row, so floor-mesh cost doesn't grow with terrain height
+terrain_col_top = ti.field(ti.i32, shape=(128, 128))
 
 
 @ti.func
 def _col_top_j(voxel_field: ti.template(), i: ti.i32, k: ti.i32) -> ti.i32:
-    """Top floor row of column (i, k) in the terrain band, -1 = no floor."""
+    """Top floor row of column (i, k) in the terrain band, -1 = no floor
+    (the precomputed column-height map; voxel_field kept for the call sites)."""
     top = -1
-    for jj in range(TERRAIN_J_LO, TERRAIN_J_HI + 1):
-        vt = voxel_field[i, jj, k]
-        if vt == 2 or vt == 21:      # CONCRETE / SLIPPERY
-            top = jj
+    if 0 <= i < 128 and 0 <= k < 128:
+        top = terrain_col_top[i, k]
     return top
 
 
