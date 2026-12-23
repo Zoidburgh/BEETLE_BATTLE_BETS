@@ -33138,7 +33138,12 @@ try:
                     # horn check + tilt-follow OFF -> tilt dropped -> horn back in (loop)
                     _grounded = _th > -100.0 and _tb.on_ground
                     _tb._tr_rear = ('', 0.0, 0)
-                    if _grounded and _sup is not None:
+                    # ...only while STANDING ON ITS FEET: tilted by a hit beyond the
+                    # check's cap it can't help (it sat at its wall, blocking the
+                    # tumble's movement) - the clearance collides the horn instead
+                    _hsf = getattr(_tb, '_slope_follow_prev', None)
+                    _hhit = math.hypot(_tb.pitch - _hsf[0], _tb.roll - _hsf[1]) if _hsf is not None else 0.0
+                    if _grounded and _sup is not None and _hhit <= HORN_TERRAIN_MAX_TILT:
                         # horn rests on mounds, never through them (measured from the REST
                         # height: feet contact + surface + this pose's origin-above-lowest)
                         horn_terrain_contact(_tb, _cy + 0.5 + getattr(_tb, '_y_above_low', 0.9))
@@ -33247,9 +33252,19 @@ try:
                     _lp_args += [0.0, 0.0, 0.0, 0.0]
                     _lp_xz += [0.0, 0.0]
                     _lp_ht.append(0)
-            _lp_air = 0      # slots whose horn counts in the clearance (not grounded)
+            # slots whose horn counts in the clearance: NOT STANDING ON ITS FEET -
+            # in the air, or tilted by a hit beyond what the horn rear-up check can
+            # correct (its cap). horn_trace (saddle, 375 rows): on_ground stays set
+            # through hit tumbles; 79% of horn-in-ground steps had a hit tilt beyond
+            # the cap (sideways / flipped, horn 5-15 into the ground, check pinned
+            # at its wall). Tilt-gated, not air_gap: the gap changes when the horn
+            # itself touches down (that would toggle every step)
+            _lp_air = 0
             for _s in _lp_slots:
-                if not beetles[_s].on_ground:
+                _ab = beetles[_s]
+                _asf = getattr(_ab, '_slope_follow_prev', None)
+                _ahit = math.hypot(_ab.pitch - _asf[0], _ab.roll - _asf[1]) if _asf is not None else 0.0
+                if not _ab.on_ground or _ahit > HORN_TERRAIN_MAX_TILT:
                     _lp_air |= 1 << _s
             lowest_point_batch_kernel(_lp_mask, *_lp_args, *_lp_xz, *_lp_ht, 1 if TERRAIN_ON else 0, _lp_air)
             _lp_np = lowest_point_batch.to_numpy()
