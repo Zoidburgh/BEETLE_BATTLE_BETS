@@ -88,7 +88,9 @@ owner_frac_offset = ti.Vector.field(3, dtype=ti.f32, shape=10)  # 0-3 beetles, 4
 # Capacity kept tight: scene.mesh() uploads the FULL vertex buffer every frame
 # regardless of vertex_count, so slack costs milliseconds. Observed peak across
 # arenas ~1500 quads; render() warns if a rebuild ever overflows this.
-MAX_FLOOR_QUADS = 4800   # 4000 -> 4800 (2026-12-23: the slope test's 20-high cliff needed 3981; big-floor arenas only)
+MAX_FLOOR_QUADS = 8000   # BUILD target (2026-12-23: 3 draw tiers - SMALL 1700 / MED 4800 / BIG 8000;
+                         # each frame draws the smallest tier that fits, so only a floor that
+                         # NEEDS > 4800 quads pays the big upload)
 MAX_FLOOR_VERTS = MAX_FLOOR_QUADS * 4
 
 # Sky dome vertices ride in the TAIL of the floor mesh fields (indices
@@ -274,10 +276,61 @@ def copy_floor_block_to_small(quad_count: ti.i32):
         floor_small_normals[v] = floor_normals[v]
         floor_small_colors[v] = floor_colors[v]
 
+# === FLOOR MESH MEDIUM TIER (2026-12-23) ===
+# Same idea one step up: BIG is now 8000 quads (smooth terrain arenas can need
+# it), but a floor that fits 4800 draws from these fields - so raising the
+# build cap costs nothing on arenas that don't need it.
+MED_FLOOR_QUADS = 4800
+MED_FLOOR_VERTS = MED_FLOOR_QUADS * 4
+SHADOW_VERT_BASE_MED = MED_FLOOR_VERTS + SKY_DOME_VERTS
+MED_TOTAL_MESH_VERTS = SHADOW_VERT_BASE_MED + MAX_SHADOW_VERTS
+floor_med_vertices = ti.Vector.field(3, dtype=ti.f32, shape=MED_TOTAL_MESH_VERTS)
+floor_med_normals = ti.Vector.field(3, dtype=ti.f32, shape=MED_TOTAL_MESH_VERTS)
+floor_med_colors = ti.Vector.field(3, dtype=ti.f32, shape=MED_TOTAL_MESH_VERTS)
+_floor_indices_med_np = _floor_indices_np[:MED_FLOOR_QUADS * 6].copy()
+_dome_only_indices_med_np = (_dome_indices_np + MED_FLOOR_VERTS).astype(np.int32)
+_shadow_indices_med_np = (_shadow_indices_np - SHADOW_VERT_BASE + SHADOW_VERT_BASE_MED).astype(np.int32)
+_dome_shadow_floor_indices_med_np = np.concatenate(
+    [_dome_only_indices_med_np, _shadow_indices_med_np, _floor_indices_med_np])
+_shadow_floor_indices_med_np = np.concatenate([_shadow_indices_med_np, _floor_indices_med_np])
+_dome_init_med_np = np.zeros((MED_TOTAL_MESH_VERTS, 3), dtype=np.float32)
+_dome_init_med_np[MED_FLOOR_VERTS:SHADOW_VERT_BASE_MED] = _dome_verts_np
+_dome_init_med_np[SHADOW_VERT_BASE_MED:, 1] = -500.0
+floor_med_vertices.from_numpy(_dome_init_med_np)
+_dome_init_med_np[SHADOW_VERT_BASE_MED:, 1] = 0.0
+_dome_init_med_np[MED_FLOOR_VERTS:SHADOW_VERT_BASE_MED] = _dome_verts_np / SKY_DOME_RADIUS
+floor_med_normals.from_numpy(_dome_init_med_np)
+del _dome_init_med_np
+
+
+@ti.kernel
+def copy_floor_block_to_med(quad_count: ti.i32):
+    """Copy the baked floor quads BIG -> MED (verts+normals+colors)."""
+    n = ti.min(quad_count, MED_FLOOR_QUADS) * 4
+    for v in range(n):
+        floor_med_vertices[v] = floor_vertices[v]
+        floor_med_normals[v] = floor_normals[v]
+        floor_med_colors[v] = floor_colors[v]
+
+
 floor_bake_log = []            # (perf_counter, cached quads, tier) per floor-cache bake (Arena Watch)
-floor_tier_small = False       # picked at floor-cache bake
+floor_tier_small = False       # last drawn tier was SMALL (kept for the perf/arena logs)
+floor_tier = 'BIG'             # 'SMALL' | 'MED' | 'BIG' - the tier drawn last frame
 _small_copy_dirty = True       # BIG floor block newer than the SMALL copy
+_med_copy_dirty = True         # BIG floor block newer than the MED copy
 force_big_floor = False        # --bigfloor kill-switch / A/B instrument
+
+
+def pick_floor_tier(quad_count):
+    """Smallest draw tier that holds quad_count quads."""
+    if force_big_floor:
+        return 'BIG'
+    if quad_count <= SMALL_FLOOR_QUADS:
+        return 'SMALL'
+    if quad_count <= MED_FLOOR_QUADS:
+        return 'MED'
+    return 'BIG'
+
 
 def set_force_big_floor(on):
     global force_big_floor, floor_tier_small
@@ -298,6 +351,7 @@ def _write_dome_colors(cols: ti.types.ndarray()):
         c = ti.math.vec3(cols[i, 0], cols[i, 1], cols[i, 2])
         floor_colors[MAX_FLOOR_VERTS + i] = c
         floor_small_colors[SMALL_FLOOR_VERTS + i] = c
+        floor_med_colors[MED_FLOOR_VERTS + i] = c
 
 # Sky gradient curve: blend factor from horizon(0) to zenith(1) is
 # (clamp(sin(elev)/BAND))^GAMMA. GAMMA > 1 keeps the bright horizon glow
@@ -1742,6 +1796,213 @@ def merge_terrain_smooth(voxel_field: ti.template(), n_grid: ti.i32):
             _emit_smooth_run(voxel_field, run_start, 125, k, half_grid)
 
 
+@ti.func
+def _rim_vert(x: ti.f32, z: ti.f32, col: ti.math.vec3) -> ti.math.vec4:
+    """(y, r, g, b) helper: draw height of the smooth surface + a color."""
+    return ti.math.vec4(_surface_y(x, z), col[0], col[1], col[2])
+
+
+@ti.kernel
+def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
+    """SMOOTH TERRAIN RIM (2026-12-23): every floor cell that is not fully interior,
+    plus the empty cells next to the floor that the arena outline passes through,
+    drawn as the cell square CLIPPED EXACTLY by the outline (marching squares on
+    the cached outline distance): the cell's inside corners + the points where
+    the outline crosses its sides. A side shared by two cells gives both the SAME
+    crossing point, so the drawn edge IS the outline - no sawtooth. (The old
+    snapped 4-corner quads zig-zagged up to 1 voxel sideways, which a sloped rim
+    turned into height teeth.) Skirts run along the cut, 2 deep."""
+    CONCRETE = ti.static(2)
+    SLIPPERY = ti.static(21)
+    HALF = ti.static(0.5)
+    half_grid = float(n_grid) / 2.0
+    for i, k in ti.ndrange((2, 126), (2, 126)):
+        top = _col_top_j(voxel_field, i, k)
+        is_floor = 0
+        if top >= 0:
+            vt = voxel_field[i, top, k]
+            if vt == CONCRETE or vt == SLIPPERY:
+                is_floor = 1
+        nfloor = 0
+        for di, dk in ti.static([(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]):
+            if _col_top_j(voxel_field, i + di, k + dk) >= 0:
+                nfloor += 1
+        skip = 0
+        if is_floor == 1 and nfloor == 8:
+            skip = 1                      # fully interior: the merge kernel draws it
+        if is_floor == 0 and nfloor == 0:
+            skip = 1
+        if board_break_mask_active[None] == 1:
+            if board_break_mask[i, k] != 0 or board_break_mask[i - 1, k] != 0 or \
+                    board_break_mask[i + 1, k] != 0 or board_break_mask[i, k - 1] != 0 or \
+                    board_break_mask[i, k + 1] != 0:
+                skip = 1                  # board-break edges keep their own path
+        if skip == 0:
+            wx = float(i) - half_grid
+            wz = float(k) - half_grid
+            # corners in cell order v0(-x-z) v1(+x-z) v2(+x+z) v3(-x+z)
+            cxs = ti.Vector([wx - HALF, wx + HALF, wx + HALF, wx - HALF])
+            czs = ti.Vector([wz - HALF, wz - HALF, wz + HALF, wz + HALF])
+            sd = ti.Vector([sdf_cache[2 * i - 1, 2 * k - 1], sdf_cache[2 * i + 1, 2 * k - 1],
+                            sdf_cache[2 * i + 1, 2 * k + 1], sdf_cache[2 * i - 1, 2 * k + 1]])
+            base_col = get_floor_color(CONCRETE, wx, wz)
+            if is_floor == 1:
+                base_col = get_floor_color(voxel_field[i, top, k], wx, wz)
+            # corner colors (same stone texture + slope shade the interior uses)
+            k0 = stone_texture_color(base_col, i, k) * _smooth_corner(i, k, -1, -1)[1]
+            k1 = stone_texture_color(base_col, i + 1, k) * _smooth_corner(i, k, 1, -1)[1]
+            k2 = stone_texture_color(base_col, i + 1, k + 1) * _smooth_corner(i, k, 1, 1)[1]
+            k3 = stone_texture_color(base_col, i, k + 1) * _smooth_corner(i, k, -1, 1)[1]
+            kc = ti.Matrix([[k0[0], k0[1], k0[2]], [k1[0], k1[1], k1[2]],
+                            [k2[0], k2[1], k2[2]], [k3[0], k3[1], k3[2]]])
+            # polygon (<= 10 points): walk the 4 sides - inside corners, the exact
+            # side MIDPOINT where the side bends (matches a bend-split neighbor: no
+            # T-join crack), and the outline crossings
+            px = ti.Vector([0.0] * 10)
+            pz = ti.Vector([0.0] * 10)
+            pr = ti.Vector([0.0] * 10)
+            pg = ti.Vector([0.0] * 10)
+            pb = ti.Vector([0.0] * 10)
+            onl = ti.Vector([0] * 10)   # 1 = point lies ON the outline
+            m = 0
+            has_mid = 0
+            for v in ti.static(range(4)):
+                w = (v + 1) % 4
+                if sd[v] < 0.0:
+                    if m < 10:
+                        px[m] = cxs[v]
+                        pz[m] = czs[v]
+                        pr[m] = kc[v, 0]
+                        pg[m] = kc[v, 1]
+                        pb[m] = kc[v, 2]
+                        onl[m] = 0
+                    m += 1
+                    if sd[w] < 0.0:
+                        mxp = 0.5 * (cxs[v] + cxs[w])
+                        mzp = 0.5 * (czs[v] + czs[w])
+                        dev = _surface_y(mxp, mzp) - 0.5 * (_surface_y(cxs[v], czs[v]) + _surface_y(cxs[w], czs[w]))
+                        if ti.abs(dev) > TERRAIN_MERGE_EPS:
+                            has_mid = 1
+                            if m < 10:
+                                px[m] = mxp
+                                pz[m] = mzp
+                                pr[m] = 0.5 * (kc[v, 0] + kc[w, 0])
+                                pg[m] = 0.5 * (kc[v, 1] + kc[w, 1])
+                                pb[m] = 0.5 * (kc[v, 2] + kc[w, 2])
+                                onl[m] = 0
+                            m += 1
+                if (sd[v] < 0.0) != (sd[w] < 0.0):
+                    t = sd[v] / (sd[v] - sd[w])
+                    if m < 10:
+                        px[m] = cxs[v] + (cxs[w] - cxs[v]) * t
+                        pz[m] = czs[v] + (czs[w] - czs[v]) * t
+                        pr[m] = kc[v, 0] + (kc[w, 0] - kc[v, 0]) * t
+                        pg[m] = kc[v, 1] + (kc[w, 1] - kc[v, 1]) * t
+                        pb[m] = kc[v, 2] + (kc[w, 2] - kc[v, 2]) * t
+                        onl[m] = 1
+                    m += 1
+            m = ti.min(m, 10)
+            if m >= 3:
+                py = ti.Vector([0.0] * 10)
+                for q in ti.static(range(10)):
+                    if q < m:
+                        py[q] = _surface_y(px[q], pz[q])
+                # a two-way bend: sides straight but the MIDDLE off -> center fan too
+                sxp = 0.0
+                szp = 0.0
+                syp = 0.0
+                for q in ti.static(range(10)):
+                    if q < m:
+                        sxp += px[q]
+                        szp += pz[q]
+                        syp += py[q]
+                if ti.abs(_surface_y(sxp / float(m), szp / float(m)) - syp / float(m)) > TERRAIN_MERGE_EPS:
+                    has_mid = 1
+                up = ti.math.vec3(0.0, 1.0, 0.0)
+                if has_mid == 1:
+                    # side midpoints sit IN LINE with their corners: a corner fan made
+                    # zero-area triangles there and skipped the midpoint (T-join crack).
+                    # Fan from the polygon's CENTER: every side is a real triangle edge
+                    cxp = 0.0
+                    czp = 0.0
+                    ccr = 0.0
+                    ccg = 0.0
+                    ccb = 0.0
+                    for q in ti.static(range(10)):
+                        if q < m:
+                            cxp += px[q]
+                            czp += pz[q]
+                            ccr += pr[q]
+                            ccg += pg[q]
+                            ccb += pb[q]
+                    fm = float(m)
+                    cxp /= fm
+                    czp /= fm
+                    pcen = ti.math.vec3(cxp, _surface_y(cxp, czp), czp)
+                    kcen = ti.math.vec3(ccr / fm, ccg / fm, ccb / fm)
+                    for f in ti.static(range(5)):
+                        a1 = 2 * f
+                        if a1 < m:
+                            a2 = (a1 + 1) % m
+                            a3 = (a1 + 2) % m
+                            if a1 + 1 >= m - 1:
+                                a3 = a2      # last single triangle
+                            qi = ti.atomic_add(num_floor_quads[None], 1)
+                            if qi < MAX_FLOOR_QUADS:
+                                base = qi * 4
+                                floor_vertices[base + 0] = pcen
+                                floor_vertices[base + 1] = ti.math.vec3(px[a1], py[a1], pz[a1])
+                                floor_vertices[base + 2] = ti.math.vec3(px[a2], py[a2], pz[a2])
+                                floor_vertices[base + 3] = ti.math.vec3(px[a3], py[a3], pz[a3])
+                                floor_colors[base + 0] = kcen
+                                floor_colors[base + 1] = ti.math.vec3(pr[a1], pg[a1], pb[a1])
+                                floor_colors[base + 2] = ti.math.vec3(pr[a2], pg[a2], pb[a2])
+                                floor_colors[base + 3] = ti.math.vec3(pr[a3], pg[a3], pb[a3])
+                                for v4 in ti.static(range(4)):
+                                    floor_normals[base + v4] = up
+                # fan of quads: (0,1,2,3), (0,3,4,5), ...; short polygons repeat a point
+                for f in ti.static(range(4)):
+                    a = 0
+                    b = 1 + 2 * f
+                    c = 2 + 2 * f
+                    d = 3 + 2 * f
+                    if b < m - 1 and has_mid == 0:
+                        cc = ti.min(c, m - 1)
+                        dd = ti.min(d, m - 1)
+                        qi = ti.atomic_add(num_floor_quads[None], 1)
+                        if qi < MAX_FLOOR_QUADS:
+                            base = qi * 4
+                            floor_vertices[base + 0] = ti.math.vec3(px[a], py[a], pz[a])
+                            floor_vertices[base + 1] = ti.math.vec3(px[b], py[b], pz[b])
+                            floor_vertices[base + 2] = ti.math.vec3(px[cc], py[cc], pz[cc])
+                            floor_vertices[base + 3] = ti.math.vec3(px[dd], py[dd], pz[dd])
+                            floor_colors[base + 0] = ti.math.vec3(pr[a], pg[a], pb[a])
+                            floor_colors[base + 1] = ti.math.vec3(pr[b], pg[b], pb[b])
+                            floor_colors[base + 2] = ti.math.vec3(pr[cc], pg[cc], pb[cc])
+                            floor_colors[base + 3] = ti.math.vec3(pr[dd], pg[dd], pb[dd])
+                            for v4 in ti.static(range(4)):
+                                floor_normals[base + v4] = up
+                # SKIRTS along the cut: consecutive points both ON the outline
+                for q in ti.static(range(10)):
+                    q2 = (q + 1) % 10
+                    if q < m:
+                        qn = q2
+                        if q == m - 1:
+                            qn = 0
+                        if onl[q] == 1 and onl[qn] == 1:
+                            si = ti.atomic_add(num_floor_quads[None], 1)
+                            if si < MAX_FLOOR_QUADS:
+                                sb = si * 4
+                                floor_vertices[sb + 0] = ti.math.vec3(px[q], py[q] - SKIRT_DEPTH, pz[q])
+                                floor_vertices[sb + 1] = ti.math.vec3(px[qn], py[qn] - SKIRT_DEPTH, pz[qn])
+                                floor_vertices[sb + 2] = ti.math.vec3(px[qn], py[qn], pz[qn])
+                                floor_vertices[sb + 3] = ti.math.vec3(px[q], py[q], pz[q])
+                                dark = ti.math.vec3(pr[q], pg[q], pb[q]) * SKIRT_SHADE
+                                for v4 in ti.static(range(4)):
+                                    floor_normals[sb + v4] = up
+                                    floor_colors[sb + v4] = dark
+
+
 # ============================================================================
 # DIRTY-REGION EXTRACT (plans/dirty_region_plan.md, 2026-12-09)
 # Replaces the per-frame 1.52M-cell full-grid scan with:
@@ -2371,7 +2632,9 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                             floor_colors[rb + rv] = r_col
                         up = ti.math.vec3(0.0, 1.0, 0.0)
 
-                        if all_cardinal:
+                        if terrain_floor_mode[None] == 1 and terrain_smooth[None] == 1:
+                            pass  # SMOOTH terrain: emit_terrain_rim draws every non-interior cell
+                        elif all_cardinal:
                             # Check diagonals to distinguish fully-interior vs partial
                             n_mxmz = voxel_field[i - 1, j, k - 1]
                             n_pxmz = voxel_field[i + 1, j, k - 1]
@@ -2895,7 +3158,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     global floor_cache_valid, cached_floor_count
     global static_index_valid, static_index_overflow, _static_index_count
     global _audit_frame_no, _audit_mismatch_count
-    global floor_tier_small, _small_copy_dirty
+    global floor_tier_small, _small_copy_dirty, floor_tier, _med_copy_dirty
     num_voxels[None] = 0  # Reset counter
     use_mesh = 1 if mesh_floor_enabled else 0
     skip_floor = 0
@@ -2976,6 +3239,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     if use_mesh and not skip_floor:
         if terrain_smooth_py and _terrain_mode_py:
             merge_terrain_smooth(voxel_field, n_grid)
+            emit_terrain_rim(voxel_field, n_grid)
         else:
             merge_interior_floor(voxel_field, n_grid, 33)
     _t_merge1 = time.perf_counter()
@@ -2987,12 +3251,10 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             print(f"[Renderer] WARNING: floor quad overflow ({cached_floor_count} >= {MAX_FLOOR_QUADS}) - floor may have holes, raise MAX_FLOOR_QUADS")
         # Floor mesh tier pick (floor_mesh_tier_plan.md): the baked arena's
         # quad count is now known — draw from the small fields if it fits
-        floor_tier_small = (not force_big_floor
-                            and cached_floor_count <= SMALL_FLOOR_QUADS)
         # Arena Watch: every floor bake (time, quads, tier) — a bake with a
         # suspiciously low count = the "invisible arena" smoking gun
         floor_bake_log.append((time.perf_counter(), int(cached_floor_count),
-                               'SMALL' if floor_tier_small else 'BIG'))
+                               pick_floor_tier(cached_floor_count)))
         if len(floor_bake_log) > 20:
             floor_bake_log.pop(0)
 
@@ -3002,10 +3264,22 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     # never be drawn with data older than the latest rebuild.
     if use_mesh and not skip_floor:
         _small_copy_dirty = True
-    draw_small_tier = (floor_tier_small and use_mesh and skip_floor == 1)
+        _med_copy_dirty = True
+    # 3 TIERS (2026-12-23): EVERY frame draws the smallest tier that holds this
+    # frame's floor - rebuild frames too (a moving hole/ice rebuilds each frame:
+    # drawing them from BIG would make the 8000 cap cost on every arena). The
+    # copy into the tier happens right after the build, so it is never stale.
+    _fq_now = cached_floor_count if (floor_cache_valid and skip_floor == 1) else num_floor_quads[None]
+    floor_tier = pick_floor_tier(_fq_now) if use_mesh else 'BIG'
+    floor_tier_small = floor_tier == 'SMALL'
+    draw_small_tier = floor_tier == 'SMALL'
+    draw_med_tier = floor_tier == 'MED'
     if draw_small_tier and _small_copy_dirty:
-        copy_floor_block_to_small(cached_floor_count)
+        copy_floor_block_to_small(_fq_now)
         _small_copy_dirty = False
+    if draw_med_tier and _med_copy_dirty:
+        copy_floor_block_to_med(_fq_now)
+        _med_copy_dirty = False
 
     _t2 = time.perf_counter()
 
@@ -3087,6 +3361,10 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
         build_shadow_discs(float(floor_y), voxel_field, n_grid, use_mesh,
                            floor_small_vertices, floor_small_normals,
                            floor_small_colors, SHADOW_VERT_BASE_SMALL)
+    elif draw_med_tier:
+        build_shadow_discs(float(floor_y), voxel_field, n_grid, use_mesh,
+                           floor_med_vertices, floor_med_normals,
+                           floor_med_colors, SHADOW_VERT_BASE_MED)
     else:
         build_shadow_discs(float(floor_y), voxel_field, n_grid, use_mesh,
                            floor_vertices, floor_normals,
@@ -3116,6 +3394,20 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
                            normals=floor_small_normals,
                            per_vertex_color=floor_small_colors, two_sided=False,
                            vertex_count=SMALL_TOTAL_MESH_VERTS,
+                           index_count=MAX_SHADOW_INDICES + floor_count * 6)
+        elif draw_med_tier:
+            floor_count = min(floor_count, MED_FLOOR_QUADS)
+            if sky_dome_enabled:
+                scene.mesh(floor_med_vertices, indices=_dome_shadow_floor_indices_med_np,
+                           normals=floor_med_normals,
+                           per_vertex_color=floor_med_colors, two_sided=False,
+                           vertex_count=MED_TOTAL_MESH_VERTS,
+                           index_count=SKY_DOME_INDEX_COUNT + MAX_SHADOW_INDICES + floor_count * 6)
+            elif floor_count > 0 or disc_count > 0:
+                scene.mesh(floor_med_vertices, indices=_shadow_floor_indices_med_np,
+                           normals=floor_med_normals,
+                           per_vertex_color=floor_med_colors, two_sided=False,
+                           vertex_count=MED_TOTAL_MESH_VERTS,
                            index_count=MAX_SHADOW_INDICES + floor_count * 6)
         else:
             floor_count = min(floor_count, MAX_FLOOR_QUADS)  # same buffer-overrun guard

@@ -1670,9 +1670,11 @@ def save_perf_log():
           f" small uploads {renderer.SMALL_VOXELS * 28 // 1024}KB vs full {renderer.MAX_VOXELS * 28 // 1024}KB)")
         w(f"  extract_mode: {renderer.dirty_extract_mode} (static_index {renderer._static_index_count} cells, "
           f"dyn_boxes {renderer._dyn_box_count} = {renderer._dyn_box_total_cells} cells vs full-scan 1522704)")
-        w(f"  floor_mesh_tier: {'SMALL' if renderer.floor_tier_small else 'BIG'} "
-          f"({rt.get('floor_quads', 0)} quads; small cap {renderer.SMALL_FLOOR_QUADS}, "
-          f"upload {renderer.SMALL_TOTAL_MESH_VERTS if renderer.floor_tier_small else renderer.TOTAL_MESH_VERTS} verts x3 fields"
+        _ftier = getattr(renderer, 'floor_tier', 'SMALL' if renderer.floor_tier_small else 'BIG')
+        _fup = {'SMALL': renderer.SMALL_TOTAL_MESH_VERTS, 'MED': renderer.MED_TOTAL_MESH_VERTS}.get(_ftier, renderer.TOTAL_MESH_VERTS)
+        w(f"  floor_mesh_tier: {_ftier} "
+          f"({rt.get('floor_quads', 0)} quads; caps SMALL {renderer.SMALL_FLOOR_QUADS} / MED {renderer.MED_FLOOR_QUADS} / BIG {renderer.MAX_FLOOR_QUADS}, "
+          f"upload {_fup} verts x3 fields"
           f"{'; FORCED BIG by --bigfloor' if renderer.force_big_floor else ''})")
         if renderer.dirty_extract_mode == 'audit':
             w(f"  extract_audit: {renderer._audit_mismatch_count} mismatches over {renderer._audit_frame_no} audited frames")
@@ -27191,6 +27193,7 @@ spawn_ufo_beam_sparks(0.0, -100.0, 0.0)
 boot_mark("  P2i dust/floor/lowest-point/UFO")
 renderer.merge_interior_floor(simulation.voxel_type, 128, int(RENDER_Y_OFFSET))  # Merge floor kernel warmup
 renderer.merge_terrain_smooth(simulation.voxel_type, 128)  # smooth-terrain merge warmup (no terrain at boot = no quads)
+renderer.emit_terrain_rim(simulation.voxel_type, 128)      # smooth-terrain rim warmup
 simulation.update_ice_patches(0.0, 0.0, 0.0, 0.0, 16.0)  # Ice patches warmup
 simulation.clear_ice_patches()  # Ice patches cleanup warmup
 boot_mark("  P2j floor merge + ice")
@@ -27278,6 +27281,10 @@ renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 
                             renderer.floor_small_vertices, renderer.floor_small_normals,
                             renderer.floor_small_colors, renderer.SHADOW_VERT_BASE_SMALL)
 renderer.copy_floor_block_to_small(0)
+renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 1,
+                            renderer.floor_med_vertices, renderer.floor_med_normals,
+                            renderer.floor_med_colors, renderer.SHADOW_VERT_BASE_MED)
+renderer.copy_floor_block_to_med(0)
 renderer.num_shadow_discs[None] = 0
 # Warm up beetle assembly animation kernels (first beetle death otherwise).
 # All 4 slots: bots die too (slots 2/3 compile fine with empty geometry)
