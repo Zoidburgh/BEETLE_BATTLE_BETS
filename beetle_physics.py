@@ -7235,6 +7235,9 @@ shrink_radius = None           # current removal radius (None = full arena)
 #     legs + some neck hang over before falling (user report).
 # Only decides WHEN support is lost; the tip/fall itself is unchanged.
 EDGE_SUPPORT_WEIGHT = '--pivotedge' not in sys.argv
+# TERRAIN LOOK (2026-12-23): draw slopes SMOOTH (matches the physics ground; no
+# step edges for horns to sink into) or as STAIRS (old look). EDGE TUNING button
+TERRAIN_SMOOTH_DRAW = '--terrainstairs' not in sys.argv
 EDGE_NEAR_WINDOW = 15          # pivot within this many cells of any void = run the COG check
 cog_floor_y = [None] * 4       # per slot: floor height under the COG (-1000 = void); None = not near an edge
 
@@ -8830,6 +8833,18 @@ def terrain_sample(x, z):
     h01 = floor_height_np[i0, k0 + 1]
     h11 = floor_height_np[i0 + 1, k0 + 1]
     if min(h00, h10, h01, h11) < -500.0:
+        # next to a missing cell: the SMOOTH continuation of the cells that exist
+        # (weights renormalized). Was 'highest of the 4': on a sloped rim that
+        # jumped up to a whole step (2.5 on a 68 deg side); flat floor = same value.
+        # Also what the smooth terrain drawing uses, so the rim is drawn as it is.
+        sw = sh = 0.0
+        for h_, w_ in ((h00, (1.0 - tx) * (1.0 - tz)), (h10, tx * (1.0 - tz)),
+                       (h01, (1.0 - tx) * tz), (h11, tx * tz)):
+            if h_ > -500.0:
+                sw += w_
+                sh += w_ * h_
+        if sw > 1e-6:
+            return float(sh / sw)
         return float(max(h00, h10, h01, h11))
     return float((h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz)
 
@@ -8923,9 +8938,12 @@ def build_floor_height_cache():
         # renderer column-height map (top floor row per column; -1 = no floor)
         renderer.terrain_col_top.from_numpy(
             np.where(_tg > -500.0, 33 + np.rint(_tg), -1).astype(np.int32))
+        # exact heights for the SMOOTH terrain drawing (the physics surface)
+        renderer.terrain_h.from_numpy(np.where(_tg > -500.0, _tg, -1000.0).astype(np.float32))
+        renderer.set_terrain_smooth(TERRAIN_SMOOTH_DRAW)
     else:
         TERRAIN_ON = False
-    renderer.terrain_floor_mode[None] = 1 if TERRAIN_ON else 0   # terrain floor mesh path
+    renderer.set_terrain_mode(TERRAIN_ON)   # terrain floor mesh path
     # Live hazard scale from the real floor (see simulation.arena_hazard_scale)
     _hfl = floor_height_np > -500.0
     if _hfl.any():
@@ -27172,6 +27190,7 @@ spawn_ufo_beam_impact(0.0, -100.0, 0.0)
 spawn_ufo_beam_sparks(0.0, -100.0, 0.0)
 boot_mark("  P2i dust/floor/lowest-point/UFO")
 renderer.merge_interior_floor(simulation.voxel_type, 128, int(RENDER_Y_OFFSET))  # Merge floor kernel warmup
+renderer.merge_terrain_smooth(simulation.voxel_type, 128)  # smooth-terrain merge warmup (no terrain at boot = no quads)
 simulation.update_ice_patches(0.0, 0.0, 0.0, 0.0, 16.0)  # Ice patches warmup
 simulation.clear_ice_patches()  # Ice patches cleanup warmup
 boot_mark("  P2j floor merge + ice")
@@ -38327,6 +38346,10 @@ try:
     # tip -> how long you can RECOVER -> anti-clip hinge -> gaps.
     if show_edge_tuning and not gui_skip_content:
         window.GUI.begin("EDGE TUNING", 0.64, 0.01, 0.32, 0.97)
+        if window.GUI.button(f"Terrain look: {'SMOOTH' if TERRAIN_SMOOTH_DRAW else 'STAIRS (old)'}"):
+            TERRAIN_SMOOTH_DRAW = not TERRAIN_SMOOTH_DRAW
+            renderer.set_terrain_smooth(TERRAIN_SMOOTH_DRAW)
+            renderer.invalidate_floor_cache()
         window.GUI.text("== 1. WHEN you lose the floor ==")
         if window.GUI.button(f"Support rule: {'WEIGHT (center of mass)' if EDGE_SUPPORT_WEIGHT else 'PIVOT (old)'}"):
             EDGE_SUPPORT_WEIGHT = not EDGE_SUPPORT_WEIGHT

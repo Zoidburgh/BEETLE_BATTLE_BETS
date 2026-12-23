@@ -1,3 +1,4 @@
+import math
 import taichi as ti
 import numpy as np
 import simulation
@@ -1204,6 +1205,203 @@ TERRAIN_J_HI = 57       # (+24 max terrain height)
 # built (beetle_physics.build_floor_height_cache) - one read instead of scanning
 # every height row, so floor-mesh cost doesn't grow with terrain height
 terrain_col_top = ti.field(ti.i32, shape=(128, 128))
+# SMOOTH TERRAIN DRAWING (2026-12-23): the physics ground is a smooth surface
+# through each column's center; drawing it as flat-topped stairs left step edges
+# up to ~1.25 (2.5 at corners) above it, and horns sank into them. Smooth mode
+# draws each cell's top as a quad whose corners sit ON that surface (corner =
+# mean of the cells sharing it: exact on straight slopes), shaded by slope.
+terrain_h = ti.field(ti.f32, shape=(128, 128))    # exact terrain height per column (-1000 = none)
+terrain_smooth = ti.field(ti.i32, shape=())       # 1 = smooth, 0 = stairs (old look)
+terrain_smooth_py = True                          # host copy (picks the merge kernel)
+_terrain_mode_py = False                          # host copy of terrain_floor_mode
+
+
+def set_terrain_mode(on):
+    global _terrain_mode_py
+    _terrain_mode_py = bool(on)
+    terrain_floor_mode[None] = 1 if on else 0
+_TL = (-0.35, 1.0, -0.45)                         # slope-shade light direction (not normalized)
+_TLN = math.sqrt(_TL[0] ** 2 + _TL[1] ** 2 + _TL[2] ** 2)
+TERRAIN_LIGHT = (_TL[0] / _TLN, _TL[1] / _TLN, _TL[2] / _TLN)
+TERRAIN_SHADE_MIN = 0.5    # darkest (steep, facing away from the light)
+TERRAIN_SHADE_MAX = 1.12   # brightest (facing the light); flat ground = exactly 1.0
+TERRAIN_PLANAR_EPS = 0.01  # (exact-plane test)
+TERRAIN_MERGE_EPS = 0.04   # drawing accuracy: cells join a run while every corner stays
+                           # within this of the run's plane (gently curved ground merges)
+TERRAIN_BEND_EPS = 0.08    # drawing accuracy: a cell whose middle is further than this off
+                           # its single-quad shape is drawn as 4 sub-quads (exact)
+
+
+def set_terrain_smooth(on):
+    global terrain_smooth_py
+    terrain_smooth_py = bool(on)
+    terrain_smooth[None] = 1 if on else 0
+
+
+@ti.func
+def _th(i: ti.i32, k: ti.i32) -> ti.f32:
+    h = -1000.0
+    if 0 <= i < 128 and 0 <= k < 128:
+        h = terrain_h[i, k]
+    return h
+
+
+@ti.func
+def _fix_quad_order(base: ti.i32):
+    """A board-edge cell is the square CLIPPED by the arena outline - always convex.
+    Snapping each outside corner onto the outline on its own sometimes put a corner
+    past its neighbor = CROSSED quad (bow-tie: one triangle flipped, drawn dark
+    on sloped rims). Re-order the 4 points by angle around their center (the
+    normal cell winding: -x-z, +x-z, +x+z, -x+z) - always the right convex quad."""
+    px = ti.Vector([0.0, 0.0, 0.0, 0.0])
+    py = ti.Vector([0.0, 0.0, 0.0, 0.0])
+    pz = ti.Vector([0.0, 0.0, 0.0, 0.0])
+    cr = ti.Vector([0.0, 0.0, 0.0, 0.0])
+    cg = ti.Vector([0.0, 0.0, 0.0, 0.0])
+    cb = ti.Vector([0.0, 0.0, 0.0, 0.0])
+    an = ti.Vector([0.0, 0.0, 0.0, 0.0])
+    mx = 0.0
+    mz = 0.0
+    for v in ti.static(range(4)):
+        p = floor_vertices[base + v]
+        c = floor_colors[base + v]
+        px[v] = p[0]
+        py[v] = p[1]
+        pz[v] = p[2]
+        cr[v] = c[0]
+        cg[v] = c[1]
+        cb[v] = c[2]
+        mx += 0.25 * p[0]
+        mz += 0.25 * p[2]
+    for v in ti.static(range(4)):
+        an[v] = ti.atan2(pz[v] - mz, px[v] - mx)
+    for _p in ti.static(range(3)):
+        for j in ti.static(range(3)):
+            if an[j] > an[j + 1]:
+                t = an[j]
+                an[j] = an[j + 1]
+                an[j + 1] = t
+                t = px[j]
+                px[j] = px[j + 1]
+                px[j + 1] = t
+                t = py[j]
+                py[j] = py[j + 1]
+                py[j + 1] = t
+                t = pz[j]
+                pz[j] = pz[j + 1]
+                pz[j + 1] = t
+                t = cr[j]
+                cr[j] = cr[j + 1]
+                cr[j + 1] = t
+                t = cg[j]
+                cg[j] = cg[j + 1]
+                cg[j + 1] = t
+                t = cb[j]
+                cb[j] = cb[j + 1]
+                cb[j + 1] = t
+    # CONCAVE (a snapped corner landed inside): the quad draws as triangles
+    # (0,1,2)+(0,2,3); if one of those runs backwards, the dent is at 1 or 3 -
+    # start at 1 so the diagonal goes THROUGH the dent (both triangles forward)
+    a012 = (px[1] - px[0]) * (pz[2] - pz[0]) - (px[2] - px[0]) * (pz[1] - pz[0])
+    a023 = (px[2] - px[0]) * (pz[3] - pz[0]) - (px[3] - px[0]) * (pz[2] - pz[0])
+    if a012 < 0.0 or a023 < 0.0:
+        for v in ti.static(range(4)):
+            floor_vertices[base + v] = ti.math.vec3(px[(v + 1) % 4], py[(v + 1) % 4], pz[(v + 1) % 4])
+            floor_colors[base + v] = ti.math.vec3(cr[(v + 1) % 4], cg[(v + 1) % 4], cb[(v + 1) % 4])
+    else:
+        for v in ti.static(range(4)):
+            floor_vertices[base + v] = ti.math.vec3(px[v], py[v], pz[v])
+            floor_colors[base + v] = ti.math.vec3(cr[v], cg[v], cb[v])
+
+
+@ti.func
+def _surface_y(wx: ti.f32, wz: ti.f32) -> ti.f32:
+    """Draw y of the physics ground at DRAWN position (wx, wz) - the same rule as
+    beetle_physics.terrain_sample (bilinear through cell centers; next to a missing
+    cell, the highest of the 4) - for board-edge corners snapped off the grid."""
+    fx = wx + 64.0
+    fz = wz + 64.0
+    i0 = ti.max(0, ti.min(126, ti.cast(ti.floor(fx), ti.i32)))
+    k0 = ti.max(0, ti.min(126, ti.cast(ti.floor(fz), ti.i32)))
+    tx = ti.math.clamp(fx - float(i0), 0.0, 1.0)
+    tz = ti.math.clamp(fz - float(k0), 0.0, 1.0)
+    h00 = terrain_h[i0, k0]
+    h10 = terrain_h[i0 + 1, k0]
+    h01 = terrain_h[i0, k0 + 1]
+    h11 = terrain_h[i0 + 1, k0 + 1]
+    # next to a missing cell: the SMOOTH continuation of the cells that exist
+    # (weights renormalized) - the same value the inner cells' shared corners use
+    # (mean of existing cells), so rim and inner pieces meet with no crack
+    w00 = (1.0 - tx) * (1.0 - tz)
+    w10 = tx * (1.0 - tz)
+    w01 = (1.0 - tx) * tz
+    w11 = tx * tz
+    sw = 0.0
+    sh = 0.0
+    if h00 > -500.0:
+        sw += w00
+        sh += w00 * h00
+    if h10 > -500.0:
+        sw += w10
+        sh += w10 * h10
+    if h01 > -500.0:
+        sw += w01
+        sh += w01 * h01
+    if h11 > -500.0:
+        sw += w11
+        sh += w11 * h11
+    h = ti.max(ti.max(h00, h10), ti.max(h01, h11))
+    if sw > 1e-6:
+        h = sh / sw
+    return 33.0 + h + VOXEL_RADIUS
+
+
+@ti.func
+def _smooth_corner(i: ti.i32, k: ti.i32, sx: ti.i32, sz: ti.i32) -> ti.math.vec2:
+    """(draw y, slope shade) of the smooth terrain at cell (i, k)'s corner toward
+    (sx, sz) = +-1: height = mean of the up-to-4 cells sharing the corner; shade
+    from the surface normal there (flat = 1.0, so flat floor looks unchanged)."""
+    ha = _th(i, k)
+    hb = _th(i + sx, k)
+    hc = _th(i, k + sz)
+    hd = _th(i + sx, k + sz)
+    s = 0.0
+    n = 0.0
+    if ha > -500.0:
+        s += ha
+        n += 1.0
+    if hb > -500.0:
+        s += hb
+        n += 1.0
+    if hc > -500.0:
+        s += hc
+        n += 1.0
+    if hd > -500.0:
+        s += hd
+        n += 1.0
+    h = s / ti.max(n, 1.0)
+    gx = 0.0
+    nx = 0.0
+    gz = 0.0
+    nz = 0.0
+    if ha > -500.0 and hb > -500.0:
+        gx += (hb - ha) * float(sx)
+        nx += 1.0
+    if hc > -500.0 and hd > -500.0:
+        gx += (hd - hc) * float(sx)
+        nx += 1.0
+    if ha > -500.0 and hc > -500.0:
+        gz += (hc - ha) * float(sz)
+        nz += 1.0
+    if hb > -500.0 and hd > -500.0:
+        gz += (hd - hb) * float(sz)
+        nz += 1.0
+    gx = gx / ti.max(nx, 1.0)
+    gz = gz / ti.max(nz, 1.0)
+    nrm = ti.math.vec3(-gx, 1.0, -gz).normalized()
+    L = ti.math.vec3(TERRAIN_LIGHT[0], TERRAIN_LIGHT[1], TERRAIN_LIGHT[2])
+    shade = ti.math.clamp(nrm.dot(L) / L[1], TERRAIN_SHADE_MIN, TERRAIN_SHADE_MAX)
+    return ti.math.vec2(33.0 + h + VOXEL_RADIUS, shade)
 
 
 @ti.func
@@ -1345,6 +1543,203 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
                 vt0 = voxel_field[run_start, j, k]
                 vt1 = voxel_field[i_end, j, k]
                 _emit_merged_quad(run_start, i_end, j, k, half_grid, top_y, up, vt0, vt1)
+
+
+@ti.func
+def _emit_smooth_run(voxel_field: ti.template(), run_start: ti.i32, i_end: ti.i32,
+                     k: ti.i32, half_grid: ti.f32):
+    """One quad over cells [run_start, i_end] of row k on the smooth terrain
+    surface (the run is planar, so its 4 outer corners describe it exactly)."""
+    HALF = ti.static(0.5)
+    wx0 = float(run_start) - half_grid - HALF
+    wx1 = float(i_end) - half_grid + HALF
+    wz0 = float(k) - half_grid - HALF
+    wz1 = float(k) - half_grid + HALF
+    c0 = _smooth_corner(run_start, k, -1, -1)
+    c1 = _smooth_corner(i_end, k, 1, -1)
+    c2 = _smooth_corner(i_end, k, 1, 1)
+    c3 = _smooth_corner(run_start, k, -1, 1)
+    t0 = _col_top_j(voxel_field, run_start, k)
+    t1 = _col_top_j(voxel_field, i_end, k)
+    vt0 = voxel_field[run_start, t0, k]
+    vt1 = voxel_field[i_end, t1, k]
+    qi = ti.atomic_add(num_floor_quads[None], 1)
+    if qi < MAX_FLOOR_QUADS:
+        base = qi * 4
+        up = ti.math.vec3(0.0, 1.0, 0.0)
+        floor_vertices[base + 0] = ti.math.vec3(wx0, c0[0], wz0)
+        floor_vertices[base + 1] = ti.math.vec3(wx1, c1[0], wz0)
+        floor_vertices[base + 2] = ti.math.vec3(wx1, c2[0], wz1)
+        floor_vertices[base + 3] = ti.math.vec3(wx0, c3[0], wz1)
+        for v in ti.static(range(4)):
+            floor_normals[base + v] = up
+        floor_colors[base + 0] = stone_texture_color(get_floor_color(vt0, wx0, wz0), run_start, k) * c0[1]
+        floor_colors[base + 1] = stone_texture_color(get_floor_color(vt1, wx1, wz0), i_end + 1, k) * c1[1]
+        floor_colors[base + 2] = stone_texture_color(get_floor_color(vt1, wx1, wz1), i_end + 1, k + 1) * c2[1]
+        floor_colors[base + 3] = stone_texture_color(get_floor_color(vt0, wx0, wz1), run_start, k + 1) * c3[1]
+
+
+@ti.func
+def _emit_quad(p0: ti.math.vec3, p1: ti.math.vec3, p2: ti.math.vec3, p3: ti.math.vec3,
+               k0: ti.math.vec3, k1: ti.math.vec3, k2: ti.math.vec3, k3: ti.math.vec3):
+    qi = ti.atomic_add(num_floor_quads[None], 1)
+    if qi < MAX_FLOOR_QUADS:
+        base = qi * 4
+        up = ti.math.vec3(0.0, 1.0, 0.0)
+        floor_vertices[base + 0] = p0
+        floor_vertices[base + 1] = p1
+        floor_vertices[base + 2] = p2
+        floor_vertices[base + 3] = p3
+        floor_colors[base + 0] = k0
+        floor_colors[base + 1] = k1
+        floor_colors[base + 2] = k2
+        floor_colors[base + 3] = k3
+        for v in ti.static(range(4)):
+            floor_normals[base + v] = up
+
+
+@ti.func
+def _emit_cell_bend(voxel_field: ti.template(), i: ti.i32, k: ti.i32, half_grid: ti.f32):
+    """A cell ON A BEND (its surface is not one plane): 4 sub-quads through the
+    cell center, edge midpoints and corners - every one of those points lies
+    exactly on the physics surface (bilinear through the cell centers), so ramp
+    kinks, crests and slope-to-flat joins are drawn where the physics has them."""
+    xm = float(i) - half_grid
+    zm = float(k) - half_grid
+    x0 = xm - 0.5
+    x1 = xm + 0.5
+    z0 = zm - 0.5
+    z1 = zm + 0.5
+    hc = _th(i, k)
+    yc = 33.0 + hc + VOXEL_RADIUS
+    y_mz = 33.0 + 0.5 * (hc + _th(i, k - 1)) + VOXEL_RADIUS
+    y_pz = 33.0 + 0.5 * (hc + _th(i, k + 1)) + VOXEL_RADIUS
+    y_mx = 33.0 + 0.5 * (hc + _th(i - 1, k)) + VOXEL_RADIUS
+    y_px = 33.0 + 0.5 * (hc + _th(i + 1, k)) + VOXEL_RADIUS
+    c00 = _smooth_corner(i, k, -1, -1)
+    c10 = _smooth_corner(i, k, 1, -1)
+    c11 = _smooth_corner(i, k, 1, 1)
+    c01 = _smooth_corner(i, k, -1, 1)
+    t = _col_top_j(voxel_field, i, k)
+    base_col = get_floor_color(voxel_field[i, t, k], xm, zm)
+    k00 = stone_texture_color(base_col, i, k) * c00[1]
+    k10 = stone_texture_color(base_col, i + 1, k) * c10[1]
+    k11 = stone_texture_color(base_col, i + 1, k + 1) * c11[1]
+    k01 = stone_texture_color(base_col, i, k + 1) * c01[1]
+    kc = (k00 + k10 + k11 + k01) * 0.25
+    kmz = (k00 + k10) * 0.5
+    kpx = (k10 + k11) * 0.5
+    kpz = (k11 + k01) * 0.5
+    kmx = (k01 + k00) * 0.5
+    pc = ti.math.vec3(xm, yc, zm)
+    pmz = ti.math.vec3(xm, y_mz, z0)
+    ppz = ti.math.vec3(xm, y_pz, z1)
+    pmx = ti.math.vec3(x0, y_mx, zm)
+    ppx = ti.math.vec3(x1, y_px, zm)
+    p00 = ti.math.vec3(x0, c00[0], z0)
+    p10 = ti.math.vec3(x1, c10[0], z0)
+    p11 = ti.math.vec3(x1, c11[0], z1)
+    p01 = ti.math.vec3(x0, c01[0], z1)
+    # a bend running ONE way (a ramp kink, a crest line) is exact with 2 halves
+    # split along it; only two-way bends (corners, dome tops) need 4 quarters
+    err_x = ti.max(ti.abs(yc - 0.5 * (y_mz + y_pz)),
+                   ti.max(ti.abs(y_mx - 0.5 * (c00[0] + c01[0])), ti.abs(y_px - 0.5 * (c10[0] + c11[0]))))
+    err_z = ti.max(ti.abs(yc - 0.5 * (y_mx + y_px)),
+                   ti.max(ti.abs(y_mz - 0.5 * (c00[0] + c10[0])), ti.abs(y_pz - 0.5 * (c01[0] + c11[0]))))
+    if err_x <= TERRAIN_MERGE_EPS and err_x <= err_z:
+        _emit_quad(p00, pmz, ppz, p01, k00, kmz, kpz, k01)      # -x half | +x half
+        _emit_quad(pmz, p10, p11, ppz, kmz, k10, k11, kpz)
+    elif err_z <= TERRAIN_MERGE_EPS:
+        _emit_quad(p00, p10, ppx, pmx, k00, k10, kpx, kmx)      # -z half / +z half
+        _emit_quad(pmx, ppx, p11, p01, kmx, kpx, k11, k01)
+    else:
+        _emit_quad(p00, pmz, pc, pmx, k00, kmz, kc, kmx)
+        _emit_quad(pmz, p10, ppx, pc, kmz, k10, kpx, kc)
+        _emit_quad(pc, ppx, p11, ppz, kc, kpx, k11, kpz)
+        _emit_quad(pmx, pc, ppz, p01, kmx, kc, kpz, k01)
+
+
+@ti.kernel
+def merge_terrain_smooth(voxel_field: ti.template(), n_grid: ti.i32):
+    """SMOOTH terrain: interior cells (all 8 neighbor columns have floor) as
+    quads on the smooth surface; neighbors merge along the row only while they
+    lie on ONE plane (flat floor and straight ramps collapse into long quads)."""
+    CONCRETE = ti.static(2)
+    SLIPPERY = ti.static(21)
+    half_grid = float(n_grid) / 2.0
+    for k in range(2, 126):
+        run_start = -1
+        r_b0 = 0.0
+        r_dyb = 0.0
+        r_dz = 0.0
+        for i in range(2, 126):
+            top = _col_top_j(voxel_field, i, k)
+            interior = 0
+            if top >= 0:
+                vtype = voxel_field[i, top, k]
+                if (vtype == CONCRETE or vtype == SLIPPERY) and \
+                        _col_top_j(voxel_field, i - 1, k) >= 0 and _col_top_j(voxel_field, i + 1, k) >= 0 and \
+                        _col_top_j(voxel_field, i, k - 1) >= 0 and _col_top_j(voxel_field, i, k + 1) >= 0 and \
+                        _col_top_j(voxel_field, i - 1, k - 1) >= 0 and _col_top_j(voxel_field, i + 1, k - 1) >= 0 and \
+                        _col_top_j(voxel_field, i + 1, k + 1) >= 0 and _col_top_j(voxel_field, i - 1, k + 1) >= 0:
+                    interior = 1
+                if interior == 1 and board_break_mask_active[None] == 1:
+                    if board_break_mask[i, k] != 0 or board_break_mask[i - 1, k] != 0 or \
+                            board_break_mask[i + 1, k] != 0 or board_break_mask[i, k - 1] != 0 or \
+                            board_break_mask[i, k + 1] != 0:
+                        interior = 0
+            cb0 = _smooth_corner(i, k, -1, -1)
+            cb1 = _smooth_corner(i, k, 1, -1)
+            ct0 = _smooth_corner(i, k, -1, 1)
+            ct1 = _smooth_corner(i, k, 1, 1)
+            dyb = cb1[0] - cb0[0]
+            dz0 = ct0[0] - cb0[0]
+            dz1 = ct1[0] - cb1[0]
+            planar = ti.abs(dz1 - dz0) <= TERRAIN_PLANAR_EPS
+            # ...and ONE plane inside it too: center + edge midpoints on that plane
+            # (a cell straddling a bend has its corners coplanar-ish but its middle
+            # off the plane - drawn as one quad it cut the bend by up to ~0.5)
+            bend = 0.0
+            if interior == 1:
+                hc = _th(i, k)
+                yc = 33.0 + hc + VOXEL_RADIUS
+                y_mz = 33.0 + 0.5 * (hc + _th(i, k - 1)) + VOXEL_RADIUS
+                y_pz = 33.0 + 0.5 * (hc + _th(i, k + 1)) + VOXEL_RADIUS
+                y_mx = 33.0 + 0.5 * (hc + _th(i - 1, k)) + VOXEL_RADIUS
+                y_px = 33.0 + 0.5 * (hc + _th(i + 1, k)) + VOXEL_RADIUS
+                bend = ti.max(ti.max(ti.abs(yc - 0.25 * (cb0[0] + cb1[0] + ct0[0] + ct1[0])),
+                                     ti.abs(y_mz - 0.5 * (cb0[0] + cb1[0]))),
+                              ti.max(ti.max(ti.abs(y_pz - 0.5 * (ct0[0] + ct1[0])),
+                                            ti.abs(y_mx - 0.5 * (cb0[0] + ct0[0]))),
+                                     ti.abs(y_px - 0.5 * (cb1[0] + ct1[0]))))
+            # cell close enough to ONE plane to be part of a merged quad
+            cell_ok = bend <= TERRAIN_MERGE_EPS and ti.abs(dz1 - dz0) <= TERRAIN_MERGE_EPS
+            if interior == 1:
+                can_join = 0
+                if run_start >= 0 and cell_ok and i - run_start <= 7:
+                    pb = r_b0 + r_dyb * float(i - run_start + 1)     # the run's plane at this
+                    if ti.abs(cb1[0] - pb) <= TERRAIN_MERGE_EPS and \
+                            ti.abs(ct1[0] - (pb + r_dz)) <= TERRAIN_MERGE_EPS:   # cell's far corners
+                        can_join = 1
+                if can_join == 0:
+                    if run_start >= 0:
+                        _emit_smooth_run(voxel_field, run_start, i - 1, k, half_grid)
+                        run_start = -1
+                    if cell_ok:
+                        run_start = i
+                        r_b0 = cb0[0]
+                        r_dyb = dyb
+                        r_dz = dz0
+                    elif bend > TERRAIN_BEND_EPS:
+                        _emit_cell_bend(voxel_field, i, k, half_grid)
+                    else:
+                        _emit_smooth_run(voxel_field, i, i, k, half_grid)
+            else:
+                if run_start >= 0:
+                    _emit_smooth_run(voxel_field, run_start, i - 1, k, half_grid)
+                    run_start = -1
+        if run_start >= 0:
+            _emit_smooth_run(voxel_field, run_start, 125, k, half_grid)
 
 
 # ============================================================================
@@ -1927,7 +2322,7 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                         all_cardinal = is_floor_mx and is_floor_px and is_floor_mz and is_floor_pz
 
                         top_y = world_y + VOXEL_RADIUS
-                        if terrain_floor_mode[None] == 1:
+                        if terrain_floor_mode[None] == 1 and terrain_smooth[None] == 0:
                             # RISERS: one shaded side quad per step, on the side
                             # facing LOWER floor, down to that neighbor's top
                             r_col = color * SKIRT_SHADE
@@ -2014,11 +2409,19 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                             snapped = sdf_snap_corner_cached(corner_ci, corner_ck)
                                             corner_x = snapped[0]
                                             corner_z = snapped[1]
-                                        floor_vertices[base + v] = ti.math.vec3(corner_x, top_y, corner_z)
+                                        _vy = top_y
+                                        _vs = 1.0
+                                        if terrain_floor_mode[None] == 1 and terrain_smooth[None] == 1:
+                                            _scn = _smooth_corner(i, k, (-1 if v == 0 or v == 3 else 1),
+                                                                  (-1 if v == 0 or v == 1 else 1))
+                                            _vy = _surface_y(corner_x, corner_z)   # snapped corners too
+                                            _vs = _scn[1]
+                                        floor_vertices[base + v] = ti.math.vec3(corner_x, _vy, corner_z)
                                         floor_normals[base + v] = up
                                         ci = i + (1 if v == 1 or v == 2 else 0)
                                         ck = k + (1 if v == 2 or v == 3 else 0)
-                                        floor_colors[base + v] = stone_texture_color(color, ci, ck)
+                                        floor_colors[base + v] = stone_texture_color(color, ci, ck) * _vs
+                                    _fix_quad_order(base)
                         else:
                                 # Edge voxel: full snap + bevel (uses cached cardinals)
                                 qi = ti.atomic_add(num_floor_quads[None], 1)
@@ -2030,6 +2433,7 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                     n_mxpz = voxel_field[i - 1, j, k + 1]
 
                                     snap_x = ti.Vector([0.0, 0.0, 0.0, 0.0])
+                                    snap_y = ti.Vector([0.0, 0.0, 0.0, 0.0])
                                     snap_z = ti.Vector([0.0, 0.0, 0.0, 0.0])
 
                                     for v in ti.static(range(4)):
@@ -2057,13 +2461,22 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                             corner_x = snapped[0]
                                             corner_z = snapped[1]
 
+                                        _vy = top_y
+                                        _vs = 1.0
+                                        if terrain_floor_mode[None] == 1 and terrain_smooth[None] == 1:
+                                            _scn = _smooth_corner(i, k, (-1 if v == 0 or v == 3 else 1),
+                                                                  (-1 if v == 0 or v == 1 else 1))
+                                            _vy = _surface_y(corner_x, corner_z)   # snapped corners too
+                                            _vs = _scn[1]
                                         snap_x[v] = corner_x
+                                        snap_y[v] = _vy
                                         snap_z[v] = corner_z
-                                        floor_vertices[base + v] = ti.math.vec3(corner_x, top_y, corner_z)
+                                        floor_vertices[base + v] = ti.math.vec3(corner_x, _vy, corner_z)
                                         floor_normals[base + v] = up
                                         ci = i + (1 if v == 1 or v == 2 else 0)
                                         ck = k + (1 if v == 2 or v == 3 else 0)
-                                        floor_colors[base + v] = stone_texture_color(color, ci, ck)
+                                        floor_colors[base + v] = stone_texture_color(color, ci, ck) * _vs
+                                    _fix_quad_order(base)
 
                                     # Bevel (skirt) quads — merged into floor mesh
                                     # All bevels use downward normal so lighting is uniform (hides seams)
@@ -2074,10 +2487,10 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                         bi = ti.atomic_add(num_floor_quads[None], 1)
                                         if bi < MAX_FLOOR_QUADS:
                                             bb = bi * 4
-                                            floor_vertices[bb + 0] = ti.math.vec3(snap_x[0], bot_y, snap_z[0])
-                                            floor_vertices[bb + 1] = ti.math.vec3(snap_x[3], bot_y, snap_z[3])
-                                            floor_vertices[bb + 2] = ti.math.vec3(snap_x[3], top_y, snap_z[3])
-                                            floor_vertices[bb + 3] = ti.math.vec3(snap_x[0], top_y, snap_z[0])
+                                            floor_vertices[bb + 0] = ti.math.vec3(snap_x[0], snap_y[0] - SKIRT_DEPTH, snap_z[0])
+                                            floor_vertices[bb + 1] = ti.math.vec3(snap_x[3], snap_y[3] - SKIRT_DEPTH, snap_z[3])
+                                            floor_vertices[bb + 2] = ti.math.vec3(snap_x[3], snap_y[3], snap_z[3])
+                                            floor_vertices[bb + 3] = ti.math.vec3(snap_x[0], snap_y[0], snap_z[0])
                                             for bv in ti.static(range(4)):
                                                 floor_normals[bb + bv] = bevel_norm
                                                 floor_colors[bb + bv] = dark_color
@@ -2085,10 +2498,10 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                         bi = ti.atomic_add(num_floor_quads[None], 1)
                                         if bi < MAX_FLOOR_QUADS:
                                             bb = bi * 4
-                                            floor_vertices[bb + 0] = ti.math.vec3(snap_x[2], bot_y, snap_z[2])
-                                            floor_vertices[bb + 1] = ti.math.vec3(snap_x[1], bot_y, snap_z[1])
-                                            floor_vertices[bb + 2] = ti.math.vec3(snap_x[1], top_y, snap_z[1])
-                                            floor_vertices[bb + 3] = ti.math.vec3(snap_x[2], top_y, snap_z[2])
+                                            floor_vertices[bb + 0] = ti.math.vec3(snap_x[2], snap_y[2] - SKIRT_DEPTH, snap_z[2])
+                                            floor_vertices[bb + 1] = ti.math.vec3(snap_x[1], snap_y[1] - SKIRT_DEPTH, snap_z[1])
+                                            floor_vertices[bb + 2] = ti.math.vec3(snap_x[1], snap_y[1], snap_z[1])
+                                            floor_vertices[bb + 3] = ti.math.vec3(snap_x[2], snap_y[2], snap_z[2])
                                             for bv in ti.static(range(4)):
                                                 floor_normals[bb + bv] = bevel_norm
                                                 floor_colors[bb + bv] = dark_color
@@ -2096,10 +2509,10 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                         bi = ti.atomic_add(num_floor_quads[None], 1)
                                         if bi < MAX_FLOOR_QUADS:
                                             bb = bi * 4
-                                            floor_vertices[bb + 0] = ti.math.vec3(snap_x[1], bot_y, snap_z[1])
-                                            floor_vertices[bb + 1] = ti.math.vec3(snap_x[0], bot_y, snap_z[0])
-                                            floor_vertices[bb + 2] = ti.math.vec3(snap_x[0], top_y, snap_z[0])
-                                            floor_vertices[bb + 3] = ti.math.vec3(snap_x[1], top_y, snap_z[1])
+                                            floor_vertices[bb + 0] = ti.math.vec3(snap_x[1], snap_y[1] - SKIRT_DEPTH, snap_z[1])
+                                            floor_vertices[bb + 1] = ti.math.vec3(snap_x[0], snap_y[0] - SKIRT_DEPTH, snap_z[0])
+                                            floor_vertices[bb + 2] = ti.math.vec3(snap_x[0], snap_y[0], snap_z[0])
+                                            floor_vertices[bb + 3] = ti.math.vec3(snap_x[1], snap_y[1], snap_z[1])
                                             for bv in ti.static(range(4)):
                                                 floor_normals[bb + bv] = bevel_norm
                                                 floor_colors[bb + bv] = dark_color
@@ -2107,10 +2520,10 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                         bi = ti.atomic_add(num_floor_quads[None], 1)
                                         if bi < MAX_FLOOR_QUADS:
                                             bb = bi * 4
-                                            floor_vertices[bb + 0] = ti.math.vec3(snap_x[3], bot_y, snap_z[3])
-                                            floor_vertices[bb + 1] = ti.math.vec3(snap_x[2], bot_y, snap_z[2])
-                                            floor_vertices[bb + 2] = ti.math.vec3(snap_x[2], top_y, snap_z[2])
-                                            floor_vertices[bb + 3] = ti.math.vec3(snap_x[3], top_y, snap_z[3])
+                                            floor_vertices[bb + 0] = ti.math.vec3(snap_x[3], snap_y[3] - SKIRT_DEPTH, snap_z[3])
+                                            floor_vertices[bb + 1] = ti.math.vec3(snap_x[2], snap_y[2] - SKIRT_DEPTH, snap_z[2])
+                                            floor_vertices[bb + 2] = ti.math.vec3(snap_x[2], snap_y[2], snap_z[2])
+                                            floor_vertices[bb + 3] = ti.math.vec3(snap_x[3], snap_y[3], snap_z[3])
                                             for bv in ti.static(range(4)):
                                                 floor_normals[bb + bv] = bevel_norm
                                                 floor_colors[bb + bv] = dark_color
@@ -2561,7 +2974,10 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     extract_particles()
     _t_merge0 = time.perf_counter()
     if use_mesh and not skip_floor:
-        merge_interior_floor(voxel_field, n_grid, 33)
+        if terrain_smooth_py and _terrain_mode_py:
+            merge_terrain_smooth(voxel_field, n_grid)
+        else:
+            merge_interior_floor(voxel_field, n_grid, 33)
     _t_merge1 = time.perf_counter()
     if use_mesh and not floor_cache_valid:
         # Cache the freshly-built floor mesh count (fill + edge + bevel + merged quads)
