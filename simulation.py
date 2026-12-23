@@ -1130,9 +1130,35 @@ ARENAS = {
     # physics stands on the smooth heights, voxels draw them as stairs
     # 2026-12-22: on a big HEXAGON (corners at r, flat side toward the camera)
     'slope_test':    dict(kind=6, r=50.0, terrain='slope_test'),  # r 50 -> 47 (user: a tiny bit smaller); inlets stay 32 wide
+    # TERRAIN ARENA PROTOTYPES (2026-12-23, plans/terrain_arenas_plan.md): hexagon
+    # footprints of different sizes (corners at r, flat sides facing the camera);
+    # spawn = initial (blue, red), respawn = (blue, red) - all on flat-ish ground
+    'crater': dict(kind=6, r=44.0, terrain='crater',          # sunken pit, +6 rim AT the board edge
+                   spawn=((-10.0, 0.0), (10.0, 0.0)), respawn=((-8.0, 0.0), (8.0, 0.0))),
+    # KING OF THE HILL: the MOUNTAIN is the arena (user: max height, the floor ends
+    # where the slopes end). Flat top r 9 at +24, steep sides 2.0/voxel (horn
+    # walls; base r 21), 4 ramps 0.5/voxel on the diagonals out to r 57 (the
+    # grid's max): flat ramp half-width 4.5, BANKS falling at the same 2.0 (the
+    # arms widen toward the summit). r = reach (hazard scale).
+    # 2026-12-23 refine (user): the PITS between the ramps get a shallow APRON
+    # (0.25/voxel, half the ramp slope) down to 0 at r 57 - the base is a CIRCLE;
+    # the steep sides now meet the apron (~+9), the ramps stay raised ridges.
+    # 2026-12-23 (user): radius 20% smaller - every horizontal size x0.8, peak
+    # stays +24, so slopes x1.25; steep sides 2.4 (not 2.5): a BANK is steep
+    # sideways AND falls along the ramp - sqrt(2.4^2 + 0.625^2) = 2.48 <= 2.5
+    'koth':   dict(kind=7, r=45.6, terrain='koth', top_r=7.2, peak=24.0, side_slope=2.4,
+                   ramp_slope=0.625, ramp_half=3.6, apron_slope=0.375,   # apron 0.3125 -> 0.375 (user: meets the cone a bit higher, ~+12.6 not ~+10)
+                   spawn=((-35.2, 0.0), (35.2, 0.0)), respawn=((-35.2, 0.0), (35.2, 0.0))),
+    'tilt':   dict(kind=6, r=44.0, terrain='tilt',            # whole board inclined: south 0 -> north +10
+                   spawn=((-12.0, 0.0), (12.0, 0.0)), respawn=((-8.0, -6.0), (8.0, -6.0))),
+    'dunes':  dict(kind=6, r=40.0, terrain='dunes',           # compact: rolling moguls +-2.5
+                   spawn=((-10.0, 0.0), (10.0, 0.0)), respawn=((-10.0, 0.0), (10.0, 0.0))),
+    'ridge':  dict(kind=6, r=48.0, terrain='ridge',           # +5 spine north-south, two low saddles
+                   spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-20.0, 0.0), (20.0, 0.0))),
 }
 
-SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test')
+TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge')
+SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test') + TERRAIN_PROTOTYPES
 TERRAIN_MIN_H = -2.0     # terrain voxels live in grid rows 31..57 (builders clear 30..40;
 TERRAIN_MAX_H = 24.0     # clear_terrain_high_rows wipes 41..60 on every arena switch)
 
@@ -1150,6 +1176,18 @@ def _smooth01(t):
     import numpy as _np
     t = _np.clip(t, 0.0, 1.0)
     return t * t * (3.0 - 2.0 * t)
+
+
+def _hex_edge_dist(X, Z, r):
+    """How far INSIDE the terrain-arena hexagon (corners at r, same orientation as
+    shape kind 6) each point is: 0 on the edge, apothem at the center."""
+    import numpy as _np
+    apo = r * _np.cos(_np.pi / 6.0)
+    dm = _np.full(X.shape, -999.0)
+    for kk in range(6):
+        th = _np.pi / 6.0 + kk * _np.pi / 3.0
+        dm = _np.maximum(dm, _np.cos(th) * X + _np.sin(th) * Z)
+    return apo - dm
 
 
 def terrain_height_grid(name=None):
@@ -1188,16 +1226,70 @@ def terrain_height_grid(name=None):
         h = _np.maximum(h, 5.0 * _smooth01(1.0 - _np.hypot(X - 30.0, Z + 14.0) / 11.0))
         # DIP: smooth -2.5 bowl at (-30, -14), radius 11
         h = h - 2.5 * _smooth01(1.0 - _np.hypot(X + 30.0, Z + 14.0) / 11.0)
+    elif a['terrain'] == 'crater':
+        # CRATER: flat pit at -2 in the middle; rises over 13 voxels (avg 0.6,
+        # steepest ~0.9) to a +6 rim that runs along the whole board edge -
+        # ring-outs mean shoving UP and over the lip, then a long drop outside
+        e = _hex_edge_dist(X, Z, a['r'])
+        h = -2.0 + 8.0 * _smooth01((16.0 - e) / 13.0)
+    elif a['terrain'] == 'koth':
+        # KING OF THE HILL (max size): +6 mesa (flat top r 9) with steep sides
+        # (2.0/voxel = horn walls) and 4 ramps on the DIAGONALS (0.5/voxel,
+        # half-width 4.5, sides faded over 3); flat ring around; spawns on the
+        # x axis between ramps
+        pk, tr = a['peak'], a['top_r']
+        rho = _np.hypot(X, Z)
+        mesa = _np.clip(pk - _np.maximum(0.0, rho - tr) * a['side_slope'], 0.0, pk)
+        dperp = _np.minimum(_np.abs(X - Z), _np.abs(X + Z)) / _np.sqrt(2.0)   # to the nearest diagonal
+        # each ramp falls ALONG ITS ARM's axis (u = distance along the arm). Radial
+        # falloff tilted the banks sideways too: 2.4 + 0.31 = 2.72 on a 2.4 bank
+        u_arm = _np.sqrt(_np.maximum(rho * rho - dperp * dperp, 0.0))
+        ramp = _np.clip(pk - _np.maximum(0.0, u_arm - tr) * a['ramp_slope'], 0.0, pk)
+        # ramp with BANKS: flat across +-ramp_half, then falling at side_slope
+        bank = ramp - _np.maximum(0.0, dperp - a['ramp_half']) * a['side_slope']
+        h = _np.maximum(mesa, bank)
+        if a.get('apron_slope'):
+            # shallow APRON in the pits between the ramps, 0 at the circular edge
+            reach = tr + pk / a['ramp_slope']
+            h = _np.maximum(h, (reach - rho) * a['apron_slope'])
+        h = _np.clip(h, 0.0, pk)
+    elif a['terrain'] == 'tilt':
+        # TILTED BOARD: one plane, south edge 0 -> north edge +10 (0.13/voxel);
+        # the downhill (camera-side) edge is the dangerous one
+        apo = a['r'] * _np.cos(_np.pi / 6.0)
+        h = (Z + apo) / (2.0 * apo) * 10.0
+    elif a['terrain'] == 'dunes':
+        # DUNES: rolling moguls ~+-2.5 everywhere, flattened at the spawns
+        h = 2.2 * (_np.sin(0.34 * X + 0.7) * _np.cos(0.30 * Z)
+                   + 0.6 * _np.sin(0.22 * X - 0.40 * Z + 1.3)) / 1.6
+        for sx_, sz_ in a['spawn']:
+            h = h * (1.0 - _smooth01(1.0 - (_np.hypot(X - sx_, Z - sz_) - 4.0) / 5.0))
+    elif a['terrain'] == 'ridge':
+        # THE RIDGE: +5 spine along z (x = 0), sides 1.0/voxel (base half-width 6),
+        # two saddles at z = +-14 dipping to +1 - fights at the passes
+        spine = _np.clip(5.0 - _np.maximum(0.0, _np.abs(X) - 1.0) * 1.0, 0.0, 5.0)
+        dip = 0.8 * (_smooth01(1.0 - _np.abs(Z - 14.0) / 7.0) + _smooth01(1.0 - _np.abs(Z + 14.0) / 7.0))
+        h = spine * (1.0 - _np.clip(dip, 0.0, 0.8))
     h = _np.clip(h, TERRAIN_MIN_H, TERRAIN_MAX_H)
     foot = TERRAIN_FOOT_MASK.get(name)
     if foot is None:    # (only before the arena's first build) the builder's footprint, analytic
         k, a0, a1, a2, a3, a4, a5, a6 = shape_params(name)
-        apo = a0 * _np.cos(_np.pi / 6.0)
-        dm = _np.full(X.shape, -999.0)
-        for kk in range(6):
-            th = _np.pi / 6.0 + kk * _np.pi / 3.0
-            dm = _np.maximum(dm, _np.cos(th) * (X - 0.5) + _np.sin(th) * (Z - 0.5))
-        foot = dm <= apo
+        Xb, Zb = X - 0.5, Z - 0.5          # builder samples cell (i, k) at (i - 64, k - 64)
+        if k == 7:
+            u1 = Xb * _np.cos(a3) + Zb * _np.sin(a3)
+            v1 = -Xb * _np.sin(a3) + Zb * _np.cos(a3)
+            nb = _np.sqrt(1.0 + a4 * a4)
+            dm = _np.minimum(_np.hypot(Xb, Zb) - a0,
+                             _np.minimum(_np.maximum((_np.abs(v1) - (a1 - a4 * _np.abs(u1))) / nb, _np.abs(u1) - a2),
+                                         _np.maximum((_np.abs(u1) - (a1 - a4 * _np.abs(v1))) / nb, _np.abs(v1) - a2)))
+            foot = dm <= 0.0
+        else:
+            apo = a0 * _np.cos(_np.pi / 6.0)
+            dm = _np.full(X.shape, -999.0)
+            for kk in range(6):
+                th = _np.pi / 6.0 + kk * _np.pi / 3.0
+                dm = _np.maximum(dm, _np.cos(th) * Xb + _np.sin(th) * Zb)
+            foot = dm <= apo
     return _np.where(foot, h, -1000.0).astype(_np.float32)
 
 
@@ -1285,6 +1377,18 @@ def shape_params(name):
         return (5, float(len(a['pads'])), float(len(a.get('bridges', ()))), 0.0, 0.0, 0.0, 0.0, 0.0)   # pads/bridges live in fields
     if a['kind'] == 6:
         return (6, a['r'], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)                 # terrain arena footprint: hexagon, corners at r
+    if a['kind'] == 7:
+        # MOUNTAIN footprint: the mesa's base circle + 2 diagonal bars (4 ramp
+        # arms), all from the hill's own numbers
+        core = a['top_r'] + a['peak'] / a['side_slope']
+        arm = a['top_r'] + a['peak'] / a['ramp_slope']
+        if a.get('apron_slope'):
+            # APRON fills the pits: the footprint is the full circle out to the ramps' end
+            return (7, arm, -1.0, arm, _m.radians(45.0), 0.0, 0.0, 0.0)
+        # arm bank base: |v| = A - B*u (the bank reaches the ground there)
+        bA = a['ramp_half'] + (a['peak'] + a['top_r'] * a['ramp_slope']) / a['side_slope']
+        bB = a['ramp_slope'] / a['side_slope']
+        return (7, core, bA, arm, _m.radians(45.0), bB, 0.0, 0.0)
     return (3, a['r'], a['bay_r'], float(a['bays']), _m.radians(a['rot_deg']), a['r'], 0.0, 0.0)
 
 
@@ -1344,7 +1448,7 @@ def _arena_extent(name, a):
         return float((a['count'] - 1) / 2.0 * a['spacing'] + a['r_end'])
     if name == 'lily':
         return float(max(d + r for (_ang, d, r) in a['pads']))
-    if name == 'slope_test':
+    if name == 'slope_test' or 'terrain' in a:
         return float(a['r'])
     return 32.0
 
@@ -1358,7 +1462,8 @@ ARENA_REF_EXTENT = {
     'circle': 32.0, 'donut': 32.0, 'x_stage': 32.0, 'barbell': 42.0, 'figure8': 42.0,
     'yinyang': 38.0, 'hourglass': 32.0, 'square_bridge': 38.0, 'square': 32.0,
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
-    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0, 'lily': 38.0, 'slope_test': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
+    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0, 'lily': 38.0, 'slope_test': 38.0,
+    'crater': 38.0, 'koth': 38.0, 'tilt': 38.0, 'dunes': 38.0, 'ridge': 38.0,   # terrain prototypes (hazards scale with r/38)   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
@@ -1926,7 +2031,8 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     3 GEAR (a0 r, a1 bay_r, a2 bays, a3 rot, a4 bay center radius),
     4 BUBBLES (a0 r_end, a1 r_mid, a2 count, a3 spacing, a4 wave, a5 smooth, a6 rot),
     5 LILY PADS (a0 pad count, a1 bridge count; from the lily_pads / lily_bridges fields),
-    6 TERRAIN footprint hexagon (a0 corner radius, a flat side toward +z).
+    6 TERRAIN footprint hexagon (a0 corner radius, a flat side toward +z),
+    7 MOUNTAIN footprint (a0 core circle r, arms: half-width a1 - a4*along, reach a2, angle a3).
     Shared by the builder (voxels) and the renderer (smooth border snap)."""
     d = 999.0
     if kind == 1:
@@ -2000,6 +2106,15 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
             th6 = 3.14159265 / 6.0 + 3.14159265 / 3.0 * ti.cast(kk, ti.f32)
             dm6 = ti.max(dm6, ti.cos(th6) * x + ti.sin(th6) * z)
         d = dm6 - apo6
+    elif kind == 7:
+        c7 = ti.cos(a3)
+        s7 = ti.sin(a3)
+        u1 = x * c7 + z * s7
+        v1 = -x * s7 + z * c7
+        nb = ti.sqrt(1.0 + a4 * a4)
+        bar1 = ti.max((ti.abs(v1) - (a1 - a4 * ti.abs(u1))) / nb, ti.abs(u1) - a2)
+        bar2 = ti.max((ti.abs(u1) - (a1 - a4 * ti.abs(v1))) / nb, ti.abs(v1) - a2)
+        d = ti.min(ti.sqrt(x * x + z * z) - a0, ti.min(bar1, bar2))
     return d
 
 

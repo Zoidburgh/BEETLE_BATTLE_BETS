@@ -1671,9 +1671,10 @@ def save_perf_log():
         w(f"  extract_mode: {renderer.dirty_extract_mode} (static_index {renderer._static_index_count} cells, "
           f"dyn_boxes {renderer._dyn_box_count} = {renderer._dyn_box_total_cells} cells vs full-scan 1522704)")
         _ftier = getattr(renderer, 'floor_tier', 'SMALL' if renderer.floor_tier_small else 'BIG')
-        _fup = {'SMALL': renderer.SMALL_TOTAL_MESH_VERTS, 'MED': renderer.MED_TOTAL_MESH_VERTS}.get(_ftier, renderer.TOTAL_MESH_VERTS)
+        _fup = {'SMALL': renderer.SMALL_TOTAL_MESH_VERTS, 'MED': renderer.MED_TOTAL_MESH_VERTS,
+                'LARGE': renderer.LARGE_TOTAL_MESH_VERTS}.get(_ftier, renderer.TOTAL_MESH_VERTS)
         w(f"  floor_mesh_tier: {_ftier} "
-          f"({rt.get('floor_quads', 0)} quads; caps SMALL {renderer.SMALL_FLOOR_QUADS} / MED {renderer.MED_FLOOR_QUADS} / BIG {renderer.MAX_FLOOR_QUADS}, "
+          f"({rt.get('floor_quads', 0)} quads; caps SMALL {renderer.SMALL_FLOOR_QUADS} / MED {renderer.MED_FLOOR_QUADS} / LARGE {renderer.LARGE_FLOOR_QUADS} / BIG {renderer.MAX_FLOOR_QUADS}, "
           f"upload {_fup} verts x3 fields"
           f"{'; FORCED BIG by --bigfloor' if renderer.force_big_floor else ''})")
         if renderer.dirty_extract_mode == 'audit':
@@ -3356,6 +3357,11 @@ class Beetle:
         self.vx = 0.0  # Velocity
         self.vz = 0.0
         self.y = 1.0  # Vertical position (floor level)
+        if globals().get('TERRAIN_ON', False):   # (defined after the import-time Beetles)
+            # TERRAIN: start ON the ground at the spawn (was always 1.0 = inside raised ground)
+            _gsp = terrain_sample(x, z)
+            if _gsp > -100.0:
+                self.y = 1.0 + _gsp
         self.vy = 0.0  # Vertical velocity
         self.on_ground = True  # Ground contact state (STICKY: only death/respawn/hover clear it — use air_gap for "airborne")
         self.air_gap = 0.0  # Lowest geometry point height above floor surface (999 = no floor below); cached from floor block each step
@@ -4816,7 +4822,8 @@ STAR_VARIANT = 'star'   # 'star' (5 points) or 'tristar' (3 prongs) while star_m
 # Star-mode variants (each is its own arena in the menu): the star byte in
 # game options carries which one (protocol v10)
 STAR_FAMILY = {'star': 1, 'tristar': 2, 'clover': 3, 'hexagon': 4, 'gear': 5, 'bubbles': 6, 'lily': 7,
-               'slope_test': 8}
+               'slope_test': 8,
+               'crater': 9, 'koth': 10, 'tilt': 11, 'dunes': 12, 'ridge': 13}   # terrain prototypes (protocol v17)
 
 
 def _star_net():
@@ -5021,6 +5028,13 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         if is_initial:
             return (-10.0, -3.0, 0.0) if for_blue else (10.0, -3.0, math.pi)   # legs reach ~11 sideways
         return (0.0, 0.0, 0.0 if for_blue else math.pi)
+    elif star_mode and 'spawn' in simulation.ARENAS.get(STAR_VARIANT, {}):
+        # TERRAIN PROTOTYPES: spawn / respawn points from the arena table (flat
+        # ground), facing each other
+        _ad = simulation.ARENAS[STAR_VARIANT]
+        _pts = _ad['spawn'] if is_initial else _ad.get('respawn', _ad['spawn'])
+        _me, _them = (_pts[0], _pts[1]) if for_blue else (_pts[1], _pts[0])
+        return (_me[0], _me[1], math.atan2(_them[1] - _me[1], _them[0] - _me[0]))
     elif star_mode and STAR_VARIANT == 'lily':
         # LILY PADS: players 1/2 on the two outer pads left/right of the back
         # (the hub is small since the ring layout), facing the hub; same pads
@@ -8943,9 +8957,12 @@ def build_floor_height_cache():
         # exact heights for the SMOOTH terrain drawing (the physics surface)
         renderer.terrain_h.from_numpy(np.where(_tg > -500.0, _tg, -1000.0).astype(np.float32))
         renderer.set_terrain_smooth(TERRAIN_SMOOTH_DRAW)
+        scan_extra_rows[None] = int(math.ceil(max(0.0, float(_tg[_tg > -500.0].max()))))   # combat scans reach the summit
     else:
         TERRAIN_ON = False
     renderer.set_terrain_mode(TERRAIN_ON)   # terrain floor mesh path
+    if not TERRAIN_ON:
+        scan_extra_rows[None] = 0
     # Live hazard scale from the real floor (see simulation.arena_hazard_scale)
     _hfl = floor_height_np > -500.0
     if _hfl.any():
@@ -13790,6 +13807,11 @@ def clear_beetles_bounded(x1: ti.f32, y1: ti.f32, z1: ti.f32, x2: ti.f32, y2: ti
                 if simulation.is_beetle_voxel(vtype) == 1 or vtype == simulation.STINGER_TIP_BLACK:
                     simulation.voxel_type[i, j, k] = simulation.EMPTY
 
+# TERRAIN: extra grid rows the combat voxel scans cover above the flat-floor band
+# (the arena's highest ground; 0 on flat arenas = the old band exactly)
+scan_extra_rows = ti.field(ti.i32, shape=())
+
+
 @ti.func
 def _occupied_scan(world_x, world_z, beetle_color,
                    occupied_x: ti.template(), occupied_z: ti.template(),
@@ -13809,7 +13831,7 @@ def _occupied_scan(world_x, world_z, beetle_color,
     z_min = ti.max(0, center_z - 20)
     z_max = ti.min(simulation.n_grid, center_z + 20)
     y_min = ti.max(0, y_base - 5)
-    y_max = ti.min(simulation.n_grid, y_base + 30)
+    y_max = ti.min(simulation.n_grid, y_base + 30 + scan_extra_rows[None])
 
     # Scan voxel grid on GPU
     for i in range(x_min, x_max):
@@ -13862,7 +13884,7 @@ def _collision_point_scan(color1, color2):
 
     # Scan through overlapping voxel columns
     y_scan_start = ti.max(0, int(RENDER_Y_OFFSET) - 5)
-    y_scan_end = ti.min(simulation.n_grid, int(RENDER_Y_OFFSET) + 35)
+    y_scan_end = ti.min(simulation.n_grid, int(RENDER_Y_OFFSET) + 35 + scan_extra_rows[None])
 
     # PHASE 1: Mark beetle1 occupied XZ positions in spatial hash (O(N) operation)
     # OPTIMIZATION: Direct indexing since n_grid=128 matches hash size exactly
@@ -25482,7 +25504,20 @@ ARENA_MODES = [
     ('BUBBLES', 'bubbles'),
     ('LILY PADS', 'lily'),
     ('SLOPE TEST', 'slope_test'),
+    ('T: CRATER', 'crater'),
+    ('T: KING OF HILL', 'koth'),
+    ('T: TILTED', 'tilt'),
+    ('T: DUNES', 'dunes'),
+    ('T: RIDGE', 'ridge'),
 ]
+
+
+def _arena_grid_pitch():
+    """(btn_h, gap) for the arena tab's 2-column grid: rows shrink to fit the
+    content area (25 arenas = 13 rows; 10 rows filled it at the old size)."""
+    _rows = (len(ARENA_MODES) + 1) // 2
+    _pitch = min(0.043, (OVR_TAB_Y0 - 0.04 - OVR_CONTENT_Y0 - 0.005) / max(1, _rows))
+    return _pitch * 0.81, _pitch * 0.19
 
 # Background theme definitions
 BG_BIOMES = [
@@ -25714,8 +25749,7 @@ def _overlay_rebuild_all(state):
         col_left_x1 = cx - 0.01
         col_right_x0 = cx + 0.01
         col_right_x1 = OVR_X1 - 0.02
-        btn_h = 0.035
-        gap = 0.008
+        btn_h, gap = _arena_grid_pitch()
         start_y = OVR_TAB_Y0 - 0.04
 
         for idx, (label, mode_id) in enumerate(ARENA_MODES):
@@ -27194,6 +27228,7 @@ boot_mark("  P2i dust/floor/lowest-point/UFO")
 renderer.merge_interior_floor(simulation.voxel_type, 128, int(RENDER_Y_OFFSET))  # Merge floor kernel warmup
 renderer.merge_terrain_smooth(simulation.voxel_type, 128)  # smooth-terrain merge warmup (no terrain at boot = no quads)
 renderer.emit_terrain_rim(simulation.voxel_type, 128)      # smooth-terrain rim warmup
+renderer.merge_terrain_rects(simulation.voxel_type, 128)   # 2D merge warmup
 simulation.update_ice_patches(0.0, 0.0, 0.0, 0.0, 16.0)  # Ice patches warmup
 simulation.clear_ice_patches()  # Ice patches cleanup warmup
 boot_mark("  P2j floor merge + ice")
@@ -27285,6 +27320,10 @@ renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 
                             renderer.floor_med_vertices, renderer.floor_med_normals,
                             renderer.floor_med_colors, renderer.SHADOW_VERT_BASE_MED)
 renderer.copy_floor_block_to_med(0)
+renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 1,
+                            renderer.floor_large_vertices, renderer.floor_large_normals,
+                            renderer.floor_large_colors, renderer.SHADOW_VERT_BASE_LARGE)
+renderer.copy_floor_block_to_large(0)
 renderer.num_shadow_discs[None] = 0
 # Warm up beetle assembly animation kernels (first beetle death otherwise).
 # All 4 slots: bots die too (slots 2/3 compile fine with empty geometry)
@@ -35432,8 +35471,7 @@ try:
                 col_left_x1 = (OVR_X0 + OVR_X1) / 2.0 - 0.01
                 col_right_x0 = (OVR_X0 + OVR_X1) / 2.0 + 0.01
                 col_right_x1 = OVR_X1 - 0.02
-                btn_h = 0.035
-                gap = 0.008
+                btn_h, gap = _arena_grid_pitch()
                 start_y = OVR_TAB_Y0 - 0.04
 
                 for idx, (label, mode_id) in enumerate(ARENA_MODES):
