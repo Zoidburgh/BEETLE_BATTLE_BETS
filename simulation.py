@@ -1155,9 +1155,22 @@ ARENAS = {
                    spawn=((-10.0, 0.0), (10.0, 0.0)), respawn=((-10.0, 0.0), (10.0, 0.0))),
     'ridge':  dict(kind=6, r=48.0, terrain='ridge',           # +5 spine north-south, two low saddles
                    spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-20.0, 0.0), (20.0, 0.0))),
+    # 2026-12-23 creative set:
+    # SADDLE: h = 4 + 0.005 x^2 - 0.0042 z^2 - a valley along x and a ridge along z
+    # at once; high (hard) east/west edges, low (slide-off) north/south edges
+    'saddle': dict(kind=6, r=44.0, terrain='saddle',
+                   spawn=((-10.0, 0.0), (10.0, 0.0)), respawn=((-10.0, 0.0), (10.0, 0.0))),
+    # DRAIN: a funnel - ring footprint (outer r, hole hole_r): ground falls from
+    # +8 at the rim to 0 at the central hole, with 3 spiral grooves; flat landings
+    'drain':  dict(kind=8, r=44.0, hole_r=8.0, terrain='drain',
+                   spawn=((-26.0, 0.0), (26.0, 0.0)), respawn=((-26.0, 0.0), (26.0, 0.0))),
+    # HALFPIPE: flat channel floor (|z| < 10) running east-west, walls curving up
+    # (cubic: steeper toward the lip) to +18 north / +8 south (camera side)
+    'halfpipe': dict(kind=6, r=46.0, terrain='halfpipe',
+                     spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-20.0, 0.0), (20.0, 0.0))),
 }
 
-TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge')
+TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'drain', 'halfpipe')
 SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test') + TERRAIN_PROTOTYPES
 TERRAIN_MIN_H = -2.0     # terrain voxels live in grid rows 31..57 (builders clear 30..40;
 TERRAIN_MAX_H = 24.0     # clear_terrain_high_rows wipes 41..60 on every arena switch)
@@ -1264,6 +1277,25 @@ def terrain_height_grid(name=None):
                    + 0.6 * _np.sin(0.22 * X - 0.40 * Z + 1.3)) / 1.6
         for sx_, sz_ in a['spawn']:
             h = h * (1.0 - _smooth01(1.0 - (_np.hypot(X - sx_, Z - sz_) - 4.0) / 5.0))
+    elif a['terrain'] == 'saddle':
+        h = 4.0 + 0.005 * X * X - 0.0042 * Z * Z
+    elif a['terrain'] == 'drain':
+        rho = _np.hypot(X, Z)
+        hr = a['hole_r']
+        base = 8.0 * _np.clip((rho - hr) / (a['r'] - hr), 0.0, 1.0)
+        # 3 spiral grooves winding down to the hole (phase turns with radius)
+        th = _np.arctan2(Z, X)
+        grooves = 0.7 * _np.cos(3.0 * th - 2.0 * _np.pi * rho / 14.0)
+        fade = _smooth01((rho - hr - 1.0) / 4.0) * _smooth01((a['r'] - 1.0 - rho) / 4.0)
+        h = base + grooves * fade
+        for sx_, sz_ in a['spawn']:       # flat landings at the spawns
+            pad = _smooth01(1.0 - (_np.hypot(X - sx_, Z - sz_) - 4.0) / 4.0)
+            hp = 8.0 * (_np.hypot(sx_, sz_) - hr) / (a['r'] - hr)
+            h = h * (1.0 - pad) + hp * pad
+    elif a['terrain'] == 'halfpipe':
+        apo = a['r'] * _np.cos(_np.pi / 6.0)
+        t = _np.clip((_np.abs(Z) - 10.0) / (apo - 10.0), 0.0, 1.0)
+        h = _np.where(Z > 0.0, 18.0, 8.0) * t * t * t
     elif a['terrain'] == 'ridge':
         # THE RIDGE: +5 spine along z (x = 0), sides 1.0/voxel (base half-width 6),
         # two saddles at z = +-14 dipping to +1 - fights at the passes
@@ -1275,7 +1307,10 @@ def terrain_height_grid(name=None):
     if foot is None:    # (only before the arena's first build) the builder's footprint, analytic
         k, a0, a1, a2, a3, a4, a5, a6 = shape_params(name)
         Xb, Zb = X - 0.5, Z - 0.5          # builder samples cell (i, k) at (i - 64, k - 64)
-        if k == 7:
+        if k == 8:
+            rr = _np.hypot(Xb, Zb)
+            foot = _np.maximum(rr - a0, a1 - rr) <= 0.0
+        elif k == 7:
             u1 = Xb * _np.cos(a3) + Zb * _np.sin(a3)
             v1 = -Xb * _np.sin(a3) + Zb * _np.cos(a3)
             nb = _np.sqrt(1.0 + a4 * a4)
@@ -1377,6 +1412,8 @@ def shape_params(name):
         return (5, float(len(a['pads'])), float(len(a.get('bridges', ()))), 0.0, 0.0, 0.0, 0.0, 0.0)   # pads/bridges live in fields
     if a['kind'] == 6:
         return (6, a['r'], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)                 # terrain arena footprint: hexagon, corners at r
+    if a['kind'] == 8:
+        return (8, a['r'], a['hole_r'], 0.0, 0.0, 0.0, 0.0, 0.0)        # RING footprint: circle with a hole
     if a['kind'] == 7:
         # MOUNTAIN footprint: the mesa's base circle + 2 diagonal bars (4 ramp
         # arms), all from the hill's own numbers
@@ -1463,7 +1500,8 @@ ARENA_REF_EXTENT = {
     'yinyang': 38.0, 'hourglass': 32.0, 'square_bridge': 38.0, 'square': 32.0,
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
     'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0, 'lily': 38.0, 'slope_test': 38.0,
-    'crater': 38.0, 'koth': 38.0, 'tilt': 38.0, 'dunes': 38.0, 'ridge': 38.0,   # terrain prototypes (hazards scale with r/38)   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
+    'crater': 38.0, 'koth': 38.0, 'tilt': 38.0, 'dunes': 38.0, 'ridge': 38.0,   # terrain prototypes (hazards scale with r/38)
+    'saddle': 38.0, 'drain': 38.0, 'halfpipe': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
@@ -2032,7 +2070,8 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     4 BUBBLES (a0 r_end, a1 r_mid, a2 count, a3 spacing, a4 wave, a5 smooth, a6 rot),
     5 LILY PADS (a0 pad count, a1 bridge count; from the lily_pads / lily_bridges fields),
     6 TERRAIN footprint hexagon (a0 corner radius, a flat side toward +z),
-    7 MOUNTAIN footprint (a0 core circle r, arms: half-width a1 - a4*along, reach a2, angle a3).
+    7 MOUNTAIN footprint (a0 core circle r, arms: half-width a1 - a4*along, reach a2, angle a3),
+    8 RING footprint (a0 outer radius, a1 hole radius).
     Shared by the builder (voxels) and the renderer (smooth border snap)."""
     d = 999.0
     if kind == 1:
@@ -2106,6 +2145,9 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
             th6 = 3.14159265 / 6.0 + 3.14159265 / 3.0 * ti.cast(kk, ti.f32)
             dm6 = ti.max(dm6, ti.cos(th6) * x + ti.sin(th6) * z)
         d = dm6 - apo6
+    elif kind == 8:
+        r8 = ti.sqrt(x * x + z * z)
+        d = ti.max(r8 - a0, a1 - r8)
     elif kind == 7:
         c7 = ti.cos(a3)
         s7 = ti.sin(a3)

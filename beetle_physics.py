@@ -4823,7 +4823,8 @@ STAR_VARIANT = 'star'   # 'star' (5 points) or 'tristar' (3 prongs) while star_m
 # game options carries which one (protocol v10)
 STAR_FAMILY = {'star': 1, 'tristar': 2, 'clover': 3, 'hexagon': 4, 'gear': 5, 'bubbles': 6, 'lily': 7,
                'slope_test': 8,
-               'crater': 9, 'koth': 10, 'tilt': 11, 'dunes': 12, 'ridge': 13}   # terrain prototypes (protocol v17)
+               'crater': 9, 'koth': 10, 'tilt': 11, 'dunes': 12, 'ridge': 13,   # terrain prototypes (protocol v17)
+               'saddle': 14, 'drain': 15, 'halfpipe': 16}                      # (protocol v18)
 
 
 def _star_net():
@@ -25556,6 +25557,9 @@ ARENA_MODES = [
     ('T: TILTED', 'tilt'),
     ('T: DUNES', 'dunes'),
     ('T: RIDGE', 'ridge'),
+    ('T: SADDLE', 'saddle'),
+    ('T: DRAIN', 'drain'),
+    ('T: HALFPIPE', 'halfpipe'),
 ]
 
 
