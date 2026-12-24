@@ -259,3 +259,13 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   at 2.5 / slide .97; snaps 18 / 21 / 19. The sim shows NO effect from ram pop, so launch height is untested. Grace is
   shared by hazard, spray, bomb and back-landing knocks: they slide longer too. The perf log now prints grace and ram pop.
   Log 235018: deep clips 4.3%, body 4.5% (WATCH). Hit juice (pause, shake, burst, sound): user "later", physics feel first.
+- 2026-12-25 Log 000244 (4p, giraffe/rhino, the new hit defaults): deep clips 4.1%, body 3.1% = normal. User: "felt not bad" but
+  "fast snapbacks when i should maybe be popped up a bit".
+  ## 14. RAM POP NEVER LEAVES THE GROUND - PROVEN. pending_lift drains 20% per step; gravity 112 takes 1.87 u/s per step.
+  A pop of 7 adds 1.4 on its first step and less after, so vy is reset to 0 on the floor: it needs > 9.3 queued to lift at all
+  (slider cap max 8). Any pop alone is dead; it only helps when horn lift is queued too. Suspect since the gravity raise (60 -> 112).
+  Sideways speed is NOT spread: a real hit gives 12-13 u/s in ONE step (p90 21, max 27) = the snapback.
+  Also: only a hit with no open knock window pops; repeats (about half of the big hits) never do, and grace .7 keeps it open longer.
+  snapback.py, ~40-47 hits per setting, 1 seed: fresh hits rise 0.21 voxels now; upward speed given AT ONCE = share x sideways
+  speed gained: .5 -> 0.78 (5 of 18 over 1 voxel), .8 -> 1.12 (12 of 21). Distance moved unchanged (5.5 / 5.6 / 5.6).
+  PROPOSED, not built (user to OK): slider "Hit Pop (0 old)" doing that, replacing the dead ram pop.
