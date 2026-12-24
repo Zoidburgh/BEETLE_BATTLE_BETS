@@ -27500,7 +27500,7 @@ physics_params = {
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
-    "HIT_POWER": 2.1,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
+    "HIT_POWER": 2.5,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
     "HIT_GLIDE": 0.6,  # PICTURE ONLY: share of an anti-clip pop still to glide after each step (0.6 = gone in ~4 steps), 0 = off
     "KNOCK_SLIDE": 0.97,  # Speed kept per step along a real hit during the knockback window (lost footing). 0.88 = old ground grip
     "HIT_GRIP": 0.5,  # Shell grip on glancing hits (friction share; only with HIT_DIRECTION > 0), 0 = ice
@@ -39559,7 +39559,7 @@ try:
         # Picture only: glide small jumps from hits over a few frames, 0 = off
         physics_params["HIT_GLIDE"] = window.GUI.slider_float("Smooth Hit Visuals (0 off)", physics_params.get("HIT_GLIDE", 0.6), 0.0, 0.85)
         # How hard a hit throws the beetle that gets hit: 1 = old
-        physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 2.1), 0.5, 3.0)
+        physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 2.5), 0.5, 3.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
         physics_params["KNOCK_SLIDE"] = window.GUI.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.97), 0.88, 0.99)
         # Spin from off-center hits: 1 = like a real solid, higher = more spin,

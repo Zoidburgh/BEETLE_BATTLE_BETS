@@ -251,3 +251,6 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   RESTITUTION .2 no clear help; .4 little help and doubles spin snaps; PUSH_SMOOTH_SPEED 0 nothing. Cost of 0.5: half the old
   push that moved beetles on horn pitch alone. Second suspect, not measurable offline: the glide softening hits visually.
   No code changed; user to try the sliders live: Horn Push Apart 0.5 first, then Smooth Hit Visuals 0.
+- 2026-12-24 Sticky: user "things are actually ok, just need to hit harder" -> sliders of ## 13 left alone. HIT_POWER 2.5
+  (user pick, now that the glide hides pops). Sims, 48 fights: knockback mean 6.28 -> 6.51 (+4% only), spin snaps 17 -> 19.
+  Same fights at 2.5 with KNOCK_SLIDE .98 / .99: 6.67 / 7.02, snaps 19 / 21. Next lever if 2.5 is not enough (user to try).

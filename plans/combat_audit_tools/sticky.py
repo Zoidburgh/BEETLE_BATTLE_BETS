@@ -5,7 +5,7 @@ P['HIT_GLIDE']=0.; now={k:P.get(k) for k in('HIT_DIRECTION','HIT_SPIN','HIT_POWE
 old=dict(HIT_DIRECTION=0.,HIT_SPIN=20.,HIT_POWER=1.,KNOCK_SLIDE=.88,HORN_PUSH_OVERLAP=0.,CROSSING_CONFIRM=0.,PUSH_ONLY_ON_TOUCH=0.,HORN_FOLLOWS_TILT=0.,TILT_DIRECTION=0.)
 print('now',now)
 S={'NOW':{},'ALL OLD':old}; S.update({'old '+k:{k:v} for k,v in old.items()}); S['old power+slide']=dict(HIT_POWER=1.,KNOCK_SLIDE=.88)
-for k,vs in dict(HORN_PUSH_OVERLAP=(.5,.75),RESTITUTION=(.2,.4),PUSH_SMOOTH_SPEED=(0.,)).items():
+for k,vs in dict(HORN_PUSH_OVERLAP=(.5,.75),RESTITUTION=(.2,.4),HIT_POWER=(2.1,2.5),PUSH_SMOOTH_SPEED=(0.,)).items():
     for v in vs: S[f'{k} {v}']={k:v}
 now.update({k:P[k] for k in('RESTITUTION','PUSH_SMOOTH_SPEED')})
 if len(sys.argv)>3: S={k:v for k,v in S.items() if k in sys.argv[3].split(',')}
