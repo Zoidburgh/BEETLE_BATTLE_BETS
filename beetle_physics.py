@@ -22434,6 +22434,37 @@ def calculate_horn_damping(beetle, collision_x, collision_y, collision_z, engage
 TIP_FACTOR = {"bombardier": 0.3, "spider": 0.6, "scorpion": 0.7}
 
 
+def _body_tilt_point(b, x, y, z):
+    """Move a yaw-only world point of beetle b to where it is DRAWN: body pitch
+    (about world z), then roll (about world x), around the beetle's center - same
+    order as place_animated_beetle. No-op when level or HORN_FOLLOWS_TILT is 0."""
+    if (abs(b.pitch) < 1e-4 and abs(b.roll) < 1e-4) \
+            or physics_params.get("HORN_FOLLOWS_TILT", 1.0) < 0.5:
+        return x, y, z
+    dx, dy, dz = x - b.x, y - b.y, z - b.z
+    cp, sp = math.cos(b.pitch), math.sin(b.pitch)
+    cr, sr = math.cos(b.roll), math.sin(b.roll)
+    y2 = dx * sp + dy * cp
+    return b.x + dx * cp - dy * sp, b.y + y2 * cr - dz * sr, b.z + y2 * sr + dz * cr
+
+
+def _body_tilt_segs(b, segs):
+    """_body_tilt_point on both ends of each segment/capsule (a radius is kept)."""
+    if (abs(b.pitch) < 1e-4 and abs(b.roll) < 1e-4) \
+            or physics_params.get("HORN_FOLLOWS_TILT", 1.0) < 0.5:
+        return segs
+    return [_body_tilt_point(b, *q[0:3]) + _body_tilt_point(b, *q[3:6]) + tuple(q[6:]) for q in segs]
+
+
+def _pair_horn_segments(b, pitch=None, yaw=None):
+    """horn_collision_segments as drawn, for BEETLE-VS-BEETLE contacts. The plain
+    segments ignore body pitch/roll: a tilted beetle's calculated horn stayed level,
+    up to ~15 voxels from the visible one, and shoved others from there
+    (plans/combat_audit_findings.md #6). Terrain applies its own tilt and the ball
+    layer is tuned on the plain shapes, so both keep calling the plain version."""
+    return _body_tilt_segs(b, horn_collision_segments(b, pitch, yaw))
+
+
 def _add_lift_tilt(b, lev_x, lev_z, f, old_pitch, old_roll):
     """Queue the tilt from a contact that RAISES beetle b at world offset
     (lev_x, lev_z) from its center (strength f).
@@ -22508,6 +22539,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
         pred_tip1_x = b1.x + local1_x * cos_pred1 - local1_z * sin_pred1
         pred_tip1_z = b1.z + local1_x * sin_pred1 + local1_z * cos_pred1
         pred_tip1_y = tip1_y
+        pred_tip1_x, pred_tip1_y, pred_tip1_z = _body_tilt_point(b1, pred_tip1_x, pred_tip1_y, pred_tip1_z)
 
         # For b2: same process
         tip2_x, tip2_y, tip2_z = calculate_horn_tip_position_with_both(b2, pred_pitch2, pred_yaw2)
@@ -22522,6 +22554,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
         pred_tip2_x = b2.x + local2_x * cos_pred2 - local2_z * sin_pred2
         pred_tip2_z = b2.z + local2_x * sin_pred2 + local2_z * cos_pred2
         pred_tip2_y = tip2_y
+        pred_tip2_x, pred_tip2_y, pred_tip2_z = _body_tilt_point(b2, pred_tip2_x, pred_tip2_y, pred_tip2_z)
 
         # Check 3D distance between predicted tips
         dx = pred_tip1_x - pred_tip2_x
@@ -22590,7 +22623,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
             # Check b2's body against b1's shaft/head cylinder
             if b1_has_shaft:
                 b1_shaft_cx, b1_shaft_cy, b1_shaft_cz, _b1_seg, _b1_t, dist_to_b1_shaft = \
-                    _closest_on_horn_segments(horn_collision_segments(b1), b2.x, b2.y, b2.z)
+                    _closest_on_horn_segments(_pair_horn_segments(b1), b2.x, b2.y, b2.z)
                 if dist_to_b1_shaft < b1_radius:
                     collision_stats['shaft_pushes'] += 1
                     # Push b2 away from b1's shaft/head
@@ -22617,7 +22650,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
             # Check b1's body against b2's shaft/head cylinder
             if b2_has_shaft:
                 b2_shaft_cx, b2_shaft_cy, b2_shaft_cz, _b2_seg, _b2_t, dist_to_b2_shaft = \
-                    _closest_on_horn_segments(horn_collision_segments(b2), b1.x, b1.y, b1.z)
+                    _closest_on_horn_segments(_pair_horn_segments(b2), b1.x, b1.y, b1.z)
                 if dist_to_b2_shaft < b2_radius:
                     collision_stats['shaft_pushes'] += 1
                     # Push b1 away from b2's shaft/head (perpendicular out of the shaft)
@@ -22660,8 +22693,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     if (_cross_range > 0.0 and not is_ball_collision and physics_frame > 30
             and b1.horn_type in _CROSSING_TYPES and b2.horn_type in _CROSSING_TYPES
             and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < 2025.0):  # 45^2: horns can't span more
-        _cr_segs1 = horn_collision_segments(b1)  # memoized per substep
-        _cr_segs2 = horn_collision_segments(b2)
+        _cr_segs1 = _pair_horn_segments(b1)  # memoized per substep
+        _cr_segs2 = _pair_horn_segments(b2)
         _cr_s1 = _slot_of(b1)
         _cr_s2 = _slot_of(b2)
         _cr_fire = None  # (dist, nx, ny, nz oriented toward b2's PREVIOUS side, closest-result)
@@ -22858,8 +22891,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
             and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < 900.0):  # 30^2: spines can't overlap beyond
         _bsp_rate = params.get("BODY_SEP_RATE", 0.2)
         if _bsp_rate > 0.0:
-            _bcap1 = _body_spine_capsule(b1)
-            _bcap2 = _body_spine_capsule(b2)
+            _bcap1 = _body_tilt_segs(b1, [_body_spine_capsule(b1)])[0]
+            _bcap2 = _body_tilt_segs(b2, [_body_spine_capsule(b2)])[0]
             _bres = closest_points_between_segments(
                 _bcap1[0], _bcap1[1], _bcap1[2], _bcap1[3], _bcap1[4], _bcap1[5],
                 _bcap2[0], _bcap2[1], _bcap2[2], _bcap2[3], _bcap2[4], _bcap2[5])
@@ -22904,7 +22937,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
             for _lv, _la in ((b1, b2), (b2, b1)):  # _lv's legs vs _la's horn
                 if _la.horn_type not in _CROSSING_TYPES:
                     continue
-                _la_segs = horn_collision_segments(_la)  # memoized
+                _la_segs = _pair_horn_segments(_la)  # memoized
                 # Cheap reject: is this horn segment anywhere near the leg
                 # owner's stance circle? (1 closest-point test skips up to
                 # 8 strut tests)
@@ -22918,7 +22951,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     if _hd2 > _lv_reach:
                         continue
                     if _lv_struts is None:
-                        _lv_struts = _leg_strut_capsules(_lv)
+                        _lv_struts = _body_tilt_segs(_lv, _leg_strut_capsules(_lv))
                     for _ls in _lv_struts:
                         _lres = closest_points_between_segments(
                             _hs[0], _hs[1], _hs[2], _hs[3], _hs[4], _hs[5],
@@ -23245,7 +23278,9 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     if shaft_owner.horn_type not in ("rhino", "stag", "hercules", "atlas",
                                                      "spider", "bombardier", "scorpion", "giraffe"):
                         continue
-                    _so_segs = horn_collision_segments(shaft_owner)
+                    _hseg_fn = (horn_collision_segments if intruder.horn_type == "ball"
+                                else _pair_horn_segments)
+                    _so_segs = _hseg_fn(shaft_owner)
                     _scx, _scy, _scz, _sseg, _st_local, _sdist = _closest_on_horn_segments(
                         _so_segs, collision_x, collision_y, collision_z)
                     # SEGMENT HYSTERESIS: multi-arm skeletons fork (rhino
@@ -23669,7 +23704,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         # CREDIT arm's tip (nearest articulating segment — the
                         # contact's own segment when it moves, the moving
                         # neighbor when a static decoy won the contact)
-                        _pred_segs = horn_collision_segments(
+                        _pred_segs = _hseg_fn(
                             shaft_owner,
                             shaft_owner.horn_pitch + shaft_owner.horn_pitch_velocity * PHYSICS_TIMESTEP,
                             shaft_owner.horn_yaw + shaft_owner.horn_yaw_velocity * PHYSICS_TIMESTEP)
@@ -23938,8 +23973,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         # Closest crossing across all segment combos (1x1 for
                         # ordinary horns; the giraffe contributes neck + head
                         # segments so elbow-region crossings are covered too)
-                        _segs1 = horn_collision_segments(b1)
-                        _segs2 = horn_collision_segments(b2)
+                        _segs1 = _pair_horn_segments(b1)
+                        _segs2 = _pair_horn_segments(b2)
                         _svs_best = None
                         for _i1 in range(len(_segs1)):
                             for _i2 in range(len(_segs2)):
@@ -24029,7 +24064,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                                 _a1vx = _a1vy = _a1vz = _a2vx = _a2vy = _a2vz = 0.0
                                 if _svs_as > 0.0 and (abs(b1.horn_pitch_velocity) > 0.02 or
                                         abs(b1.horn_yaw_velocity) > 0.02):
-                                    _adv1 = horn_collision_segments(
+                                    _adv1 = _pair_horn_segments(
                                         b1, b1.horn_pitch + b1.horn_pitch_velocity * PHYSICS_TIMESTEP,
                                         b1.horn_yaw + b1.horn_yaw_velocity * PHYSICS_TIMESTEP)
                                     _si1 = _svs_best[1]
@@ -24039,7 +24074,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                                         _a1vz = _svs_as * (_adv1[_si1][5] - _segs1[_si1][5]) / PHYSICS_TIMESTEP
                                 if _svs_at > 0.0 and (abs(b2.horn_pitch_velocity) > 0.02 or
                                         abs(b2.horn_yaw_velocity) > 0.02):
-                                    _adv2 = horn_collision_segments(
+                                    _adv2 = _pair_horn_segments(
                                         b2, b2.horn_pitch + b2.horn_pitch_velocity * PHYSICS_TIMESTEP,
                                         b2.horn_yaw + b2.horn_yaw_velocity * PHYSICS_TIMESTEP)
                                     _si2 = _svs_best[2]
@@ -26973,6 +27008,7 @@ physics_params = {
     # Yaw grind (holding horn left/right through contact) - was hardcoded 40/25/0.02
     "YAW_GRIND_PUSH": 75.0,   # Forward shove on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
+    "HORN_FOLLOWS_TILT": 1.0,  # 1 = beetle-vs-beetle horn/body/leg shapes tilt with the body (as drawn), 0 = old (always level)
     "TILT_DIRECTION": 1.0,  # 1 = hits tip beetles the way they were hit (world-axis levers), 0 = old (direction depended on compass heading)
     "YAW_GRIND_TILT": 0.03,   # Pitch tilt per step on contacts while yaw-grinding (rad)
     # Smoothness caps (2026-07-16 plans/smoothness_plan.md S1 — kill single-step spikes)
@@ -38970,6 +39006,9 @@ try:
         # Which way hits tip a beetle: 1 = away from the hit, 0 = old
         # (depended on which way it faced). Same strength
         physics_params["TILT_DIRECTION"] = window.GUI.slider_float("Tilt Direction (0 old, 1 true)", physics_params.get("TILT_DIRECTION", 1.0), 0.0, 1.0)
+        # Horn math follows the drawn horn when a beetle is tilted: 1 = yes,
+        # 0 = old (invisible level horn). Beetle-vs-beetle only
+        physics_params["HORN_FOLLOWS_TILT"] = window.GUI.slider_float("Horn Follows Tilt (0 old, 1 on)", physics_params.get("HORN_FOLLOWS_TILT", 1.0), 0.0, 1.0)
         # Below this closing speed, body-contact tilt scales down with
         # speed (leans stop rocking); slams tumble full. 0 = off (old)
         physics_params["TILT_SMOOTH_SPEED"] = window.GUI.slider_float("Tilt Smooth Speed", physics_params.get("TILT_SMOOTH_SPEED", 4.0), 0.0, 20.0)

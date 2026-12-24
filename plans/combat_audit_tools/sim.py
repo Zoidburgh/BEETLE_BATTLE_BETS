@@ -47,11 +47,11 @@ def floorstep(b):
 def fight(rng,ta,tv,mode,steps=80):
     for k in ('horn_cross_sign_prev','_pair_tip_blend','horn_cross_fire_frame'):
         if k in ns: ns[k].clear()
-    th=rng.uniform(-PI,PI); br=rng.uniform(-PI,PI); off=rng.uniform(-6,6); D=31
+    th=rng.uniform(-PI,PI); br=rng.uniform(-PI,PI); off=rng.uniform(-6,6); D=float(globals().get("DD",31))
     v=mk(tv,0,0,th,6); h=br+PI
     a=mk(ta,D*math.cos(br)-off*math.sin(br),D*math.sin(br)+off*math.cos(br),h,5)
     a.forward_bonus=rng.uniform(0,1.0); hold=0; rows=[]; sp=rng.uniform(3,14); a.vx=sp*math.cos(h); a.vz=sp*math.sin(h)
-    lift_start=rng.uniform(12,20)
+    lift_start=rng.uniform(12,20); ns['beetles']=[a,v]; ns['active_player_count']=2
     for s in range(steps):
         ns['physics_frame']+=1
         for b in (a,v): b.save_previous_state(); 

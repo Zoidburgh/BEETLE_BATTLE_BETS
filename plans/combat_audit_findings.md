@@ -75,3 +75,17 @@ each, user test between. Phases still open: live trace, full layer inventory, de
 - deep_clip_events also uses them, and measures XZ distance only (a horn passing above or
   below counts), so it is unreliable for tilted beetles.
 - FIX: put the segments through the same yaw/pitch/roll as the drawing. Slider, 0 = old.
+- 2026-12-24 Fix 1 kept by the user (clipping "maybe a bit more", "weird stuff when tilting").
+- 2026-12-24 Fix for #6 BUILT, awaiting user test: slider "Horn Follows Tilt (0 old, 1 on)",
+  COMBAT FEEL, default 1. _pair_horn_segments / _body_tilt_segs put horn, body-spine and
+  leg shapes through the drawing's tilt, beetle-vs-beetle only. Ball and terrain paths
+  untouched; calculate_horn_damping still uses the level tip.
+  Calculated horn vs nearest drawn voxel at 46-80 deg tilt: median 6.5 -> 0.7 (level: 0.7).
+  Slider 0 = identical numbers in 9 scripted fights. 78 fights against a tilted airborne
+  beetle, off -> on: steps with a horn in the body core 17 -> 11, crossing fires 3 -> 0,
+  shaft-vs-shaft 3 -> 22 (horns now meet where they are drawn), contact steps 381 -> 378.
+
+## 7. Shoves without contact - LEAD, not analysed
+- In those 78 fights the victim was still moved in ~940 of 3120 steps with no contact. The
+  shaft cylinder push acts within 7 voxels of a horn and leg cage / body-sep also run without
+  contact. Live log 102855: 4424 shaft_cylinder_pushes in 3805 frames vs 2177 contacts.
