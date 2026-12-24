@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -14344,6 +14344,69 @@ def cluster_pair_kernel_row(x1: ti.f32, z1: ti.f32, c1: ti.i32,
         cluster_batch_pack[row, q] = collision_pack[q]
 
 
+# HIT DIRECTION: where two beetles touch and which way the touched surfaces face,
+# from the drawn voxels. Row: contact x,y,z (physics space), touching pairs,
+# direction b2 -> b1 (not normalized), spare.
+contact_surface_pack = ti.field(ti.f32, shape=(MAX_COLLISION_PAIRS, 8))
+CONTACT_SURFACE_RADIUS = 4.0   # surface patch size: 3-4 best, 6+ drifts back to whole-body directions
+
+
+@ti.kernel
+def contact_surface_kernel_row(o1: ti.i32, o2: ti.i32, x0: ti.i32, x1: ti.i32, y0: ti.i32, y1: ti.i32,
+                               z0: ti.i32, z1: ti.i32, rad: ti.f32, row: ti.i32):
+    lim = simulation.n_grid - 1
+    csum = ti.math.vec3(0.0, 0.0, 0.0)
+    cnt = 0
+    for i in range(ti.max(1, x0), ti.min(lim, x1)):
+        for j in range(ti.max(1, y0), ti.min(lim, y1)):
+            for k in range(ti.max(1, z0), ti.min(lim, z1)):
+                if simulation.beetle_owner(simulation.voxel_type[i, j, k]) == o1:
+                    p1 = _drawn_beetle_voxel(i, j, k, o1)
+                    for nb in range(27):
+                        a = i + nb % 3 - 1
+                        b = j + (nb // 3) % 3 - 1
+                        c = k + nb // 9 - 1
+                        if simulation.beetle_owner(simulation.voxel_type[a, b, c]) == o2:
+                            p2 = _drawn_beetle_voxel(a, b, c, o2)
+                            d = p1 - p2
+                            if d.dot(d) <= 1.44:
+                                csum += 0.5 * (p1 + p2)
+                                cnt += 1
+    cp = csum / ti.max(1.0, float(cnt))
+    s1 = ti.math.vec3(0.0, 0.0, 0.0)
+    s2 = ti.math.vec3(0.0, 0.0, 0.0)
+    n1 = 0
+    n2 = 0
+    bx = int(cp[0] + 64.0 - rad) - 1
+    by = int(cp[1] - rad) - 1
+    bz = int(cp[2] + 64.0 - rad) - 1
+    side = int(2.0 * rad) + 4
+    for i in range(ti.max(0, bx), ti.min(lim, bx + side) + 1):
+        for j in range(ti.max(0, by), ti.min(lim, by + side) + 1):
+            for k in range(ti.max(0, bz), ti.min(lim, bz + side) + 1):
+                o = simulation.beetle_owner(simulation.voxel_type[i, j, k])
+                if cnt > 0 and (o == o1 or o == o2):
+                    p = _drawn_beetle_voxel(i, j, k, o)
+                    d = p - cp
+                    if d.dot(d) < rad * rad:
+                        if o == o1:
+                            s1 += p
+                            n1 += 1
+                        else:
+                            s2 += p
+                            n2 += 1
+    dirv = ti.math.vec3(0.0, 0.0, 0.0)
+    if n1 > 0 and n2 > 0:
+        dirv = s1 / float(n1) - s2 / float(n2)
+    contact_surface_pack[row, 0] = cp[0]
+    contact_surface_pack[row, 1] = cp[1] - RENDER_Y_OFFSET
+    contact_surface_pack[row, 2] = cp[2]
+    contact_surface_pack[row, 3] = float(cnt)
+    contact_surface_pack[row, 4] = dirv[0]
+    contact_surface_pack[row, 5] = dirv[1]
+    contact_surface_pack[row, 6] = dirv[2]
+
+
 def calculate_horn_length(shaft_len, prong_len, horn_type):
     """Calculate actual horn reach based on geometry and beetle type
 
@@ -22662,7 +22725,7 @@ def _add_lift_tilt(b, lev_x, lev_z, f, old_pitch, old_roll):
 # stays tiny.
 _pair_tip_blend = {}
 
-def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pack=None):
+def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pack=None, surface=None):
     """Handle collision with voxel-perfect detection, pushing, and horn leverage.
 
     precomputed_pack: this pair's cluster results row (lever 4 batch — the
@@ -23309,6 +23372,13 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 collision_x = (b1.x + b2.x) / 2.0
                 collision_z = (b1.z + b2.z) / 2.0
                 collision_y = (b1.y + b2.y) / 2.0
+                if (surface is not None and surface[3] > 0.5
+                        and params.get("HIT_DIRECTION", 0.0) > 0.0):
+                    # Side-by-side touch (no shared grid column, ~1 in 5 contacts):
+                    # use where they really touch, not halfway between the centers
+                    collision_x = float(surface[0])
+                    collision_y = float(surface[1])
+                    collision_z = float(surface[2])
 
             # Calculate 3D collision normal (from b2 to b1)
             # Include vertical component based on contact geometry
@@ -23328,6 +23398,26 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 instant_normal_x = dx / dist
                 instant_normal_y = 0.0
                 instant_normal_z = dz / dist
+
+            # HIT DIRECTION: push along the surface that was struck, not from one
+            # beetle's center to the other's (that was off by ~40 deg and turned the
+            # victim the wrong way in ~1/3 of contacts). Only the horizontal
+            # heading changes; the up/down share stays as it was. 0 = old
+            _hdk = params.get("HIT_DIRECTION", 0.0)
+            _surface_hit = False
+            if not is_ball_collision and surface is not None and _hdk > 0.0 and surface[3] > 0.5:
+                _sdx = float(surface[4])
+                _sdz = float(surface[6])
+                _sdl = math.sqrt(_sdx * _sdx + _sdz * _sdz)
+                _ohl = math.sqrt(instant_normal_x ** 2 + instant_normal_z ** 2)
+                if _sdl > 0.05 and _ohl > 0.001:
+                    _mx = instant_normal_x / _ohl * (1.0 - _hdk) + _sdx / _sdl * _hdk
+                    _mz = instant_normal_z / _ohl * (1.0 - _hdk) + _sdz / _sdl * _hdk
+                    _ml = math.sqrt(_mx * _mx + _mz * _mz)
+                    if _ml > 0.05:
+                        instant_normal_x = _mx / _ml * _ohl
+                        instant_normal_z = _mz / _ml * _ohl
+                        _surface_hit = True
 
             # BALL SURFACE NORMAL: bend the ball's collision normal toward
             # the true surface radial (closest point on the beetle's capsule
@@ -25338,6 +25428,21 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 # Apply 3D linear impulse
                 impulse_x = impulse * normal_x
                 impulse_z = impulse * normal_z
+                # GRIP: with a true surface direction, a glancing hit would only pass
+                # on its straight-into-the-shell part, as if shells were ice. Shells
+                # grip: part of the sliding motion is passed on too - never more than
+                # HIT_GRIP x the hit itself (friction), nor than the sliding there is
+                _grip = params.get("HIT_GRIP", 0.5)
+                if _surface_hit and _grip > 0.0 and impulse > 0.0:
+                    _hn2 = normal_x * normal_x + normal_z * normal_z
+                    _vh = (rel_vx * normal_x + rel_vz * normal_z) / max(_hn2, 1e-6)
+                    _tvx = rel_vx - _vh * normal_x
+                    _tvz = rel_vz - _vh * normal_z
+                    _tvl = math.sqrt(_tvx * _tvx + _tvz * _tvz)
+                    if _tvl > 1e-3:
+                        _jt = min(_grip * impulse, _tvl * params["IMPULSE_MULTIPLIER"] * leg_contact_scale) * _hdk
+                        impulse_x -= _tvx / _tvl * _jt
+                        impulse_z -= _tvz / _tvl * _jt
 
                 # For horn contact, lifting logic handles vertical forces explicitly
                 # Only apply vertical impulse for non-horn collisions
@@ -27204,6 +27309,8 @@ physics_params = {
     # Yaw grind (holding horn left/right through contact) - was hardcoded 40/25/0.02
     "YAW_GRIND_PUSH": 75.0,   # Forward shove on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
+    "HIT_DIRECTION": 0.0,  # EXPERIMENT, off: beetle hits push along 1 = the surface really struck, 0 = center to center. Sim: fewer wrong-way turns but -14..-35% knockback
+    "HIT_GRIP": 0.5,  # Shell grip on glancing hits (friction share; only with HIT_DIRECTION > 0), 0 = ice
     "HIT_SPIN": 4.0,  # Spin from off-center hits: struck point gains at most this x the hit's speed. 1 = rigid body, 20 = old (no limit from the lever)
     "CROSSING_CONFIRM": 1.0,  # 1 = horn-crossing shove only when the drawn horns really met, 0 = old (centre lines crossing is enough)
     "PUSH_ONLY_ON_TOUCH": 1.0,  # 1 = anti-clip helper pushes need real contact, 0 = old (push at a distance)
@@ -27625,6 +27732,8 @@ renderer.init_gradient_background()
 renderer.init_shimmer_lut()
 check_collision_kernel(0.0, 0.0, 0.0, 100.0, 100.0, 0.0, simulation.BEETLE_BLUE, simulation.BEETLE_RED)
 _gather_cross_voxels(0, 1, (0.0, -100.0, 0.0), 9.0)
+contact_surface_kernel_row(0, 1, 1, 3, 1, 3, 1, 3, CONTACT_SURFACE_RADIUS, 0)
+contact_surface_pack.to_numpy()
 # Warm up the batched all-pairs kernel with the same pair
 pair_check_data[0, 3] = 100.0
 pair_check_data[0, 4] = 100.0
@@ -34430,6 +34539,20 @@ try:
                             _any_contact = True
                     if _any_contact:
                         _cluster_np = cluster_batch_pack.to_numpy()
+                _surface_np = None
+                if physics_params.get("HIT_DIRECTION", 0.0) > 0.0 and _beetle_bounds_cache is not None:
+                    for _pi, (_bi, _bj) in enumerate(_active_pairs):
+                        if _pair_results[_pi]:
+                            _ba, _bb2 = _beetle_bounds_cache[_bi], _beetle_bounds_cache[_bj]
+                            contact_surface_kernel_row(
+                                _bi, _bj,
+                                int(max(_ba[0], _bb2[0])) - 2, int(min(_ba[3], _bb2[3])) + 3,
+                                int(max(_ba[1], _bb2[1])) - 2, int(min(_ba[4], _bb2[4])) + 3,
+                                int(max(_ba[2], _bb2[2])) - 2, int(min(_ba[5], _bb2[5])) + 3,
+                                CONTACT_SURFACE_RADIUS, _pi)
+                            _surface_np = True
+                    if _surface_np is not None:
+                        _surface_np = contact_surface_pack.to_numpy()
                 for _pi, (_bi, _bj) in enumerate(_active_pairs):
                     pair_collision_last[(_bi, _bj)] = int(_pair_results[_pi])
                     if _pair_results[_pi]:
@@ -34454,7 +34577,10 @@ try:
                                      precomputed_collision=int(_pair_results[_pi]),
                                      precomputed_pack=(_cluster_np[_pi]
                                                        if _cluster_np is not None and _pair_results[_pi]
-                                                       else None))
+                                                       else None),
+                                     surface=(_surface_np[_pi]
+                                              if _surface_np is not None and _pair_results[_pi]
+                                              else None))
                     if _snap is not None:
                         _other = beetles[_bj] if (_anc_i and not _anc_j) else (
                             beetles[_bi] if (_anc_j and not _anc_i) else None)
@@ -39212,6 +39338,9 @@ try:
         # Which way hits tip a beetle: 1 = away from the hit, 0 = old
         # (depended on which way it faced). Same strength
         physics_params["TILT_DIRECTION"] = window.GUI.slider_float("Tilt Direction (0 old, 1 true)", physics_params.get("TILT_DIRECTION", 1.0), 0.0, 1.0)
+        # Which way a hit pushes: 1 = off the surface that was struck, 0 = old
+        # (from one beetle's center to the other's)
+        physics_params["HIT_DIRECTION"] = window.GUI.slider_float("Hit Direction (0 old, 1 surface)", physics_params.get("HIT_DIRECTION", 0.0), 0.0, 1.0)
         # Spin from off-center hits: 1 = like a real solid, higher = more spin,
         # 20 = old
         physics_params["HIT_SPIN"] = window.GUI.slider_float("Hit Spin (1 real, 20 old)", physics_params.get("HIT_SPIN", 4.0), 1.0, 20.0)

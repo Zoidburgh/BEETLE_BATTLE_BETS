@@ -145,3 +145,14 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   spine is no better (4.5 / 5 / 5). No code change. In all three groups the push direction is about
   twice as long as the best way out, same root as #3 (hit direction). The tilted victims in the
   clip log may just reflect that struck beetles are usually tilted (base rate not measured).
+- 2026-12-24 #2 Hit Spin: KEPT at 4 ("spins feel ok").
+- 2026-12-24 #3 hit direction BUILT, OFF by default (slider "Hit Direction (0 old, 1 surface)"), awaiting
+  user A/B. contact_surface_kernel_row reads the touching drawn voxels; direction = difference of the
+  two beetles' voxel centers within 4 voxels of the touch. Matches numpy exactly; ~1.3 ms per touching
+  pair incl. readback, only when the slider is above 0. Also gives the ~1/5 contacts without a shared
+  column a real contact point. HIT_GRIP 0.5 (no slider) passes on part of the sliding motion.
+  Posed contacts (56, vs brute-force separation direction): wrong-way turn 41% -> 15%, angle off 44 -> 28.
+  44 sim fights each (old | dir 1 grip 0 | dir 1 grip .5 | dir 1 grip .5 spin 2 | dir .5 grip .5 spin 2):
+  wrong-way turns 5/27 | 2/33 | 4/33 | 4/32 | 5/32; spin jumps >2: 22 | 29 | 38 | 16 | 16;
+  knockback mean 4.07 | 2.66 | 3.03 | 3.05 | 3.49; contact steps 150 | 85 | 105 | 113 | 119.
+  Reading: right in isolation, but beetles glance off sooner, so hits carry less. Not a clear win.
