@@ -242,3 +242,12 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   the offsets are uploaded with the glide right before renderer.render() and restored right after (~0.3 ms, only while
   something glides). Sims: hit_glide_check.py, physics identical on/off. Slider "Smooth Hit Visuals (0 off)", default 0.6.
   Awaiting user test; full game NOT booted by Claude.
+- 2026-12-24 Hit glide: loads normally (21 s to main loop), user "1 bad clipping but rest was ok" BUT "combat feels stale and too
+  sticky now". Log 231915 (4 rhinos, 74 s): touching 32.5% of steps, inside the pre-audit 24-36%, so live data does NOT prove it.
+  ## 13. STICKY: suspect = HORN_PUSH_OVERLAP 1 (#8). sticky.py, both drive, 86 fights over 3 seeds, one change reverted at a time
+  (1 seed): only this one matters. Touching / longest lock, 3 seeds: now 14-17% / .19-.24 s; 0.75 10-12%; 0.5 8-10% /
+  .13-.18 s; 0 (old) 6-7% / .10-.13 s; all changes old 7-8%. Max height 14-15 now, 6-10 at 0.5.
+  Moving apart by exactly the overlap leaves the horns touching, hits do not bounce (RESTITUTION .025), driving closes the gap.
+  RESTITUTION .2 no clear help; .4 little help and doubles spin snaps; PUSH_SMOOTH_SPEED 0 nothing. Cost of 0.5: half the old
+  push that moved beetles on horn pitch alone. Second suspect, not measurable offline: the glide softening hits visually.
+  No code changed; user to try the sliders live: Horn Push Apart 0.5 first, then Smooth Hit Visuals 0.
