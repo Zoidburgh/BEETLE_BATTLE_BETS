@@ -208,3 +208,4 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   draw time unchanged (sum done once per frame; a second read per voxel cost 0.1-0.3 ms).
   The "stuck at 10%" load = extract_voxels recompiling: 62-80 s once, 2 s after. ANY edit to
   _emit_nonfloor_voxel / extract_voxels triggers it: warm the cache before handing over.
+- 2026-12-24 hit glide BACKED OUT again (code in commit 7b267e0): full game sat >3 min "Not Responding" on first load, 1 core busy. Suspect (unproven): resizing owner_frac_offset changed the shared field layout, so far more kernels than extract recompile. Prove in an isolated copy incl. a full boot before handing over.
