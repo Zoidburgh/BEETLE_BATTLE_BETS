@@ -225,3 +225,9 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   along the body. BUILT, awaiting user test: EDGE_SLOPE_ALLOW 1 ("Allowance Along Slope (0 old)", EDGE TUNING) measures it
   along the wall climbed: 3.1. Only climbing OUT over a lip, only ever removes support. Halfpipe 56 of 436 overhang spots
   change, other 7 arenas 0-3 each; slider 0 == old. The extended height map is flat past the halfpipe lip: use the wall inside.
+- 2026-12-24 #12 slope allowance: user "idk if you helped" (log 224423: one fall, halfpipe low side). It was the smaller half.
+  ## 12b. ROOT CAUSE of climbing past a ramp's top: center over the void = the floor was ONE height (the lip's) for every
+  part, so inner legs hanging over LOWER ground were held at lip height. tip_trace step 5213: still held with the lowest part
+  4.6 above the ground, 0 legs on. BUILT, awaiting user test: EDGE_REAL_GROUND (EDGE TUNING button "Slope lip floor: REAL
+  GROUND / FLAT (old)") = the per-voxel clearance alone decides there. lip_float.py, lift removed: halfpipe walls mean 3-4
+  max 7.3, saddle/koth up to 3, tilt/dunes up to 2, crater 0, funnel 0 (hole 1.1). Flat arenas not touched.

@@ -7389,6 +7389,12 @@ EDGE_COG_ALLOW = 3.0           # weight allowance: floor within this DISTANCE of
 # at the lip) 3 voxels across = 5.8 along the body. 1 = measured ALONG the ground
 # (same overhang on every slope), 0 = old. Flat arenas: no difference.
 EDGE_SLOPE_ALLOW = 1.0
+# REAL GROUND PAST A SLOPE'S LIP (2026-12-24): with the center over the void the
+# floor was ONE height (the lip's) for every part, on the board or not. Past the top
+# of a wall the inner legs hang over LOWER ground, so that invisible floor lifted the
+# whole beetle (tip_trace: held with its lowest part 4.6 above the ground, no leg on)
+# = it kept climbing past the ramp. True: only ground that exists holds a part up.
+EDGE_REAL_GROUND = True
 # NO POGO (2026-12-20, geyser trace): a flipped beetle whose LOWEST voxel is
 # a long horn / neck / tail pointing down was held up by that tip at the rim
 # (COG inside the weight allowance) -> stuck hopping 20 voxels up. Past
@@ -7419,7 +7425,7 @@ EDGE_TUNING_KEYS = ('EDGE_LIP_HOLD', 'EDGE_LIP_ROT_SHARE', 'EDGE_LIP_MAX_TIME', 
                     'EDGE_STRADDLE_SOFT', 'EDGE_COG_ALLOW', 'EDGE_SLOPE_ALLOW', 'EDGE_NO_RETURN_Y', 'EDGE_SCRAMBLE_GRIP',
                     'EDGE_SCRAMBLE_FULL_LEGS', 'EDGE_SUPPORT_WEIGHT',
                     'EDGE_RESUPPORT_MIN_Y', 'EDGE_RESUPPORT_MAX_TILT',
-                    'EDGE_REAL_HORN', 'EDGE_NO_ENTER', 'EDGE_FALL_SLIDE', 'EDGE_SLIDE_SPEED',
+                    'EDGE_REAL_HORN', 'EDGE_REAL_GROUND', 'EDGE_NO_ENTER', 'EDGE_FALL_SLIDE', 'EDGE_SLIDE_SPEED',
                     'EDGE_BRIDGE_SUPPORT', 'EDGE_BRIDGE_SCORE', 'EDGE_BRIDGE_LEGS',
                     'EDGE_HARD_FLOOR', 'EDGE_HARD_FLOOR_TILT', 'EDGE_RIM_LANDING', 'EDGE_RIM_LAND_SPEED',
                     'EDGE_FALL_KEEP_TILT')
@@ -34017,7 +34023,7 @@ try:
                         # over floor (clip_trace 2026-12-24). Parts over the void are not
                         # counted; the edge support/tipping logic is unchanged
                         _lpc = floor_y_by_slot[slot] + _lp_clear[slot][0]
-                        if _lpc < lowest_point:
+                        if _lpc < lowest_point or EDGE_REAL_GROUND:
                             lowest_point = _lpc
                             _pole_low = 'off'
                             beetles[slot]._clr_part = _lp_clear[slot][1]
@@ -39288,6 +39294,8 @@ try:
             EDGE_SUPPORT_WEIGHT = not EDGE_SUPPORT_WEIGHT
         EDGE_COG_ALLOW = window.GUI.slider_float("Weight Allowance", float(EDGE_COG_ALLOW), 0.0, 6.0)
         EDGE_SLOPE_ALLOW = window.GUI.slider_float("Allowance Along Slope (0 old)", EDGE_SLOPE_ALLOW, 0.0, 1.0)
+        if window.GUI.button(f"Slope lip floor: {'REAL GROUND' if EDGE_REAL_GROUND else 'FLAT (old)'}"):
+            EDGE_REAL_GROUND = not EDGE_REAL_GROUND
         window.GUI.text("  voxels of grace around your weight (3.0). higher =")
         window.GUI.text("  lean further out before tipping starts")
         window.GUI.text("")
