@@ -274,3 +274,11 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   (values kept for slider 0). Slider 0 = old code step for step (36 sim fights). 0 -> .9, real code: highest per fight mean
   1.6 -> 2.05, max 9.0 -> 7.1; spin snaps 8 -> 7; victim moved 11.9 -> 11.6; steps with a beetle above y 1: ~2% -> ~28% (WATCH
   floaty: airborne = no traction). No GPU code changed (240 of 240 same). Full game not booted by Claude.
+- 2026-12-25 Hit Pop .9: user "not bad", but a beetle in the air is hard to keep pushing, "should be able to finish them but you cant".
+  ## 15. Causes: (a) drive is 100% up to air_gap 1.0 (whole voxels on flat ground) and fades to 0 only at 2.5 (AIR_GRACE_LIFT /
+  AIR_DEAD_LIFT): a beetle in the air keeps ~88% of its push. Old rule, exposed by Hit Pop. (b) Hit Pop also pops the ATTACKER from
+  its own recoil (NEW, ours): horn on top = "surface under you" for the attacker, so it gets the bonus. chase.py, both drive, 5 seeds
+  x 24 fights: attacker off the ground 1% -> 19% of steps, victim 10% -> 41%. Victim pushed back at the end: pop off 8.7, now 9.0,
+  no self-pop 8.8, no air grip 9.0, BOTH 10.5 (up in all 5 seeds; either alone does nothing measurable).
+  PROPOSED, not built: pop only from the speed the OTHER beetle brought (as HIT_POWER does), and drive fades 0.1 -> 0.6 voxels of
+  exact lift (one slider "Air Grip", old end kept).
