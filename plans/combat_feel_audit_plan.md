@@ -77,16 +77,26 @@ player 3/4 spawns on terrain, scorpion/bombardier projectiles exploding on terra
 ---------------------------------------------------------------------------------
 ## 4. Audit plan
 
-Goal: a ranked list of root causes of visible jerks / bad feel, each with evidence
-(code path + numbers), a proposed root-cause fix shaped to the compass, its slider,
-risk to decisiveness, and how the user will test it.
+GOAL: a beetle only moves suddenly when the player can SEE what hit it. Big hits stay
+big and sudden; what goes away is motion with no visible cause (snaps, one-frame
+spins, pops). NOT the goal: smoother/softer combat overall (July's smoothing pile was
+rewound because the user couldn't tell what was hitting them).
+
+Two outputs, both reports, no fixes until the user picks:
+1. A ranked list of root causes of visible jerks, each with evidence (code path +
+   numbers), a root-cause fix shaped to the compass, its slider, risk to decisiveness,
+   and how the user will test it.
+2. Phase F: which old design decisions / band-aids are holding combat back.
+
+ORDER: A (map) + F1 (layer inventory) together, offline horn-crossing check, then B
+(trace, user plays), then C / D / F2, then E (one report covering both outputs).
 
 ### Phase A — map every place a beetle's DRAWN pose can change discontinuously
 For position (x, y, z) and rotation (yaw, pitch, roll), list every writer between two
 rendered frames and whether it is a velocity (smooth) or a direct POSITION/ANGLE write
 (teleport). In beetle_physics.py look at (non-exhaustive):
 - beetle_collision response: shaft penetration push-out, shaft-vs-shaft separation,
-  body-spine separation, leg cage, horn crossing un-cross (up to 2.5 voxels / step),
+  body-spine separation, leg cage, horn crossing un-cross (1.0-1.5 voxels per beetle / step),
   ball paths; impulse + torque sites (nine torque sites), pending drains, lift/yaw-lift.
 - floor push (MAX_FLOOR_CORRECTION 1.2/step), edge tipping, terrain tilt-follow,
   horn rear-up (horn_terrain_contact), restoring springs + close-enough finish.
@@ -97,12 +107,24 @@ For each: max size per step, how often it fires in a real fight, and whether the
 hides or amplifies it.
 
 ### Phase B — measure (needs the user)
+Rules for the trace (added 2026-12-24):
+- READ-ONLY. July's --jerktrace edited hot physics paths and was itself suspected of
+  changing the feel (jerk_fix_plan.md; still in git stash - do NOT pop it). Prove it:
+  same seed/inputs with the trace on and off must give identical positions.
+- Rank on DRAWN motion, not raw forces. Raw spin spikes of 21.5 rad/s were measured in
+  July, but spin is clamped to 8, so the spike was never fully visible.
+- Tag every jerk "real hit" (impulse > 6 gate, visible contact) or "no visible cause".
+  Rank the second group. Plain frequency x size would put the best hits on the fix list.
+- Log match length and kills: neither was found in the perf logs, and Phase D needs both.
+- Remove the terrain clip trace (CLIP_TRACE) first, once the user confirms terrain
+  clipping is done: one trace at a time.
+
 Add ONE temporary trace (user dislikes tracker churn: one trace, removed after), e.g.
 jerk_trace.csv: per beetle per frame, drawn-pose deltas (position, angles) and per
 physics step the contribution of each writer from Phase A tagged by cause; rows only
 when a frame's change exceeds what velocity alone explains. User plays normal 2-player
 and 4-bot fights (flat arena first), saves perf logs. Rank causes by
-(frequency x visible size). Also capture time-to-kill / match length to watch
+(frequency x visible size, "no visible cause" group first). Also capture time-to-kill / match length to watch
 decisiveness.
 
 ### Phase C — root-cause each top jerk class
@@ -117,9 +139,11 @@ length / kills per minute in bot fights before vs after each change (the user ru
 these). Candidates to look at only if data shows stalemates: grinding equilibrium when
 both push head-on (does contact produce a decisive winner or a frozen shove?).
 
-### Phase E — report to the user
+### Phase E — report to the user (covers A-D and F)
 Plain-language ranked list (simple explanations — user preference): what they see,
-why it happens, the proposed fix, risk, slider, how to test. Then wait for picks.
+why it happens, the proposed fix, risk, slider, how to test. Plus the Phase F verdict: the 1-3 foundations worth changing
+(if any), which patches each would make unnecessary, and what to leave alone. Then wait
+for picks.
 Implement picks one commit each; user tests each in game.
 
 ### Leads already known (verify, don't assume)
@@ -130,5 +154,61 @@ Implement picks one commit each; user tests each in game.
 - Horn into the floor in low tumbles: NO-POGO rule (_is_pole_support) — audit whether
   the horn should stop at the floor surface without holding the beetle up (supporting
   vs blocking are different things).
-- Horn crossing un-cross pushes (up to 2.5 voxels/step) are position teleports — likely
-  visible snaps; check frequency (horn_crossing_fires ~1.4-2 per 100 frames in 4-bot).
+- FIRST SUSPECT: horn crossing un-cross. It moves each beetle 1.0-1.5 voxels in one step
+  (up to 3 between them); walking is ~0.2 voxels/step at FORWARD_SPEED 12.5. Fired 55
+  times in 2824 physics frames (~47 s) in perf_20261224_092455_4p. Rate per 100 frames:
+  1.9 Exact Contact off, 1.4-2.1 on, so exact contact did not clearly change it. It fires
+  ONLY when the grid sees no contact, using straight-line horn segments, so some fires may
+  be false alarms (compare "analytics never assert contact"). Check offline with real
+  voxels: did the drawn horns really pass through each other?
+- Lift-advantage flip (audit 1c, still open): ADVANTAGE_THRESHOLD 0.5 has no hysteresis;
+  crossing it swaps to a branch with ~3x the lift and different pitch torque.
+- Already shipped, don't re-propose from the July backlog: tip/shaft leverage smoothing
+  (TIP_SMOOTH), airborne hysteresis (airborne_h), per-type weight + 3-axis inertia.
+
+### Phase F — is something we built holding the game back? (user ask, 2026-12-24)
+Question: starting from first principles, which past decisions would we not make again,
+and which patches only exist to cover for them? Look for ONE wrong foundation that
+explains several patches, not a list of ugly code.
+
+What a contact should be: two surfaces touch at real points; each point pushes along the
+surface that was hit; the push is as hard as the closing speed and weight; overlap is
+rare and small because fast motion is caught before it gets deep.
+
+F1. Inventory. beetle_collision is ~3,160 lines (ball code included) with ~55 direct
+position writes, ~80 velocity writes, ~50 spin/tilt writes and 78 tuning params (rough
+grep counts). For every response layer record: the problem it was added for (git log /
+plans), what it assumes, which other layers can act on the SAME contact in the same
+step, and what would break without it. Verdict: FOUNDATION / HONEST FEATURE / PATCH
+(name the root cause it covers) / DEAD.
+
+F2. Suspected foundations, to prove or clear with numbers:
+1. HIT DIRECTION. Beetle-vs-beetle impulses push along the line between body CENTERS,
+   then smoothed over time, wherever the horn actually struck. The ball had the same
+   flaw and got a true surface normal (BALL_SURFACE_NORMAL); beetles never did.
+   Measure: angle between the center line and the real struck surface, per hit.
+2. ONE AVERAGED CONTACT POINT per pair for the main impulse. Two horns touching in two
+   places average to a point that may be on neither. The ball got independent
+   multi-contact; beetles did not.
+3. THE GRID STORES ONE OWNER PER CELL, so deep overlap ERASES contact and the response
+   weakens as clipping deepens. Body-sep, shaft and crossing layers may exist mostly to
+   cover this. Measure: contact count vs true overlap depth.
+4. SEVERAL LAYERS ANSWER ONE CONTACT (impulse, shaft push, shaft-vs-shaft, leg cage,
+   body-sep, mini-separation). Measure: layers firing per pair per step and their sum
+   vs the push the real overlap needs.
+5. POSITION TELEPORTS instead of velocity: they carry no momentum, so they look causeless.
+6. 60 HZ, ONE STEP: fast horn sweeps skip through; the crossing detector is the patch.
+   Measure: horn tip travel per step in real fights. Finer steps cost CPU.
+7. CLAMPS HIDING OVERSIZED FORCES: spin/tilt clamps cut spikes, so strong and medium
+   hits can end up looking the same. Measure: how often hits land on a clamp.
+
+F3. Guardrails:
+- Being a patch is not a reason to remove it. It must cause something the player feels,
+  or block a fix that would help.
+- Accepted quirks (crossed torque axes) and abandoned rebuilds (edge contact model,
+  analytic detection, soft juggle, delivery caps) may be NAMED as costs, with their
+  history. Do not quietly re-propose them.
+- No big rewrite. The edge contact model rebuild broke ordinary play and was dropped.
+  A foundation fix goes in as one slider-gated step (0 = old feel); patches it makes
+  unnecessary are removed only AFTER the user likes it, one per commit.
+- "Nothing here is holding us back" is a valid result.
