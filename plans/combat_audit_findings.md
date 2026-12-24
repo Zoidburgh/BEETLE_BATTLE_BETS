@@ -105,3 +105,16 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   drawn beetles really touched mid-step in 202 (36%), 360 (64%) within 0.5 voxel, p90 1.6 voxels of
   daylight. Each fire moves BOTH beetles 1-1.5 voxels and halves spin; live 40 fires in 2371 steps.
   Next: confirm the fire against the drawn voxels mid-step, instead of the centre-line shapes.
+- 2026-12-24 #7 Push Only On Touch: KEPT ("feels decent overall, I think you improved ghost"; "maybe a
+  bit more clipping, mostly shallow, maybe a couple big ones"). Log 113204 (4 rhinos): deep clips
+  21/794 contacts = 2.6%; this morning's 4p logs ranged 1.5-3.9%. Per step: leg cage 0.18 -> 0.08,
+  shaft cylinder 0.22 -> 0.06 (vs 092455). WATCH clipping.
+- 2026-12-24 #4 horn crossing BUILT, awaiting user test: slider "Real Horn Crossings Only (0 old,
+  1 on)", default 1. On a suspected crossing (~1/s) the drawn voxels around it are read from the grid
+  and swept through the step along the beetle's own segments; no pair meets = no shove.
+  Synthetic sweeps through the real function, incl. between-step drawing: 140 fires, 39 real:
+  35 kept, 4 lost; 101 ghosts: 89 removed, the 12 left had at most 0.41 voxels of daylight.
+  Tried first and REJECTED: "are there voxels at the centre-line crossing point" lost 59 of 69 real
+  ones (centre lines sit too far from the voxels). Cost ~0.7 ms sweep + ~0.7 ms grid read per
+  suspected crossing. Grid read matches a numpy emulation exactly. Log line horn_crossing_ghosts.
+  Tested on rhino/stag/hercules only.

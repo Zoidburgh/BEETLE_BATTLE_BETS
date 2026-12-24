@@ -6,6 +6,7 @@ TGHF for blue beetle, IKJL for red beetle
 import os
 import sys
 import time
+import copy
 import math
 import json
 import random
@@ -1504,12 +1505,13 @@ def save_perf_log():
     w(f"  min_shaft_shaft_dist: {'n/a' if _mss > 900 else f'{_mss:.1f}'} voxels (horn-vs-horn crossing; <2 = clipping)")
     w(f"  horn_cross_clip_events: {collision_stats['horn_cross_clip_events']} (horn-horn within 2 voxels, pre-gate)")
     w(f"  horn_crossing_fires: {collision_stats.get('horn_crossing_fires', 0)} (T1 tunneling detector: certain pass-throughs caught)")
+    w(f"  horn_crossing_ghosts: {collision_stats.get('horn_crossing_ghosts', 0)} (centre lines crossed but the drawn horns never met: no shove)")
     w(f"  ball_crossing_fires: {collision_stats.get('ball_crossing_fires', 0)} (D detector: horn-through-ball pass-throughs caught)")
     w(f"  horn_crossing_supp: contact={collision_stats.get('horn_crossing_supp_contact', 0)} mag={collision_stats.get('horn_crossing_supp_mag', 0)} (flips suppressed by gates)")
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -9487,6 +9489,53 @@ def _drawn_beetle_voxel(i: ti.i32, j: ti.i32, k: ti.i32, o: ti.i32) -> ti.math.v
     return pos + renderer.owner_frac_offset[o]
 
 
+# HORN-CROSSING CONFIRM: drawn voxels of two beetles near a suspected crossing.
+# Row 0 of each owner = count, rows 1.. = drawn positions.
+_CROSS_VOX_CAP = 3000
+_cross_vox = ti.Vector.field(3, dtype=ti.f32, shape=(2, _CROSS_VOX_CAP + 1))
+_cross_vox_n = ti.field(ti.i32, shape=2)
+
+
+@ti.kernel
+def gather_cross_voxels_kernel(o1: ti.i32, o2: ti.i32, cx: ti.f32, cy: ti.f32, cz: ti.f32, rad: ti.f32):
+    """Collect the drawn voxels of owners o1/o2 within rad of (cx, cy, cz)
+    (drawn space: y includes RENDER_Y_OFFSET)."""
+    _cross_vox_n[0] = 0
+    _cross_vox_n[1] = 0
+    lim = simulation.n_grid - 1
+    c = ti.math.vec3(cx, cy, cz)
+    x0 = int(cx + 64.0 - rad) - 1
+    y0 = int(cy - rad) - 1
+    z0 = int(cz + 64.0 - rad) - 1
+    side = int(2.0 * rad) + 4
+    for i in range(ti.max(0, x0), ti.min(lim, x0 + side) + 1):
+        for j in range(ti.max(0, y0), ti.min(lim, y0 + side) + 1):
+            for k in range(ti.max(0, z0), ti.min(lim, z0 + side) + 1):
+                o = simulation.beetle_owner(simulation.voxel_type[i, j, k])
+                if o >= 0 and (o == o1 or o == o2):
+                    p = _drawn_beetle_voxel(i, j, k, o)
+                    d = p - c
+                    if d.dot(d) <= rad * rad:
+                        row = 0 if o == o1 else 1
+                        n = ti.atomic_add(_cross_vox_n[row], 1)
+                        if n < _CROSS_VOX_CAP:
+                            _cross_vox[row, n + 1] = p
+    for row in range(2):
+        _cross_vox[row, 0] = ti.math.vec3(float(ti.min(_cross_vox_n[row], _CROSS_VOX_CAP)), 0.0, 0.0)
+
+
+def _gather_cross_voxels(s1, s2, c, rad):
+    """(voxels of slot s1, voxels of slot s2, touch distance) in physics space."""
+    gather_cross_voxels_kernel(int(s1), int(s2), float(c[0]), float(c[1] + RENDER_Y_OFFSET), float(c[2]), float(rad))
+    a = _cross_vox.to_numpy()
+    out = []
+    for row in range(2):
+        v = a[row, 1:1 + int(a[row, 0, 0])].astype(np.float64)
+        v[:, 1] -= RENDER_Y_OFFSET
+        out.append(v)
+    return out[0], out[1], 2.0 * renderer.VOXEL_RADIUS * float(renderer.beetle_voxel_scale[None])
+
+
 @ti.func
 def _exact_drawn_touch(gx: ti.i32, gz: ti.i32, ylo: ti.i32, yhi: ti.i32, o1: ti.i32, o2: ti.i32) -> ti.i32:
     """1 if any drawn voxel of owner o1 around column (gx, gz), rows ylo-1..yhi+1,
@@ -15690,6 +15739,8 @@ def closest_point_on_segment(px, py, pz, ax, ay, az, bx, by, bz):
 # they were computed on — a flip only counts against the IMMEDIATELY previous
 # frame, so match resets / gaps can never produce a phantom crossing.
 horn_cross_sign_prev = {}
+horn_cross_prev_segs = {}  # (slot1, slot2) -> (physics_frame, segs1, segs2) of the last detector step
+stamp_pose = [None] * 4    # per slot: pose the beetle was last DRAWN (stamped) at
 horn_cross_fire_frame = {}  # (slot1, slot2) -> physics_frame of last fire (refire cooldown)
 # BALL CROSSING DETECTOR state (tunneling fix D, 2026-07-18): same pattern
 # for horn-vs-BALL — previous-step side-sign of the ball center against each
@@ -22467,6 +22518,82 @@ def _pair_horn_segments(b, pitch=None, yaw=None):
     return _body_tilt_segs(b, horn_collision_segments(b, pitch, yaw))
 
 
+def _stamp_pose_segments(b, slot):
+    """The beetle's horn segments at the pose it was last drawn at (stamp_pose)."""
+    ps = stamp_pose[slot]
+    g = copy.copy(b)
+    (g.x, g.y, g.z, g.rotation, g.pitch, g.roll, g.horn_pitch, g.horn_yaw,
+     g.tail_rotation_angle, _spr, _spi) = ps
+    _keep = (spray_aim[slot], spider_aim[slot])
+    spray_aim[slot], spider_aim[slot] = _spr, _spi
+    try:
+        return _body_tilt_segs(g, _horn_collision_segments_impl(g))
+    finally:
+        spray_aim[slot], spider_aim[slot] = _keep
+
+
+def _voxels_through_step(vox, at_stamp, at_prev, at_now):
+    """Move drawn voxels to the previous and the current physics step: each voxel
+    rides the nearest point of the beetle's own horn segments (body motion, horn
+    swing, tail and aim are all in the segments). Returns (previous, displacement)."""
+    best = np.full(len(vox), 1e9)
+    prev = vox.copy()
+    disp = np.zeros_like(vox)
+    for q0, q1, q2 in zip(at_stamp, at_prev, at_now):
+        a0, b0, a1, b1, a2, b2 = (np.array(v, dtype=np.float64) for v in (
+            q0[0:3], q0[3:6], q1[0:3], q1[3:6], q2[0:3], q2[3:6]))
+        d0 = b0 - a0
+        t = np.clip(((vox - a0) @ d0) / max(float(d0 @ d0), 1e-9), 0.0, 1.0)[:, None]
+        p0 = a0 + d0 * t
+        e = ((vox - p0) ** 2).sum(1)
+        k = e < best
+        best[k] = e[k]
+        p1 = a1 + (b1 - a1) * t
+        prev[k] = (vox + p1 - p0)[k]
+        disp[k] = (a2 + (b2 - a2) * t - p1)[k]
+    return prev, disp
+
+
+def _crossing_is_real(b1, b2, s1, s2, prev, now1, now2, i, j, frac):
+    """Did the horns that swapped sides really go THROUGH each other? The detector
+    works on centre lines, which also cross where no voxels are (prong gaps, tip
+    margins): most of its shoves hit beetles that never touched. Take the drawn
+    voxels around the crossing, sweep them through the step, and look for a pair
+    that meets. Runs only on a suspected crossing (about once a second in fights)."""
+    if stamp_pose[s1] is None or stamp_pose[s2] is None:
+        return True
+    st1 = _stamp_pose_segments(b1, s1)
+    st2 = _stamp_pose_segments(b2, s2)
+    if not (len(st1) == len(prev[1]) == len(now1) and len(st2) == len(prev[2]) == len(now2)):
+        return True
+    # where along each segment they crossed, at the crossing moment inside the step
+    m1 = [p + (n - p) * frac for p, n in zip(prev[1][i][:6], now1[i][:6])]
+    m2 = [p + (n - p) * frac for p, n in zip(prev[2][j][:6], now2[j][:6])]
+    res = closest_points_between_segments(*m1, *m2)
+    q1, q2 = st1[i], st2[j]
+    c = [0.5 * (q1[k] + (q1[k + 3] - q1[k]) * res[6] + q2[k] + (q2[k + 3] - q2[k]) * res[7])
+         for k in range(3)]
+    v1, v2, touch = _gather_cross_voxels(s1, s2, c, 9.0)
+    if len(v1) == 0 or len(v2) == 0:
+        return False
+    p1, d1 = _voxels_through_step(v1, st1, prev[1], now1)
+    p2, d2 = _voxels_through_step(v2, st2, prev[2], now2)
+    # keep only voxels whose path can reach the other cloud (cheap box cull)
+    e1, e2 = p1 + d1, p2 + d2
+    k1 = ((np.maximum(p1, e1) >= np.minimum(p2, e2).min(0) - touch)
+          & (np.minimum(p1, e1) <= np.maximum(p2, e2).max(0) + touch)).all(1)
+    k2 = ((np.maximum(p2, e2) >= np.minimum(p1, e1).min(0) - touch)
+          & (np.minimum(p2, e2) <= np.maximum(p1, e1).max(0) + touch)).all(1)
+    p1, d1, p2, d2 = p1[k1], d1[k1], p2[k2], d2[k2]
+    for n in range(0, len(p1), 256):
+        r0 = p1[n:n + 256, None] - p2[None]
+        dv = d1[n:n + 256, None] - d2[None]
+        u = np.clip(-(r0 * dv).sum(2) / np.maximum((dv * dv).sum(2), 1e-9), 0.0, 1.0)
+        if len(p2) and (((r0 + dv * u[..., None]) ** 2).sum(2) <= touch * touch).any():
+            return True
+    return False
+
+
 def _add_lift_tilt(b, lev_x, lev_z, f, old_pitch, old_roll):
     """Queue the tilt from a contact that RAISES beetle b at world offset
     (lev_x, lev_z) from its center (strength f).
@@ -22707,7 +22834,9 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
         _cr_segs2 = _pair_horn_segments(b2)
         _cr_s1 = _slot_of(b1)
         _cr_s2 = _slot_of(b2)
-        _cr_fire = None  # (dist, nx, ny, nz oriented toward b2's PREVIOUS side, closest-result)
+        _cr_fire = None  # (dist, nx, ny, nz oriented toward b2's PREVIOUS side, closest-result, seg i, seg j, crossing moment 0..1)
+        _cr_prev_segs = horn_cross_prev_segs.get((_cr_s1, _cr_s2))
+        horn_cross_prev_segs[(_cr_s1, _cr_s2)] = (physics_frame, _cr_segs1, _cr_segs2)
         for _ci in range(len(_cr_segs1)):
             _sa = _cr_segs1[_ci]
             _dax, _day, _daz = _sa[3] - _sa[0], _sa[4] - _sa[1], _sa[5] - _sa[2]
@@ -22753,7 +22882,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 if _cr_fire is None or _res[8] < _cr_fire[0]:
                     _sgn = 1.0 if _prev[1] > 0.0 else -1.0
                     _cr_fire = (_res[8], _sgn * _nx / _nlen, _sgn * _ny / _nlen,
-                                _sgn * _nz / _nlen, _res)
+                                _sgn * _nz / _nlen, _res, _ci, _cj,
+                                _prev[1] / (_prev[1] - _s_now))
         # Voxel contact this step = the normal response stack owns the frame
         # (grind oscillations across the plane are intersections, not
         # tunnels). Checked at fire time so the suppression is countable.
@@ -22765,11 +22895,18 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
         if _cr_fire is not None and (physics_frame -
                 horn_cross_fire_frame.get(_cr_cd_key, -99)) < 9:
             _cr_fire = None  # refire cooldown (~0.15s per pair)
+        if (_cr_fire is not None and params.get("CROSSING_CONFIRM", 1.0) >= 0.5
+                and _cr_prev_segs is not None and _cr_prev_segs[0] == physics_frame - 1
+                and not _crossing_is_real(b1, b2, _cr_s1, _cr_s2, _cr_prev_segs,
+                                          _cr_segs1, _cr_segs2, *_cr_fire[5:8])):
+            collision_stats['horn_crossing_ghosts'] = \
+                collision_stats.get('horn_crossing_ghosts', 0) + 1
+            _cr_fire = None  # centre lines crossed, the drawn horns never met
         if _cr_fire is not None:
             horn_cross_fire_frame[_cr_cd_key] = physics_frame
             collision_stats['horn_crossing_fires'] = \
                 collision_stats.get('horn_crossing_fires', 0) + 1
-            _cr_d, _cnx, _cny, _cnz, _cres = _cr_fire
+            _cr_d, _cnx, _cny, _cnz, _cres = _cr_fire[:5]
             # RESPONSE (motion restore, no new forces):
             # 1. Positional un-cross along the crossing normal: b2 back
             #    toward its previous side (+n), b1 the other way. Horizontal
@@ -27018,6 +27155,7 @@ physics_params = {
     # Yaw grind (holding horn left/right through contact) - was hardcoded 40/25/0.02
     "YAW_GRIND_PUSH": 75.0,   # Forward shove on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
+    "CROSSING_CONFIRM": 1.0,  # 1 = horn-crossing shove only when the drawn horns really met, 0 = old (centre lines crossing is enough)
     "PUSH_ONLY_ON_TOUCH": 1.0,  # 1 = anti-clip helper pushes need real contact, 0 = old (push at a distance)
     "HORN_FOLLOWS_TILT": 1.0,  # 1 = beetle-vs-beetle horn/body/leg shapes tilt with the body (as drawn), 0 = old (always level)
     "TILT_DIRECTION": 1.0,  # 1 = hits tip beetles the way they were hit (world-axis levers), 0 = old (direction depended on compass heading)
@@ -27436,6 +27574,7 @@ boot_mark("warmup P0: renderer")
 renderer.init_gradient_background()
 renderer.init_shimmer_lut()
 check_collision_kernel(0.0, 0.0, 0.0, 100.0, 100.0, 0.0, simulation.BEETLE_BLUE, simulation.BEETLE_RED)
+_gather_cross_voxels(0, 1, (0.0, -100.0, 0.0), 9.0)
 # Warm up the batched all-pairs kernel with the same pair
 pair_check_data[0, 3] = 100.0
 pair_check_data[0, 4] = 100.0
@@ -34426,6 +34565,12 @@ try:
             # 87% (+0). +1.0 balances it: ~12% sunk, ~13% hovering by >half a voxel
             # (measured over all fractional heights). Draw-only; flat arenas unchanged
             render_y[slot] += 1.0
+        # What this beetle is drawn at = what the collision grid holds next step
+        stamp_pose[slot] = (render_x[slot], render_y[slot], render_z[slot],
+                            render_rotation[slot], render_pitch[slot], render_roll[slot],
+                            render_horn_pitch[slot], render_horn_yaw[slot],
+                            math.degrees(render_tail_pitch[slot]) - 15.0,
+                            render_spray_aim[slot], render_spider_aim[slot])
 
     # === ANIMATION TIMING ===
     perf_monitor.start('animation')
@@ -39017,6 +39162,9 @@ try:
         # Which way hits tip a beetle: 1 = away from the hit, 0 = old
         # (depended on which way it faced). Same strength
         physics_params["TILT_DIRECTION"] = window.GUI.slider_float("Tilt Direction (0 old, 1 true)", physics_params.get("TILT_DIRECTION", 1.0), 0.0, 1.0)
+        # Shove for horns that passed through each other between two steps: 1 = only
+        # when the real horns met, 0 = old (also fired on near misses)
+        physics_params["CROSSING_CONFIRM"] = window.GUI.slider_float("Real Horn Crossings Only (0 old, 1 on)", physics_params.get("CROSSING_CONFIRM", 1.0), 0.0, 1.0)
         # Helper pushes (horn shaft, legs, body, predicted tips) only while the
         # beetles really touch: 1 = yes, 0 = old (ghost pushes)
         physics_params["PUSH_ONLY_ON_TOUCH"] = window.GUI.slider_float("Push Only On Touch (0 old, 1 on)", physics_params.get("PUSH_ONLY_ON_TOUCH", 1.0), 0.0, 1.0)
