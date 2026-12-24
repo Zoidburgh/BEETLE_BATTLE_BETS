@@ -22433,6 +22433,23 @@ def calculate_horn_damping(beetle, collision_x, collision_y, collision_z, engage
 # per type instead: a bombardier head-bump is mostly a body shove.
 TIP_FACTOR = {"bombardier": 0.3, "spider": 0.6, "scorpion": 0.7}
 
+
+def _add_lift_tilt(b, lev_x, lev_z, f, old_pitch, old_roll):
+    """Queue the tilt from a contact that RAISES beetle b at world offset
+    (lev_x, lev_z) from its center (strength f).
+    pitch/roll are WORLD-axis tilts (placement: yaw, then pitch about world z,
+    then roll about world x -> dy = dx*pitch - dz*roll), so the lever must be the
+    WORLD one. The old code fed the beetle-LOCAL lever: the same head-on scoop went
+    nose up / nose down / sideways depending on the compass heading
+    (plans/combat_audit_findings.md #1). Same strength either way.
+    Slider TILT_DIRECTION: 1 = true direction, 0 = old (old_pitch / old_roll)."""
+    if physics_params.get("TILT_DIRECTION", 1.0) >= 0.5:
+        b.pending_pitch += lev_x * f / b.pitch_inertia
+        b.pending_roll -= lev_z * f / b.roll_inertia
+    else:
+        b.pending_pitch += old_pitch
+        b.pending_roll += old_roll
+
 # TIP SMOOTHING state (2026-07-20 smoothness audit): per-pair EMA of the
 # tip/shaft leverage blend. has_horn_tips is a per-substep binary from the
 # voxel kernel, and tip vs shaft leverage is a 2.5x force swing — contact
@@ -23835,8 +23852,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                             _loc_x = _wlx * _tcos + _wlz * _tsin
                             _loc_z = _wlz * _tcos - _wlx * _tsin
                             _tilt_f = min(_closing, 15.0) * shaft_tilt
-                            intruder.pending_pitch += _loc_z * _tilt_f / intruder.pitch_inertia
-                            intruder.pending_roll -= _loc_x * _tilt_f / intruder.roll_inertia
+                            _add_lift_tilt(intruder, _wlx, _wlz, _tilt_f,
+                                           _loc_z * _tilt_f / intruder.pitch_inertia, -_loc_x * _tilt_f / intruder.roll_inertia)
 
                     # NATURAL LIFT: a shaft below the body's midline levers it
                     # upward. Vertical closing counts horn articulation (flicking
@@ -24375,8 +24392,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r = math.sin(b2.rotation)
                         local_x = world_lever_x * cos_r + world_lever_z * sin_r
                         local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        b2.pending_pitch += (local_z * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b2.pitch_inertia
-                        b2.pending_roll += (local_x * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b2.roll_inertia
+                        _add_lift_tilt(b2, world_lever_x, world_lever_z, _f * tumble_mult * PRESS_DOWN_SELF_MULT,
+                                       (local_z * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b2.pitch_inertia, (local_x * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b2.roll_inertia)
 
                     elif lift_advantage < -ADVANTAGE_THRESHOLD and b1_pressing_down:
                         # b1 presses down onto passive b2 (mirror)
@@ -24391,8 +24408,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r = math.sin(b1.rotation)
                         local_x = world_lever_x * cos_r + world_lever_z * sin_r
                         local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        b1.pending_pitch += (local_z * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b1.pitch_inertia
-                        b1.pending_roll += (local_x * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b1.roll_inertia
+                        _add_lift_tilt(b1, world_lever_x, world_lever_z, _f * tumble_mult * PRESS_DOWN_SELF_MULT,
+                                       (local_z * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b1.pitch_inertia, (local_x * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b1.roll_inertia)
 
                     elif abs(lift_advantage) <= ADVANTAGE_THRESHOLD:
                         # Evenly matched - smooth continuous mutual push
@@ -24407,8 +24424,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r1 = math.sin(b1.rotation)
                         local_x1 = world_lever_x1 * cos_r1 + world_lever_z1 * sin_r1
                         local_z1 = world_lever_z1 * cos_r1 - world_lever_x1 * sin_r1
-                        b1.pending_pitch += (-local_z1 * _f) / b1.pitch_inertia
-                        b1.pending_roll += (local_x1 * _f) / b1.roll_inertia
+                        _add_lift_tilt(b1, world_lever_x1, world_lever_z1, _f,
+                                       (-local_z1 * _f) / b1.pitch_inertia, (local_x1 * _f) / b1.roll_inertia)
 
                         world_lever_x2 = collision_x - b2.x
                         world_lever_z2 = collision_z - b2.z
@@ -24416,8 +24433,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r2 = math.sin(b2.rotation)
                         local_x2 = world_lever_x2 * cos_r2 + world_lever_z2 * sin_r2
                         local_z2 = world_lever_z2 * cos_r2 - world_lever_x2 * sin_r2
-                        b2.pending_pitch += (-local_z2 * _f) / b2.pitch_inertia
-                        b2.pending_roll += (local_x2 * _f) / b2.roll_inertia
+                        _add_lift_tilt(b2, world_lever_x2, world_lever_z2, _f,
+                                       (-local_z2 * _f) / b2.pitch_inertia, (local_x2 * _f) / b2.roll_inertia)
 
                     elif lift_advantage > ADVANTAGE_THRESHOLD:
                         # ADVANTAGE LIFT (continuous, 2026-07-07): b1 actively
@@ -24438,8 +24455,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r = math.sin(b2.rotation)
                         local_x = world_lever_x * cos_r + world_lever_z * sin_r
                         local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        b2.pending_pitch += (local_z * _f * tumble_mult) / b2.pitch_inertia
-                        b2.pending_roll += (local_x * _f * tumble_mult) / b2.roll_inertia
+                        _add_lift_tilt(b2, world_lever_x, world_lever_z, _f * tumble_mult,
+                                       (local_z * _f * tumble_mult) / b2.pitch_inertia, (local_x * _f * tumble_mult) / b2.roll_inertia)
                     else:
                         # b2 actively out-lifts b1 (mirror, continuous)
                         _f = lift_force_full * _lev2 / LIFT_STEP_DIV
@@ -24453,8 +24470,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r = math.sin(b1.rotation)
                         local_x = world_lever_x * cos_r + world_lever_z * sin_r
                         local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        b1.pending_pitch += (local_z * _f * tumble_mult) / b1.pitch_inertia
-                        b1.pending_roll += (local_x * _f * tumble_mult) / b1.roll_inertia
+                        _add_lift_tilt(b1, world_lever_x, world_lever_z, _f * tumble_mult,
+                                       (local_z * _f * tumble_mult) / b1.pitch_inertia, (local_x * _f * tumble_mult) / b1.roll_inertia)
 
                     # Add horizontal spin based on where horn hit BOTH beetles
                     # Calculate lever arms from beetle centers to collision point
@@ -24627,12 +24644,11 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     local2_z = world_lever2_z * cos_r2 - world_lever2_x * sin_r2  # front/back
 
                     # Pitch torque (collision in front tips nose up - both beetles tip back)
-                    b1.pending_pitch += local1_z * b1_tip_received / b1.pitch_inertia
-                    b2.pending_pitch += local2_z * b2_tip_received / b2.pitch_inertia
+                    _add_lift_tilt(b1, world_lever1_x, world_lever1_z, b1_tip_received,
+                                   local1_z * b1_tip_received / b1.pitch_inertia, -local1_x * b1_tip_received / b1.roll_inertia)
+                    _add_lift_tilt(b2, world_lever2_x, world_lever2_z, b2_tip_received,
+                                   local2_z * b2_tip_received / b2.pitch_inertia, -local2_x * b2_tip_received / b2.roll_inertia)
 
-                    # Roll torque (collision to the side tips away - both beetles tip away)
-                    b1.pending_roll -= local1_x * b1_tip_received / b1.roll_inertia
-                    b2.pending_roll -= local2_x * b2_tip_received / b2.roll_inertia
 
                     # Yaw torque (tangential spin) - disabled for now, already handled by horn leverage
                     yaw_factor = 0.0
@@ -24819,12 +24835,11 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     # Routed through the pending drain (was a direct velocity
                     # write every overlap step — up to ~2.9 rad/s per step
                     # bypassing the smoothing every other combat torque gets)
-                    b1.pending_pitch += local1_z * b1_tilt / b1.pitch_inertia
-                    b2.pending_pitch -= local2_z * b2_tilt / b2.pitch_inertia  # Opposite sign
+                    _add_lift_tilt(b1, world_lever1_x, world_lever1_z, b1_tilt,
+                                   local1_z * b1_tilt / b1.pitch_inertia, -local1_x * b1_tilt / b1.roll_inertia)
+                    _add_lift_tilt(b2, world_lever2_x, world_lever2_z, b2_tilt,
+                                   -local2_z * b2_tilt / b2.pitch_inertia, local2_x * b2_tilt / b2.roll_inertia)
 
-                    # Roll: both tilt away from collision point
-                    b1.pending_roll -= local1_x * b1_tilt / b1.roll_inertia
-                    b2.pending_roll += local2_x * b2_tilt / b2.roll_inertia  # Opposite sign
 
             # BACK LANDING (beetle dome response): airborne beetle coming DOWN on
             # a grounded beetle's back. The vertical matrix below had no branch
@@ -24978,8 +24993,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                             _loc_x = _wlx * _tcos + _wlz * _tsin
                             _loc_z = _wlz * _tcos - _wlx * _tsin
                             _tilt_f = min(_closing_fall, 15.0) * params.get("SHAFT_PENETRATION_TILT", 0.15)
-                            _lb_beetle.pending_pitch += _loc_z * _tilt_f / _lb_beetle.pitch_inertia
-                            _lb_beetle.pending_roll -= _loc_x * _tilt_f / _lb_beetle.roll_inertia
+                            _add_lift_tilt(_lb_beetle, _wlx, _wlz, _tilt_f,
+                                           _loc_z * _tilt_f / _lb_beetle.pitch_inertia, -_loc_x * _tilt_f / _lb_beetle.roll_inertia)
 
             # Safety clamp to prevent going below floor voxel layer
             # (Main floor collision handles proper positioning above floor).
@@ -26958,6 +26973,7 @@ physics_params = {
     # Yaw grind (holding horn left/right through contact) - was hardcoded 40/25/0.02
     "YAW_GRIND_PUSH": 75.0,   # Forward shove on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
+    "TILT_DIRECTION": 1.0,  # 1 = hits tip beetles the way they were hit (world-axis levers), 0 = old (direction depended on compass heading)
     "YAW_GRIND_TILT": 0.03,   # Pitch tilt per step on contacts while yaw-grinding (rad)
     # Smoothness caps (2026-07-16 plans/smoothness_plan.md S1 — kill single-step spikes)
     "SVS_LIFT_CAP": 8.0,       # Max vertical separation SPEED (u/s) for shaft-vs-shaft (was a position teleport, up to ~25 u/s equivalent)
@@ -29756,7 +29772,13 @@ try:
                                 # direct-angle feel; contact end = effect
                                 # ends (damping eats the residual in frames)
                                 _ylb.pending_lift += physics_params.get("YAW_GRIND_LIFT", 40.0) * PHYSICS_TIMESTEP
-                                _ylb.pitch_velocity -= physics_params.get("YAW_GRIND_TILT", 0.03) / PHYSICS_TIMESTEP * 0.71
+                                _ygt = physics_params.get("YAW_GRIND_TILT", 0.03) / PHYSICS_TIMESTEP * 0.71
+                                if physics_params.get("TILT_DIRECTION", 1.0) >= 0.5:
+                                    # tip AWAY from the grinder (its side rises), world axes
+                                    _ylb.pitch_velocity -= forward_x * _ygt
+                                    _ylb.roll_velocity += forward_z * _ygt
+                                else:
+                                    _ylb.pitch_velocity -= _ygt  # old: always the same arena axis
                     elif p_inputs & INPUT_HORN_RIGHT:
                         # B key INCREASES yaw = OPENS pincers (toward max_yaw_limit)
                         base_yaw_speed = HORN_YAW_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["yaw"]  # per-type yaw speed (BEETLE TUNING panel)
@@ -29796,7 +29818,13 @@ try:
                                 # direct-angle feel; contact end = effect
                                 # ends (damping eats the residual in frames)
                                 _ylb.pending_lift += physics_params.get("YAW_GRIND_LIFT", 40.0) * PHYSICS_TIMESTEP
-                                _ylb.pitch_velocity -= physics_params.get("YAW_GRIND_TILT", 0.03) / PHYSICS_TIMESTEP * 0.71
+                                _ygt = physics_params.get("YAW_GRIND_TILT", 0.03) / PHYSICS_TIMESTEP * 0.71
+                                if physics_params.get("TILT_DIRECTION", 1.0) >= 0.5:
+                                    # tip AWAY from the grinder (its side rises), world axes
+                                    _ylb.pitch_velocity -= forward_x * _ygt
+                                    _ylb.roll_velocity += forward_z * _ygt
+                                else:
+                                    _ylb.pitch_velocity -= _ygt  # old: always the same arena axis
 
                 # PREDICTIVE TIP GATE REMOVED (2026-07-07, user call): the
                 # accidental ablation test proved it dead weight - the old
@@ -38939,6 +38967,9 @@ try:
         # beetles drift together instead of trading strobing vertical
         # jolts. Launches punch through it. 0 = off (old raw pulses)
         physics_params["AIR_MATCH_SPEED"] = window.GUI.slider_float("Air Match Speed", physics_params.get("AIR_MATCH_SPEED", 16.0), 0.0, 20.0)
+        # Which way hits tip a beetle: 1 = away from the hit, 0 = old
+        # (depended on which way it faced). Same strength
+        physics_params["TILT_DIRECTION"] = window.GUI.slider_float("Tilt Direction (0 old, 1 true)", physics_params.get("TILT_DIRECTION", 1.0), 0.0, 1.0)
         # Below this closing speed, body-contact tilt scales down with
         # speed (leans stop rocking); slams tumble full. 0 = off (old)
         physics_params["TILT_SMOOTH_SPEED"] = window.GUI.slider_float("Tilt Smooth Speed", physics_params.get("TILT_SMOOTH_SPEED", 4.0), 0.0, 20.0)

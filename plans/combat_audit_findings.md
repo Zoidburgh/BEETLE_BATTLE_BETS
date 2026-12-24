@@ -52,3 +52,12 @@ drivers. NOT yet confirmed in live play.
 ## Order
 1 (tilt frame), then 3 + 2 (direction, then spin size), then 4. One slider and one commit
 each, user test between. Phases still open: live trace, full layer inventory, decisiveness.
+
+## Status log
+- 2026-12-24 Fix 1 BUILT, awaiting user test: slider "Tilt Direction (0 old, 1 true)" in COMBAT
+  FEEL, default 1. Helper _add_lift_tilt at all pending-tilt combat sites, plus yaw-grind tilt
+  (it always tipped toward the same arena axis). Offline: same direction at all 8 headings;
+  slider 0 gives identical numbers to the old code in 9 scripted fights. AMOUNT still differs in
+  the scoop test (28-30 deg on the grid axes vs 51-54 on diagonals); cause not checked.
+  Hazards/venom tips not changed yet.
+- NEXT after the user's verdict: fix 3 + 2 (hit direction, then spin size).

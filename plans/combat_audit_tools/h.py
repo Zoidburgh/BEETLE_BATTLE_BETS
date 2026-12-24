@@ -1,6 +1,7 @@
 """Headless: run the REAL functions from beetle_physics.py (no edits, no taichi, no window)."""
 import ast, sys, math, collections, time, random
-SRC='beetle_physics.py'
+import os
+SRC=os.environ.get('BP_SRC','beetle_physics.py')
 src=open(SRC,encoding='utf-8').read(); tree=ast.parse(src)
 class Any:
     def __getattr__(s,k): return Any()
