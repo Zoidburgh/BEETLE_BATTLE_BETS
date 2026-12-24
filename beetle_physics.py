@@ -6609,7 +6609,7 @@ def geyser_step(fx_frame):
             res = geyser_scan_out.to_numpy()
             for s in range(active_player_count):
                 b = beetles[s]
-                n = res[s, 0]
+                n = float(res[s, 0])   # float(): a float32 here turned the position float32 until respawn
                 if n < 1.0 or not b.active or id(b) in hit[1]:
                     continue
                 if b.is_falling and b.y < GEYSER_SAVE_DEPTH:
@@ -6707,7 +6707,7 @@ def geyser_step(fx_frame):
                     b.roll_velocity += _pz * GEYSER_FLING_SPIN * f * _side * _tp
                 # partial dip (a horn / butt over the hole): that end kicks up
                 if f < GEYSER_TIP_MAX_WET and not _rescue:
-                    cxw, czw = res[s, 1] / n, res[s, 3] / n
+                    cxw, czw = float(res[s, 1]) / n, float(res[s, 3]) / n
                     lx, lz = cxw - b.x, czw - b.z
                     _ll = math.hypot(lx, lz)
                     if _ll > 0.5:   # DIRECTION only, at the reference end-dip strength
@@ -8675,22 +8675,39 @@ HORN_UNDERSIDE_HANG = {0: 2.9, 1: 2.1, 2: 3.5, 3: 3.1, 4: 2.5, 5: 2.5, 7: 2.5}  
 HORN_UNDERSIDE_HANG_PER_PRONG = {0: 0.2, 1: 0.33}
 
 
-def _solve3(m, r):
-    """3x3 linear solve (Cramer); None if singular."""
-    def det(a):
-        return (a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
-                - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
-                + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]))
-    d = det(m)
-    if abs(d) < 1e-6:
+FEET_LINE_SPREAD = 1.0        # voxels (rms): feet closer than this to ONE LINE can't show a slope across it
+
+
+def _fit_feet_plane(pts):
+    """Best-fit ground plane (c, gx, gz) through feet [(ox, oz, h)], or None when
+    they can't define one: fewer than 3, or all (nearly) in a LINE. Standing
+    along a board edge leaves exactly the 3 feet of one side - a straight line.
+    The old check (determinant < 1e-6) only caught that by luck: a hit that left
+    the position in float32 (geysers) made rounding noise pass it, and the target
+    jumped up to 90 deg per step (2026-12-24 clip_trace: 317 of 349 one-step
+    tilt jumps over 30 deg had exactly 3 feet on the board)."""
+    n = float(len(pts))
+    if n < 3.0:
         return None
-    out = []
-    for col in range(3):
-        mc = [list(row) for row in m]
-        for row in range(3):
-            mc[row][col] = r[row]
-        out.append(det(mc) / d)
-    return out
+    mx = sum(float(q[0]) for q in pts) / n
+    mz = sum(float(q[1]) for q in pts) / n
+    mh = sum(float(q[2]) for q in pts) / n
+    sxx = szz = sxz = shx = shz = 0.0
+    for ox, oz, h in pts:
+        dx, dz, dh = float(ox) - mx, float(oz) - mz, float(h) - mh
+        sxx += dx * dx
+        szz += dz * dz
+        sxz += dx * dz
+        shx += dh * dx
+        shz += dh * dz
+    # spread across the feet's own long direction (smaller principal axis)
+    small = 0.5 * (sxx + szz) - math.sqrt((0.5 * (sxx - szz)) ** 2 + sxz * sxz)
+    if small < n * FEET_LINE_SPREAD ** 2:
+        return None
+    det = sxx * szz - sxz * sxz
+    gx = (shx * szz - shz * sxz) / det
+    gz = (shz * sxx - shx * sxz) / det
+    return mh - gx * mx - gz * mz, gx, gz
 
 
 def terrain_support(b):
@@ -8714,21 +8731,9 @@ def terrain_support(b):
     if not any(real):
         b._ts_ok = False
         return None
-    n = sx = sz = sxx = szz = sxz = sh = shx = shz = 0.0
-    for (ox, oz), h, r in zip(offs, hs, real):
-        if r:
-            n += 1.0
-            sx += ox
-            sz += oz
-            sxx += ox * ox
-            szz += oz * oz
-            sxz += ox * oz
-            sh += h
-            shx += h * ox
-            shz += h * oz
-    fit = _solve3([[n, sx, sz], [sx, sxx, sxz], [sz, sxz, szz]], [sh, shx, shz]) if n >= 3.0 else None
+    fit = _fit_feet_plane([(ox, oz, h) for (ox, oz), h, r in zip(offs, hs, real) if r])
     if fit is None:
-        # too few feet on the floor to fit (edge): the slope at the center,
+        # too few feet on the floor to fit, or all in a line (edge): the slope at the center,
         # one-sided where a side is void
         d = TERRAIN_GRAD_D
         hxp, hxm = terrain_sample(b.x + d, b.z), terrain_sample(b.x - d, b.z)
@@ -8766,24 +8771,14 @@ def terrain_feet_tilt(b):
     the edge-owned state (center over the void): the slope target there was 0
     = LEVEL, so the settle spring pulled a beetle hanging nose-first over the
     funnel hole flat while its feet stood on the steep wall (2026-12-24 trace:
-    pitch exactly 0 at the hole). Returns (gx, gz) or None (< 3 feet on ground)."""
-    n = sx = sz = sxx = szz = sxz = sh = shx = shz = 0.0
+    pitch exactly 0 at the hole). Returns (gx, gz) or None (< 3 feet on ground, or all in a line)."""
+    pts = []
     for sg in _leg_strut_capsules(b):
         ox, oz = sg[3] - b.x, sg[5] - b.z
         h = terrain_sample(b.x + ox, b.z + oz)
         if h > -500.0:
-            n += 1.0
-            sx += ox
-            sz += oz
-            sxx += ox * ox
-            szz += oz * oz
-            sxz += ox * oz
-            sh += h
-            shx += h * ox
-            shz += h * oz
-    if n < 3.0:
-        return None
-    fit = _solve3([[n, sx, sz], [sx, sxx, sxz], [sz, sxz, szz]], [sh, shx, shz])
+            pts.append((ox, oz, h))
+    fit = _fit_feet_plane(pts)
     return None if fit is None else (fit[1], fit[2])
 
 

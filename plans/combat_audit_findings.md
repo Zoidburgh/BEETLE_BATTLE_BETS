@@ -209,3 +209,13 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   The "stuck at 10%" load = extract_voxels recompiling: 62-80 s once, 2 s after. ANY edit to
   _emit_nonfloor_voxel / extract_voxels triggers it: warm the cache before handing over.
 - 2026-12-24 hit glide BACKED OUT again (code in commit 7b267e0): full game sat >3 min "Not Responding" on first load, 1 core busy. Suspect (unproven): resizing owner_frac_offset changed the shared field layout, so far more kernels than extract recompile. Prove in an isolated copy incl. a full boot before handing over.
+- 2026-12-24 ## 11. EDGE SPAZ on sloped arenas - ROOT CAUSE FOUND + FIXED, awaiting user test. clip_trace of the
+  user's 2-player session: tilt jumped up to 296 deg in ONE step, copying the slope target's jump. Along an
+  edge exactly the 3 feet of one side are on the board = a straight line = no plane; the determinant check
+  (1e-6) only caught that in float64. With a float32 position (seen: geyser flings, res[s,0] unconverted)
+  rounding noise passed it: 2595/3000 fits wrong by >5 deg (float64: 0). 317 of the 349 one-step jumps >30 deg
+  had exactly 3 feet on. FIX: _fit_feet_plane tests the feet's spread (< 1 voxel rms across = a line -> existing
+  center-slope / keep-last fallback) and works in centered float64; geyser values float()ed.
+  edge_feet_check.py, 8 arenas, float32: worst jump for a 0.01 voxel move 327 -> 33 deg (rest = float64 behavior).
+  OPEN: geysers ended before frame 48534 but jumps went on -> another float32 source exists, not found (combat,
+  spawns ruled out). ~32 jumps with 4+ feet (mostly halfpipe) unexplained. Crater 3/1500 cases still 33 deg.
