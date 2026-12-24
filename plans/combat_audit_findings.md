@@ -254,3 +254,8 @@ each, user test between. Phases still open: live trace, full layer inventory, de
 - 2026-12-24 Sticky: user "things are actually ok, just need to hit harder" -> sliders of ## 13 left alone. HIT_POWER 2.5
   (user pick, now that the glide hides pops). Sims, 48 fights: knockback mean 6.28 -> 6.51 (+4% only), spin snaps 17 -> 19.
   Same fights at 2.5 with KNOCK_SLIDE .98 / .99: 6.67 / 7.02, snaps 19 / 21. Next lever if 2.5 is not enough (user to try).
+- 2026-12-24 New hit defaults (user picks, awaiting test): HIT_POWER 2.2, KNOCK_SLIDE .99, KNOCKBACK_GRACE .7 (was .5),
+  RAM_POP .4 / RAM_POP_CAP 7 (were .2 / 3.5). Sims, 48 fights: knockback mean 7.25 vs 7.33 at power 2.5 / grace .5 and 6.81
+  at 2.5 / slide .97; snaps 18 / 21 / 19. The sim shows NO effect from ram pop, so launch height is untested. Grace is
+  shared by hazard, spray, bomb and back-landing knocks: they slide longer too. The perf log now prints grace and ram pop.
+  Log 235018: deep clips 4.3%, body 4.5% (WATCH). Hit juice (pause, shake, burst, sound): user "later", physics feel first.

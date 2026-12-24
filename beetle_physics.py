@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "RAM_POP", "RAM_POP_CAP", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3189,7 +3189,7 @@ MINE_SHAPE = ([(_dx, 0, _dz, 'hull') for _dx in (-1, 0, 1) for _dz in (-1, 0, 1)
 MINE_SPARK_INTERVAL = 0.45  # Nervous crackle cadence while something is close
 MINE_BLAST_PUSH = 58.0      # (+20% again 2026-12-16)
 MINE_BLAST_LIFT = 79.0
-MINE_BLAST_POP = 6.5        # pending_lift quantum (ram pop cap is 3.5 for scale)
+MINE_BLAST_POP = 6.5        # pending_lift quantum (ram pop cap is 7 for scale)
 MINE_BLAST_TIP = 6050.0
 MINE_SHOVE_FORCE = 1150.0
 MINE_CHAIN_DELAY = 0.15     # Stagger between chain detonations
@@ -3717,7 +3717,7 @@ class Beetle:
             # loses its footing: for the knockback window, the speed it was given
             # ALONG THE HIT keeps sliding; sideways grip and its own steering
             # against the slide work as always. Grinds and bumps never open it
-            _ksl = physics_params.get("KNOCK_SLIDE", 0.97)
+            _ksl = physics_params.get("KNOCK_SLIDE", 0.99)
             if (self.horn_type != "ball" and self.on_ground and _ksl > linear_friction
                     and getattr(self, 'knockback_timer', 0.0) > 0.0):
                 _kdx, _kdz = getattr(self, 'knock_dir', (0.0, 0.0))
@@ -5724,7 +5724,7 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
             if getattr(target_beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
         target_beetle.knockback_cap_hit = max(SPRAY_KNOCKBACK_CAP, _prev_skb)
         target_beetle.knockback_timer = max(getattr(target_beetle, 'knockback_timer', 0.0),
-                                            physics_params.get("KNOCKBACK_GRACE", 0.5))
+                                            physics_params.get("KNOCKBACK_GRACE", 0.7))
 
         # Yaw torque (horizontal spin)
         yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * push_force * 0.15
@@ -6190,7 +6190,7 @@ def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove, edge_flo
             _prev_kb = getattr(_t, 'knockback_cap_hit', 0.0) \
                 if getattr(_t, 'knockback_timer', 0.0) > 0.0 else 0.0
             _t.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _push_applied * 0.95, _prev_kb)
-            _t.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.5)
+            _t.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.7)
             _t.turn_hold_time = 0.0
             comet_shove_effects.append([_t, dir_x, dir_z, COMET_SHOVE_DURATION,
                                         shove * falloff, 0.0])
@@ -6645,7 +6645,7 @@ def geyser_step(fx_frame):
                     b.pitch_velocity += -(_dx / _dl) * GEYSER_FLING_SPIN    # ...then the clean ~45 deg tip
                     b.roll_velocity += (_dz / _dl) * GEYSER_FLING_SPIN
                     b.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _vin)
-                    b.knockback_timer = max(physics_params.get("KNOCKBACK_GRACE", 0.5), _air)
+                    b.knockback_timer = max(physics_params.get("KNOCKBACK_GRACE", 0.7), _air)
                     b.on_ground = False
                     edge_lip_time[s] = 0.0
                     geyser_diag['rescues'] = geyser_diag.get('rescues', 0) + 1
@@ -6721,7 +6721,7 @@ def geyser_step(fx_frame):
                 # flung out, then dropped straight down (2026-12-21)
                 _gg = max(1.0, physics_params.get("GRAVITY", 112.0))
                 _flight = (b.vy + math.sqrt(max(0.0, b.vy * b.vy + 2.0 * _gg * float(b.y)))) / _gg
-                b.knockback_timer = max(physics_params.get("KNOCKBACK_GRACE", 0.5), _flight + 0.1)
+                b.knockback_timer = max(physics_params.get("KNOCKBACK_GRACE", 0.7), _flight + 0.1)
                 b.on_ground = False
                 geyser_diag['launch_full' if f > 0.6 else 'launch_partial'] += 1
                 if b.is_falling:
@@ -20680,7 +20680,7 @@ def apply_comet_knockback(impact_x, impact_z, radius, force_mult=1.0):
                 _prev_ckb = getattr(beetle, 'knockback_cap_hit', 0.0) \
                     if getattr(beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
                 beetle.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _ckick * 0.95, _prev_ckb)
-                beetle.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.5)
+                beetle.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.7)
                 beetle.turn_hold_time = 0.0
                 # Tipping torque
                 tip_mag = COMET_TIP_STRENGTH * falloff * force_mult
@@ -25360,7 +25360,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         if getattr(_top, 'knockback_timer', 0.0) > 0.0 else 0.0
                     _top.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), _sl, _prev_bl)
                     _top.knockback_timer = max(getattr(_top, 'knockback_timer', 0.0),
-                                               params.get("KNOCKBACK_GRACE", 0.5))
+                                               params.get("KNOCKBACK_GRACE", 0.7))
                     # tip: the side over the back lifts, rolling it off (world-axis tilt)
                     _tip = BACK_LAND_TIP * min(2.0, _fall / 20.0)
                     _top.pitch_velocity += -_hx * _tip
@@ -25857,7 +25857,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 # the chain, never a sum — no accumulation
                 if not is_ball_collision:
                     _imp_h = math.sqrt(impulse_x * impulse_x + impulse_z * impulse_z)
-                    _kb_grace = params.get("KNOCKBACK_GRACE", 0.5)
+                    _kb_grace = params.get("KNOCKBACK_GRACE", 0.7)
                     _kb_floor = params.get("KNOCKBACK_CAP", 12.0)
                     # RAM POP (2026-07-17): the duration-based lift system is
                     # cap-saturated per step, so launch size = contact TIME —
@@ -25867,8 +25867,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     # proportional to the transferred momentum (through the
                     # pending drain — a heave, not a teleport). Grind lifts
                     # unchanged; 0 = off
-                    _ram_pop = params.get("RAM_POP", 0.2)
-                    _ram_cap = params.get("RAM_POP_CAP", 3.5)
+                    _ram_pop = params.get("RAM_POP", 0.4)
+                    _ram_cap = params.get("RAM_POP_CAP", 7.0)
                     if _imp_h * _b1_scale > 6.0:
                         _prev1 = getattr(b1, 'knockback_cap_hit', 0.0) \
                             if getattr(b1, 'knockback_timer', 0.0) > 0.0 else 0.0
@@ -27440,8 +27440,8 @@ physics_params = {
     "NERF_SPEED_CUT": 0.26,  # Extra SPEED CAP cut at max nerf, per source. Height + tilt STACK multiplicatively: 0.74^2 ≈ 45% total below base when both maxed. (Split air/tilt variant tried + REVERTED 2026-07-17 — user preferred this feel; the analysis that height-cut = anti-lethality, tilt-cut = anti-escape is in plans/air_feel_notes.md if revisited)
     "LIFT_NORMAL_BIAS": 0.9,  # Up-bias multiplier on the impulse normal (was hardcoded 2.5; 1.5→1.1→0.9 2026-07-17 "easier to knock back while lifting"). Lower = more BACKWARD push survives a high-leverage toss; toss HEIGHT unaffected (lift system owns vertical; airborne recipients get the capped AIR_NUDGE)
     "KNOCKBACK_CAP": 12.0,  # FLOOR of the knockback carry ceiling. The ceiling TRACKS each hit (95% of transferred momentum, min this) — full charges carry fully, chained hits take the chain max (never additive). 2026-07-17
-    "RAM_POP": 0.2,  # One-shot lift per unit of transferred hit momentum (fresh hits only — one pop per grace window). Makes charge speed COUNT vertically; 0 = off
-    "RAM_POP_CAP": 3.5,  # Max queued lift from a single ram pop
+    "RAM_POP": 0.4,  # One-shot lift per unit of transferred hit momentum (fresh hits only — one pop per grace window). Makes charge speed COUNT vertically; 0 = off
+    "RAM_POP_CAP": 7.0,  # Max queued lift from a single ram pop
     "LIFT_RECOIL": 0.18,  # Recoil scale on the ACTIVE lift winner (braced under the load; ball-recoil pattern). 0.4→0.18 user tune 2026-07-18. 1.0 = old symmetric feel
     "STANCE_BRACE": 0.0,  # 2026-07-19: grounded weight-moment torque absorption (rad/s of pitch/roll delta absorbed per second) — light presses ground out through the legs; big hits punch through. USER CALL same day after tuning 4->3->5->7: DEFAULT OFF — "better without" for now; the mechanism + sliders stay (verified working via --bracetrace) for later tuning
     "STANCE_BRACE_CHARGE": 0.0,  # 2026-07-19: brace at FULL charge speed (linear ramp from STANCE_BRACE with ground speed). OFF with the base (user call, see above) — was 20 during tuning
@@ -27458,7 +27458,7 @@ physics_params = {
     "AIR_HYST": 0.2,  # 2026-07-20 audit fix: hysteresis band on the airborne flag — leave ground above AIR_GRACE_LIFT*(1+this), land below *(1-this). Stops a skimming beetle flipping friction/nudge/match/turn/recoil/traction every substep. 0 = old knife-edge
     "TIP_SMOOTH": 0.8,  # 2026-07-20 audit fix: per-substep retention of the tip/shaft leverage blend EMA (tip vs shaft = 2.5x force swing that strobed as contact slid along the horn). 0 = old instant flip; 0.8 ~ 0.08s settle. Same forces, no flicker
     "TIP_BONUS": 0.0,  # 2026-07-26 experiment: global scale on the beetle-combat tip-vs-shaft bonus. 1.0 = old full system (tips up to 2.5x shaft force), 0 = no bonus, tips grade like shaft everywhere (consistent-physics test). Ball path unaffected
-    "KNOCKBACK_GRACE": 0.5,  # Seconds of raised cap floor after a real hit (impulse > 6 u/s)
+    "KNOCKBACK_GRACE": 0.7,  # Seconds of raised cap floor after a real hit (impulse > 6 u/s)
     "AIR_NUDGE_CAP": 8.25,  # Per-hit vertical impulse cap on AIRBORNE horn-contact recipients (natural mid-air nudges; 0 = old no-vertical behavior). User tune 2026-07-20: 5 -> 8.25 (aerial chain sprint)
     "AIR_GRACE_LIFT": 1.0,  # At/below this lift: full drive + board silk applies (small hops unchanged)
     "AIR_DEAD_LIFT": 2.5,  # At/above this lift: drive at the AIR_CONTROL floor until landing
@@ -27500,9 +27500,9 @@ physics_params = {
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
-    "HIT_POWER": 2.5,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
+    "HIT_POWER": 2.2,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
     "HIT_GLIDE": 0.6,  # PICTURE ONLY: share of an anti-clip pop still to glide after each step (0.6 = gone in ~4 steps), 0 = off
-    "KNOCK_SLIDE": 0.97,  # Speed kept per step along a real hit during the knockback window (lost footing). 0.88 = old ground grip
+    "KNOCK_SLIDE": 0.99,  # Speed kept per step along a real hit during the knockback window (lost footing). 0.88 = old ground grip
     "HIT_GRIP": 0.5,  # Shell grip on glancing hits (friction share; only with HIT_DIRECTION > 0), 0 = ice
     "HIT_SPIN": 2.0,  # Spin from off-center hits: struck point gains at most this x the hit's speed. 1 = rigid body, 20 = old (no limit from the lever)
     "CROSSING_CONFIRM": 1.0,  # 1 = horn-crossing shove only when the drawn horns really met, 0 = old (centre lines crossing is enough)
@@ -32808,7 +32808,7 @@ try:
                             _prev_kb = getattr(beetle, 'knockback_cap_hit', 0.0) \
                                 if getattr(beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
                             beetle.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _zkick * 0.95, _prev_kb)
-                            beetle.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.5)
+                            beetle.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.7)
                             beetle.turn_hold_time = 0.0
 
                 # ALL balls + the bomb (2026-12-15 standardization — was ball #1
@@ -33148,7 +33148,7 @@ try:
                                     _prev_ckb = getattr(beetle, 'knockback_cap_hit', 0.0) \
                                         if getattr(beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
                                     beetle.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _ckick * 0.95, _prev_ckb)
-                                    beetle.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.5)
+                                    beetle.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.7)
                                     beetle.turn_hold_time = 0.0
                                     # Vertical lever-arm torque — comet hits from above so
                                     # the HEIGHT above beetle center is what creates the tip.
@@ -39559,9 +39559,9 @@ try:
         # Picture only: glide small jumps from hits over a few frames, 0 = off
         physics_params["HIT_GLIDE"] = window.GUI.slider_float("Smooth Hit Visuals (0 off)", physics_params.get("HIT_GLIDE", 0.6), 0.0, 0.85)
         # How hard a hit throws the beetle that gets hit: 1 = old
-        physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 2.5), 0.5, 3.0)
+        physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 2.2), 0.5, 3.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
-        physics_params["KNOCK_SLIDE"] = window.GUI.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.97), 0.88, 0.99)
+        physics_params["KNOCK_SLIDE"] = window.GUI.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.99), 0.88, 0.99)
         # Spin from off-center hits: 1 = like a real solid, higher = more spin,
         # 20 = old
         physics_params["HIT_SPIN"] = window.GUI.slider_float("Hit Spin (1 real, 20 old)", physics_params.get("HIT_SPIN", 2.0), 1.0, 20.0)
