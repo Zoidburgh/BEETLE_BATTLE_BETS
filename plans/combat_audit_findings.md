@@ -219,3 +219,9 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   edge_feet_check.py, 8 arenas, float32: worst jump for a 0.01 voxel move 327 -> 33 deg (rest = float64 behavior).
   OPEN: geysers ended before frame 48534 but jumps went on -> another float32 source exists, not found (combat,
   spawns ruled out). ~32 jumps with 4+ feet (mostly halfpipe) unexplained. Crater 3/1500 cases still 33 deg.
+- 2026-12-24 #11 edge spaz fix: user confirms "its not spazzing" (log 223817 halfpipe: one-step jumps >30 deg = 0, was 349).
+- 2026-12-24 ## 12. "climb my body too far past a ramp before i fall" (halfpipe). Not from #11 (old = new angles over the
+  lip); probably masked by the spaz. The weight allowance (3 voxels) was measured across the map: at the 59 deg lip = 5.8
+  along the body. BUILT, awaiting user test: EDGE_SLOPE_ALLOW 1 ("Allowance Along Slope (0 old)", EDGE TUNING) measures it
+  along the wall climbed: 3.1. Only climbing OUT over a lip, only ever removes support. Halfpipe 56 of 436 overhang spots
+  change, other 7 arenas 0-3 each; slider 0 == old. The extended height map is flat past the halfpipe lip: use the wall inside.

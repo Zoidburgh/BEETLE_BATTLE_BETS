@@ -7384,6 +7384,11 @@ edge_noenter_total = [0.0] * 4  # per slot: lift given this fall (reset when sup
 EDGE_RESUPPORT_MAX_TILT = 40.0  # deg; tipped further = committed to the fall
 EDGE_COG_ALLOW = 3.0           # weight allowance: floor within this DISTANCE of the COG still supports it
                                # (was 1 cell = 3x3 ~ 1-1.4; 2.5 = ~5% more overhang; 3.5 -> 4.0 -> 3.0 per user 2026-12-19)
+# SLOPE OVERHANG (2026-12-24, user: climbs too far past the top of a ramp before
+# falling): the allowance was measured flat, from above. On a halfpipe wall (59 deg
+# at the lip) 3 voxels across = 5.8 along the body. 1 = measured ALONG the ground
+# (same overhang on every slope), 0 = old. Flat arenas: no difference.
+EDGE_SLOPE_ALLOW = 1.0
 # NO POGO (2026-12-20, geyser trace): a flipped beetle whose LOWEST voxel is
 # a long horn / neck / tail pointing down was held up by that tip at the rim
 # (COG inside the weight allowance) -> stuck hopping 20 voxels up. Past
@@ -7411,7 +7416,7 @@ edge_live = [None] * 4         # per slot (state, legs_on, straddle, grip, physi
 # edge_tuning.json next to the game (loaded at boot, like beetle_tuning.json)
 EDGE_TUNING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "edge_tuning.json")
 EDGE_TUNING_KEYS = ('EDGE_LIP_HOLD', 'EDGE_LIP_ROT_SHARE', 'EDGE_LIP_MAX_TIME', 'EDGE_LIP_RELEASE_TILT',
-                    'EDGE_STRADDLE_SOFT', 'EDGE_COG_ALLOW', 'EDGE_NO_RETURN_Y', 'EDGE_SCRAMBLE_GRIP',
+                    'EDGE_STRADDLE_SOFT', 'EDGE_COG_ALLOW', 'EDGE_SLOPE_ALLOW', 'EDGE_NO_RETURN_Y', 'EDGE_SCRAMBLE_GRIP',
                     'EDGE_SCRAMBLE_FULL_LEGS', 'EDGE_SUPPORT_WEIGHT',
                     'EDGE_RESUPPORT_MIN_Y', 'EDGE_RESUPPORT_MAX_TILT',
                     'EDGE_REAL_HORN', 'EDGE_NO_ENTER', 'EDGE_FALL_SLIDE', 'EDGE_SLIDE_SPEED',
@@ -7696,7 +7701,8 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
     h = floor_height_np[i0:i1, k0:k1]
     _di = np.arange(i0, i1, dtype=np.float32)[:, None] - gi
     _dk = np.arange(k0, k1, dtype=np.float32)[None, :] - gk
-    h = np.where(_di * _di + _dk * _dk <= _ar * _ar + 0.01, h, -1000.0)  # round allowance
+    _d2 = _di * _di + _dk * _dk
+    h = np.where(_d2 <= _ar * _ar + 0.01, h, -1000.0)  # round allowance
     if shrink_radius is not None:
         h = np.where(shrink_mask_np[i0:i1, k0:k1] > 0, -1000.0, h)
     if hole_mode and not beetle_ball.active:
@@ -7707,7 +7713,28 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
     # the moving hole). Spawn-immune beetles still stand on it (design)
     if board_break_active and not beetle_ball.active and not bb_immune:
         h = np.where(bb_mask_np[i0:i1, k0:k1] > 0, -1000.0, h)
-    return float(h.max())
+    top = float(h.max())
+    if TERRAIN_ON and EDGE_SLOPE_ALLOW > 0.0 and top > -500.0 and h[gi - i0, gk - k0] < -500.0:
+        # weight past the edge: how far, ALONG the slope climbed to get there. The
+        # wall's own slope, 2 voxels in from the lip (the ground continued past the
+        # edge goes flat on some arenas). Only climbing OUT over a lip; can only
+        # take support away, never add it
+        _ux, _uz = cog_x + 64.0 - gi, cog_z + 64.0 - gk            # exact spot inside its cell
+        _ex = _di - _ux + np.clip(_ux - _di, 0.0, 1.0)             # to each cell's nearest point
+        _ez = _dk - _uz + np.clip(_uz - _dk, 0.0, 1.0)
+        _d2 = np.where(h > -500.0, _ex * _ex + _ez * _ez, 1e9)
+        n = int(_d2.argmin())
+        ni, nk = n // _d2.shape[1], n % _d2.shape[1]
+        d = math.sqrt(float(_d2[ni, nk]))
+        if d > 1e-3:
+            vx, vz = float(_di[ni, 0]) + 0.5 - _ux, float(_dk[0, nk]) + 0.5 - _uz   # toward the board
+            vl = math.hypot(vx, vz)
+            lx, lz = i0 + ni - 63.5, k0 + nk - 63.5
+            inner = terrain_sample(lx + 2.0 * vx / vl, lz + 2.0 * vz / vl)
+            climb = (terrain_sample(lx, lz) - inner) / 2.0 if inner > -500.0 else 0.0
+            if climb > 0.0 and d * math.sqrt(1.0 + EDGE_SLOPE_ALLOW * climb * climb) > _ar:
+                return -1000.0
+    return top
 shrink_r0 = 0.0                # measured outer reach of the current arena
 shrink_min_r_eff = 10.0        # floor-aware stop radius (shrink_measure_min_r)
 shrink_mask_np = np.zeros((128, 128), dtype=np.uint8)   # 1 = removed by the shrink
@@ -39260,6 +39287,7 @@ try:
         if window.GUI.button(f"Support rule: {'WEIGHT (center of mass)' if EDGE_SUPPORT_WEIGHT else 'PIVOT (old)'}"):
             EDGE_SUPPORT_WEIGHT = not EDGE_SUPPORT_WEIGHT
         EDGE_COG_ALLOW = window.GUI.slider_float("Weight Allowance", float(EDGE_COG_ALLOW), 0.0, 6.0)
+        EDGE_SLOPE_ALLOW = window.GUI.slider_float("Allowance Along Slope (0 old)", EDGE_SLOPE_ALLOW, 0.0, 1.0)
         window.GUI.text("  voxels of grace around your weight (3.0). higher =")
         window.GUI.text("  lean further out before tipping starts")
         window.GUI.text("")
