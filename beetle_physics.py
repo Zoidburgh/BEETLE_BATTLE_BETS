@@ -9442,6 +9442,80 @@ def clear_beetles():
         if simulation.is_beetle_voxel(vt) == 1 and simulation.voxel_part[vt] == simulation.PART_BODY:
             simulation.voxel_type[i, j, k] = simulation.EMPTY
 
+# EXACT CONTACT (2026-12-24, plans/exact_contact_plan.md). Beetles are DRAWN at
+# grid cell + the owner's dropped fraction (+ quantized-yaw residual) but the grid
+# only holds whole cells, and its contact rule counts neighbouring cells as
+# touching: contact fired with 0.5-1.4 voxels of visible daylight (ghost pushes).
+# The grid still DETECTS (candidate columns - nothing is ever asserted by
+# approximate shapes); near-miss candidates are then CONFIRMED on the drawn voxels:
+# the drawn position of every beetle voxel is exactly derivable from its cell.
+# Physics substeps run on the grid of the last render stamp, and the frac/residual
+# fields hold that same stamp's values = exactly what is on screen.
+exact_contact_on = ti.field(ti.i32, shape=())   # 1 = confirm on drawn voxels, 0 = old rule
+_exact_contact_cache = [-1]
+
+
+def _sync_exact_contact():
+    _v = 1 if physics_params.get("EXACT_CONTACT", 1.0) >= 0.5 else 0
+    if _v != _exact_contact_cache[0]:
+        exact_contact_on[None] = _v
+        _exact_contact_cache[0] = _v
+
+
+@ti.func
+def _drawn_beetle_voxel(i: ti.i32, j: ti.i32, k: ti.i32, o: ti.i32) -> ti.math.vec3:
+    """Where the renderer draws beetle owner o's voxel in cell (i, j, k): the
+    same transform as renderer._emit (residual yaw/pitch/roll about the stamp
+    pivot, then the fractional offset). Beetles never squash."""
+    pos = ti.math.vec3(float(i) - 64.0, float(j), float(k) - 64.0)
+    rr = renderer.owner_rot_residual[o]
+    if rr[0] != 0.0 or rr[1] != 0.0 or rr[2] != 0.0:
+        pv = renderer.owner_rot_pivot[o]
+        q = pos - pv
+        cy = ti.cos(rr[0])
+        sy = ti.sin(rr[0])
+        q = ti.math.vec3(q[0] * cy - q[2] * sy, q[1], q[0] * sy + q[2] * cy)
+        cp = ti.cos(rr[1])
+        sp = ti.sin(rr[1])
+        q = ti.math.vec3(q[0] * cp - q[1] * sp, q[0] * sp + q[1] * cp, q[2])
+        cr = ti.cos(rr[2])
+        sr = ti.sin(rr[2])
+        q = ti.math.vec3(q[0], q[1] * cr - q[2] * sr, q[1] * sr + q[2] * cr)
+        pos = q + pv
+    return pos + renderer.owner_frac_offset[o]
+
+
+@ti.func
+def _exact_drawn_touch(gx: ti.i32, gz: ti.i32, ylo: ti.i32, yhi: ti.i32, o1: ti.i32, o2: ti.i32) -> ti.i32:
+    """1 if any drawn voxel of owner o1 around column (gx, gz), rows ylo-1..yhi+1,
+    touches a drawn voxel of owner o2. Touching drawn balls are never more than
+    one cell apart on any axis (the fraction difference is < 1), so each o1
+    voxel checks only its 26 neighbours."""
+    touch = 2.0 * renderer.VOXEL_RADIUS * renderer.beetle_voxel_scale[None]
+    t2 = touch * touch
+    found = 0
+    # plain (not ti.static) loops: unrolled, the 9 x 27 inlined transforms made
+    # the compile balloon (13 GB in an offline compile test)
+    ylo_c = ti.max(1, ylo - 1)
+    yhi_c = ti.min(simulation.n_grid - 1, yhi + 2)
+    for ac in range(9):
+        cx = gx + ac % 3 - 1
+        cz = gz + ac // 3 - 1
+        if found == 0 and 1 <= cx < simulation.n_grid - 1 and 1 <= cz < simulation.n_grid - 1:
+            for gy in range(ylo_c, yhi_c):
+                if found == 0 and simulation.beetle_owner(simulation.voxel_type[cx, gy, cz]) == o1:
+                    p1 = _drawn_beetle_voxel(cx, gy, cz, o1)
+                    for nb in range(27):
+                        nx = cx + nb % 3 - 1
+                        ny = gy + (nb // 3) % 3 - 1
+                        nz = cz + nb // 9 - 1
+                        if found == 0 and simulation.beetle_owner(simulation.voxel_type[nx, ny, nz]) == o2:
+                            dd = _drawn_beetle_voxel(nx, ny, nz, o2) - p1
+                            if dd.dot(dd) <= t2:
+                                found = 1
+    return found
+
+
 @ti.func
 def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1: ti.i32, color2: ti.i32) -> ti.i32:
     """Per-column contact test shared by the single-pair and batched-pairs
@@ -9449,6 +9523,12 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
     indicates contact between the two entities. Logic is byte-identical to the
     original check_collision_kernel column scan."""
     contact = 0
+    # EXACT CONTACT: beetle-beetle only (the ball keeps its own rules)
+    exact_on = 0
+    if exact_contact_on[None] == 1 and simulation.is_ball_color(color1) == 0 \
+            and simulation.is_ball_color(color2) == 0:
+        exact_on = 1
+    need_exact = 0
 
     # Track Y ranges for both beetles in this XZ column
     beetle1_y_min = 999
@@ -9571,6 +9651,11 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
 
         if beetle1_y_min <= beetle2_y_max + tolerance and beetle2_y_min <= beetle1_y_max + tolerance:
             contact = 1
+            # EXACT: rows INTERLEAVED in one column = tangled (contact as before -
+            # shared cells hold one owner, so overlap can't be measured); rows only
+            # ADJACENT (the +1 tolerance) = a near-miss candidate -> confirm
+            if exact_on == 1 and not (beetle1_y_min <= beetle2_y_max and beetle2_y_min <= beetle1_y_max):
+                need_exact = 1
         # BALL: envelope overlap is NOT touch. A beetle's Y-envelope spans
         # vertical gaps (scorpion back below + tail arc above reads as one
         # 33..55 range), so a ball floating IN the gap "overlapped" both
@@ -9592,7 +9677,7 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
                 neighbor_gz = gz + (1 if (neighbor_dir == 2 or neighbor_dir == 4 or neighbor_dir == 6) else (-1 if (neighbor_dir == 3 or neighbor_dir == 5 or neighbor_dir == 7) else 0))
                 if 0 <= neighbor_gx < simulation.n_grid and 0 <= neighbor_gz < simulation.n_grid:
                     # Check for beetle2 voxels in neighbor column at exact Y (±0 tolerance)
-                    for neighbor_gy in range(beetle1_y_min, beetle1_y_max + 1):
+                    for neighbor_gy in range(beetle1_y_min - exact_on, beetle1_y_max + 1 + exact_on):
                         if 0 <= neighbor_gy < simulation.n_grid and contact == 0:
                             neighbor_voxel = simulation.voxel_type[neighbor_gx, neighbor_gy, neighbor_gz]
                             # Ownership-based (was hardcoded blue/red voxel id
@@ -9613,7 +9698,7 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
                 neighbor_gz = gz + (1 if (neighbor_dir == 2 or neighbor_dir == 4 or neighbor_dir == 6) else (-1 if (neighbor_dir == 3 or neighbor_dir == 5 or neighbor_dir == 7) else 0))
                 if 0 <= neighbor_gx < simulation.n_grid and 0 <= neighbor_gz < simulation.n_grid:
                     # Check for beetle1 voxels in neighbor column at exact Y (±0 tolerance)
-                    for neighbor_gy in range(beetle2_y_min, beetle2_y_max + 1):
+                    for neighbor_gy in range(beetle2_y_min - exact_on, beetle2_y_max + 1 + exact_on):
                         if 0 <= neighbor_gy < simulation.n_grid and contact == 0:
                             neighbor_voxel = simulation.voxel_type[neighbor_gx, neighbor_gy, neighbor_gz]
                             # Ownership-based (see the mirrored branch above)
@@ -9623,6 +9708,26 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
                                 neighbor_is_1 = 1
                             if neighbor_is_1 == 1:
                                 contact = 1
+
+    # EXACT CONFIRM: neighbour-column contacts and adjacent-row contacts must show
+    # touching DRAWN voxels (no visible daylight = no push)
+    if contact == 1 and exact_on == 1:
+        ylo = 0
+        yhi = 0
+        if beetle1_y_max >= 0 and beetle2_y_max >= 0:
+            ylo = ti.min(beetle1_y_min, beetle2_y_min)
+            yhi = ti.max(beetle1_y_max, beetle2_y_max)
+        else:
+            need_exact = 1
+            if beetle1_y_max >= 0:
+                ylo = beetle1_y_min
+                yhi = beetle1_y_max
+            else:
+                ylo = beetle2_y_min
+                yhi = beetle2_y_max
+        if need_exact == 1:
+            contact = _exact_drawn_touch(gx, gz, ylo, yhi, simulation.beetle_owner(color1),
+                                         simulation.beetle_owner(color2))
 
     return contact
 
@@ -22837,6 +22942,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     # brute-force box scan and DOUBLED collision cost (the July-7 floor-
     # batching lesson again: batch mandatory overhead, not clever algorithms)
     if precomputed_collision is None:
+        _sync_exact_contact()
         has_collision = check_collision_kernel(b1.x, b1.z, b1.y, b2.x, b2.z, b2.y, b1.color, b2.color)
     else:
         has_collision = precomputed_collision
@@ -26863,6 +26969,7 @@ physics_params = {
     "BODY_SEP_DEADZONE": 1.0,  # Overlap depth ignored before pushing (surface contact stays impulse-owned)
     "BODY_SEP_VEL_DAMP": 0.3,  # Closing-velocity damp along the push axis while overlapped
     "LEG_CONTACT_FORCE": 0.6,  # Response scale when the contact is LEG-ONLY (impulse + body tilt). Feel history 2026-07-16: 0.35 too weak in fights, 1.0 shoved still beetles too hard — 0.6 is the live middle; TUNE IN-GAME with the slider. NOTE: does NOT touch ball physics (ball has its own impulse branch)
+    "EXACT_CONTACT": 1.0,  # 1 = beetle contact confirmed on the DRAWN voxels (no ghost pushes), 0 = old grid-neighbour rule
     "LEG_CAGE_PUSH": 0.12,  # Analytic horn-vs-leg-strut spring (spider cage fix); push per voxel of overlap, 0 = off
     "RESTORING_STRENGTH": 35.0,  # How fast beetles level out when settled on ground
     "WEAK_RESTORING": 25.0,  # How fast beetles level out while bouncing
@@ -34038,6 +34145,7 @@ try:
                     _pair_np_colors[_pi, 1] = beetles[_bj].color
                 pair_check_data.from_numpy(_pair_np_data)
                 pair_check_colors.from_numpy(_pair_np_colors)
+                _sync_exact_contact()
                 check_collision_pairs_kernel(len(_active_pairs))
                 _pair_results = pair_check_result.to_numpy()  # single sync for all pairs
                 _t_batch_ms = (time.perf_counter() - _t_batch_start) * 1000
@@ -38578,6 +38686,7 @@ try:
             physics_params["BODY_SEP_DEADZONE"] = window.GUI.slider_float("Body Sep Deadzone", physics_params["BODY_SEP_DEADZONE"], 0.0, 3.0)
             physics_params["LEG_CONTACT_FORCE"] = window.GUI.slider_float("Leg Contact Force", physics_params["LEG_CONTACT_FORCE"], 0.0, 1.0)
             physics_params["LEG_CAGE_PUSH"] = window.GUI.slider_float("Leg Cage Push", physics_params["LEG_CAGE_PUSH"], 0.0, 0.5)
+            physics_params["EXACT_CONTACT"] = window.GUI.slider_float("Exact Contact (0 old, 1 on)", physics_params.get("EXACT_CONTACT", 1.0), 0.0, 1.0)
             physics_params["FORWARD_SPEED"] = window.GUI.slider_float("Forward Speed", physics_params["FORWARD_SPEED"], 1.0, 15.0)
             physics_params["BACKWARD_SPEED"] = window.GUI.slider_float("Backward Speed", physics_params["BACKWARD_SPEED"], 1.0, 15.0)
             physics_params["SPEED_RAMP_TIME"] = window.GUI.slider_float("Speed Ramp Time", physics_params["SPEED_RAMP_TIME"], 0.5, 5.0)
