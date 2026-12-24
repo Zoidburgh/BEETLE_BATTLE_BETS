@@ -201,3 +201,10 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   spreads those jumps over ~4 frames. Must NOT go through owner_frac_offset / the stamp: the collision
   grid and exact contact read those. Frame spikes (22 -> 50+ ms) are the other half.
 - 2026-12-24 HIT_POWER 2.1 (user pick after playing 2.2); slow pushing "fine for now". Hit glide (draw-only smoothing) parked in plans/hit_glide_wip.patch: game stuck at 10% loading with it, cause not yet known.
+- 2026-12-24 ## 10. Hit glide BUILT, awaiting user test: "Smooth Hit Visuals (0 off)" 0.6. Draw-only:
+  position pushes beyond the beetle's own speed are glided out over ~4 steps (renderer.owner_glide_np ->
+  owner_frac_offset rows 10-19; collision reads rows 0-9). 81 sim fights: physics identical on/off; drawn
+  steps >0.8 voxel 36 -> 17, >0.5 104 -> 68; lag >0.1 voxel on ~2% of steps, max 1.3. Cost ~0.01 ms/step,
+  draw time unchanged (sum done once per frame; a second read per voxel cost 0.1-0.3 ms).
+  The "stuck at 10%" load = extract_voxels recompiling: 62-80 s once, 2 s after. ANY edit to
+  _emit_nonfloor_voxel / extract_voxels triggers it: warm the cache before handing over.

@@ -82,7 +82,10 @@ def copy_voxels_to_small(n: ti.i32):
 # fractional position that integer voxel-grid placement discards. Applied to
 # rendered particle positions ONLY, so beetle/ball motion glides at sub-voxel
 # resolution instead of stepping voxel-to-voxel. Grid/collision never see it.
-owner_frac_offset = ti.Vector.field(3, dtype=ti.f32, shape=10)  # 0-3 beetles, 4 ball, 5 ladybug (referee), 6-7 balls 2-3, 8 bomb, 9 UFO
+# Rows 10-19 (same owner order) are what gets DRAWN: rows 0-9 plus the draw-only hit
+# glide, summed in flush_owner_transforms. Collision reads rows 0-9, never these.
+OWNER_DRAW_ONLY = 10
+owner_frac_offset = ti.Vector.field(3, dtype=ti.f32, shape=20)  # 0-3 beetles, 4 ball, 5 ladybug (referee), 6-7 balls 2-3, 8 bomb, 9 UFO
 
 # Floor mesh fields (flat quads + bevel skirts — single merged mesh for one draw call)
 # Capacity kept tight: scene.mesh() uploads the FULL vertex buffer every frame
@@ -2532,7 +2535,7 @@ def _emit_nonfloor_voxel(vtype: ti.i32, world_x: ti.f32, world_y: ti.f32,
             frac_owner = 5
         pos = ti.math.vec3(world_x, world_y, world_z)
         if frac_owner >= 0:
-            off = owner_frac_offset[frac_owner]
+            off = owner_frac_offset[frac_owner + OWNER_DRAW_ONLY]
             rr = owner_rot_residual[frac_owner]
             if rr[0] != 0.0 or rr[1] != 0.0 or rr[2] != 0.0:
                 pv = owner_rot_pivot[frac_owner]
@@ -3147,12 +3150,14 @@ owner_stamp_yaw = ti.field(dtype=ti.f32, shape=10)
 # Taichi field writes/frame at ~26us each (ball_perf_plan lesson, 2026-12-16).
 # Rows persist across frames (never zeroed) — same semantics as the old
 # element writes, where inactive owners kept their stale (harmless) values.
-owner_frac_np = np.zeros((10, 3), dtype=np.float32)
+owner_frac_np = np.zeros((20, 3), dtype=np.float32)  # write rows 0-9; 10-19 are filled on flush
+owner_glide_np = np.zeros((10, 3), dtype=np.float32)  # draw-only extra offset (hit glide)
 owner_rot_residual_np = np.zeros((10, 3), dtype=np.float32)
 owner_rot_pivot_np = np.zeros((10, 3), dtype=np.float32)
 owner_stamp_yaw_np = np.zeros(10, dtype=np.float32)
 
 def flush_owner_transforms():
+    owner_frac_np[OWNER_DRAW_ONLY:] = owner_frac_np[:OWNER_DRAW_ONLY] + owner_glide_np
     owner_frac_offset.from_numpy(owner_frac_np)
     owner_rot_residual.from_numpy(owner_rot_residual_np)
     owner_rot_pivot.from_numpy(owner_rot_pivot_np)
