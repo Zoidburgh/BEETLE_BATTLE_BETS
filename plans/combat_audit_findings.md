@@ -1,0 +1,54 @@
+# Combat audit findings (2026-12-24)
+
+User symptoms: mostly SPINS, and being knocked nose up / nose down very fast.
+Method: the REAL beetle_collision + update_physics run headless on real voxel shapes, no
+game edits (plans/combat_audit_tools; run from the repo root, e.g.
+`python plans/combat_audit_tools/heading_test.py plans/combat_audit_tools`).
+Limits: simplified flat floor, no leg swing, default sizes, rhino/stag/hercules, scripted
+drivers. NOT yet confirmed in live play.
+
+## 1. Tilt is computed in the wrong frame (nose up / nose down) - PROVEN offline
+- Drawing applies yaw, THEN pitch about world Z, THEN roll about world X. So pitch/roll are
+  WORLD-axis tilts: dy = dx*pitch - dz*roll. Terrain, lip hinge, geyser and back landing
+  code already use that.
+- Combat (natural tilt, lift branches, horn tip, body tilt) adds BEETLE-LOCAL levers.
+- Same head-on scoop, 0.3 s after touch, only the victim's facing changed (nose / right side):
+  0: -3/-84, 45: -48/-41, 90: -62/+1, 135: -47/+42, 180: -3/+82, 225: +33/+32,
+  270: +54/+1, 315: +32/-32 degrees. Only 270 is right. 2P spawns (0 and 180) roll sideways.
+- July's TUMBLE_AXIS_FIX (8d022f7, reverted) swapped the LOCAL axes, so it was right at
+  heading 0 and backwards at 180. It never tested the correct mapping.
+- FIX: lift torque with world levers, pitch += dx*f, roll -= dz*f (each site's sign derived
+  from what its force does). Same strengths. Slider "Tilt Direction", 0 = old.
+- Same local-frame pattern outside combat: venom, UFO/tornado/other hazard tip sites.
+- Related, not measured: tilt stays fixed in the world while the beetle yaws, so a nose-up
+  beetle spun 180 becomes nose-down. Terrain slope tilt must stay world-fixed; only the
+  hit-tilt part would turn with the body. Separate step.
+
+## 2. Off-center hits create spin from nothing (spins) - PROVEN offline
+- The hit is sized as if it struck dead center, then full torque is added on top
+  (angular_velocity += r x J / I * TORQUE_MULTIPLIER). No (r x n)^2/I term.
+- 10 u/s hit, 10 voxels off center: 7.6 rad/s spin, struck point leaves at 83 u/s. Rigid
+  body: about 0.6 rad/s and 8 u/s. Effective yaw inertia 9.4 vs 55-73 from the voxels.
+- 297 random fights: this line caused 133 of 134 one-step spin jumps over 2 rad/s.
+- Full realism would be dull (almost no spin). Direction: size spin by the hit's real
+  energy with a strength dial; NOT a cap (July's caps were reverted).
+
+## 3. Hit direction is center-to-center - SUPPORTED (surface normal is an estimate)
+- Off from the struck surface by 27 deg median, 60 deg at p90.
+- Yaw push went the opposite way to the real surface in 145 of 457 contact steps (32%).
+  "Away from attacker" bias and the 2x shaft spin bias were added to cover this.
+- In 21% of contact steps the beetles share no grid column, so the contact point falls back
+  to the midpoint between the two centers.
+
+## 4. Horn-crossing shove - SUSPECT, small sample
+- 9 fires in synthetic horn swings; the drawn horns touched in 0 of 9. Median closest gap
+  2.0 voxels between centers (touching = 0.82). Shove 2.3-3.0 voxels between the beetles.
+- CROSSING_RANGE 4.0 accepts horns passing over/under each other. Needs more cases.
+
+## 5. Lift tilt far above the limit - PARTLY MEASURED
+- One lift step can queue ~24 rad/s of tilt; limit is 8 grounded / 10 airborne. Peak was
+  436-465 deg/s at every heading, i.e. pinned at the limit. Revisit after fix 1.
+
+## Order
+1 (tilt frame), then 3 + 2 (direction, then spin size), then 4. One slider and one commit
+each, user test between. Phases still open: live trace, full layer inventory, decisiveness.
