@@ -14346,7 +14346,7 @@ def cluster_pair_kernel(x1: ti.f32, z1: ti.f32, c1: ti.i32,
 # sub-voxel difference that matters only when a separation nudge crosses an
 # int cell boundary on a multi-contact frame.
 CLUSTER_BATCH = '--noclusterbatch' not in sys.argv
-cluster_batch_pack = ti.field(ti.f32, shape=(MAX_COLLISION_PAIRS, 9))
+cluster_batch_pack = ti.field(ti.f32, shape=(MAX_COLLISION_PAIRS, 17))  # 0-8 cluster, 9-16 contact surface
 
 @ti.kernel
 def cluster_pair_kernel_row(x1: ti.f32, z1: ti.f32, c1: ti.i32,
@@ -14362,7 +14362,8 @@ def cluster_pair_kernel_row(x1: ti.f32, z1: ti.f32, c1: ti.i32,
 # from the drawn voxels. Row: contact x,y,z (physics space), touching pairs,
 # direction b2 -> b1 (not normalized), overlap (how far apart along the horizontal
 # part of that direction they must move so no drawn voxels touch).
-contact_surface_pack = ti.field(ti.f32, shape=(MAX_COLLISION_PAIRS, 8))
+# Lives in cluster_batch_pack columns 9-16: one readback serves both.
+CONTACT_SURFACE_COL = 9
 CONTACT_SURFACE_RADIUS = 4.0   # surface patch size: 3-4 best, 6+ drifts back to whole-body directions
 
 
@@ -14434,14 +14435,14 @@ def contact_surface_kernel_row(o1: ti.i32, o2: ti.i32, x0: ti.i32, x1: ti.i32, y
                             if dd < touch * touch:
                                 along = d[0] * hx + d[2] * hz
                                 ti.atomic_max(depth, ti.sqrt(touch * touch - dd + along * along) - along)
-    contact_surface_pack[row, 7] = depth
-    contact_surface_pack[row, 0] = cp[0]
-    contact_surface_pack[row, 1] = cp[1] - RENDER_Y_OFFSET
-    contact_surface_pack[row, 2] = cp[2]
-    contact_surface_pack[row, 3] = float(cnt)
-    contact_surface_pack[row, 4] = dirv[0]
-    contact_surface_pack[row, 5] = dirv[1]
-    contact_surface_pack[row, 6] = dirv[2]
+    cluster_batch_pack[row, 16] = depth
+    cluster_batch_pack[row, 9] = cp[0]
+    cluster_batch_pack[row, 10] = cp[1] - RENDER_Y_OFFSET
+    cluster_batch_pack[row, 11] = cp[2]
+    cluster_batch_pack[row, 12] = float(cnt)
+    cluster_batch_pack[row, 13] = dirv[0]
+    cluster_batch_pack[row, 14] = dirv[1]
+    cluster_batch_pack[row, 15] = dirv[2]
 
 
 def calculate_horn_length(shaft_len, prong_len, horn_type):
@@ -27380,7 +27381,7 @@ physics_params = {
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
-    "HIT_POWER": 1.8,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
+    "HIT_POWER": 1.9,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
     "KNOCK_SLIDE": 0.97,  # Speed kept per step along a real hit during the knockback window (lost footing). 0.88 = old ground grip
     "HIT_GRIP": 0.5,  # Shell grip on glancing hits (friction share; only with HIT_DIRECTION > 0), 0 = ice
     "HIT_SPIN": 2.0,  # Spin from off-center hits: struck point gains at most this x the hit's speed. 1 = rigid body, 20 = old (no limit from the lever)
@@ -27805,7 +27806,6 @@ renderer.init_shimmer_lut()
 check_collision_kernel(0.0, 0.0, 0.0, 100.0, 100.0, 0.0, simulation.BEETLE_BLUE, simulation.BEETLE_RED)
 _gather_cross_voxels(0, 1, (0.0, -100.0, 0.0), 9.0)
 contact_surface_kernel_row(0, 1, 1, 3, 1, 3, 1, 3, CONTACT_SURFACE_RADIUS, 0)
-contact_surface_pack.to_numpy()
 # Warm up the batched all-pairs kernel with the same pair
 pair_check_data[0, 3] = 100.0
 pair_check_data[0, 4] = 100.0
@@ -34601,32 +34601,33 @@ try:
                 # pairs (async, ordered on one stream) + ONE readback — the
                 # legacy path paid a launch + full sync per colliding pair
                 _cluster_np = None
-                if CLUSTER_BATCH:
+                _surface_np = None
+                _surface_on = ((physics_params.get("HIT_DIRECTION", 0.5) > 0.0
+                                or physics_params.get("HORN_PUSH_OVERLAP", 1.0) > 0.0)
+                               and _beetle_bounds_cache is not None)
+                if CLUSTER_BATCH or _surface_on:
                     _any_contact = False
                     for _pi, (_bi, _bj) in enumerate(_active_pairs):
                         if _pair_results[_pi]:
-                            cluster_pair_kernel_row(
-                                float(beetles[_bi].x), float(beetles[_bi].z), int(beetles[_bi].color),
-                                float(beetles[_bj].x), float(beetles[_bj].z), int(beetles[_bj].color), _pi)
                             _any_contact = True
+                            if CLUSTER_BATCH:
+                                cluster_pair_kernel_row(
+                                    float(beetles[_bi].x), float(beetles[_bi].z), int(beetles[_bi].color),
+                                    float(beetles[_bj].x), float(beetles[_bj].z), int(beetles[_bj].color), _pi)
+                            if _surface_on:
+                                _ba, _bb2 = _beetle_bounds_cache[_bi], _beetle_bounds_cache[_bj]
+                                contact_surface_kernel_row(
+                                    _bi, _bj,
+                                    int(max(_ba[0], _bb2[0])) - 2, int(min(_ba[3], _bb2[3])) + 3,
+                                    int(max(_ba[1], _bb2[1])) - 2, int(min(_ba[4], _bb2[4])) + 3,
+                                    int(max(_ba[2], _bb2[2])) - 2, int(min(_ba[5], _bb2[5])) + 3,
+                                    CONTACT_SURFACE_RADIUS, _pi)
                     if _any_contact:
-                        _cluster_np = cluster_batch_pack.to_numpy()
-                _surface_np = None
-                if ((physics_params.get("HIT_DIRECTION", 0.5) > 0.0
-                        or physics_params.get("HORN_PUSH_OVERLAP", 1.0) > 0.0)
-                        and _beetle_bounds_cache is not None):
-                    for _pi, (_bi, _bj) in enumerate(_active_pairs):
-                        if _pair_results[_pi]:
-                            _ba, _bb2 = _beetle_bounds_cache[_bi], _beetle_bounds_cache[_bj]
-                            contact_surface_kernel_row(
-                                _bi, _bj,
-                                int(max(_ba[0], _bb2[0])) - 2, int(min(_ba[3], _bb2[3])) + 3,
-                                int(max(_ba[1], _bb2[1])) - 2, int(min(_ba[4], _bb2[4])) + 3,
-                                int(max(_ba[2], _bb2[2])) - 2, int(min(_ba[5], _bb2[5])) + 3,
-                                CONTACT_SURFACE_RADIUS, _pi)
-                            _surface_np = True
-                    if _surface_np is not None:
-                        _surface_np = contact_surface_pack.to_numpy()
+                        _pack_np = cluster_batch_pack.to_numpy()
+                        if CLUSTER_BATCH:
+                            _cluster_np = _pack_np
+                        if _surface_on:
+                            _surface_np = _pack_np[:, CONTACT_SURFACE_COL:]
                 for _pi, (_bi, _bj) in enumerate(_active_pairs):
                     pair_collision_last[(_bi, _bj)] = int(_pair_results[_pi])
                     if _pair_results[_pi]:
@@ -39418,7 +39419,7 @@ try:
         # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
         physics_params["HORN_PUSH_OVERLAP"] = window.GUI.slider_float("Horn Push Apart (0 old, 1 overlap)", physics_params.get("HORN_PUSH_OVERLAP", 1.0), 0.0, 1.0)
         # How hard a hit throws the beetle that gets hit: 1 = old
-        physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 1.8), 0.5, 3.0)
+        physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 1.9), 0.5, 3.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
         physics_params["KNOCK_SLIDE"] = window.GUI.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.97), 0.88, 0.99)
         # Spin from off-center hits: 1 = like a real solid, higher = more spin,

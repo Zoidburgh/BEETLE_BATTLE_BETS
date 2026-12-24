@@ -185,3 +185,12 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   fights without a real hit 5.33 | 3.36 | 2.87 | 2.65 (light shoves are still weaker than before);
   highest height 10.5 | 19.1 | 19.1 | 20.3 (from #8's longer contact, not from this: WATCH).
 - Two-spot contacts without a surface direction now keep the old horn push (was: no push).
+- 2026-12-24 #9 KEPT ("felt pretty good"); user pick HIT_POWER 1.9.
+  Log 124447 (4 rhinos): deep 158/3375 = 4.7%, body 108 = 3.2%. Log 124548 is the SAME run (cumulative);
+  its mixed-type part alone: deep 79/984 = 8.0% (30 of them spider->bombardier), body 40 = 4.1%.
+- PERF, log 124548 (saddle arena, rhino/spider/bombardier): 22 ms p50 frames vs 15.8 on the flat arena.
+  Average cost up: floor under beetles 0.5 -> 2.3 ms, particles/spray/silk to 2.5 ms. Spikes 47-74 ms =
+  edge tipping 8-13 + particles 7-15 + collisions 9-17, multiplied because slow frames run extra
+  physics steps. Part was ours: the surface scan (~0.35 ms per touching pair + 0.26 ms readback per
+  step). Readback now shared with the cluster pack (cluster_batch_pack cols 9-16), same numbers.
+  OPEN: fl_tipping spikes, terrain floor cost, particle cost - not from the combat audit.
