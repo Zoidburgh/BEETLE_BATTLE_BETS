@@ -164,3 +164,13 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   contacts): happens at 0 too (p50 0.8 voxels, 0.6 at .53, 0.5 at 1). Source: the fixed "mini_sep"
   push applied on every horn-contact step, strongest when nobody drives. With Hit Direction the push
   goes more sideways, which may be why it stood out.
+- 2026-12-24 Defaults changed on user OK: HIT_DIRECTION 0.5, HIT_SPIN 2.
+- 2026-12-24 ## 8. Fixed horn push ("mini_sep") - BUILT, awaiting user test: slider "Horn Push Apart
+  (0 old, 1 overlap)", default 1. Old: each touch moved EACH beetle up to 0.6 voxels whatever the
+  overlap, most with nobody moving. New: they move apart by the measured overlap of the drawn voxels
+  (contact_surface_pack[7], matches numpy exactly), same pusher/pushed split.
+  Horn-pitch only (4 posed contacts): pitching beetle moves p50 0.6 -> 0.2 voxels. 44 sim fights, 0 | .5 | 1:
+  contact steps 119 | 125 | 184; spin jumps >2 16 | 16 | 13; knockback mean 3.49 | 3.05 | 2.83;
+  height mean 1.79 | 1.69 | 2.02, max 9.5 | 9.3 | 13.3; shared cells mean 1.13 | .92 | .87.
+  WATCH: knockback is now ~30% below the pre-#3 sim value (4.07); part of the old knockback was this
+  position shove. If hits feel weak, raise the real impulse (IMPULSE_MULTIPLIER), not the shove.

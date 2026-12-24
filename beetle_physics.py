@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -14346,7 +14346,8 @@ def cluster_pair_kernel_row(x1: ti.f32, z1: ti.f32, c1: ti.i32,
 
 # HIT DIRECTION: where two beetles touch and which way the touched surfaces face,
 # from the drawn voxels. Row: contact x,y,z (physics space), touching pairs,
-# direction b2 -> b1 (not normalized), spare.
+# direction b2 -> b1 (not normalized), overlap (how far apart along the horizontal
+# part of that direction they must move so no drawn voxels touch).
 contact_surface_pack = ti.field(ti.f32, shape=(MAX_COLLISION_PAIRS, 8))
 CONTACT_SURFACE_RADIUS = 4.0   # surface patch size: 3-4 best, 6+ drifts back to whole-body directions
 
@@ -14398,6 +14399,28 @@ def contact_surface_kernel_row(o1: ti.i32, o2: ti.i32, x0: ti.i32, x1: ti.i32, y
     dirv = ti.math.vec3(0.0, 0.0, 0.0)
     if n1 > 0 and n2 > 0:
         dirv = s1 / float(n1) - s2 / float(n2)
+    # overlap depth, over the touching pairs
+    depth = 0.0
+    hl = ti.sqrt(dirv[0] * dirv[0] + dirv[2] * dirv[2])
+    touch = 2.0 * renderer.VOXEL_RADIUS * renderer.beetle_voxel_scale[None]
+    hx = dirv[0] / ti.max(hl, 1e-6)
+    hz = dirv[2] / ti.max(hl, 1e-6)
+    for i in range(ti.max(1, x0), ti.min(lim, x1)):
+        for j in range(ti.max(1, y0), ti.min(lim, y1)):
+            for k in range(ti.max(1, z0), ti.min(lim, z1)):
+                if hl > 0.05 and simulation.beetle_owner(simulation.voxel_type[i, j, k]) == o1:
+                    p1 = _drawn_beetle_voxel(i, j, k, o1)
+                    for nb in range(27):
+                        a = i + nb % 3 - 1
+                        b = j + (nb // 3) % 3 - 1
+                        c = k + nb // 9 - 1
+                        if simulation.beetle_owner(simulation.voxel_type[a, b, c]) == o2:
+                            d = p1 - _drawn_beetle_voxel(a, b, c, o2)
+                            dd = d.dot(d)
+                            if dd < touch * touch:
+                                along = d[0] * hx + d[2] * hz
+                                ti.atomic_max(depth, ti.sqrt(touch * touch - dd + along * along) - along)
+    contact_surface_pack[row, 7] = depth
     contact_surface_pack[row, 0] = cp[0]
     contact_surface_pack[row, 1] = cp[1] - RENDER_Y_OFFSET
     contact_surface_pack[row, 2] = cp[2]
@@ -23373,7 +23396,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 collision_z = (b1.z + b2.z) / 2.0
                 collision_y = (b1.y + b2.y) / 2.0
                 if (surface is not None and surface[3] > 0.5
-                        and params.get("HIT_DIRECTION", 0.0) > 0.0):
+                        and params.get("HIT_DIRECTION", 0.5) > 0.0):
                     # Side-by-side touch (no shared grid column, ~1 in 5 contacts):
                     # use where they really touch, not halfway between the centers
                     collision_x = float(surface[0])
@@ -23403,7 +23426,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
             # beetle's center to the other's (that was off by ~40 deg and turned the
             # victim the wrong way in ~1/3 of contacts). Only the horizontal
             # heading changes; the up/down share stays as it was. 0 = old
-            _hdk = params.get("HIT_DIRECTION", 0.0)
+            _hdk = params.get("HIT_DIRECTION", 0.5)
             _surface_hit = False
             if not is_ball_collision and surface is not None and _hdk > 0.0 and surface[3] > 0.5:
                 _sdx = float(surface[4])
@@ -25016,6 +25039,16 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 # Range from 0.3x to 1.7x of base separation
                 b1_sep = mini_sep * (1.7 - b1_push_ratio * 1.4)
                 b2_sep = mini_sep * (1.7 - b2_push_ratio * 1.4)
+                # The push above has a fixed size: up to 0.6 voxels EACH per touch,
+                # largest with nobody moving, so barely touching horns were thrown
+                # apart and bounced in and out of contact. Move them apart by what
+                # really overlaps instead (same split: the pusher yields less)
+                _hsk = params.get("HORN_PUSH_OVERLAP", 1.0)
+                if not is_ball_collision and surface is not None and _hsk > 0.0 and surface[3] > 0.5:
+                    _share = b1_sep / max(b1_sep + b2_sep, 1e-6)
+                    _ovl = float(surface[7])
+                    b1_sep += (_ovl * _share - b1_sep) * _hsk
+                    b2_sep += (_ovl * (1.0 - _share) - b2_sep) * _hsk
 
                 b1.x += normal_x * b1_sep
                 b1.z += normal_z * b1_sep
@@ -27309,9 +27342,10 @@ physics_params = {
     # Yaw grind (holding horn left/right through contact) - was hardcoded 40/25/0.02
     "YAW_GRIND_PUSH": 75.0,   # Forward shove on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
-    "HIT_DIRECTION": 0.0,  # EXPERIMENT, off: beetle hits push along 1 = the surface really struck, 0 = center to center. Sim: fewer wrong-way turns but -14..-35% knockback
+    "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
+    "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
     "HIT_GRIP": 0.5,  # Shell grip on glancing hits (friction share; only with HIT_DIRECTION > 0), 0 = ice
-    "HIT_SPIN": 4.0,  # Spin from off-center hits: struck point gains at most this x the hit's speed. 1 = rigid body, 20 = old (no limit from the lever)
+    "HIT_SPIN": 2.0,  # Spin from off-center hits: struck point gains at most this x the hit's speed. 1 = rigid body, 20 = old (no limit from the lever)
     "CROSSING_CONFIRM": 1.0,  # 1 = horn-crossing shove only when the drawn horns really met, 0 = old (centre lines crossing is enough)
     "PUSH_ONLY_ON_TOUCH": 1.0,  # 1 = anti-clip helper pushes need real contact, 0 = old (push at a distance)
     "HORN_FOLLOWS_TILT": 1.0,  # 1 = beetle-vs-beetle horn/body/leg shapes tilt with the body (as drawn), 0 = old (always level)
@@ -34540,7 +34574,9 @@ try:
                     if _any_contact:
                         _cluster_np = cluster_batch_pack.to_numpy()
                 _surface_np = None
-                if physics_params.get("HIT_DIRECTION", 0.0) > 0.0 and _beetle_bounds_cache is not None:
+                if ((physics_params.get("HIT_DIRECTION", 0.5) > 0.0
+                        or physics_params.get("HORN_PUSH_OVERLAP", 1.0) > 0.0)
+                        and _beetle_bounds_cache is not None):
                     for _pi, (_bi, _bj) in enumerate(_active_pairs):
                         if _pair_results[_pi]:
                             _ba, _bb2 = _beetle_bounds_cache[_bi], _beetle_bounds_cache[_bj]
@@ -39340,10 +39376,12 @@ try:
         physics_params["TILT_DIRECTION"] = window.GUI.slider_float("Tilt Direction (0 old, 1 true)", physics_params.get("TILT_DIRECTION", 1.0), 0.0, 1.0)
         # Which way a hit pushes: 1 = off the surface that was struck, 0 = old
         # (from one beetle's center to the other's)
-        physics_params["HIT_DIRECTION"] = window.GUI.slider_float("Hit Direction (0 old, 1 surface)", physics_params.get("HIT_DIRECTION", 0.0), 0.0, 1.0)
+        physics_params["HIT_DIRECTION"] = window.GUI.slider_float("Hit Direction (0 old, 1 surface)", physics_params.get("HIT_DIRECTION", 0.5), 0.0, 1.0)
+        # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
+        physics_params["HORN_PUSH_OVERLAP"] = window.GUI.slider_float("Horn Push Apart (0 old, 1 overlap)", physics_params.get("HORN_PUSH_OVERLAP", 1.0), 0.0, 1.0)
         # Spin from off-center hits: 1 = like a real solid, higher = more spin,
         # 20 = old
-        physics_params["HIT_SPIN"] = window.GUI.slider_float("Hit Spin (1 real, 20 old)", physics_params.get("HIT_SPIN", 4.0), 1.0, 20.0)
+        physics_params["HIT_SPIN"] = window.GUI.slider_float("Hit Spin (1 real, 20 old)", physics_params.get("HIT_SPIN", 2.0), 1.0, 20.0)
         # Shove for horns that passed through each other between two steps: 1 = only
         # when the real horns met, 0 = old (also fired on near misses)
         physics_params["CROSSING_CONFIRM"] = window.GUI.slider_float("Real Horn Crossings Only (0 old, 1 on)", physics_params.get("CROSSING_CONFIRM", 1.0), 0.0, 1.0)
