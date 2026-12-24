@@ -7562,8 +7562,9 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
         state = 'skip_bb_hover'
     else:  # always measure: hinge, straddle AND scramble grip all read it
         _cg = edge_tip_cog[None]  # this beetle's COG (tipping kernel just ran)
-        _cdx = float(_cg[0]) - float(b.x) if float(_cg[2]) > 0.5 else 0.0
-        _cdz = float(_cg[1]) - float(b.z) if float(_cg[2]) > 0.5 else 0.0
+        _cgx, _cgz = _weight_over_feet(b, float(_cg[0]), float(_cg[1]))
+        _cdx = _cgx - float(b.x) if float(_cg[2]) > 0.5 else 0.0
+        _cdz = _cgz - float(b.z) if float(_cg[2]) > 0.5 else 0.0
         lip_point_kernels[slot](float(b.x), float(b.y), float(b.z),
                                 float(b.rotation), float(b.pitch), float(b.roll), _cdx, _cdz)
         out = lip_out.to_numpy()
@@ -7678,7 +7679,8 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
                 b.vy *= 0.5
             _cg2 = edge_tip_cog[None]
             _lx, _lz = float(b.x) + float(out[1]), float(b.z) + float(out[2])
-            _edge_slide_off(b, _lx, _lz, float(_cg2[0]), float(_cg2[1]), PHYSICS_TIMESTEP)
+            _c2x, _c2z = _weight_over_feet(b, float(_cg2[0]), float(_cg2[1]))
+            _edge_slide_off(b, _lx, _lz, _c2x, _c2z, PHYSICS_TIMESTEP)
             state = state + '+noenter'
     edge_live[slot] = (state, legs_on, score, edge_scramble_mult[slot], physics_frame)
     if TIP_TRACE:
@@ -7691,6 +7693,23 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
                                 round(edge_scramble_mult[slot], 2), state))
         if len(_tip_trace_rows) >= 400:
             _tip_trace_flush()
+
+
+# Weight (mean voxel) height above the feet per horn_type_id, level default pose, measured offline
+WEIGHT_ABOVE_FEET = {0: 2.2, 1: 1.8, 2: 4.2, 3: 5.3, 4: 3.6, 5: 4.6, 6: 2.5, 7: 5.8}
+
+
+def _weight_over_feet(b, cog_x, cog_z):
+    """TERRAIN: the weight's spot ON the slope under the beetle (straight down
+    through the body) instead of straight down the map. On a steep wall the body
+    leans back over the board, so its weight still 'had floor' with 9 voxels of
+    body past the lip (4 on a flat edge). Scaled by EDGE_SLOPE_ALLOW (0 = old)."""
+    if not TERRAIN_ON or EDGE_SLOPE_ALLOW <= 0.0:
+        return cog_x, cog_z
+    h = WEIGHT_ABOVE_FEET.get(getattr(b, 'horn_type_id', 0), 3.0) * EDGE_SLOPE_ALLOW
+    sp = math.atan(getattr(b, 'slope_gx', 0.0))      # the ground's tilt, without horn rear-up / hit tilt
+    sr = -math.atan(getattr(b, 'slope_gz', 0.0))
+    return cog_x + h * math.sin(sp), cog_z - h * math.cos(sp) * math.sin(sr)
 
 
 def _cog_floor_height(cog_x, cog_z, bb_immune=False):
@@ -34542,15 +34561,21 @@ try:
                 if float(_cg[2]) < 0.5:
                     cog_floor_y[slot] = -1000.0  # sunk below the scan band: no support
                 else:
-                    cog_floor_y[slot] = _cog_floor_height(float(_cg[0]), float(_cg[1]),
-                                                      bb_immune=spawn_immunity[slot] > 0)
+                    _cgx, _cgz = float(_cg[0]), float(_cg[1])
+                    cog_floor_y[slot] = _cog_floor_height(_cgx, _cgz, bb_immune=spawn_immunity[slot] > 0)
+                    _wfx, _wfz = _weight_over_feet(b, _cgx, _cgz)
+                    if cog_floor_y[slot] > -100.0 and (_wfx != _cgx or _wfz != _cgz):
+                        # both must have floor: this can only end support earlier, never add it
+                        if _cog_floor_height(_wfx, _wfz, bb_immune=spawn_immunity[slot] > 0) <= -100.0:
+                            cog_floor_y[slot] = -1000.0
+                            _cgx, _cgz = _wfx, _wfz
                     edge_bridged[slot] = False
                     if cog_floor_y[slot] <= -100.0 and EDGE_BRIDGE_SUPPORT:
                         # COG over the void — but BRIDGING? (legs touching the
                         # floor all around the COG, e.g. an inner corner wedge)
                         lip_point_kernels[slot](float(b.x), float(b.y), float(b.z),
                                                 float(b.rotation), float(b.pitch), float(b.roll),
-                                                float(_cg[0]) - float(b.x), float(_cg[1]) - float(b.z))
+                                                _cgx - float(b.x), _cgz - float(b.z))
                         _bo = lip_out.to_numpy()
                         if _bo[4] >= EDGE_LIP_MIN_VOXELS:
                             _blegs = int((_bo[22:30] > 0.5).sum())

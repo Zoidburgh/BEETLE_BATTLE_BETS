@@ -231,3 +231,9 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   4.6 above the ground, 0 legs on. BUILT, awaiting user test: EDGE_REAL_GROUND (EDGE TUNING button "Slope lip floor: REAL
   GROUND / FLAT (old)") = the per-voxel clearance alone decides there. lip_float.py, lift removed: halfpipe walls mean 3-4
   max 7.3, saddle/koth up to 3, tilt/dunes up to 2, crater 0, funnel 0 (hole 1.1). Flat arenas not touched.
+- 2026-12-24 #12b real ground: user "a bit better but still too much, most of my body goes up above on the steep edge".
+  ## 12c. The weight was checked straight DOWN THE MAP; on a wall the body leans back over the board, so it kept counting as
+  on. BUILT, awaiting user test: _weight_over_feet = the weight's spot on the slope under the beetle must have floor too
+  (both checks; can only end support earlier). Same slider EDGE_SLOPE_ALLOW (0 = old). lip_overhang.py, rhino, body along the
+  wall past the lip, facing out / sideways / backing: halfpipe high 10.9/11.2/9.3 -> 5.4/3.7/3.7, low 6.0/4.9/4.9 ->
+  3.6/2.4/2.4; flat rim (crater) 4/2/3; other arenas within ~1. The tipping motion itself was not simulated.
