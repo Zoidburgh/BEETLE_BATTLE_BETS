@@ -61,3 +61,17 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   the scoop test (28-30 deg on the grid axes vs 51-54 on diagonals); cause not checked.
   Hazards/venom tips not changed yet.
 - NEXT after the user's verdict: fix 3 + 2 (hit direction, then spin size).
+- 2026-12-24 Fix 1 user verdict: "i think its better". Log perf_20261224_102855_4p (mixed types;
+  the log does not record the slider): rhino-vs-rhino deep clips 38 of 398 contacts (9.5%) vs
+  13/874, 17/749, 31/805 (1.5-3.9%) that morning. Offline A/B, 72 rhino fights each: 5.0% off,
+  4.8% on, no real horn voxels in the body core either way. Not reproduced, one log: watch it.
+
+## 6. Horn position math ignores body tilt - PROVEN offline
+- horn_collision_segments / calculate_horn_tip_position use yaw + horn angles only, never
+  pitch/roll. For a tilted beetle the calculated horn stays level while the drawn one tips:
+  tip error up to 14-17 voxels in the A/B fights.
+- Those segments drive shaft push-out, shaft-vs-shaft, crossing un-cross and leg cage, so a
+  tilted beetle can be shoved by a horn that is not there. Likely part of #4.
+- deep_clip_events also uses them, and measures XZ distance only (a horn passing above or
+  below counts), so it is unreliable for tilted beetles.
+- FIX: put the segments through the same yaw/pitch/roll as the drawing. Slider, 0 = old.
