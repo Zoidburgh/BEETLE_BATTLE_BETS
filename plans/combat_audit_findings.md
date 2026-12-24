@@ -238,3 +238,7 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   wall past the lip, facing out / sideways / backing: halfpipe high 10.9/11.2/9.3 -> 5.4/3.7/3.7, low 6.0/4.9/4.9 ->
   3.6/2.4/2.4; flat rim (crater) 4/2/3; other arenas within ~1. The tipping motion itself was not simulated.
 - 2026-12-24 #12 / 12b / 12c: KEPT (user "ok its good"). Next work: plans/next_steps.md.
+- 2026-12-24 HIT GLIDE rebuilt without touching renderer.py or any kernel/field (0 of 240 changed, so nothing to recompile):
+  the offsets are uploaded with the glide right before renderer.render() and restored right after (~0.3 ms, only while
+  something glides). Sims: hit_glide_check.py, physics identical on/off. Slider "Smooth Hit Visuals (0 off)", default 0.6.
+  Awaiting user test; full game NOT booted by Claude.

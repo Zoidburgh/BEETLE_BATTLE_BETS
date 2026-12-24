@@ -3,13 +3,9 @@
 Order = suggested. One at a time, user tests each in game, slider or toggle with the old feel.
 Details and numbers: plans/combat_audit_findings.md. Test scripts: plans/combat_audit_tools/.
 
-## 1. Smooth hit visuals (user asked for it; built, backed out)
-Code is in commit 7b267e0 (slider "Smooth Hit Visuals (0 off)"). Physics identical on/off; pops over 0.8 voxel 36 -> 17.
-Problem: the first load sat for minutes. extract_voxels rebuilds in 62-80 s; the rest is a SUSPICION: resizing
-owner_frac_offset changed the shared field layout, so many more kernels rebuild.
-- Put the glide in its OWN field, leave owner_frac_offset's size alone.
-- Prove it in a separate copy with its own cache, then one FULL game load (ask first) before handing over.
-- Players also pay this rebuild after an update: check that shipped builds carry a warm cache.
+## 1. Smooth hit visuals: BUILT 2026-12-24, awaiting user test
+Slider "Smooth Hit Visuals (0 off)". Swaps the draw offsets around the draw call, so no GPU code changed and no long
+reload is expected (the first version, 7b267e0, changed the drawing kernel and sat for minutes).
 
 ## 2. Slow frames / spikes
 Sloped arenas ~21-24 ms per frame, spikes 47-98 ms. Extra physics steps in slow frames multiply every cost.

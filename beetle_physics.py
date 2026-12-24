@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_POWER", "KNOCK_SLIDE", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -22670,6 +22670,78 @@ def _pair_horn_segments(b, pitch=None, yaw=None):
     return _body_tilt_segs(b, horn_collision_segments(b, pitch, yaw))
 
 
+# HIT GLIDE (picture only): anti-clip pushes move a beetle straight to a new spot,
+# up to ~1.4 voxels in one step, which reads as a pop. The drawn beetle glides there
+# over a few steps instead; physics, the grid and contacts never see it.
+hit_glide = [[0.0, 0.0, 0.0] for _ in range(4)]       # offset at the newest physics step
+hit_glide_prev = [[0.0, 0.0, 0.0] for _ in range(4)]  # ... and at the step before (interpolated)
+HIT_GLIDE_MAX = 1.5
+
+
+def _hit_glide_snapshot(b):
+    return (b.x, b.y, b.z, b.prev_x, b.prev_y, b.prev_z, b.vx, b.vy, b.vz)
+
+
+def _hit_glide_step(b, slot, before):
+    """Advance one physics step. before = _hit_glide_snapshot taken right before the
+    beetle collisions, or None if there were none. Only movement FASTER than the
+    beetle's own speed explains counts: a push that merely cancels driving (locked
+    horns) is not a pop, and smoothing it would draw the beetles inside each other."""
+    g = hit_glide[slot]
+    gp = hit_glide_prev[slot]
+    gp[0], gp[1], gp[2] = g
+    keep = max(0.0, min(0.9, physics_params.get("HIT_GLIDE", 0.6)))
+    if keep <= 0.0 or not b.active or b.is_falling:
+        g[0] = g[1] = g[2] = gp[0] = gp[1] = gp[2] = 0.0
+        return
+    g[0] *= keep
+    g[1] *= keep
+    g[2] *= keep
+    if abs(g[0]) + abs(g[1]) + abs(g[2]) < 0.005:  # too small to see: done, so idle frames skip the upload
+        g[0] = g[1] = g[2] = 0.0
+    if before is None:
+        return
+    x0, y0, z0, px, py, pz, vx, vy, vz = before
+    # collision code that also moved the interpolation start: keep the picture there
+    gp[0] -= b.prev_x - px
+    gp[1] -= b.prev_y - py
+    gp[2] -= b.prev_z - pz
+    push = math.sqrt((b.x - x0) ** 2 + (b.z - z0) ** 2)
+    if push > 1e-4:
+        dx, dz = b.x - px, b.z - pz
+        d = math.sqrt(dx * dx + dz * dz)
+        own = max(math.sqrt(vx * vx + vz * vz), math.sqrt(b.vx ** 2 + b.vz ** 2)) * PHYSICS_TIMESTEP
+        pop = min(push, d - own)
+        if pop > 0.0:
+            g[0] -= dx / d * pop
+            g[2] -= dz / d * pop
+    push = abs(b.y - y0)
+    if push > 1e-4:
+        dy = b.y - py
+        pop = min(push, abs(dy) - max(abs(vy), abs(b.vy)) * PHYSICS_TIMESTEP)
+        if pop > 0.0:
+            g[1] -= math.copysign(pop, dy)
+    m = math.sqrt(g[0] ** 2 + g[1] ** 2 + g[2] ** 2)
+    if m > HIT_GLIDE_MAX:
+        for i in range(3):
+            g[i] *= HIT_GLIDE_MAX / m
+
+
+def _hit_glide_draw(alpha):
+    """Upload the beetles' draw offsets WITH the glide, for renderer.render() only.
+    Returns True if anything glides: the caller must then restore the plain offsets
+    right after the draw, because the contact kernels read the same field."""
+    if not any(g[0] or g[1] or g[2] for g in hit_glide) and not any(g[0] or g[1] or g[2] for g in hit_glide_prev):
+        return False
+    off = renderer.owner_frac_np.copy()
+    for slot in range(4):
+        g, gp = hit_glide[slot], hit_glide_prev[slot]
+        for i in range(3):
+            off[slot, i] += gp[i] + (g[i] - gp[i]) * alpha
+    renderer.owner_frac_offset.from_numpy(off)
+    return True
+
+
 def _stamp_pose_segments(b, slot):
     """The beetle's horn segments at the pose it was last drawn at (stamp_pose)."""
     ps = stamp_pose[slot]
@@ -27429,6 +27501,7 @@ physics_params = {
     "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
     "HIT_POWER": 2.1,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
+    "HIT_GLIDE": 0.6,  # PICTURE ONLY: share of an anti-clip pop still to glide after each step (0.6 = gone in ~4 steps), 0 = off
     "KNOCK_SLIDE": 0.97,  # Speed kept per step along a real hit during the knockback window (lost footing). 0.88 = old ground grip
     "HIT_GRIP": 0.5,  # Shell grip on glancing hits (friction share; only with HIT_DIRECTION > 0), 0 = ice
     "HIT_SPIN": 2.0,  # Spin from off-center hits: struck point gains at most this x the hit's speed. 1 = rigid body, 20 = old (no limit from the lever)
@@ -34592,6 +34665,7 @@ try:
 
         # Beetle collision (voxel-perfect) - only if both beetles are active, not falling, and not hovering
         # Skip first 30 frames to let geometry fully initialize (prevents startup skipping)
+        _glide_before = [None] * 4
         # Pairwise beetle-beetle collision (n*(n-1)/2 pairs; 1 pair for 2P)
         if physics_frame > 30:
             # Gather active pairs, then run ALL voxel-overlap checks in ONE
@@ -34681,6 +34755,8 @@ try:
                             _cluster_np = _pack_np
                         if _surface_on:
                             _surface_np = _pack_np[:, CONTACT_SURFACE_COL:]
+                for _gs in range(active_player_count):
+                    _glide_before[_gs] = _hit_glide_snapshot(beetles[_gs])
                 for _pi, (_bi, _bj) in enumerate(_active_pairs):
                     pair_collision_last[(_bi, _bj)] = int(_pair_results[_pi])
                     if _pair_results[_pi]:
@@ -34725,6 +34801,9 @@ try:
                     _pair_hist = collision_stats['pair_time_ms'].setdefault((_bi, _bj), deque(maxlen=120))
                     _pair_hist.append((time.perf_counter() - _t_pair_start) * 1000)
                 _physics_timing['bc_response'] += (time.perf_counter() - _t_resp_start) * 1000
+
+        for _gs in range(active_player_count):
+            _hit_glide_step(beetles[_gs], _gs, _glide_before[_gs])
 
         # === BEETLE COLLISION TIMING END ===
         _t_collision_end = time.perf_counter()
@@ -36194,6 +36273,7 @@ try:
     # [] = full-scan fallback (title/menus, referee beam, overflow)
     perf_monitor.start('sr_render')
     renderer.set_dynamic_boxes(_build_extract_boxes())
+    _gliding = _hit_glide_draw(alpha)
     renderer.render(camera, canvas, scene, simulation.voxel_type, simulation.n_grid,
                     dynamic_lighting=dynamic_lighting_enabled,
                     spotlight_pos=render_spotlight_pos,
@@ -36201,6 +36281,8 @@ try:
                     base_light_brightness=render_base_brightness,
                     front_light_strength=render_front_strength,
                     floor_y=int(RENDER_Y_OFFSET))
+    if _gliding:  # contacts read this field: back to the real offsets
+        renderer.owner_frac_offset.from_numpy(renderer.owner_frac_np)
     perf_monitor.stop('sr_render')
     perf_monitor.start('sr_canvas')
     canvas.scene(scene)
@@ -39474,6 +39556,8 @@ try:
         physics_params["HIT_DIRECTION"] = window.GUI.slider_float("Hit Direction (0 old, 1 surface)", physics_params.get("HIT_DIRECTION", 0.5), 0.0, 1.0)
         # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
         physics_params["HORN_PUSH_OVERLAP"] = window.GUI.slider_float("Horn Push Apart (0 old, 1 overlap)", physics_params.get("HORN_PUSH_OVERLAP", 1.0), 0.0, 1.0)
+        # Picture only: glide small jumps from hits over a few frames, 0 = off
+        physics_params["HIT_GLIDE"] = window.GUI.slider_float("Smooth Hit Visuals (0 off)", physics_params.get("HIT_GLIDE", 0.6), 0.0, 0.85)
         # How hard a hit throws the beetle that gets hit: 1 = old
         physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 2.1), 0.5, 3.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
