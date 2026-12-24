@@ -291,3 +291,7 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   keeps grip); Hit Pop only from the speed the OTHER beetle brought. All at the old end = old code step for step.
   chase.py, 5 seeds x 24 fights, before -> now: attacker off the ground 19% -> 1%, victim 41% -> 14%; victim drive while up 88% ->
   44%; victim pushed back 9.0 -> 9.4 (within the noise). No GPU code changed. Slopes: only the grip rule checked, on made-up slopes.
+- 2026-12-25 Log 003846 (4p; 2 flat rounds, then saddle; pop .9, grip 0, land 1): ~30 falls in 149 s, 2 of them the user's. Deep clips
+  84/1826 = 4.6%, body 61 = 3.3% = normal. 8 of 12 falls on the flat arena began with the beetle's y at 7-15, but tumbling, NOT
+  flying: from tilt and shape its lowest part was 0-2.6 voxels over the floor (assumes rhino). Whether hits or the bots' own
+  driving caused the falls is not in the log.
