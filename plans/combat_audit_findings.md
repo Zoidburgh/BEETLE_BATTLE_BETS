@@ -118,3 +118,15 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   ones (centre lines sit too far from the voxels). Cost ~0.7 ms sweep + ~0.7 ms grid read per
   suspected crossing. Grid read matches a numpy emulation exactly. Log line horn_crossing_ghosts.
   Tested on rhino/stag/hercules only.
+- 2026-12-24 #4 crossing confirm: user "seems ok, visually making better contact, maybe shallow
+  clipping but acceptable" (kept). Log 114424: 17 of 24 suspected crossings were ghosts. Old deep-clip
+  counter 41/695 (5.9%), rhino->rhino 25/168 (14.9%, highest of the day; mixed types, small sample).
+- 2026-12-24 Clip counter: new log lines body_clip_steps + 5 deepest clips (types, depth, step, tilt,
+  air). 700 posed overlaps, 126 with >=4 horn voxels in the body: old counter caught 91 and fired 118
+  times with no voxel in the body; new caught 115, false 60. Better, not exact. Log only.
+- 2026-12-24 #2 spin BUILT, awaiting user test: slider "Hit Spin (1 real, 20 old)", default 4.
+  _hit_spin adds the missing lever^2 term; struck point gains at most HIT_SPIN x the hit's speed.
+  Beetle-vs-beetle only (ball keeps the old rule). 20 = identical to old in the scripted fights.
+  23 sim fights, old -> 4: one-step spin jumps >4 rad/s 5 -> 0, >2 18 -> 13, max 7.9 -> 3.7; turn
+  1/3 s after the hit median 6 -> 6 deg, p90 17 -> 12; knockback 4.4 -> 4.7. At 1 (rigid) p90 9 deg.
+  Note: ground friction removes ~40% of spin per step, so full realism turns beetles very little.

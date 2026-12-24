@@ -1500,7 +1500,11 @@ def save_perf_log():
     w(f"  max_contact_no_hook: {collision_stats['max_contact_no_hook']} voxels (excludes stag squeezes)")
     _msd = collision_stats['min_shaft_center_dist']
     w(f"  min_shaft_center_dist: {'n/a' if _msd > 900 else f'{_msd:.1f}'} voxels (body core ~7-8; <5 = horn buried)")
-    w(f"  deep_clip_events: {collision_stats['deep_clip_events']} (shaft within 5 voxels of body center)")
+    w(f"  deep_clip_events: {collision_stats['deep_clip_events']} (shaft within 5 voxels of body center, seen from above - ignores height)")
+    w(f"  body_clip_steps: {collision_stats.get('body_clip_steps', 0)} (horn center line inside the drawn body, height + tilt included)")
+    for _bc in collision_stats.get('body_clip_top', []):
+        w(f"    {_bc[2]}: {_bc[0]:.1f} of {_bc[3]:.1f} voxels deep at step {_bc[1]}, "
+          f"tilt {_bc[4]:.0f}/{_bc[5]:.0f} deg, air {'yes' if _bc[6] else 'no'}/{'yes' if _bc[7] else 'no'} (attacker/victim)")
     _mss = collision_stats['min_shaft_shaft_dist']
     w(f"  min_shaft_shaft_dist: {'n/a' if _mss > 900 else f'{_mss:.1f}'} voxels (horn-vs-horn crossing; <2 = clipping)")
     w(f"  horn_cross_clip_events: {collision_stats['horn_cross_clip_events']} (horn-horn within 2 voxels, pre-gate)")
@@ -1511,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -22594,6 +22598,46 @@ def _crossing_is_real(b1, b2, s1, s2, prev, now1, now2, i, j, frac):
     return False
 
 
+def _note_body_clip(owner, victim, seg):
+    """Log only: how deep the horn's center line sits inside the victim's body
+    capsule, both as drawn (tilt + height). Keeps the 5 deepest separate clips."""
+    cap = _body_tilt_segs(victim, [_body_spine_capsule(victim)])[0]
+    depth = cap[6] - closest_points_between_segments(*seg[:6], *cap[:6])[8]
+    if depth <= 0.0:
+        return
+    collision_stats['body_clip_steps'] = collision_stats.get('body_clip_steps', 0) + 1
+    tilt = lambda b: math.degrees(math.acos(max(-1.0, min(1.0, math.cos(b.pitch) * math.cos(b.roll)))))
+    rec = (depth, physics_frame, f"{owner.horn_type}->{victim.horn_type}", cap[6],
+           tilt(owner), tilt(victim), bool(owner.airborne_h), bool(victim.airborne_h))
+    top = collision_stats.setdefault('body_clip_top', [])
+    for i, t in enumerate(top):
+        if t[2] == rec[2] and abs(t[1] - physics_frame) < 60:   # same clip: keep its deepest step
+            if depth > t[0]:
+                top[i] = rec
+            break
+    else:
+        top.append(rec)
+    top.sort(key=lambda t: -t[0])
+    del top[5:]
+
+
+def _hit_spin(torque, imp_x, imp_z, inertia, params, is_ball):
+    """Spin a hit gives a beetle (rad/s). The old rule, torque / inertia, sized the
+    hit as if it landed dead center and then added the full lever on top: 10 voxels
+    out, the struck point left ~8x faster than the hit itself (the one-step spin
+    snaps). A real solid gives way there, which adds a lever^2 term below the line:
+    spin still grows with the hit, but the struck point's extra speed levels off at
+    HIT_SPIN times the speed the hit gives the beetle. 1 = rigid body, 20 = old
+    rule exactly. Ball contacts keep the old rule (tuned separately)."""
+    tm = params["TORQUE_MULTIPLIER"]
+    k = params.get("HIT_SPIN", 20.0)
+    j2 = imp_x * imp_x + imp_z * imp_z
+    if is_ball or k >= 20.0 or j2 < 1e-12:
+        return (torque / inertia) * tm
+    arm2 = torque * torque / j2
+    return torque * tm / (inertia + tm * arm2 / max(k, 0.1))
+
+
 def _add_lift_tilt(b, lev_x, lev_z, f, old_pitch, old_roll):
     """Queue the tilt from a contact that RAISES beetle b at world offset
     (lev_x, lev_z) from its center (strength f).
@@ -23502,6 +23546,9 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                             _clip_key = f"{shaft_owner.horn_type}->{intruder.horn_type}"
                             collision_stats['deep_clip_by_type'][_clip_key] = \
                                 collision_stats['deep_clip_by_type'].get(_clip_key, 0) + 1
+                        # Same check in 3D (the count above ignores height)
+                        if _pdist < 8.0:
+                            _note_body_clip(shaft_owner, intruder, _so_segs[_sseg])
                     # Track the OWNER's horn burial: drives the depth-aware
                     # turn clamp (turning stays free at surface contact, the
                     # hard wall returns as the horn buries into a body —
@@ -25591,7 +25638,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 r1_x = collision_x - b1.x
                 r1_z = collision_z - b1.z
                 torque1 = r1_x * impulse_z - r1_z * impulse_x
-                angular_impulse1 = (torque1 / b1.moment_of_inertia) * params["TORQUE_MULTIPLIER"]
+                angular_impulse1 = _hit_spin(torque1, impulse_x, impulse_z, b1.moment_of_inertia,
+                                            params, is_ball_collision)
                 # BALL CARRY, angular half (2026-07-20: "the beetle is
                 # knocked to rotate opp dir" while turning into the ball):
                 # in the carry regime the BEETLE's torque recoil scales
@@ -25606,7 +25654,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 r2_x = collision_x - b2.x
                 r2_z = collision_z - b2.z
                 torque2 = r2_x * (-impulse_z) - r2_z * (-impulse_x)
-                angular_impulse2 = (torque2 / b2.moment_of_inertia) * params["TORQUE_MULTIPLIER"]
+                angular_impulse2 = _hit_spin(torque2, impulse_x, impulse_z, b2.moment_of_inertia,
+                                            params, is_ball_collision)
                 b2.angular_velocity += angular_impulse2 * _b2_scale * _aq2
 
                 # === BALL PHYSICS: TORQUE/LIFT/TIP (realistic contact-based forces) ===
@@ -27155,6 +27204,7 @@ physics_params = {
     # Yaw grind (holding horn left/right through contact) - was hardcoded 40/25/0.02
     "YAW_GRIND_PUSH": 75.0,   # Forward shove on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
+    "HIT_SPIN": 4.0,  # Spin from off-center hits: struck point gains at most this x the hit's speed. 1 = rigid body, 20 = old (no limit from the lever)
     "CROSSING_CONFIRM": 1.0,  # 1 = horn-crossing shove only when the drawn horns really met, 0 = old (centre lines crossing is enough)
     "PUSH_ONLY_ON_TOUCH": 1.0,  # 1 = anti-clip helper pushes need real contact, 0 = old (push at a distance)
     "HORN_FOLLOWS_TILT": 1.0,  # 1 = beetle-vs-beetle horn/body/leg shapes tilt with the body (as drawn), 0 = old (always level)
@@ -39162,6 +39212,9 @@ try:
         # Which way hits tip a beetle: 1 = away from the hit, 0 = old
         # (depended on which way it faced). Same strength
         physics_params["TILT_DIRECTION"] = window.GUI.slider_float("Tilt Direction (0 old, 1 true)", physics_params.get("TILT_DIRECTION", 1.0), 0.0, 1.0)
+        # Spin from off-center hits: 1 = like a real solid, higher = more spin,
+        # 20 = old
+        physics_params["HIT_SPIN"] = window.GUI.slider_float("Hit Spin (1 real, 20 old)", physics_params.get("HIT_SPIN", 4.0), 1.0, 20.0)
         # Shove for horns that passed through each other between two steps: 1 = only
         # when the real horns met, 0 = old (also fired on near misses)
         physics_params["CROSSING_CONFIRM"] = window.GUI.slider_float("Real Horn Crossings Only (0 old, 1 on)", physics_params.get("CROSSING_CONFIRM", 1.0), 0.0, 1.0)
