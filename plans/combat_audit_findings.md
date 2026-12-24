@@ -137,3 +137,11 @@ each, user test between. Phases still open: live trace, full layer inventory, de
 - Log 120058: 5 deepest body clips 2.3-2.7 of 3.0; victim tilted 22-69 deg in 4, attacker tilted 45 in
   the other. 40 of 59 suspected crossings were ghosts. User: mostly little clips at the prong, maybe 1
   bad shaft one. A/B log with CROSSING_CONFIRM=0 pending.
+- 2026-12-24 Crossing-confirm A/B (logs 120058 on / 120347 off): deep_clip 68/1853 = 3.7% vs 32/919 =
+  3.5%; body_clip_steps 3.7% vs 5.7%. The check is NOT the cause of clipping. Kept on.
+- 2026-12-24 TESTED AND REJECTED: "tilted beetles clip because the shaft push-out aims from the
+  foot-level center". 210 posed overlaps: distance the push needs to clear the body p50 5 voxels
+  level, 5.5 at 20-45 deg, 5 at 45-80 deg (shortest way out 2-3). Aiming from the drawn, tilted
+  spine is no better (4.5 / 5 / 5). No code change. In all three groups the push direction is about
+  twice as long as the best way out, same root as #3 (hit direction). The tilted victims in the
+  clip log may just reflect that struck beetles are usually tilted (base rate not measured).
