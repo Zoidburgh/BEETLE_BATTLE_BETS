@@ -130,3 +130,10 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   23 sim fights, old -> 4: one-step spin jumps >4 rad/s 5 -> 0, >2 18 -> 13, max 7.9 -> 3.7; turn
   1/3 s after the hit median 6 -> 6 deg, p90 17 -> 12; knockback 4.4 -> 4.7. At 1 (rigid) p90 9 deg.
   Note: ground friction removes ~40% of spin per step, so full realism turns beetles very little.
+- 2026-12-24 CORRECTION: the per-type percentages above (rhino->rhino 9.5%, 6.6%, 14.9%) are WRONG: they
+  divided by the "rhinoXrhino" log lines, which count horn-near-horn events, not contacts. Use
+  deep_clip_events / voxel_collisions: 102855 4.7%, 103840 3.9%, 113204 2.6%, 114424 5.9%,
+  115418 5.0%, 120058 3.7% (4 rhinos, all sliders on, 68/1853; body_clip_steps also 68).
+- Log 120058: 5 deepest body clips 2.3-2.7 of 3.0; victim tilted 22-69 deg in 4, attacker tilted 45 in
+  the other. 40 of 59 suspected crossings were ghosts. User: mostly little clips at the prong, maybe 1
+  bad shaft one. A/B log with CROSSING_CONFIRM=0 pending.
