@@ -174,3 +174,14 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   height mean 1.79 | 1.69 | 2.02, max 9.5 | 9.3 | 13.3; shared cells mean 1.13 | .92 | .87.
   WATCH: knockback is now ~30% below the pre-#3 sim value (4.07); part of the old knockback was this
   position shove. If hits feel weak, raise the real impulse (IMPULSE_MULTIPLIER), not the shove.
+- 2026-12-24 #8 Horn Push Apart: KEPT ("better overall") but "too hard to kill". Log 123349: deep 113/2058 =
+  5.5%, body 86 = 4.2% (upper end of the day's range; WATCH).
+- 2026-12-24 ## 9. Ground grip eats hits - PROVEN: FRICTION 0.88 per step, so a hit's speed carries only
+  speed x 0.14 voxels (7.6 u/s -> ~1). Doubling the hit alone: knockback 2.83 -> 2.81, snaps 13 -> 47.
+  BUILT, awaiting user test: "Knock Slide (0.88 old)" 0.97 = along a real hit (>6 u/s) the victim keeps
+  sliding during KNOCKBACK_GRACE; "Hit Power (1 old)" 1.8 = victim push only (not attacker recoil/spin).
+  65 sim fights, 0.7 s after contact, orig (before #3) | before this | power 1.4 | power 1.8:
+  knockback mean 6.57 | 4.85 | 5.75 | 5.98, p90 10.3 | 8.8 | 10.1 | 10.6; spin jumps >2 44 | 21 | 14 | 15;
+  fights without a real hit 5.33 | 3.36 | 2.87 | 2.65 (light shoves are still weaker than before);
+  highest height 10.5 | 19.1 | 19.1 | 20.3 (from #8's longer contact, not from this: WATCH).
+- Two-spot contacts without a surface direction now keep the old horn push (was: no push).

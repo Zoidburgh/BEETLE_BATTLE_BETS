@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_POWER", "KNOCK_SLIDE", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3712,6 +3712,20 @@ class Beetle:
                 linear_friction = physics_params.get("AIR_FRICTION", 0.985)
             self.vx *= linear_friction
             self.vz *= linear_friction
+            # KNOCK SLIDE: ground grip (12% of the speed per step) ate every hit
+            # within ~1 voxel, however hard it was. A beetle that takes a real hit
+            # loses its footing: for the knockback window, the speed it was given
+            # ALONG THE HIT keeps sliding; sideways grip and its own steering
+            # against the slide work as always. Grinds and bumps never open it
+            _ksl = physics_params.get("KNOCK_SLIDE", 0.97)
+            if (self.horn_type != "ball" and self.on_ground and _ksl > linear_friction
+                    and getattr(self, 'knockback_timer', 0.0) > 0.0):
+                _kdx, _kdz = getattr(self, 'knock_dir', (0.0, 0.0))
+                _kal = self.vx * _kdx + self.vz * _kdz   # already after normal friction
+                if _kal > 0.0:
+                    _kadd = _kal * (_ksl / linear_friction - 1.0)
+                    self.vx += _kdx * _kadd
+                    self.vz += _kdz * _kadd
 
             # One-shot airborne speed cut: the moment the beetle is clearly in
             # the air (lowest point >= AIR_SLOW_LIFT voxels of daylight),
@@ -25044,7 +25058,10 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 # apart and bounced in and out of contact. Move them apart by what
                 # really overlaps instead (same split: the pusher yields less)
                 _hsk = params.get("HORN_PUSH_OVERLAP", 1.0)
-                if not is_ball_collision and surface is not None and _hsk > 0.0 and surface[3] > 0.5:
+                # (touching in two separate places can leave no surface at the average
+                # point: no direction = no overlap reading, keep the old push)
+                if (not is_ball_collision and surface is not None and _hsk > 0.0 and surface[3] > 0.5
+                        and surface[4] ** 2 + surface[6] ** 2 > 0.0025):
                     _share = b1_sep / max(b1_sep + b2_sep, 1e-6)
                     _ovl = float(surface[7])
                     b1_sep += (_ovl * _share - b1_sep) * _hsk
@@ -25562,6 +25579,23 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 _wpk = params.get("WEIGHT_PUNCH", 1.0)
                 _b1_scale *= (_wt2 ** _wpk) / _wt1
                 _b2_scale *= (_wt1 ** _wpk) / _wt2
+                _b1_spin_scale = _b1_scale
+                _b2_spin_scale = _b2_scale
+                # HIT POWER: a beetle is thrown harder by the share of the closing
+                # speed the OTHER one brought (measured at the contact, so horn
+                # sweeps count). The attacker's own recoil stays as it was, so
+                # strong hits throw the victim instead of bouncing both apart.
+                # Push only: scaling the spin too tripled the spin snaps
+                _hpw = params.get("HIT_POWER", 1.0)
+                if not is_ball_collision and abs(_hpw - 1.0) > 0.001:
+                    _hp1 = max(0.0, -((b1.vx - (collision_z - b1.z) * b1.angular_velocity) * normal_x
+                                      + (b1.vz + (collision_x - b1.x) * b1.angular_velocity) * normal_z))
+                    _hp2 = max(0.0, (b2.vx - (collision_z - b2.z) * b2.angular_velocity) * normal_x
+                               + (b2.vz + (collision_x - b2.x) * b2.angular_velocity) * normal_z)
+                    _hpt = _hp1 + _hp2
+                    if _hpt > 0.01:
+                        _b1_scale *= 1.0 + (_hpw - 1.0) * _hp2 / _hpt
+                        _b2_scale *= 1.0 + (_hpw - 1.0) * _hp1 / _hpt
                 # Horn-contact vertical is PER SIDE: only airborne recipients
                 # take it (see AIR NUDGE above); grounded stays lift-owned
                 _iy1 = impulse_y
@@ -25724,6 +25758,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         if getattr(b1, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
                             b1.pending_lift += min(_imp_h * _b1_scale * _ram_pop, _ram_cap)
                         b1.knockback_timer = _kb_grace
+                        b1.knock_dir = (impulse_x / _imp_h, impulse_z / _imp_h)
                         b1.turn_hold_time = 0.0  # a real knock wipes the turn ramp
                     if _imp_h * _b2_scale > 6.0:
                         _prev2 = getattr(b2, 'knockback_cap_hit', 0.0) \
@@ -25732,6 +25767,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         if getattr(b2, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
                             b2.pending_lift += min(_imp_h * _b2_scale * _ram_pop, _ram_cap)
                         b2.knockback_timer = _kb_grace
+                        b2.knock_dir = (-impulse_x / _imp_h, -impulse_z / _imp_h)
                         b2.turn_hold_time = 0.0  # a real knock wipes the turn ramp
 
                 # HORIZONTAL SQUISH (2026-07-18): a push compresses the ball
@@ -25786,7 +25822,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 # contact frame. Real hits (full _pss) recoil as before
                 _aq1 = _pss if (is_ball_collision and b1.horn_type != "ball") else 1.0
                 _aq2 = _pss if (is_ball_collision and b2.horn_type != "ball") else 1.0
-                b1.angular_velocity += angular_impulse1 * _b1_scale * _aq1
+                b1.angular_velocity += angular_impulse1 * _b1_spin_scale * _aq1
 
                 # For beetle 2: collision point relative to its center
                 r2_x = collision_x - b2.x
@@ -25794,7 +25830,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 torque2 = r2_x * (-impulse_z) - r2_z * (-impulse_x)
                 angular_impulse2 = _hit_spin(torque2, impulse_x, impulse_z, b2.moment_of_inertia,
                                             params, is_ball_collision)
-                b2.angular_velocity += angular_impulse2 * _b2_scale * _aq2
+                b2.angular_velocity += angular_impulse2 * _b2_spin_scale * _aq2
 
                 # === BALL PHYSICS: TORQUE/LIFT/TIP (realistic contact-based forces) ===
                 # Apply special physics when ball is involved (hit from side = spin, from below = lift, from above = tip)
@@ -27344,6 +27380,8 @@ physics_params = {
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
+    "HIT_POWER": 1.8,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
+    "KNOCK_SLIDE": 0.97,  # Speed kept per step along a real hit during the knockback window (lost footing). 0.88 = old ground grip
     "HIT_GRIP": 0.5,  # Shell grip on glancing hits (friction share; only with HIT_DIRECTION > 0), 0 = ice
     "HIT_SPIN": 2.0,  # Spin from off-center hits: struck point gains at most this x the hit's speed. 1 = rigid body, 20 = old (no limit from the lever)
     "CROSSING_CONFIRM": 1.0,  # 1 = horn-crossing shove only when the drawn horns really met, 0 = old (centre lines crossing is enough)
@@ -39379,6 +39417,10 @@ try:
         physics_params["HIT_DIRECTION"] = window.GUI.slider_float("Hit Direction (0 old, 1 surface)", physics_params.get("HIT_DIRECTION", 0.5), 0.0, 1.0)
         # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
         physics_params["HORN_PUSH_OVERLAP"] = window.GUI.slider_float("Horn Push Apart (0 old, 1 overlap)", physics_params.get("HORN_PUSH_OVERLAP", 1.0), 0.0, 1.0)
+        # How hard a hit throws the beetle that gets hit: 1 = old
+        physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 1.8), 0.5, 3.0)
+        # How far real hits slide a beetle before its feet grip again: 0.88 = old
+        physics_params["KNOCK_SLIDE"] = window.GUI.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.97), 0.88, 0.99)
         # Spin from off-center hits: 1 = like a real solid, higher = more spin,
         # 20 = old
         physics_params["HIT_SPIN"] = window.GUI.slider_float("Hit Spin (1 real, 20 old)", physics_params.get("HIT_SPIN", 2.0), 1.0, 20.0)
