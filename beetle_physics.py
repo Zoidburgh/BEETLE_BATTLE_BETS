@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3376,6 +3376,8 @@ class Beetle:
         self.on_ground = True  # Ground contact state (STICKY: only death/respawn/hover clear it — use air_gap for "airborne")
         self.air_gap = 0.0  # Lowest geometry point height above floor surface (999 = no floor below); cached from floor block each step
         self.no_floor_below = False  # set each substep by the edge-tipping block; read by scramble grip before that block runs
+        self.feet_lift = 0.0  # Exact height of the feet over the ground (_update_feet_off)
+        self.feet_off = False  # Launched off the ground, not touched down yet
         self.airborne_h = False  # HYSTERETIC airborne flag (2026-07-20): latched version of air_gap~1.0 — leaves ground above AIR_GRACE_LIFT*(1+AIR_HYST), lands below *(1-AIR_HYST). Combat/feel gates read THIS, not bare air_gap, so a skimming beetle stops flipping six systems per substep
         self.air_no_traction = False  # True when popped up past AIR_GRACE_LIFT — drive nerfed, speed cap drops to base
         self.air_speed_cut_done = False  # One-shot: 40% horizontal slow already applied this flight (re-arms on landing)
@@ -3668,7 +3670,18 @@ class Beetle:
                 and self.air_gap <= 0.5 and self.vy < 0.0
                 and not getattr(self, 'no_floor_below', False)
                 and not (TERRAIN_ON and getattr(self, '_ts_ok', False))):
-            self.vy = 0.0
+            # LAND FULLY (2026-12-25): the gap is measured from int(y) here, so it
+            # reads "standing" anywhere in the last voxel row, and stopping the fall
+            # right there left popped beetles HANGING up to 1 voxel over the floor,
+            # with full grip. Fall on to the bottom of the row (the same row = the
+            # same reading, so this cannot start a bounce)
+            _row = math.floor(self.y)
+            _full = physics_params.get("LAND_FULLY", 1.0) >= 0.5 and not TERRAIN_ON and self.y > 0.0
+            if (not _full
+                    or self.y + self.vy * dt <= _row):
+                if _full:
+                    self.y = float(_row)
+                self.vy = 0.0
 
         # Apply vertical velocity
         self.y += self.vy * dt
@@ -22678,6 +22691,30 @@ hit_glide_prev = [[0.0, 0.0, 0.0] for _ in range(4)]  # ... and at the step befo
 HIT_GLIDE_MAX = 1.5
 
 
+def _update_feet_off(b, exact_gap):
+    """After air_gap was measured: how far the feet are really off the ground, and
+    whether the beetle was LAUNCHED (went up) and has not touched down since.
+    Walking off a crest or downhill opens a small gap too, but never going up:
+    that keeps its grip. exact_gap: terrain; flat arenas measure whole rows, a
+    standing beetle reads 0.5 there and y's fraction is the rest."""
+    lift = b.air_gap if exact_gap else b.air_gap - 0.5 + (b.y - math.floor(b.y))
+    b.feet_lift = max(0.0, lift)
+    if b.feet_lift <= 0.05:
+        b.feet_off = False
+    elif b.feet_lift > 0.1 and b.vy > 0.5:
+        b.feet_off = True
+
+
+def _air_grip(b):
+    """Share of the drive left once hit or lifted off the ground: gone by 0.6
+    voxels. AIR_GRIP 1 = old (full drive up to AIR_GRACE_LIFT)."""
+    grip = physics_params.get("AIR_GRIP", 0.0)
+    if grip >= 1.0 or not getattr(b, 'feet_off', False):
+        return 1.0
+    fade = max(0.0, min(1.0, (0.6 - b.feet_lift) / 0.5))
+    return grip + (1.0 - grip) * fade
+
+
 def _hit_glide_snapshot(b):
     return (b.x, b.y, b.z, b.prev_x, b.prev_y, b.prev_z, b.vx, b.vy, b.vz)
 
@@ -25707,7 +25744,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                 # strong hits throw the victim instead of bouncing both apart.
                 # Push only: scaling the spin too tripled the spin snaps
                 _hpw = params.get("HIT_POWER", 1.0)
-                if not is_ball_collision and abs(_hpw - 1.0) > 0.001:
+                _brought1 = _brought2 = 0.5   # share of the closing speed brought by b1 / b2
+                if not is_ball_collision:
                     _hp1 = max(0.0, -((b1.vx - (collision_z - b1.z) * b1.angular_velocity) * normal_x
                                       + (b1.vz + (collision_x - b1.x) * b1.angular_velocity) * normal_z))
                     _hp2 = max(0.0, (b2.vx - (collision_z - b2.z) * b2.angular_velocity) * normal_x
@@ -25716,6 +25754,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     if _hpt > 0.01:
                         _b1_scale *= 1.0 + (_hpw - 1.0) * _hp2 / _hpt
                         _b2_scale *= 1.0 + (_hpw - 1.0) * _hp1 / _hpt
+                        _brought1 = _hp1 / _hpt
+                        _brought2 = _hp2 / _hpt
                 # Horn-contact vertical is PER SIDE: only airborne recipients
                 # take it (see AIR NUDGE above); grounded stays lift-owned
                 _iy1 = impulse_y
@@ -25876,6 +25916,8 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     # x (1 + up): horn under you > level > on top of you (measured
                     # surface direction, points b2 -> b1). It raises vy TO that value and
                     # never adds, so a train of contacts cannot stack: no timer needed.
+                    # Only from the speed the OTHER beetle brought: the attacker's own
+                    # recoil used to pop it off its feet just when it wanted to follow up.
                     # 0 = old ram pop
                     _hpop = params.get("HIT_POP", 0.9)
                     _hup = 0.0
@@ -25895,7 +25937,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                             b1.pending_lift += min(_imp_h * _b1_scale * _ram_pop, _ram_cap)
                         if _hpop > 0.0 and not b1.airborne_h:
                             b1.vy = max(b1.vy, min(MAX_VERTICAL_VELOCITY,
-                                                   _imp_h * _b1_scale * _hpop * (1.0 + _hup)))
+                                                   _imp_h * _b1_scale * _brought2 * _hpop * (1.0 + _hup)))
                         b1.knockback_timer = _kb_grace
                         b1.knock_dir = (impulse_x / _imp_h, impulse_z / _imp_h)
                         b1.turn_hold_time = 0.0  # a real knock wipes the turn ramp
@@ -25907,7 +25949,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                             b2.pending_lift += min(_imp_h * _b2_scale * _ram_pop, _ram_cap)
                         if _hpop > 0.0 and not b2.airborne_h:
                             b2.vy = max(b2.vy, min(MAX_VERTICAL_VELOCITY,
-                                                   _imp_h * _b2_scale * _hpop * (1.0 - _hup)))
+                                                   _imp_h * _b2_scale * _brought1 * _hpop * (1.0 - _hup)))
                         b2.knockback_timer = _kb_grace
                         b2.knock_dir = (-impulse_x / _imp_h, -impulse_z / _imp_h)
                         b2.turn_hold_time = 0.0  # a real knock wipes the turn ramp
@@ -27522,6 +27564,8 @@ physics_params = {
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
+    "AIR_GRIP": 0.0,  # Drive a beetle keeps once knocked/lifted off the ground (fades out by 0.6 voxels up). 1 = old: full drive up to AIR_GRACE_LIFT
+    "LAND_FULLY": 1.0,  # Flat arenas: popped beetles come all the way down. 0 = old (hung up to 1 voxel over the floor). No slider: bug fix
     "HIT_POP": 0.9,  # Real hits also throw the beetle UP: share of the sideways speed it got, more with the horn under it, less on top. 0 = old ram pop
     "HIT_POWER": 2.2,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
     "HIT_GLIDE": 0.6,  # PICTURE ONLY: share of an anti-clip pop still to glide after each step (0.6 = gone in ~4 steps), 0 = off
@@ -30080,6 +30124,7 @@ try:
                 else:
                     t = (beetle.air_gap - _grace_lift) / max(1e-6, _dead_lift - _grace_lift)
                     drive_mult = 1.0 + (_air_floor - 1.0) * t
+                drive_mult *= _air_grip(beetle)   # knocked off the ground = no digging in
                 # While popped up, the speed cap also drops to base (update_physics)
                 beetle.air_no_traction = not on_board
 
@@ -34157,6 +34202,7 @@ try:
                     floor_surface = floor_y_by_slot[slot] + 0.5  # Top of floor voxel surface
                     # Cache lift for the air-traction nerf (input block reads it next step)
                     beetles[slot].air_gap = max(0.0, lowest_point - floor_surface)
+                    _update_feet_off(beetles[slot], TERRAIN_ON and (getattr(beetles[slot], '_ts_ok', False) or _pole_low == 'off'))
                     if TERRAIN_ON and beetles[slot].air_gap <= 0.5:
                         # DOWNHILL PULL (slider SLOPE_GRAVITY, 0 = old feel)
                         _sgv = physics_params.get("SLOPE_GRAVITY", 0.5) * physics_params["GRAVITY"] * PHYSICS_TIMESTEP
@@ -39583,6 +39629,8 @@ try:
         physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 2.2), 0.5, 3.0)
         # Real hits throw up as well as back, more with the horn under: 0 = old
         physics_params["HIT_POP"] = window.GUI.slider_float("Hit Pop (0 old)", physics_params.get("HIT_POP", 0.9), 0.0, 2.0)
+        # Push power left when knocked off the ground: 0 = none, 1 = old
+        physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
         physics_params["KNOCK_SLIDE"] = window.GUI.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.99), 0.88, 0.99)
         # Spin from off-center hits: 1 = like a real solid, higher = more spin,

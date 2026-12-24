@@ -1,10 +1,12 @@
-# args: tools-dir seed fights grace dead pop. grace/dead = whole-voxel air_gap as the game reads it; mode 'x' as 7th arg = exact lift above standing height. Charge a beetle that drives back at you, keep chasing: who leaves the ground, how far is it pushed.
+# args: tools-dir seed fights {params}. Charge a beetle that drives back at you, keep chasing: who leaves the ground, how far is it pushed. Real landing + grip code.
 import sys,warnings; warnings.filterwarnings('ignore'); D_=sys.argv[1]; t=open(D_+'/sim.py').read()
 a="if dr and not b.airborne_h:\n"; assert t.count(a)==1
-t=t.replace(a,"if dr:\n                g_=lift(b) if EX else b.air_gap; dm=1. if g_<=GR else max(0.,1-(g_-GR)/(DE-GR)); DM.append((b.color,lift(b)>.3,dm))\n").replace("f=120*(1+b.forward_bonus)","f=dm*120*(1+b.forward_bonus)")
-t=t.replace("rows.append(dict(","rows.append(dict(ga=lift(a),gv=lift(v),"); EX=len(sys.argv)>7; DM=[]; lift=lambda b:max(0.,b.air_gap+b.y%1-.5); exec(t); GR,DE=float(sys.argv[4]),float(sys.argv[5])
+t=t.replace(a,"if dr:\n                dm=(1. if not b.airborne_h else max(0.,1-(b.air_gap-1)/1.5))*UG(b); DM.append((b.color,lift(b)>.3,dm))\n").replace("f=120*(1+b.forward_bonus)","f=dm*120*(1+b.forward_bonus)")
+t=t.replace("b.air_gap=max(0.,low-fs)","b.air_gap=max(0.,low-fs); UF(b,False)").replace("rows.append(dict(","rows.append(dict(ga=lift(a),gv=lift(v),")
+DM=[]; lift=lambda b:max(0.,b.air_gap+b.y%1-.5); UF=lambda b,e:None; UG=lambda b:1.; exec(t); UF=ns.get('_update_feet_off',UF); UG=ns.get('_air_grip',UG)
+P.update(eval(sys.argv[4]))
 hd=open(D_+'/hit_power_fights.py').read(); cs=ns['collision_stats']; oc=contact; SF=[None]; obc=bc; OV=[]; exec(hd[hd.index('def contact('):hd.index('for k in(KK,)')])
-P['HIT_POP']=float(sys.argv[6]); rng=np.random.default_rng(int(sys.argv[2])); K=[]
+rng=np.random.default_rng(int(sys.argv[2])); K=[]
 for ta in TID:
     for tv in('rhino','stag'):
         for i in range(int(sys.argv[3])):

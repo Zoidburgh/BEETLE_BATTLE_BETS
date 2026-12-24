@@ -282,3 +282,12 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   no self-pop 8.8, no air grip 9.0, BOTH 10.5 (up in all 5 seeds; either alone does nothing measurable).
   PROPOSED, not built: pop only from the speed the OTHER beetle brought (as HIT_POWER does), and drive fades 0.1 -> 0.6 voxels of
   exact lift (one slider "Air Grip", old end kept).
+- 2026-12-25 ## 16. POPPED BEETLES NEVER LANDED on flat arenas - ROOT CAUSE, PROVEN with the real update_physics: air_gap is measured
+  from int(y), so it reads "standing" anywhere in the last voxel row, and the floor rest clamp stopped the fall right there: a pop of
+  14 left the beetle hanging at y 1.74 for good, with full grip. Old bug, exposed by Hit Pop. The "in the air 19% / 41%" of ## 15 was
+  mostly this, and its 10.5 came from hanging beetles losing grip forever: do NOT expect it.
+  BUILT, awaiting user test (user OK for the other two): LAND_FULLY (no slider; terrain has exact heights, untouched);
+  AIR_GRIP slider "Air Grip (1 old)" default 0 = drive fades out 0.1 -> 0.6 voxels up, only after being LAUNCHED (walking downhill
+  keeps grip); Hit Pop only from the speed the OTHER beetle brought. All at the old end = old code step for step.
+  chase.py, 5 seeds x 24 fights, before -> now: attacker off the ground 19% -> 1%, victim 41% -> 14%; victim drive while up 88% ->
+  44%; victim pushed back 9.0 -> 9.4 (within the noise). No GPU code changed. Slopes: only the grip rule checked, on made-up slopes.
