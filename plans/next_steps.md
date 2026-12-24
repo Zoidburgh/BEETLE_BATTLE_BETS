@@ -3,9 +3,19 @@
 Order = suggested. One at a time, user tests each in game, slider or toggle with the old feel.
 Details and numbers: plans/combat_audit_findings.md. Test scripts: plans/combat_audit_tools/.
 
-## 1. Smooth hit visuals: BUILT 2026-12-24, awaiting user test
-Slider "Smooth Hit Visuals (0 off)". Swaps the draw offsets around the draw call, so no GPU code changed and no long
-reload is expected (the first version, 7b267e0, changed the drawing kernel and sat for minutes).
+## 0. New from the 2026-12-25 playtest (user: "felt much better")
+**A. Feet / body parts sink into the ground on Saddle.** Not fixed, cause unknown. clip_trace of log 003846: 118 rows, ~45 moments,
+where a part was still > 1 voxel deeper than its rest height after the ground push (max 1.2 per step); a few 5-7 deep, mostly one step.
+Mostly part = leg tip; many with hit tilt ~0, so not from hits. Examples (slot 2): steps 1158, 1202, 1236, 1293: y 3-5, ground 1.7-2.8, vy -2 to -11.
+- First: are the FEET really in the drawn ground there, or is the check reading a wrong column (rim, steep side)? Replay those poses offline.
+- Suspects: slope tilt target jumping between feet-fit and center slope; ground push capped at 1.2 per step while the tilt turns faster.
+- User has not said they SEE it: ask, and get a long-legged and a rhino log on Saddle.
+**B. Hercules "spun in some jerks"** (user guess: horn shape). NOT reproduced: spin_by_type.py, spin_attacker.py: Hercules is spun the
+least, hit or attacking (jumps > 1 rad/s in 0-6% of contact steps, rhino/stag 0-29%). Not in the sims: opening/closing the horns, two enemies
+at once, slopes, turning slowed by contact (turn_nerf). Lead for all types: the glancing-contact spin (pending_yaw += angular_impulse, horn
+branch) is the largest spin source in most runs and HIT_SPIN does not limit it. Next: ask what they were doing; try horn yaw in the sim.
+
+## 1. Smooth hit visuals: DONE 2026-12-24 (in, on by default 0.6, loads normally)
 
 ## 2. Slow frames / spikes
 Sloped arenas ~21-24 ms per frame, spikes 47-98 ms. Extra physics steps in slow frames multiply every cost.

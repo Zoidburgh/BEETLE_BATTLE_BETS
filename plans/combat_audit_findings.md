@@ -295,3 +295,5 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   84/1826 = 4.6%, body 61 = 3.3% = normal. 8 of 12 falls on the flat arena began with the beetle's y at 7-15, but tumbling, NOT
   flying: from tilt and shape its lowest part was 0-2.6 voxels over the floor (assumes rhino). Whether hits or the bots' own
   driving caused the falls is not in the log.
+- 2026-12-25 ## 14-16 KEPT (Hit Pop .9, Air Grip 0, landing fix, attacker not self-popped): user "it felt much better". High tumbles at
+  the edge are intended (kills are set up near the edge). Open: Saddle feet, Hercules spin jerks -> plans/next_steps.md section 0.
