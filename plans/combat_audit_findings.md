@@ -156,3 +156,11 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   wrong-way turns 5/27 | 2/33 | 4/33 | 4/32 | 5/32; spin jumps >2: 22 | 29 | 38 | 16 | 16;
   knockback mean 4.07 | 2.66 | 3.03 | 3.05 | 3.49; contact steps 150 | 85 | 105 | 113 | 119.
   Reading: right in isolation, but beetles glance off sooner, so hits carry less. Not a clear win.
+- 2026-12-24 #3 user A/B: "they both felt p good from normal" (1 first, then .5; Hit Spin 2 in both).
+  LOG GOTCHA: collision_stats is never reset between matches, only physics_frame is. So log 122123
+  (.53) also contains 122012 (1.0). Separated: dir 1: deep 54/1406 = 3.8%, body 58 = 4.1%;
+  dir .53: deep 37/966 = 3.8%, body 30 = 3.1%. No change in clipping either way.
+- User saw a beetle move at .5 when only pitching its horn against another horn. Reproduced (6 posed
+  contacts): happens at 0 too (p50 0.8 voxels, 0.6 at .53, 0.5 at 1). Source: the fixed "mini_sep"
+  push applied on every horn-contact step, strongest when nobody drives. With Hit Direction the push
+  goes more sideways, which may be why it stood out.
