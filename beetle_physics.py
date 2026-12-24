@@ -1508,6 +1508,8 @@ def save_perf_log():
     w(f"  horn_crossing_supp: contact={collision_stats.get('horn_crossing_supp_contact', 0)} mag={collision_stats.get('horn_crossing_supp_mag', 0)} (flips suppressed by gates)")
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
+    w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
+        "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -22501,6 +22503,14 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     # Detect if this is a ball collision (ball uses different, gentler physics)
     is_ball_collision = (b1.horn_type == "ball" or b2.horn_type == "ball")
 
+    # PUSH ONLY ON TOUCH: the helper layers below (predictive tips, shaft cylinder,
+    # body separation, leg cage) use fat approximate shapes and used to push beetles
+    # that visibly were not touching. The grid's exact contact now decides IF they may
+    # push, the shapes only HOW MUCH. (precomputed None = no answer yet: old behaviour)
+    _helpers_on = (is_ball_collision or precomputed_collision is None
+                   or bool(precomputed_collision)
+                   or params.get("PUSH_ONLY_ON_TOUCH", 1.0) < 0.5)
+
     # PREDICTIVE COLLISION CHECK: Prevent horn clipping during fast spins
     # Check if horn tips WILL BE close next frame, apply gentle preventive push
     # Only run when beetles are actually moving/spinning (prevents false positives at rest)
@@ -22508,7 +22518,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     b2_is_moving = abs(b2.angular_velocity) > 0.1 or abs(b2.vx) > 0.1 or abs(b2.vz) > 0.1
     either_moving = b1_is_moving or b2_is_moving
 
-    if not is_ball_collision and either_moving:
+    if not is_ball_collision and either_moving and _helpers_on:
         dt = PHYSICS_TIMESTEP
         predictive_threshold = params.get("PREDICTIVE_COLLISION_DIST", 8.0)
         predictive_push = params.get("PREDICTIVE_COLLISION_PUSH", 0.3)
@@ -22604,7 +22614,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     # Check if opponent's body center is within a cylinder around each beetle's horn shaft
     # For spider/bombardier, this covers their forward head/prosoma area
     # Skip for first 30 physics frames to let geometry initialize
-    if not is_ball_collision and physics_frame > 30:
+    if not is_ball_collision and physics_frame > 30 and _helpers_on:
         shaft_cylinder_radius = params.get("SHAFT_CYLINDER_RADIUS", 6.0)
         shaft_cylinder_push = params.get("SHAFT_CYLINDER_PUSH", 0.25)
 
@@ -22887,7 +22897,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     # spine capsules instead (grid-independent). Push is horizontal-only
     # (vertical belongs to floor/lift systems), with a dead zone so surface
     # contact stays owned by the normal impulse stack.
-    if (not is_ball_collision and physics_frame > 30
+    if (not is_ball_collision and physics_frame > 30 and _helpers_on
             and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < 900.0):  # 30^2: spines can't overlap beyond
         _bsp_rate = params.get("BODY_SEP_RATE", 0.2)
         if _bsp_rate > 0.0:
@@ -22929,7 +22939,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     # side gets a SOFT spring response — a nudge and a mild closing damp,
     # scaled by LEG_CONTACT_FORCE. Deliberately NO burial feed and no big
     # forces: legs deflect, they don't block.
-    if (not is_ball_collision and physics_frame > 30
+    if (not is_ball_collision and physics_frame > 30 and _helpers_on
             and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < 2025.0):
         _lc_push = params.get("LEG_CAGE_PUSH", 0.12)
         if _lc_push > 0.0:
@@ -27008,6 +27018,7 @@ physics_params = {
     # Yaw grind (holding horn left/right through contact) - was hardcoded 40/25/0.02
     "YAW_GRIND_PUSH": 75.0,   # Forward shove on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
+    "PUSH_ONLY_ON_TOUCH": 1.0,  # 1 = anti-clip helper pushes need real contact, 0 = old (push at a distance)
     "HORN_FOLLOWS_TILT": 1.0,  # 1 = beetle-vs-beetle horn/body/leg shapes tilt with the body (as drawn), 0 = old (always level)
     "TILT_DIRECTION": 1.0,  # 1 = hits tip beetles the way they were hit (world-axis levers), 0 = old (direction depended on compass heading)
     "YAW_GRIND_TILT": 0.03,   # Pitch tilt per step on contacts while yaw-grinding (rad)
@@ -39006,6 +39017,9 @@ try:
         # Which way hits tip a beetle: 1 = away from the hit, 0 = old
         # (depended on which way it faced). Same strength
         physics_params["TILT_DIRECTION"] = window.GUI.slider_float("Tilt Direction (0 old, 1 true)", physics_params.get("TILT_DIRECTION", 1.0), 0.0, 1.0)
+        # Helper pushes (horn shaft, legs, body, predicted tips) only while the
+        # beetles really touch: 1 = yes, 0 = old (ghost pushes)
+        physics_params["PUSH_ONLY_ON_TOUCH"] = window.GUI.slider_float("Push Only On Touch (0 old, 1 on)", physics_params.get("PUSH_ONLY_ON_TOUCH", 1.0), 0.0, 1.0)
         # Horn math follows the drawn horn when a beetle is tilted: 1 = yes,
         # 0 = old (invisible level horn). Beetle-vs-beetle only
         physics_params["HORN_FOLLOWS_TILT"] = window.GUI.slider_float("Horn Follows Tilt (0 old, 1 on)", physics_params.get("HORN_FOLLOWS_TILT", 1.0), 0.0, 1.0)

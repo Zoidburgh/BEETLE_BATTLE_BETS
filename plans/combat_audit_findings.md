@@ -89,3 +89,19 @@ each, user test between. Phases still open: live trace, full layer inventory, de
 - In those 78 fights the victim was still moved in ~940 of 3120 steps with no contact. The
   shaft cylinder push acts within 7 voxels of a horn and leg cage / body-sep also run without
   contact. Live log 102855: 4424 shaft_cylinder_pushes in 3805 frames vs 2177 contacts.
+- 2026-12-24 Fix for #6: user says "seems to be improving for now" (kept). Log 103840 (2 players
+  left at the end: stag, rhino): deep clips 57/1478 contacts (3.9%), rhino->rhino 33/500 (6.6%);
+  before it, log 102855: 4.7% and 9.5%. Different fights and types, so only a hint.
+- 2026-12-24 #7 ghost pushes: main source in the sim was the LEG CAGE (not the shaft cylinder):
+  fat straight leg rods, median 0.9 voxels of daylight, up to ~2, slowing/shoving both beetles.
+  Fix BUILT, awaiting user test: slider "Push Only On Touch (0 old, 1 on)", default 1. Predictive
+  tips, shaft cylinder, body-sep and leg cage now need the grid's exact contact this step.
+  162 sim fights, off -> on: no-contact steps that moved the victim 709 -> 0 (position),
+  864 -> 0 (velocity). Contact steps 341 -> 377. Worst cell overlap 7 -> 8; deep_clip_events
+  4 -> 8 (tiny counts: WATCH in live logs). Slider 0 = identical in the scripted fights.
+  Sim has rhino/stag/hercules only and does not model the real grid kernel.
+  Perf logs now print the combat slider values.
+- STILL A GHOST SOURCE: horn-crossing detector (#4). 561 no-contact fires in synthetic sweeps:
+  drawn beetles really touched mid-step in 202 (36%), 360 (64%) within 0.5 voxel, p90 1.6 voxels of
+  daylight. Each fire moves BOTH beetles 1-1.5 voxels and halves spin; live 40 fires in 2371 steps.
+  Next: confirm the fire against the drawn voxels mid-step, instead of the centre-line shapes.
