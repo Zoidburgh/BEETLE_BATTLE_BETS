@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "RAM_POP", "RAM_POP_CAP", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -25869,6 +25869,22 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     # unchanged; 0 = off
                     _ram_pop = params.get("RAM_POP", 0.4)
                     _ram_cap = params.get("RAM_POP_CAP", 7.0)
+                    # HIT POP (2026-12-25, plans/hit_pop_plan.md): a real hit throws up as
+                    # well as back, both at once. The ram pop above is spread over ~15
+                    # steps and never beats gravity (1.87 u/s per step), so hits only
+                    # snapped back flat. Up speed = HIT_POP x sideways speed received
+                    # x (1 + up): horn under you > level > on top of you (measured
+                    # surface direction, points b2 -> b1). It raises vy TO that value and
+                    # never adds, so a train of contacts cannot stack: no timer needed.
+                    # 0 = old ram pop
+                    _hpop = params.get("HIT_POP", 0.9)
+                    _hup = 0.0
+                    if _hpop > 0.0:
+                        _ram_pop = 0.0
+                        if surface is not None and surface[3] > 0.5:
+                            _hul = math.sqrt(float(surface[4]) ** 2 + float(surface[5]) ** 2 + float(surface[6]) ** 2)
+                            if _hul > 0.05:
+                                _hup = float(surface[5]) / _hul
                     if _imp_h * _b1_scale > 6.0:
                         _prev1 = getattr(b1, 'knockback_cap_hit', 0.0) \
                             if getattr(b1, 'knockback_timer', 0.0) > 0.0 else 0.0
@@ -25877,6 +25893,9 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         # active window) pops, so shove-trains can't pump
                         if getattr(b1, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
                             b1.pending_lift += min(_imp_h * _b1_scale * _ram_pop, _ram_cap)
+                        if _hpop > 0.0 and not b1.airborne_h:
+                            b1.vy = max(b1.vy, min(MAX_VERTICAL_VELOCITY,
+                                                   _imp_h * _b1_scale * _hpop * (1.0 + _hup)))
                         b1.knockback_timer = _kb_grace
                         b1.knock_dir = (impulse_x / _imp_h, impulse_z / _imp_h)
                         b1.turn_hold_time = 0.0  # a real knock wipes the turn ramp
@@ -25886,6 +25905,9 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         b2.knockback_cap_hit = max(_kb_floor, _imp_h * _b2_scale * 0.95, _prev2)
                         if getattr(b2, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
                             b2.pending_lift += min(_imp_h * _b2_scale * _ram_pop, _ram_cap)
+                        if _hpop > 0.0 and not b2.airborne_h:
+                            b2.vy = max(b2.vy, min(MAX_VERTICAL_VELOCITY,
+                                                   _imp_h * _b2_scale * _hpop * (1.0 - _hup)))
                         b2.knockback_timer = _kb_grace
                         b2.knock_dir = (-impulse_x / _imp_h, -impulse_z / _imp_h)
                         b2.turn_hold_time = 0.0  # a real knock wipes the turn ramp
@@ -27500,6 +27522,7 @@ physics_params = {
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
+    "HIT_POP": 0.9,  # Real hits also throw the beetle UP: share of the sideways speed it got, more with the horn under it, less on top. 0 = old ram pop
     "HIT_POWER": 2.2,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
     "HIT_GLIDE": 0.6,  # PICTURE ONLY: share of an anti-clip pop still to glide after each step (0.6 = gone in ~4 steps), 0 = off
     "KNOCK_SLIDE": 0.99,  # Speed kept per step along a real hit during the knockback window (lost footing). 0.88 = old ground grip
@@ -39311,8 +39334,6 @@ try:
             physics_params["NERF_SPEED_CUT"] = window.GUI.slider_float("Nerf Speed Cut", physics_params["NERF_SPEED_CUT"], 0.0, 0.5)
             physics_params["LIFT_NORMAL_BIAS"] = window.GUI.slider_float("Lift Normal Bias", physics_params["LIFT_NORMAL_BIAS"], 0.0, 2.5)
             physics_params["KNOCKBACK_CAP"] = window.GUI.slider_float("Knockback Cap", physics_params["KNOCKBACK_CAP"], 5.0, 20.0)
-            physics_params["RAM_POP"] = window.GUI.slider_float("Ram Pop", physics_params["RAM_POP"], 0.0, 0.6)
-            physics_params["RAM_POP_CAP"] = window.GUI.slider_float("Ram Pop Cap", physics_params["RAM_POP_CAP"], 0.0, 8.0)
             physics_params["LIFT_RECOIL"] = window.GUI.slider_float("Lift Recoil", physics_params["LIFT_RECOIL"], 0.0, 1.0)
             # (Stance/Charge Brace + Push sliders live in the BEETLE
             # TUNING window's COMBAT FEEL section — moved 2026-07-19, the
@@ -39560,6 +39581,8 @@ try:
         physics_params["HIT_GLIDE"] = window.GUI.slider_float("Smooth Hit Visuals (0 off)", physics_params.get("HIT_GLIDE", 0.6), 0.0, 0.85)
         # How hard a hit throws the beetle that gets hit: 1 = old
         physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 2.2), 0.5, 3.0)
+        # Real hits throw up as well as back, more with the horn under: 0 = old
+        physics_params["HIT_POP"] = window.GUI.slider_float("Hit Pop (0 old)", physics_params.get("HIT_POP", 0.9), 0.0, 2.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
         physics_params["KNOCK_SLIDE"] = window.GUI.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.99), 0.88, 0.99)
         # Spin from off-center hits: 1 = like a real solid, higher = more spin,
