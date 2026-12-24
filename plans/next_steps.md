@@ -1,0 +1,40 @@
+# Next steps (written 2026-12-24, after the combat audit + edge fixes)
+
+Order = suggested. One at a time, user tests each in game, slider or toggle with the old feel.
+Details and numbers: plans/combat_audit_findings.md. Test scripts: plans/combat_audit_tools/.
+
+## 1. Smooth hit visuals (user asked for it; built, backed out)
+Code is in commit 7b267e0 (slider "Smooth Hit Visuals (0 off)"). Physics identical on/off; pops over 0.8 voxel 36 -> 17.
+Problem: the first load sat for minutes. extract_voxels rebuilds in 62-80 s; the rest is a SUSPICION: resizing
+owner_frac_offset changed the shared field layout, so many more kernels rebuild.
+- Put the glide in its OWN field, leave owner_frac_offset's size alone.
+- Prove it in a separate copy with its own cache, then one FULL game load (ask first) before handing over.
+- Players also pay this rebuild after an update: check that shipped builds carry a warm cache.
+
+## 2. Slow frames / spikes
+Sloped arenas ~21-24 ms per frame, spikes 47-98 ms. Extra physics steps in slow frames multiply every cost.
+- Edge tipping (fl_tipping): 8-13 ms in spikes, on every arena. Start here; should not change feel.
+- Ground under beetles on slopes (fl_beetles): ~2-2.3 ms vs 0.5 flat.
+- Spray / silk / particles: 2.5 ms average, up to 15 ms.
+- One-off hitches 60-98 ms (fl_beetles 71, sr_post 71, present 52, net_prologue 20): cause unknown.
+
+## 3. Clipping on Tilt, and spider -> bombardier
+Tilt 9-10% of contacts vs 4-5% elsewhere (log 2026-12-24 21:11-21:15, before the edge fixes; giraffe, stag, atlas).
+Re-measure on a new log FIRST, the spazzing may have caused it. Spider -> bombardier: 30 of 79 deep clips in one log.
+
+## 4. Leftovers from the edge work
+- A second source of low-precision (float32) positions exists besides geysers; not found. The slope fit no longer cares.
+- ~32 one-step tilt jumps with 4+ feet on the board, mostly halfpipe: unexplained. Check for them in new logs.
+- Crater: rare 33 deg slope jump when one foot crosses the rim (3 of 1500 spots).
+- Remove the temporary CLIP_TRACE once terrain is confirmed done (it found the edge spaz, so not before).
+
+## 5. Rest of the combat audit
+- Highest launches doubled in the sims after the horn push fix (10 -> ~20 voxels): watch, then lift-tilt limit (#5).
+- Horn push out of bodies travels ~2x the shortest way out: use the surface direction there too.
+- Light shoves are weaker than before the audit; user 2026-12-24: "fine for now".
+- Venom / hazard tips use the old tilt directions; calculate_horn_damping uses the untilted horn tip.
+- Layer / band-aid inventory (Phase F of combat_feel_audit_plan.md).
+- Log counters add up over a whole game run instead of per match: reset or print per match.
+
+## 6. Later
+Hazards, bots and player 3/4 spawns on slopes; network test rungs (bots / simlag / departure / 3+ humans).

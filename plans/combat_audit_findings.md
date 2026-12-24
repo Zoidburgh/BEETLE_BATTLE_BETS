@@ -237,3 +237,4 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   (both checks; can only end support earlier). Same slider EDGE_SLOPE_ALLOW (0 = old). lip_overhang.py, rhino, body along the
   wall past the lip, facing out / sideways / backing: halfpipe high 10.9/11.2/9.3 -> 5.4/3.7/3.7, low 6.0/4.9/4.9 ->
   3.6/2.4/2.4; flat rim (crater) 4/2/3; other arenas within ~1. The tipping motion itself was not simulated.
+- 2026-12-24 #12 / 12b / 12c: KEPT (user "ok its good"). Next work: plans/next_steps.md.
