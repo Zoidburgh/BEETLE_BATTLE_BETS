@@ -194,3 +194,9 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   physics steps. Part was ours: the surface scan (~0.35 ms per touching pair + 0.26 ms readback per
   step). Readback now shared with the cluster pack (cluster_batch_pack cols 9-16), same numbers.
   OPEN: fl_tipping spikes, terrain floor cost, particle cost - not from the combat audit.
+- 2026-12-24 HIT_POWER 2.2 (user pick, tested live).
+- User asks for smoother visuals when knocked back/up fast. Measured (36 sim fights, 1944 steps, power 2.2):
+  victim moves >0.5 voxel in ONE step 47 times (max 1.4), 20 of them mostly direct position pushes (shaft
+  push-out, horn push, shaft-vs-shaft, crossing), not speed. Idea, not built: DRAW-ONLY offset that
+  spreads those jumps over ~4 frames. Must NOT go through owner_frac_offset / the stamp: the collision
+  grid and exact contact read those. Frame spikes (22 -> 50+ ms) are the other half.
