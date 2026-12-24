@@ -200,3 +200,4 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   push-out, horn push, shaft-vs-shaft, crossing), not speed. Idea, not built: DRAW-ONLY offset that
   spreads those jumps over ~4 frames. Must NOT go through owner_frac_offset / the stamp: the collision
   grid and exact contact read those. Frame spikes (22 -> 50+ ms) are the other half.
+- 2026-12-24 HIT_POWER 2.1 (user pick after playing 2.2); slow pushing "fine for now". Hit glide (draw-only smoothing) parked in plans/hit_glide_wip.patch: game stuck at 10% loading with it, cause not yet known.
