@@ -15,6 +15,19 @@ least, hit or attacking (jumps > 1 rad/s in 0-6% of contact steps, rhino/stag 0-
 at once, slopes, turning slowed by contact (turn_nerf). Lead for all types: the glancing-contact spin (pending_yaw += angular_impulse, horn
 branch) is the largest spin source in most runs and HIT_SPIN does not limit it. Next: ask what they were doing; try horn yaw in the sim.
 
+**C. Slopes: rules that still assume a flat floor** (found by reading the code 2026-12-25; numbers calculated, not tested in game).
+Already fine on slopes: height off the ground (per voxel), Air Grip (only after going UP), touchdown.
+C1. Slope counts as body tilt. TILT DRIVE NERF (input block) and the NERF_SPEED_CUT tilt part (update_physics) read the full
+    pitch/roll, slope included: push left ~62% on 45 deg, ~31% on 68 deg, though standing normally.
+    Fix: use hit tilt only = pitch/roll minus slope_pitch/slope_roll. Flat arenas must stay identical. Climbing gets easier:
+    SLOPE_GRAVITY (existing slider) is the counterweight.
+C2. Vertical speed does not follow the slope: vy is zeroed at each ground contact, so fast downhill = tiny hops. When
+    speed x slope > ~16 u/s (full charge on ~45 deg+) the gap can pass 1.2: airborne_h = grip, speed boost lost.
+    Same reason: no launch when charging over a crest (whether we WANT that is a feel question for the user).
+
+**ORDER for section 0:** 1) C1  2) A Saddle feet  3) C2 (may share a cause with A)  4) B Hercules spin (needs what the user was doing)
+5) remove the old ram pop code (RAM_POP, RAM_POP_CAP: only used when HIT_POP = 0; Hit Pop is kept).
+
 ## 1. Smooth hit visuals: DONE 2026-12-24 (in, on by default 0.6, loads normally)
 
 ## 2. Slow frames / spikes
