@@ -269,3 +269,4 @@ each, user test between. Phases still open: live trace, full layer inventory, de
   snapback.py, ~40-47 hits per setting, 1 seed: fresh hits rise 0.21 voxels now; upward speed given AT ONCE = share x sideways
   speed gained: .5 -> 0.78 (5 of 18 over 1 voxel), .8 -> 1.12 (12 of 21). Distance moved unchanged (5.5 / 5.6 / 5.6).
   PROPOSED, not built (user to OK): slider "Hit Pop (0 old)" doing that, replacing the dead ram pop.
+- 2026-12-25 ## 14 follow-up: plan in plans/hit_pop_plan.md (strength x measured up/down direction, one slider, no timer). Not built.
