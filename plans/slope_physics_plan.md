@@ -10,6 +10,14 @@ User 2026-12-25: sliding on steep slopes with no keys is fine; high ground shoul
 rule) -> step 4 also takes the real slope pull, g x slope / (1 + slope^2), instead of 0.5 g x slope (item 6).
 Open question found on the way: the same MIN_Y clamp on ALL arenas, see "Edge rescue" below.
 
+**NEXT, before step 4: horn hand-over jerk at 28.6 deg (clip_trace, crater log 111004).** Two systems keep a horn out of the ground:
+under HORN_TERRAIN_MAX_TILT of hit tilt the rear-up tilts the beetle; over it the clearance lifts the whole beetle, horn counted.
+At the crossing (a) the rear-up drops out of the slope target and the follow rule copies that into the tilt at once: step 2780 -> 2781
+pitch -0.7 -> 31.5 in ONE step; 3239 -> 3240 12 deg; (b) a horn already deep suddenly counts: 1.2 per step for 8+ steps
+= beetle carried ~10 voxels up (steps 397-411, 2781-2789). Older than today's changes. Fix the hand-over itself (one continuous rule),
+no smoothing on top. Check: no tilt step from the crossing, no lift from a horn that was let in; flat arenas identical (terrain only).
+Crater test otherwise: beetle clips normal (4.4% deep, 5.0% body); game ran 78% speed (WoW open).
+
 ## Build now, in this order (one commit + one user test each; flat arenas must stay step-for-step identical)
 1. **Low-ground clamp (code).** beetle_collision MIN_Y = 0.5: any touching beetle under y 0.5 is set to 0.5 with vy = 0. Ground goes to
    -2 on crater, dunes, saddle: there every contact lifts the beetle ~1 voxel and kills its hit pop. Use the beetle's own floor.
