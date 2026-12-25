@@ -24,6 +24,16 @@ pitch -0.7 -> 31.5 in ONE step; 3239 -> 3240 12 deg; (b) a horn already deep sud
 no smoothing on top. Check: no tilt step from the crossing, no lift from a horn that was let in; flat arenas identical (terrain only).
 Crater test otherwise: beetle clips normal (4.4% deep, 5.0% body); game ran 78% speed (WoW open).
 
+**Step 4 BUILT 2026-12-25, awaiting user test: slider SLOPE_SPEED (1 on, 0 old).** _ground_rise = slope x speed (gentler of feet plane and
+center); vy takes it on contact; launch test, settle spring, Hit Pop, horn lift, hit closing speed read vy from the ground
+(_vy_on_ground). slope_speed.py: 45 deg at 31 u/s in the air 76 -> 10%, 30 deg 24 -> 0%; flat fights identical (seeded sim old vs new).
+CREST HOPS ARE SMALL: 45 deg at 31 = 0.4 high, ~7 long, skimming (I had promised ~1.8 / 10): the beetle is long, its feet
+bridge the crest, so it is turned over it gradually. That is right for a long body; do not force bigger hops.
+Slope Gravity NOT changed: the textbook pull g x slope / (1 + slope^2) alone makes 68 deg easier to climb than 45 (9 vs 7 u/s)
+because our drive is not weakened by steepness. Now 45 -> 7, 60 -> 1, 68 -> -5 (charge 17): steeper = harder, keep.
+Also built: tumbling beetles (hit tilt > 28.6) no longer copy the ground's turn. User OK'd: hit tip on slopes, leg speed.
+Still open: standing beetle turns 15-24 deg in a step when a foot crosses a rim; ~7 s hitch in net_prologue (11-21 ms).
+
 ## Build now, in this order (one commit + one user test each; flat arenas must stay step-for-step identical)
 1. **Low-ground clamp (code).** beetle_collision MIN_Y = 0.5: any touching beetle under y 0.5 is set to 0.5 with vy = 0. Ground goes to
    -2 on crater, dunes, saddle: there every contact lifts the beetle ~1 voxel and kills its hit pop. Use the beetle's own floor.

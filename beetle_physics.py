@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3376,6 +3376,7 @@ class Beetle:
         self.on_ground = True  # Ground contact state (STICKY: only death/respawn/hover clear it — use air_gap for "airborne")
         self.air_gap = 0.0  # Lowest geometry point height above floor surface (999 = no floor below); cached from floor block each step
         self.no_floor_below = False  # set each substep by the edge-tipping block; read by scramble grip before that block runs
+        self.ground_vy = 0.0  # Rise speed of the slope it stands on (_ground_rise); 0 in the air / flat
         self.feet_lift = 0.0  # Exact height of the feet over the ground (_update_feet_off)
         self.feet_off = False  # Launched off the ground, not touched down yet
         self.airborne_h = False  # HYSTERETIC airborne flag (2026-07-20): latched version of air_gap~1.0 — leaves ground above AIR_GRACE_LIFT*(1+AIR_HYST), lands below *(1-AIR_HYST). Combat/feel gates read THIS, not bare air_gap, so a skimming beetle stops flipping six systems per substep
@@ -3819,7 +3820,10 @@ class Beetle:
             # TERRAIN: "level" = the ground's tilt under the beetle (0 on flat)
             _slp = getattr(self, 'slope_pitch', 0.0)
             _slr = getattr(self, 'slope_roll', 0.0)
-            if self.on_ground and abs(self.vy) < 2.0:  # Settled, not bouncing
+            _gvy = getattr(self, 'ground_vy', 0.0)
+            # moving with the slope is settled too (one gravity step is always in vy here)
+            _vsettle = self.vy if _gvy == 0.0 else self.vy - _gvy + physics_params["GRAVITY"] * dt
+            if self.on_ground and abs(_vsettle) < 2.0:  # Settled, not bouncing
                 # Apply torque to bring pitch/roll back to the ground's tilt (level on flat)
                 RESTORING_STRENGTH = physics_params.get("RESTORING_STRENGTH", 35.0)
                 self.pitch_velocity -= (self.pitch - _slp) * RESTORING_STRENGTH * dt
@@ -3841,7 +3845,7 @@ class Beetle:
                     self.roll_velocity *= 0.5
                     if abs(self.roll - _slr) < 0.002:
                         self.roll = _slr
-            elif self.on_ground and abs(self.vy) >= 2.0:
+            elif self.on_ground and abs(_vsettle) >= 2.0:
                 # Bouncing/landing - moderate restoring: tumble but still settle
                 WEAK_RESTORING = physics_params.get("WEAK_RESTORING", 25.0)
                 self.pitch_velocity -= (self.pitch - _slp) * WEAK_RESTORING * dt
@@ -22739,8 +22743,38 @@ def _update_feet_off(b, exact_gap):
     b.feet_lift = max(0.0, lift)
     if b.feet_lift <= 0.05:
         b.feet_off = False
-    elif b.feet_lift > 0.1 and b.vy > 0.5:
+    elif b.feet_lift > 0.1 and b.vy > 0.5 and _vy_on_ground(b) > 0.5:
         b.feet_off = True
+
+
+def _ground_rise(b):
+    """How fast the ground under a standing beetle goes up (+) or down (-) as it
+    moves: slope x speed. Its vertical speed on contact (was 0: running downhill
+    was a row of tiny falls, 'in the air' most of the time at full charge on 45 deg,
+    and nothing carried over a crest). Two readings, the plane under the feet and
+    the slope at the center: the gentler one, so a foot stepping over a rim can't
+    kick it. SLOPE_SPEED 0 = old. 0 on flat arenas and at board edges."""
+    k = physics_params.get("SLOPE_SPEED", 1.0)
+    if k <= 0.0 or not TERRAIN_ON or b.horn_type == "ball" or not getattr(b, '_ts_ok', False):
+        return 0.0
+    a = getattr(b, 'slope_gx', 0.0) * b.vx + getattr(b, 'slope_gz', 0.0) * b.vz
+    sp = math.sqrt(b.vx * b.vx + b.vz * b.vz)
+    if sp < 0.5 or abs(a) < 0.01:
+        return 0.0
+    ux, uz = b.vx / sp * 1.5, b.vz / sp * 1.5
+    h1, h0 = terrain_sample(b.x + ux, b.z + uz), terrain_sample(b.x - ux, b.z - uz)
+    if h1 > -500.0 and h0 > -500.0:
+        c = (h1 - h0) / 3.0 * sp
+        if a * c <= 0.0:
+            return 0.0
+        a = math.copysign(min(abs(a), abs(c)), a)
+    return k * a
+
+
+def _vy_on_ground(b):
+    """Vertical speed as seen from the ground the beetle stands on (its plain vy in
+    the air and on flat arenas): running up a slope is not being thrown up."""
+    return b.vy - getattr(b, 'ground_vy', 0.0)
 
 
 def _knock_tilt_frac(b):
@@ -24441,7 +24475,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     # smoothed pending drain so it reads as a heave, not a pop.
                     # Ball: below-center check and a direct vy kick (the ball
                     # doesn't drain pending_lift) - scooping it launches it.
-                    _vert_closing = shaft_owner.vy + _horn_vy - intruder.vy
+                    _vert_closing = _vy_on_ground(shaft_owner) + _horn_vy - _vy_on_ground(intruder)
                     _below_mid = intruder.y if intruder.horn_type == "ball" else intruder.y + 4.0
                     if _scy < _below_mid and (_closing > 0.0 or _vert_closing > 0.5):
                         _lift_speed = max(_closing, 0.0) + max(_vert_closing, 0.0)
@@ -24662,10 +24696,10 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                                         _a2vy += _cvy
                                         _a2vz += _cvz
                                 _v1x = b1.vx - (_c1z - b1.z) * b1.angular_velocity + _a1vx
-                                _v1y = b1.vy + _a1vy
+                                _v1y = _vy_on_ground(b1) + _a1vy
                                 _v1z = b1.vz + (_c1x - b1.x) * b1.angular_velocity + _a1vz
                                 _v2x = b2.vx - (_c2z - b2.z) * b2.angular_velocity + _a2vx
-                                _v2y = b2.vy + _a2vy
+                                _v2y = _vy_on_ground(b2) + _a2vy
                                 _v2z = b2.vz + (_c2x - b2.x) * b2.angular_velocity + _a2vz
                                 # Closing along the (3D) separation axis (b1 -> b2)
                                 _svs_cl = ((_v1x - _v2x) * _hx + (_v1y - _v2y) * _hy
@@ -24692,11 +24726,11 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                                 _v1y = max(-_svs_vcap, min(_svs_vcap, _p1y / PHYSICS_TIMESTEP))
                                 _v2y = max(-_svs_vcap, min(_svs_vcap, _p2y / PHYSICS_TIMESTEP))
                                 if _v1y > 0.0:
-                                    b1.vy = max(b1.vy, _v1y)
+                                    b1.vy = max(b1.vy, getattr(b1, 'ground_vy', 0.0) + _v1y)
                                 elif _v1y < 0.0:
                                     b1.vy = min(b1.vy, _v1y)
                                 if _v2y > 0.0:
-                                    b2.vy = max(b2.vy, _v2y)
+                                    b2.vy = max(b2.vy, getattr(b2, 'ground_vy', 0.0) + _v2y)
                                 elif _v2y < 0.0:
                                     b2.vy = min(b2.vy, _v2y)
                                 b1.x -= _hx * _svs_push * 0.5
@@ -25400,7 +25434,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     _tss = params.get("TILT_SMOOTH_SPEED", 4.0)
                     if _tss > 0.05:
                         _rvn = ((b1.vx - b2.vx) * normal_x
-                                + (b1.vy - b2.vy) * normal_y
+                                + (_vy_on_ground(b1) - _vy_on_ground(b2)) * normal_y
                                 + (b1.vz - b2.vz) * normal_z)
                         body_tilt_strength *= min(1.0, abs(_rvn) / _tss)
 
@@ -25612,7 +25646,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
 
             # Calculate 3D relative velocity
             rel_vx = b1.vx - b2.vx
-            rel_vy = b1.vy - b2.vy
+            rel_vy = _vy_on_ground(b1) - _vy_on_ground(b2)
             rel_vz = b1.vz - b2.vz
             vel_along_normal = rel_vx * normal_x + rel_vy * normal_y + rel_vz * normal_z
 
@@ -26007,7 +26041,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         if getattr(b1, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
                             b1.pending_lift += min(_imp_h * _b1_scale * _ram_pop, _ram_cap)
                         if _hpop > 0.0 and not b1.airborne_h:
-                            b1.vy = max(b1.vy, min(MAX_VERTICAL_VELOCITY,
+                            b1.vy = max(b1.vy, getattr(b1, 'ground_vy', 0.0) + min(MAX_VERTICAL_VELOCITY,
                                                    _imp_h * _b1_scale * _brought2 * _hpop * (1.0 + _hup)))
                         b1.knockback_timer = _kb_grace
                         b1.knock_dir = (impulse_x / _imp_h, impulse_z / _imp_h)
@@ -26019,7 +26053,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         if getattr(b2, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
                             b2.pending_lift += min(_imp_h * _b2_scale * _ram_pop, _ram_cap)
                         if _hpop > 0.0 and not b2.airborne_h:
-                            b2.vy = max(b2.vy, min(MAX_VERTICAL_VELOCITY,
+                            b2.vy = max(b2.vy, getattr(b2, 'ground_vy', 0.0) + min(MAX_VERTICAL_VELOCITY,
                                                    _imp_h * _b2_scale * _brought1 * _hpop * (1.0 - _hup)))
                         b2.knockback_timer = _kb_grace
                         b2.knock_dir = (-impulse_x / _imp_h, -impulse_z / _imp_h)
@@ -27600,6 +27634,7 @@ physics_params = {
     "AIR_SLOW_LIFT": 1.5,  # Lift (daylight under leg tips) that triggers the one-shot speed cut
     "AIR_POP_SLOW": 0.30,  # One-shot horizontal speed cut when crossing AIR_SLOW_LIFT (0.50→0.30 2026-07-17 — the ramping NERF_SPEED_CUT now covers gradual slowdown, the one-shot cliff can be gentler)
     "LEG_SPEED_LIMIT": 19.0,  # Drawing only: leg cycle speed levels off toward this when running fast (60 = old, no limit)
+    "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
     "SLOPE_GRAVITY": 0.5,       # TERRAIN arenas: downhill pull on grounded beetles (x gravity x slope; 0 = old flat feel)
@@ -34289,6 +34324,7 @@ try:
                     floor_surface = floor_y_by_slot[slot] + 0.5  # Top of floor voxel surface
                     # Cache lift for the air-traction nerf (input block reads it next step)
                     beetles[slot].air_gap = max(0.0, lowest_point - floor_surface)
+                    beetles[slot].ground_vy = _ground_rise(beetles[slot]) if beetles[slot].air_gap <= 1.0 else 0.0
                     _update_feet_off(beetles[slot], TERRAIN_ON and (getattr(beetles[slot], '_ts_ok', False) or _pole_low == 'off'))
                     if TERRAIN_ON and beetles[slot].air_gap <= 0.5:
                         # DOWNHILL PULL (slider SLOPE_GRAVITY, 0 = old feel)
@@ -34311,8 +34347,10 @@ try:
                         beetles[slot].y += min(penetration_depth, MAX_FLOOR_CORRECTION)
 
                         # Stop downward motion but don't add upward velocity (prevents bouncing)
-                        if beetles[slot].vy < 0:
-                            beetles[slot].vy = 0.0
+                        # (on a slope: it moves with the ground, see _ground_rise)
+                        _grise = _ground_rise(beetles[slot])
+                        if beetles[slot].vy < _grise:
+                            beetles[slot].vy = _grise
 
                         beetles[slot].on_ground = True
                     elif lowest_point < floor_surface + 0.5:  # Close to ground
@@ -34322,7 +34360,7 @@ try:
                     # last real measurement. The air nerf is about being POPPED UP
                     # over the board — hanging over the rim or sliding off the
                     # ledge is not "in the air" and must not trigger the slow
-                    pass
+                    beetles[slot].ground_vy = 0.0
                 # FALL REFERENCE (terrain plan step 5): the ground last stood on, so the
                 # death-fall thresholds measure from the edge you went off (a +6 edge
                 # ramp locked controls 11 below it, not 5). 0 on flat arenas = as before
@@ -39483,6 +39521,7 @@ try:
             physics_params["AIR_POP_SLOW"] = window.GUI.slider_float("Air Pop Slow", physics_params["AIR_POP_SLOW"], 0.0, 0.8)
             physics_params["AIR_FRICTION"] = window.GUI.slider_float("Air Friction", physics_params["AIR_FRICTION"], 0.88, 1.0)
             physics_params["LEG_SPEED_LIMIT"] = window.GUI.slider_float("Leg Speed Limit (60 old)", physics_params.get("LEG_SPEED_LIMIT", 19.0), 12.0, 60.0)
+            physics_params["SLOPE_SPEED"] = window.GUI.slider_float("Slope Speed / Hops (0 old)", physics_params.get("SLOPE_SPEED", 1.0), 0.0, 1.0)
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
