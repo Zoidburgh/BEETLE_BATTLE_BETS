@@ -1299,14 +1299,17 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
             tnorms[base + 1 + s] = up
             tcols[base + 1 + s] = edge_color
 
+@ti.kernel
+def _write_shadow_params(index: ti.i32, x: ti.f32, z: ti.f32, radius: ti.f32):
+    shadow_disc_params[index] = [x, z, radius]
+
+
 def set_shadow_params(index, x, z, radius):
     """Set shadow disc position/radius (called from beetle_physics).
     Bounds-clamped: an over-index would silently corrupt the Taichi field."""
     if index >= MAX_SHADOW_DISCS:
         return
-    shadow_disc_params[index][0] = x
-    shadow_disc_params[index][1] = z
-    shadow_disc_params[index][2] = radius
+    _write_shadow_params(int(index), float(x), float(z), float(radius))
 
 def set_num_shadows(count):
     """Set number of active shadow discs (called from beetle_physics)"""
@@ -2334,6 +2337,14 @@ _dyn_box_count = 0
 _dyn_box_total_cells = 0
 _dyn_box_overflow_warned = False
 
+@ti.kernel
+def upload_dyn_boxes(data: ti.types.ndarray(), n: ti.i32):
+    ti.loop_config(serialize=True)
+    for b in range(n):
+        for c in range(7):
+            dyn_box_data[b, c] = data[b, c]
+
+
 def set_dynamic_boxes(boxes):
     """boxes: list of (min_i, min_j, min_k, max_i, max_j, max_k) in GRID index
     space, max exclusive — one per active dynamic entity. Clamped to the
@@ -2361,7 +2372,7 @@ def set_dynamic_boxes(boxes):
     _dyn_box_count = n
     _dyn_box_total_cells = total
     if n > 0:
-        dyn_box_data.from_numpy(data)
+        upload_dyn_boxes(data, MAX_DYN_BOXES)
 
 @ti.func
 def _is_floor_vtype(vtype: ti.i32) -> ti.i32:
@@ -3152,11 +3163,29 @@ owner_rot_residual_np = np.zeros((10, 3), dtype=np.float32)
 owner_rot_pivot_np = np.zeros((10, 3), dtype=np.float32)
 owner_stamp_yaw_np = np.zeros(10, dtype=np.float32)
 
+@ti.kernel
+def _upload_owner_transforms(frac: ti.types.ndarray(), res: ti.types.ndarray(), pivot: ti.types.ndarray(),
+                             yaw: ti.types.ndarray()):
+    ti.loop_config(serialize=True)   # 10 rows: 4 x from_numpy woke all threads 4 times (0.6 ms)
+    for o in range(10):
+        for c in range(3):
+            owner_frac_offset[o][c] = frac[o, c]
+            owner_rot_residual[o][c] = res[o, c]
+            owner_rot_pivot[o][c] = pivot[o, c]
+        owner_stamp_yaw[o] = yaw[o]
+
+
+@ti.kernel
+def upload_owner_frac(frac: ti.types.ndarray()):
+    """Only the draw offsets (10 x 3 float32)."""
+    ti.loop_config(serialize=True)
+    for o in range(10):
+        for c in range(3):
+            owner_frac_offset[o][c] = frac[o, c]
+
+
 def flush_owner_transforms():
-    owner_frac_offset.from_numpy(owner_frac_np)
-    owner_rot_residual.from_numpy(owner_rot_residual_np)
-    owner_rot_pivot.from_numpy(owner_rot_pivot_np)
-    owner_stamp_yaw.from_numpy(owner_stamp_yaw_np)
+    _upload_owner_transforms(owner_frac_np, owner_rot_residual_np, owner_rot_pivot_np, owner_stamp_yaw_np)
 
 # Squash & stretch (ball bounce): applied in the FLOAT extract stage around
 # the owner's contact point, so the deformation is sub-voxel smooth — the

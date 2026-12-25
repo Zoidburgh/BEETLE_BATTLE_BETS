@@ -19,12 +19,11 @@ Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44
    worst case about halved, 7.4 -> 3.5 ms in 400 random cases (clash_ab.py). Left: ~0.4 ms Python per touching pair.
 5. Drawing, the largest part of a frame (log 220147: frame 18.4 + present 2.5 ms, physics only 3.6). Read-only review, nothing built or
    timed yet. All of these keep the picture the same; do in this order:
-   a. Settings overlay (sr_post 2.2 ms): BUILT, awaiting a log. Only the vertices in use are sent: 2.14 -> 1.06 ms offline, 9 pictures
+   a. Settings overlay: DONE (log 221328: sr_post 2.1 -> 0.8 ms average). Only the vertices in use are sent: 2.14 -> 1.06 ms offline, 9 pictures
       pixel-identical. The other ~1 ms is Taichi's fixed price for ANY canvas.triangles call (3 vertices cost the same): only gone
-      if the overlay isn't drawn while its panels are closed (hides the tab bar: ask the user).
-   b. ~2.3 ms per frame in no bucket, between ball_render and scene_render: score digit clear + 2 redraws, flush_owner_transforms
-      (4 uploads), score flash writes. ~0.9 ms more inside sr_render: extract boxes upload, hit glide offsets uploaded twice.
-      Suspect small from_numpy() uploads, same cause as the readbacks (first time from_numpy vs one array argument).
+      if the overlay isn't drawn while its panels are closed (hides the tab bar: user said maybe later).
+   b. Unnamed time (~1.9 ms in log 221328): BUILT, awaiting a log. Offline, same blocks and values: score digits 0.86 -> 0.35 ms,
+      owner transforms 0.61 -> 0.21 ms; score flash written only on change. Still unnamed: roughly 1 ms, not located yet.
    c. br_stamp 1.5 ms: 26 arguments x 4 beetles -> one array each.
    d. scene.particles 1.5 + scene.mesh 1.4 + present 2.5: Taichi / GPU cost, only smaller buffers help. Look last.
 6. Venom DIRECT hits still tip along the old direction rule (wrong once the victim has turned); use the splash / Hit Tilt rule.

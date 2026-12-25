@@ -8202,10 +8202,8 @@ for l in range(26):
     for r in range(7):
         letter_pattern_field[l, r] = LETTER_PATTERNS[l][r]
 
-@ti.kernel
-def render_score_digit(digit: ti.i32, base_x: ti.f32, base_y: ti.f32, base_z: ti.f32,
-                       voxel_type: ti.i32, scale_x: ti.f32, scale_y: ti.f32,
-                       cam_x: ti.f32, cam_z: ti.f32, reveal_rows: ti.i32):
+@ti.func
+def _draw_score_digit(digit, base_x, base_y, base_z, voxel_type, scale_x, scale_y, cam_x, cam_z, reveal_rows):
     """Render a single digit (0-9) as 3D extruded voxels with billboarding (always faces camera)
     base_x, base_y, base_z: center of digit in grid coords
     voxel_type: SCORE_DIGIT_BLUE or SCORE_DIGIT_RED
@@ -8276,6 +8274,17 @@ def render_score_digit(digit: ti.i32, base_x: ti.f32, base_y: ti.f32, base_z: ti
                     if 0 <= vx < 128 and 0 <= vy < 128 and 0 <= vz < 128:
                         simulation.voxel_type[vx, vy, vz] = voxel_type
 
+
+@ti.kernel
+def render_score_digits(a: ti.types.ndarray()):
+    """Both score digits. Row: digit, x, y, z, voxel type, scale x, scale y, camera x, camera z,
+    revealed rows. One launch, one array (2 x 10 arguments cost 0.34 ms)."""
+    ti.loop_config(serialize=True)
+    for p in range(2):
+        _draw_score_digit(int(a[p, 0]), a[p, 1], a[p, 2], a[p, 3], int(a[p, 4]), a[p, 5], a[p, 6],
+                          a[p, 7], a[p, 8], int(a[p, 9]))
+
+
 @ti.kernel
 def clear_score_digits():
     """Clear score digit voxels - OPTIMIZED: only scan known digit locations instead of full grid
@@ -8284,12 +8293,14 @@ def clear_score_digits():
     Still ~25k voxels vs 2.1M (80x faster)
     """
     # Clear blue digit area (x=96, y=53, z=64) - extended Y for bounce animation
+    ti.loop_config(serialize=True)
     for i, j, k in ti.ndrange((88, 104), (43, 85), (56, 72)):
         if simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_BLUE or \
            simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_RED:
             simulation.voxel_type[i, j, k] = simulation.EMPTY
 
     # Clear red digit area (x=32, y=53, z=64) - extended Y for bounce animation
+    ti.loop_config(serialize=True)
     for i, j, k in ti.ndrange((24, 40), (43, 85), (56, 72)):
         if simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_BLUE or \
            simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_RED:
@@ -23402,7 +23413,7 @@ def _hit_glide_draw(alpha):
         g, gp = hit_glide[slot], hit_glide_prev[slot]
         for i in range(3):
             off[slot, i] += gp[i] + (g[i] - gp[i]) * alpha
-    renderer.owner_frac_offset.from_numpy(off)
+    renderer.upload_owner_frac(off)
     return True
 
 
@@ -28435,6 +28446,7 @@ red_horn_type = "rhino"   # Red beetle horn type: "rhino", "stag", "hercules", o
 horn_type = blue_horn_type  # Temporary compatibility alias (points to blue beetle)
 
 physics_frame = 0  # Frame counter for periodic cleanup
+_score_flash_sent = None  # last (blue, red) score digit brightness written to the fields
 
 # Network performance tracking (for diagnosing "slow motion" feel in online play)
 network_stats = {
@@ -28837,7 +28849,9 @@ boot_mark("  P2d grid cleanups + 10 field copies")
 # to the dirty-region path, whose kernels had never run. Warm them all. The
 # static index is NOT kept valid (built from menu voxels here) — the real
 # build still runs on the first gameplay frame, it just no longer compiles.
-renderer.dyn_box_data.from_numpy(np.zeros((renderer.MAX_DYN_BOXES, 7), dtype=np.int32))
+renderer.upload_dyn_boxes(np.zeros((renderer.MAX_DYN_BOXES, 7), dtype=np.int32), renderer.MAX_DYN_BOXES)
+renderer.upload_owner_frac(renderer.owner_frac_np)
+renderer.set_shadow_params(0, 0.0, 0.0, 0.0)
 renderer.build_static_index(simulation.voxel_type)
 renderer.emit_static_index(simulation.voxel_type, simulation.n_grid, -1)
 renderer.emit_dynamic_windows(simulation.voxel_type, simulation.n_grid, 0, 0, -1)
@@ -29097,7 +29111,7 @@ boot_mark("warmup P7: silk")
 # PHASE 8: Referee, score digits, and ladybug kernels
 clear_referee_beam_voxels()
 render_referee_beam(0.0, -100.0, 0.0, 0.0, -100.0, 0.0, 0.5, 0.0, 0.0, simulation.SCORE_DIGIT_BLUE)
-render_score_digit(0, 0.0, -100.0, 0.0, simulation.SCORE_DIGIT_BLUE, 1.0, 1.0, 0.0, 0.0, 7)  # Score digit warmup
+render_score_digits(np.array([[0, 0.0, -100.0, 0.0, simulation.SCORE_DIGIT_BLUE, 1.0, 1.0, 0.0, 0.0, 7]] * 2, dtype=np.float32))  # Score digit warmup
 clear_score_digits()  # Clear score digits warmup
 spawn_score_burst(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1, 0, 1)
 clear_ladybug_exact(7)  # sentinel bounds -> zero work, JIT-compiles the kernel
@@ -37042,8 +37056,10 @@ try:
             return 1.0 + 1.5 * flash_t  # Up to 2.5x brightness
         return 1.0
 
-    simulation.blue_score_flash[None] = get_flash_brightness(blue_score_bounce_timer)
-    simulation.red_score_flash[None] = get_flash_brightness(red_score_bounce_timer)
+    _flash_now = (get_flash_brightness(blue_score_bounce_timer), get_flash_brightness(red_score_bounce_timer))
+    if _flash_now != _score_flash_sent:   # almost always 1.0
+        simulation.blue_score_flash[None], simulation.red_score_flash[None] = _flash_now
+        _score_flash_sent = _flash_now
 
     # Render referee beam effect (magical spiral to score) - must be after clear_score_digits
     update_and_render_referee_beam(frame_dt)
@@ -37055,15 +37071,13 @@ try:
 
     # Blue score digit above red goal (east)
     blue_digit_x = 96.0  # Center over red goal pit
-    render_score_digit(scores[0] % 10, blue_digit_x, float(digit_y), 64.0,
-                      simulation.SCORE_DIGIT_BLUE,
-                      blue_scale_x, blue_scale_y, camera.pos_x, camera.pos_z, blue_reveal)
-
     # Red score digit above blue goal (west)
     red_digit_x = 32.0  # Center over blue goal pit
-    render_score_digit(scores[1] % 10, red_digit_x, float(digit_y), 64.0,
-                      simulation.SCORE_DIGIT_RED,
-                      red_scale_x, red_scale_y, camera.pos_x, camera.pos_z, red_reveal)
+    render_score_digits(np.array([
+        [scores[0] % 10, blue_digit_x, digit_y, 64.0, simulation.SCORE_DIGIT_BLUE,
+         blue_scale_x, blue_scale_y, camera.pos_x, camera.pos_z, blue_reveal],
+        [scores[1] % 10, red_digit_x, digit_y, 64.0, simulation.SCORE_DIGIT_RED,
+         red_scale_x, red_scale_y, camera.pos_x, camera.pos_z, red_reveal]], dtype=np.float32))
 
     # === SCENE RENDER TIMING ===
     # One upload for all owner transforms staged this frame (beetles, balls,
@@ -37173,7 +37187,7 @@ try:
                     front_light_strength=render_front_strength,
                     floor_y=int(RENDER_Y_OFFSET))
     if _gliding:  # contacts read this field: back to the real offsets
-        renderer.owner_frac_offset.from_numpy(renderer.owner_frac_np)
+        renderer.upload_owner_frac(renderer.owner_frac_np)
     perf_monitor.stop('sr_render')
     perf_monitor.start('sr_canvas')
     canvas.scene(scene)
