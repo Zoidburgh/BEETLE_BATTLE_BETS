@@ -1,0 +1,40 @@
+# Slope physics plan (audit 2026-12-25)
+
+Root: the physics was written for a floor at height 0. Terrain fixed height, tilt and drawing; several RULES still mean
+"level / not moving up or down / y = 0". Test script: plans/combat_audit_tools/slope_audit.py (real update_physics, straight slope).
+"calc" = from that script; "code" = read in the code, not yet seen in a match.
+
+## Build now, in this order (one commit + one user test each; flat arenas must stay step-for-step identical)
+1. **Low-ground clamp (code).** beetle_collision MIN_Y = 0.5: any touching beetle under y 0.5 is set to 0.5 with vy = 0. Ground goes to
+   -2 on crater, dunes, saddle: there every contact lifts the beetle ~1 voxel and kills its hit pop. Use the beetle's own floor.
+2. **Knock tilt damping reads slope as tilt (calc).** update_physics "landing" damping: vy < -1 and |pitch|+|roll| > 0.3. On terrain
+   vy is -1.87 every step, so standing on > 17 deg = damped less: same tilt knock tips 10 deg flat, 17 at 45, 20 at 60.
+   Measure tilt from the ground (as SLOPE_LEGS). Vertical-speed half of the test is settled by step 4.
+3. **In the air, still tied to the ground (code).** on_ground stays True after a hit pop. On terrain a popped beetle copies the
+   tilt of the ground passing below, and the horn check (done at REST height) can zero its forward speed against a slope it is
+   flying over. Both only when really standing (feet_off / airborne_h).
+4. **Speed along the slope (calc).** vy is zeroed at each touch. 45 deg: 20 u/s = "in the air" 45% of steps, 31 u/s = 79%;
+   30 deg at 31 u/s: not in the air, but Slope Gravity is off 64% of steps. Fix: on contact, vy = the ground's rise under the motion
+   (grad . v), slider 0 = old. Crests then hop naturally. MUST change with it, all to vy RELATIVE TO THE GROUND:
+   - _update_feet_off (vy > 0.5 = launched): else running uphill loses its grip
+   - Hit Pop max(vy, pop): else no pop for a beetle running uphill, too much running downhill
+   - settle spring |vy| < 2 and landing damping vy < -1: else downhill = never settled
+   - horn-vs-horn lift max/min(vy), scoop _vert_closing, TILT_SMOOTH_SPEED closing, BACK_LAND fall speed
+   - vy cap 20 limits hops; the ground push (1.2 per step) is no longer what climbs
+   Checks: flat identical; crest table; hit uphill / downhill; rim ramps at full charge; no grip flicker on bumps.
+
+## Keep in mind (separate, feel decisions)
+5. **Tumbling in the air uses the ground rules on EVERY arena (code).** Same sticky on_ground: Air Damping, Air Tilt Speed, air
+   self-righting only act after geysers / falls / respawns, never after a hit pop. Popped beetles tumble damped like standing ones.
+   Biggest feel lever left; own slider, own test, after 1-4.
+6. **Slope Gravity grows without limit (calc).** pull = 0.5 g x slope; real sliding is g x slope / (1 + slope^2): equal at 45,
+   2x at 60, 3.6x at 68. Also slides a standing beetle: 4.5 u/s at 30, 7.8 at 45. Ask the user before touching.
+7. **Hits are sideways only.** Uphill / downhill position gives no real advantage in hit direction; horizontal speed is not reduced
+   by steepness, so 31 u/s on 45 deg is 44 along the ground. Deliberate so far ("shoves like flat ground").
+8. Ground tilt limit (92 deg) counts from level, not from the slope: easier to flip one way than the other.
+9. Landing on a slope does not turn falling speed into sliding.
+10. Hazards with absolute heights: UFO grab y > 8, wing downwash y < 2, mine/other y < 4 checks. Known "hazards on slopes" work.
+Already right on slopes: height, grip/landing, lift height tax, shove direction, spawn height, fall death height, ball bounce.
+
+Slope area steeper than 17 / 27 / 45 deg: crater 43/35/0, koth 97/32/14, tilt 0/0/0, dunes 55/17/0, ridge 31/25/5, saddle 51/0/0,
+funnel 31/23/12, halfpipe 27/18/6. So step 4 shows on koth, funnel, halfpipe, ridge; NOT on saddle or tilt.

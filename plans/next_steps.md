@@ -26,7 +26,8 @@ C2. Vertical speed does not follow the slope: vy is zeroed at each ground contac
     speed x slope > ~16 u/s (rhino: normal speed ~13 = 52 deg+, full charge ~31 = 27 deg+; C1 makes this easier to reach) the gap can pass 1.2: airborne_h = grip, speed boost lost.
     Same reason: no launch when charging over a crest (whether we WANT that is a feel question for the user).
 
-**ORDER for section 0:** 1) C1  2) A Saddle feet  3) C2 (may share a cause with A)  4) B Hercules spin (needs what the user was doing)
+**ORDER for section 0:** 1) C1 DONE, kept (user: "much faster pace which is good")  2) plans/slope_physics_plan.md steps 1-4 (C2 = its step 4)
+3) A Saddle feet (user 2026-12-25: maybe acceptable, not that noticeable; re-measure after 2)  4) B Hercules spin (needs what the user was doing)
 5) remove the old ram pop code (RAM_POP, RAM_POP_CAP: only used when HIT_POP = 0; Hit Pop is kept).
 
 ## 1. Smooth hit visuals: DONE 2026-12-24 (in, on by default 0.6, loads normally)
