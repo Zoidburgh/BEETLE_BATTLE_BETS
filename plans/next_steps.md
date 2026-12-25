@@ -26,11 +26,14 @@ Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44
       owner transforms 0.61 -> 0.21 ms; score flash written only on change. Still unnamed: roughly 1 ms, not located yet.
    c. Placing beetles (br_stamp): DONE (log 231205: 1.33 ms with 4 beetles, before 1.45 with 3), stamp_ab.py.
       Ball: DONE (log 231803: busy 3-ball frame 23.0 -> 19.1 ms typical, 3 beetles alive instead of 4), ball_ab.py.
-      Venom / shadows / cleanup: BUILT, awaiting a log. Hit check 0.48 -> 0.13 ms per step, tracked-voxel cleanup 0.22 -> 0.08,
+      Venom / shadows / cleanup: DONE (log 232351: 16.4 ms typical, 3 beetles, 3 balls, venom). Hit check 0.48 -> 0.13 ms per step, tracked-voxel cleanup 0.22 -> 0.08,
       shadows sent in one go, ball squash written only on change; same results (fx_ab.py).
       gui 1.2 ms per frame = the big SETTINGS panel; its HIDE PANEL button already removes it (then PANEL brings it back).
       NEXT: fl_tipping up to 2.8 ms and bc_response up to 4 ms on slow frames, debris 0.3, br_ladybug 0.4, animation (leg dust),
-      unnamed ~1.2 ms. Also open: net_prologue 21 ms blip (seen twice), single 67-190 ms freezes in 224743.
+      unnamed ~1.2 ms. Also open: net_prologue 21 ms blip (seen twice).
+      Freezes: the 100-290 ms ones are match start / arena switch (board rebuild). One 254 ms ball hit (log 232351) could NOT be
+      reproduced, also not with an empty kernel cache (so not a first-time compile): only look again if it recurs.
+      START MATCH keeps the picked arena since 2026-12-25 (host + guest; guest side untested with a real second PC).
    d. scene.particles 1.5 + scene.mesh 1.4 + present 2.5: Taichi / GPU cost, only smaller buffers help. Look last.
 6. Venom DIRECT hits still tip along the old direction rule (wrong once the victim has turned); use the splash / Hit Tilt rule.
 7. Feel leftovers: Hercules spin jerks, feet sinking on Saddle (re-measure), front floating when backing over an edge, grip after a big

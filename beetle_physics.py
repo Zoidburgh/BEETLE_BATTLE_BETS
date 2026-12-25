@@ -4793,6 +4793,13 @@ def reset_ball_to_spawn(ball):
     ball.visible = True
     ball.save_previous_state()
 
+def _balls_to_spawn():
+    """Match start: every ball in play back to its own spawn point."""
+    for _b in balls:
+        if _b.active:
+            reset_ball_to_spawn(_b)
+            _b.last_render = (None, None, None, None, None, None)
+
 def deactivate_extra_balls():
     """Turn off + clear balls 2/3 (mode switches; MB4 owns the real lifecycle)."""
     for _xb in balls[1:]:
@@ -29264,7 +29271,6 @@ boot_mark("background + late warmups")
 def _host_start_online_match():
     """Host START (lobby button, or the --lanhost auto-start countdown)."""
     global game_state, local_player_id, hazard_seed
-    global donut_mode, x_stage_mode, barbell_mode, figure8_mode, yinyang_mode
     # Go to syncing state - wait for guest to confirm ready
     game_state = GAME_STATE_SYNCING
     input_buffer.is_network_mode = True
@@ -29278,46 +29284,14 @@ def _host_start_online_match():
     # Sync hazard RNG seed so comets/board break are identical on both clients
     hazard_seed = network_manager.random_seed
     print(f"[Game] Host hazard seed: {hazard_seed}")
-    # Reset all arena modes to normal when starting network match (prevents desync)
-    if beetle_ball.active:
-        if ball_last_rendered[0] == 1:
-            num_voxels = ball_cache_size[None]
-            if num_voxels > 0:
-                clear_ball_fast(ball_last_grid_x[0], ball_last_grid_y[0], ball_last_grid_z[0], num_voxels, beetle_ball.color)
-            ball_last_rendered[0] = 0
-        else:
-            clear_ball()
-        simulation.clear_bowl_perimeter()
-        beetle_ball.active = False
-        print("[Game] Beetle ball mode disabled for network sync")
-    if donut_mode:
-        donut_mode = False
-        donut_mode_active[None] = 0
-        print("[Game] Donut mode disabled for network sync")
-    if x_stage_mode:
-        x_stage_mode = False
-        x_stage_mode_active[None] = 0
-        print("[Game] X Stage mode disabled for network sync")
-    if barbell_mode:
-        barbell_mode = False
-        barbell_mode_active[None] = 0
-        print("[Game] Barbell mode disabled for network sync")
-    if figure8_mode:
-        figure8_mode = False
-        figure8_mode_active[None] = 0
-        print("[Game] Figure 8 mode disabled for network sync")
-    if yinyang_mode:
-        yinyang_mode = False
-        yinyang_mode_active[None] = 0
-        print("[Game] Yin-Yang mode disabled for network sync")
-    # Restore normal arena
-    simulation.init_beetle_arena()
-    build_floor_height_cache()
-    renderer.invalidate_static_extract()
+    # Keep the arena that was picked (2026-12-25). This used to fall back to the normal board, from
+    # before the options heartbeat, and only halfway: balls 2-3 stayed, newer arenas kept their
+    # flag. Guests get the arena from the heartbeat on the first online step.
+    _balls_to_spawn()
     _roll_bot_types()  # pick bot types BEFORE reset (its tail applies them)
     reset_match()
     print(f"[Game] Host sent START, waiting for guest sync... Delay: 8 frames")
-    _arena_event("host START (arena re-init)")
+    _arena_event("host START (arena kept)")
 
 
 # --lanhost dev flow (2026-12-17): the host opens its lobby by itself after
@@ -38160,47 +38134,14 @@ try:
                 # Sync hazard RNG seed so comets/board break are identical on both clients
                 hazard_seed = network_manager.random_seed
                 print(f"[Game] Guest hazard seed: {hazard_seed}")
-                # Reset all arena modes to normal when starting network match (prevents desync)
-                if beetle_ball.active:
-                    if ball_last_rendered[0] == 1:
-                        num_voxels = ball_cache_size[None]
-                        if num_voxels > 0:
-                            clear_ball_fast(ball_last_grid_x[0], ball_last_grid_y[0], ball_last_grid_z[0], num_voxels, beetle_ball.color)
-                        ball_last_rendered[0] = 0
-                    else:
-                        clear_ball()
-                    simulation.clear_bowl_perimeter()
-                    beetle_ball.active = False
-                    print("[Game] Beetle ball mode disabled for network sync")
-                if donut_mode:
-                    donut_mode = False
-                    donut_mode_active[None] = 0
-                    print("[Game] Donut mode disabled for network sync")
-                if x_stage_mode:
-                    x_stage_mode = False
-                    x_stage_mode_active[None] = 0
-                    print("[Game] X Stage mode disabled for network sync")
-                if barbell_mode:
-                    barbell_mode = False
-                    barbell_mode_active[None] = 0
-                    print("[Game] Barbell mode disabled for network sync")
-                if figure8_mode:
-                    figure8_mode = False
-                    figure8_mode_active[None] = 0
-                    print("[Game] Figure 8 mode disabled for network sync")
-                if yinyang_mode:
-                    yinyang_mode = False
-                    yinyang_mode_active[None] = 0
-                    print("[Game] Yin-Yang mode disabled for network sync")
-                # Restore normal arena
-                simulation.init_beetle_arena()
-                build_floor_height_cache()
-                renderer.invalidate_static_extract()
+                # Keep our arena: the host's options heartbeat switches it if the host's differs (it
+                # only acts on CHANGES, so arena flags and floor must stay in step here)
+                _balls_to_spawn()
                 reset_match()
                 # Tell host we're ready to sync
                 network_manager.send_sync_ready()
                 print(f"[Game] Guest received START, sent SYNC_READY. Delay: {GUEST_INPUT_DELAY_FRAMES} frames")
-                _arena_event("guest START (arena re-init)")
+                _arena_event("guest START (arena kept)")
 
             if window.GUI.button("LEAVE"):
                 if network_manager:
