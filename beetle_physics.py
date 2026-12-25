@@ -27845,11 +27845,12 @@ auto_follow_enabled = False  # Start with 3rd person camera (press C to toggle)
 
 # 3rd person follow camera settings
 third_person_camera = True  # Toggle for 3rd person follow cam
-camera_distance_level = 5  # Unified distance 1-8, maps to both TP distance and fixed zoom
-_tp_distance_target = 35.0 + 5 * 5.0   # Target third-person distance
-_zoom_target = 0.7 + 5 * 0.1           # Target fixed camera zoom
+camera_distance_level = 6  # Unified distance 1-8, maps to both TP distance and fixed zoom
+_tp_distance_target = 35.0 + 6 * 5.0   # Target third-person distance
+_zoom_target = 0.7 + 6 * 0.1           # Target fixed camera zoom
 THIRD_PERSON_DISTANCE = _tp_distance_target  # Current (smoothed toward target)
 fixed_camera_zoom = _zoom_target              # Current (smoothed toward target)
+TP_CAMERA_RAISE = 4.0  # 3rd person only: camera this much higher at the same angle = your beetle sits lower on screen
 CAM_DIST_LERP = 0.08  # Lerp factor for smooth distance transitions
 
 def apply_camera_distance(level):
@@ -29224,7 +29225,7 @@ try:
             angle = target_beetle.rotation + math.pi / 2
             game_cam_x = target_beetle.x - math.sin(angle) * THIRD_PERSON_DISTANCE
             tp_zoom = THIRD_PERSON_DISTANCE / 60.0
-            game_cam_y = physics_params.get("CAMERA_BASE_HEIGHT", 74.7) * (tp_zoom ** 0.4)
+            game_cam_y = physics_params.get("CAMERA_BASE_HEIGHT", 74.7) * (tp_zoom ** 0.4) + TP_CAMERA_RAISE
             game_cam_z = target_beetle.z + math.cos(angle) * THIRD_PERSON_DISTANCE
             game_cam_pitch = physics_params.get("CAMERA_PITCH", -30.85)
             # Yaw toward beetle
@@ -29344,7 +29345,7 @@ try:
 
         # Height scales with distance (dampened) so camera pulls back at an angle
         tp_zoom = THIRD_PERSON_DISTANCE / 60.0  # Ratio vs default distance
-        target_y = physics_params["CAMERA_BASE_HEIGHT"] * (tp_zoom ** 0.4)
+        target_y = physics_params["CAMERA_BASE_HEIGHT"] * (tp_zoom ** 0.4) + TP_CAMERA_RAISE
         target_pitch = physics_params["CAMERA_PITCH"]
 
         # Death breathing: wait 1 second before moving camera to spawn position
