@@ -3800,6 +3800,13 @@ class Beetle:
         else:
             # Light damping when airborne to allow dramatic tumbling (tunable via slider)
             airborne_damping = physics_params.get("AIRBORNE_DAMPING", 0.98)
+            if getattr(self, 'hit_rock', False):
+                # The leveling spring below needs its matching brake: just enough that a hit
+                # rocks the beetle ONCE and it comes back level without swinging past it
+                # (critical damping). At 0.95 it swung to and fro like a pendulum
+                _wn = math.sqrt(max(physics_params.get("RESTORING_STRENGTH", 35.0),
+                                    physics_params.get("WEAK_RESTORING", 25.0)))
+                airborne_damping = min(airborne_damping, max(0.0, 1.0 - _wn * dt) ** 2)
             self.pitch_velocity *= airborne_damping
             self.roll_velocity *= airborne_damping
 
@@ -23244,7 +23251,7 @@ def _hit_tilt(b, cx, cy, cz, jx, jy, jz):
     below = tips toward it, thrown up at the nose = nose up. Only balls had this before,
     beetles slid back flat (~1 deg, plans/combat_audit_tools/head_snap.py).
     Slider HIT_TILT: 1 = the real amount, 0 = old."""
-    k = physics_params.get("HIT_TILT", 1.0)
+    k = physics_params.get("HIT_TILT", 0.5)
     if k <= 0.0:
         return
     _drawn_shape(b)
@@ -23259,8 +23266,16 @@ def _hit_tilt(b, cx, cy, cz, jx, jy, jz):
     tn, ts = rf * jy - ry * jf, ry * js - rs * jy
     nose = k * tn / max(1.0, sp_nose + tn * tn / max(jf * jf + jy * jy, 1e-6))
     side = k * ts / max(1.0, sp_side + ts * ts / max(js * js + jy * jy, 1e-6))
-    b.pending_pitch += nose * c + side * s            # pitch / roll turn about WORLD z / x
-    b.pending_roll += side * c - nose * s
+    dp, dr = nose * c + side * s, side * c - nose * s   # pitch / roll turn about WORLD z / x
+    # Like the throw up: a hit brings the tilt speed UP TO its value, it does not add to what
+    # an earlier hit in the same clash already gave (one clash = many contacts = piled up)
+    d2 = dp * dp + dr * dr
+    if d2 < 1e-12:
+        return
+    have = ((b.pitch_velocity + b.pending_pitch) * dp + (b.roll_velocity + b.pending_roll) * dr) / d2
+    need = max(0.0, 1.0 - max(0.0, have))
+    b.pending_pitch += dp * need
+    b.pending_roll += dr * need
     b.hit_rock = True
 
 
@@ -27945,7 +27960,7 @@ physics_params = {
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
     "AIR_GRIP": 0.0,  # Drive a beetle keeps once knocked/lifted off the ground (fades out by 0.6 voxels up). 1 = old: full drive up to AIR_GRACE_LIFT
     "LAND_FULLY": 1.0,  # Flat arenas: popped beetles come all the way down. 0 = old (hung up to 1 voxel over the floor). No slider: bug fix
-    "HIT_TILT": 1.0,  # Hits tip the beetle by where they land (rigid body, see _hit_tilt). 1 = real amount, 0 = old (flat slide)
+    "HIT_TILT": 0.5,  # Hits tip the beetle by where they land (rigid body, see _hit_tilt). 1 = real amount, 0 = old (flat slide)
     "HIT_POP_LIMIT": 45.0,  # Fastest a real hit may throw a beetle up. 20 = old: every hard hit rose the same 1.6 voxels
     "HIT_POP": 0.9,  # Real hits also throw the beetle UP: share of the sideways speed it got, more with the horn under it, less on top. 0 = old ram pop
     "HIT_POWER": 2.2,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
@@ -40051,7 +40066,7 @@ try:
         # Real hits throw up as well as back, more with the horn under: 0 = old
         physics_params["HIT_POP"] = window.GUI.slider_float("Hit Pop (0 old)", physics_params.get("HIT_POP", 0.9), 0.0, 2.0)
         physics_params["HIT_POP_LIMIT"] = window.GUI.slider_float("Hit Pop Limit (20 old)", physics_params.get("HIT_POP_LIMIT", 45.0), 20.0, 60.0)
-        physics_params["HIT_TILT"] = window.GUI.slider_float("Hit Tilt (0 old, 1 real)", physics_params.get("HIT_TILT", 1.0), 0.0, 2.0)
+        physics_params["HIT_TILT"] = window.GUI.slider_float("Hit Tilt (0 old, 1 real)", physics_params.get("HIT_TILT", 0.5), 0.0, 2.0)
         # Push power left when knocked off the ground: 0 = none, 1 = old
         physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
