@@ -9732,6 +9732,27 @@ def _drawn_beetle_voxel(i: ti.i32, j: ti.i32, k: ti.i32, o: ti.i32) -> ti.math.v
     return pos + renderer.owner_frac_offset[o]
 
 
+@ti.func
+def _drawn_pose(o):
+    """_drawn_beetle_voxel's transform as (matrix, shift), once per beetle instead of 6
+    sin / cos per voxel: drawn = matrix @ cell + shift."""
+    rr = renderer.owner_rot_residual[o]
+    cy, sy = ti.cos(rr[0]), ti.sin(rr[0])
+    cp, sp = ti.cos(rr[1]), ti.sin(rr[1])
+    cr, sr = ti.cos(rr[2]), ti.sin(rr[2])
+    yaw = ti.Matrix([[cy, 0.0, -sy], [0.0, 1.0, 0.0], [sy, 0.0, cy]])
+    pit = ti.Matrix([[cp, -sp, 0.0], [sp, cp, 0.0], [0.0, 0.0, 1.0]])
+    rol = ti.Matrix([[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]])
+    m = rol @ pit @ yaw
+    pv = renderer.owner_rot_pivot[o]
+    return m, pv - m @ pv + renderer.owner_frac_offset[o]
+
+
+@ti.func
+def _drawn_voxel_at(i, j, k, m, shift):
+    return m @ ti.math.vec3(float(i) - 64.0, float(j), float(k) - 64.0) + shift
+
+
 # HORN-CROSSING CONFIRM: drawn voxels of two beetles near a suspected crossing.
 # Row 0 of each owner = count, rows 1.. = drawn positions.
 _CROSS_VOX_CAP = 3000
@@ -14417,6 +14438,8 @@ def _occupied_scan(world_x, world_z, beetle_color,
         for k in range(z_min, z_max):
             found_in_column = 0
             for j in range(y_min, y_max):
+                if found_in_column == 1:
+                    break
                 vtype = simulation.voxel_type[i, j, k]
                 # Check if voxel belongs to target beetle/ball
                 if simulation.is_ball_color(beetle_color) == 1:  # Any ball
@@ -14445,11 +14468,7 @@ def calculate_occupied_voxels_kernel(world_x: ti.f32, world_z: ti.f32, beetle_co
 
 
 @ti.func
-def _collision_point_scan(color1, color2):
-    """OPTIMIZED: GPU-accelerated O(N+M) collision point calculation using spatial hash.
-    color1/color2: the pair's voxel color ids, used to attribute tip voxels
-    to a side (collision_tips_b1/b2) for the per-type TIP_FACTOR physics.
-    Body shared by the legacy kernel and cluster_pair_kernel."""
+def _collision_reset():
     # Reset collision data
     collision_point_x[None] = 0.0
     collision_point_y[None] = 0.0
@@ -14461,9 +14480,73 @@ def _collision_point_scan(color1, color2):
     collision_has_hook_interiors[None] = 0  # Reset hook interior detection
     collision_has_non_leg[None] = 0  # Reset leg-only classification
 
-    # Scan through overlapping voxel columns
+
+@ti.func
+def _collision_pack_out():
+    # PHASE 4: pack every output so the host reads ONE array (one sync)
+    collision_pack[0] = collision_point_x[None]
+    collision_pack[1] = collision_point_y[None]
+    collision_pack[2] = collision_point_z[None]
+    collision_pack[3] = ti.cast(collision_contact_count[None], ti.f32)
+    collision_pack[4] = ti.cast(collision_has_horn_tips[None], ti.f32)
+    collision_pack[5] = ti.cast(collision_tips_b1[None], ti.f32)
+    collision_pack[6] = ti.cast(collision_tips_b2[None], ti.f32)
+    collision_pack[7] = ti.cast(collision_has_hook_interiors[None], ti.f32)
+    collision_pack[8] = ti.cast(collision_has_non_leg[None], ti.f32)
+
+
+@ti.func
+def _collision_column(vx2, vz2, color1, color2):
+    """One column both beetles stand in: add its voxels to the contact sums and flags."""
     y_scan_start = ti.max(0, int(RENDER_Y_OFFSET) - 5)
     y_scan_end = ti.min(simulation.n_grid, int(RENDER_Y_OFFSET) + 35 + scan_extra_rows[None])
+    for vy_grid in range(y_scan_start, y_scan_end):
+        vtype = simulation.voxel_type[vx2, vy_grid, vz2]
+        if vtype != 0:  # Non-empty voxel
+            # Check if this is a horn tip / stinger / venom voxel (any player)
+            if (simulation.voxel_part[vtype] == simulation.PART_HORN_TIP or
+                    simulation.voxel_part[vtype] == simulation.PART_STINGER or
+                    simulation.voxel_part[vtype] == simulation.PART_VENOM_TIP):
+                collision_has_horn_tips[None] = 1
+                # Attribute the tip to its side of THIS pair (a
+                # bystander's tips set neither flag)
+                _tip_own = simulation.beetle_owner(vtype)
+                if _tip_own >= 0 and _tip_own == simulation.beetle_owner(color1):
+                    collision_tips_b1[None] = 1
+                if _tip_own >= 0 and _tip_own == simulation.beetle_owner(color2):
+                    collision_tips_b2[None] = 1
+
+            # Check if this is a hook interior voxel
+            if vtype == simulation.STAG_HOOK_INTERIOR_BLUE or vtype == simulation.STAG_HOOK_INTERIOR_RED:
+                collision_has_hook_interiors[None] = 1
+
+            # Leg-only classification: does this pair's contact
+            # include any NON-leg voxel of either member? Owner-
+            # filtered (the column scan also sees floor/bystander
+            # voxels — those must not count). Ball voxels count as
+            # non-leg. Leg-only taps get a scaled response.
+            _vown = simulation.beetle_owner(vtype)
+            if ((_vown >= 0 and (_vown == simulation.beetle_owner(color1)
+                                 or _vown == simulation.beetle_owner(color2)))
+                    or simulation.is_ball_voxel(vtype) == 1):
+                _vp2 = simulation.voxel_part[vtype]
+                if _vp2 != simulation.PART_LEGS and _vp2 != simulation.PART_LEG_TIP:
+                    collision_has_non_leg[None] = 1
+
+            # Accumulate collision position
+            ti.atomic_add(collision_point_x[None], float(vx2) - simulation.n_grid / 2.0)
+            ti.atomic_add(collision_point_z[None], float(vz2) - simulation.n_grid / 2.0)
+            ti.atomic_add(collision_point_y[None], float(vy_grid) - RENDER_Y_OFFSET)
+            ti.atomic_add(collision_contact_count[None], 1)
+
+
+@ti.func
+def _collision_point_scan(color1, color2):
+    """OPTIMIZED: GPU-accelerated O(N+M) collision point calculation using spatial hash.
+    color1/color2: the pair's voxel color ids, used to attribute tip voxels
+    to a side (collision_tips_b1/b2) for the per-type TIP_FACTOR physics.
+    Body shared by the legacy kernel and cluster_pair_kernel."""
+    _collision_reset()
 
     # PHASE 1: Mark beetle1 occupied XZ positions in spatial hash (O(N) operation)
     # OPTIMIZATION: Direct indexing since n_grid=128 matches hash size exactly
@@ -14481,45 +14564,7 @@ def _collision_point_scan(color1, color2):
         # Direct lookup (no modulo needed since grid is exactly 128x128)
         # Check if this XZ position overlaps with beetle1
         if collision_spatial_hash[vx2, vz2] == 1:
-            # Confirmed overlap - scan vertically to find all contact heights
-            for vy_grid in range(y_scan_start, y_scan_end):
-                vtype = simulation.voxel_type[vx2, vy_grid, vz2]
-                if vtype != 0:  # Non-empty voxel
-                    # Check if this is a horn tip / stinger / venom voxel (any player)
-                    if (simulation.voxel_part[vtype] == simulation.PART_HORN_TIP or
-                            simulation.voxel_part[vtype] == simulation.PART_STINGER or
-                            simulation.voxel_part[vtype] == simulation.PART_VENOM_TIP):
-                        collision_has_horn_tips[None] = 1
-                        # Attribute the tip to its side of THIS pair (a
-                        # bystander's tips set neither flag)
-                        _tip_own = simulation.beetle_owner(vtype)
-                        if _tip_own >= 0 and _tip_own == simulation.beetle_owner(color1):
-                            collision_tips_b1[None] = 1
-                        if _tip_own >= 0 and _tip_own == simulation.beetle_owner(color2):
-                            collision_tips_b2[None] = 1
-
-                    # Check if this is a hook interior voxel
-                    if vtype == simulation.STAG_HOOK_INTERIOR_BLUE or vtype == simulation.STAG_HOOK_INTERIOR_RED:
-                        collision_has_hook_interiors[None] = 1
-
-                    # Leg-only classification: does this pair's contact
-                    # include any NON-leg voxel of either member? Owner-
-                    # filtered (the column scan also sees floor/bystander
-                    # voxels — those must not count). Ball voxels count as
-                    # non-leg. Leg-only taps get a scaled response.
-                    _vown = simulation.beetle_owner(vtype)
-                    if ((_vown >= 0 and (_vown == simulation.beetle_owner(color1)
-                                         or _vown == simulation.beetle_owner(color2)))
-                            or simulation.is_ball_voxel(vtype) == 1):
-                        _vp2 = simulation.voxel_part[vtype]
-                        if _vp2 != simulation.PART_LEGS and _vp2 != simulation.PART_LEG_TIP:
-                            collision_has_non_leg[None] = 1
-
-                    # Accumulate collision position
-                    ti.atomic_add(collision_point_x[None], float(vx2) - simulation.n_grid / 2.0)
-                    ti.atomic_add(collision_point_z[None], float(vz2) - simulation.n_grid / 2.0)
-                    ti.atomic_add(collision_point_y[None], float(vy_grid) - RENDER_Y_OFFSET)
-                    ti.atomic_add(collision_contact_count[None], 1)
+            _collision_column(vx2, vz2, color1, color2)
 
     # PHASE 3: Clear spatial hash for next frame (O(N) operation)
     # OPTIMIZATION: Direct indexing since n_grid=128 matches hash size exactly
@@ -14528,16 +14573,7 @@ def _collision_point_scan(color1, color2):
         vz1 = beetle1_occupied_z[i]
         collision_spatial_hash[vx1, vz1] = 0  # Reset
 
-    # PHASE 4: pack every output so the host reads ONE array (one sync)
-    collision_pack[0] = collision_point_x[None]
-    collision_pack[1] = collision_point_y[None]
-    collision_pack[2] = collision_point_z[None]
-    collision_pack[3] = ti.cast(collision_contact_count[None], ti.f32)
-    collision_pack[4] = ti.cast(collision_has_horn_tips[None], ti.f32)
-    collision_pack[5] = ti.cast(collision_tips_b1[None], ti.f32)
-    collision_pack[6] = ti.cast(collision_tips_b2[None], ti.f32)
-    collision_pack[7] = ti.cast(collision_has_hook_interiors[None], ti.f32)
-    collision_pack[8] = ti.cast(collision_has_non_leg[None], ti.f32)
+    _collision_pack_out()
 
 
 @ti.kernel
@@ -14576,9 +14612,34 @@ cluster_batch_pack = ti.field(ti.f32, shape=(MAX_COLLISION_PAIRS, 17))  # 0-8 cl
 @ti.kernel
 def cluster_pair_kernel_row(x1: ti.f32, z1: ti.f32, c1: ti.i32,
                             x2: ti.f32, z2: ti.f32, c2: ti.i32, row: ti.i32):
-    _occupied_scan(x1, z1, c1, beetle1_occupied_x, beetle1_occupied_z, beetle1_occupied_count)
-    _occupied_scan(x2, z2, c2, beetle2_occupied_x, beetle2_occupied_z, beetle2_occupied_count)
-    _collision_point_scan(c1, c2)
+    # Same sums as cluster_pair_kernel, but only over the columns both 40 x 40 windows
+    # share, on one thread: listing every column of both beetles first took most of the time
+    _collision_reset()
+    n = simulation.n_grid
+    ax, az = int(x1 + n / 2.0), int(z1 + n / 2.0)
+    bx, bz = int(x2 + n / 2.0), int(z2 + n / 2.0)
+    y0 = ti.max(0, int(RENDER_Y_OFFSET) - 5)
+    y1 = ti.min(n, int(RENDER_Y_OFFSET) + 30 + scan_extra_rows[None])
+    own1, own2 = simulation.beetle_owner(c1), simulation.beetle_owner(c2)
+    ti.loop_config(serialize=True)
+    for i in range(ti.max(0, ti.max(ax, bx) - 20), ti.min(n, ti.min(ax, bx) + 20)):
+        for k in range(ti.max(0, ti.max(az, bz) - 20), ti.min(n, ti.min(az, bz) + 20)):
+            in1, in2 = 0, 0
+            for j in range(y0, y1):
+                v = simulation.voxel_type[i, j, k]
+                if v != 0:
+                    o = simulation.beetle_owner(v)
+                    if v == simulation.STINGER_TIP_BLACK:
+                        in1, in2 = 1, 1
+                    if (own1 >= 0 and o == own1) or v == c1:
+                        in1 = 1
+                    if (own2 >= 0 and o == own2) or v == c2:
+                        in2 = 1
+                    if in1 + in2 == 2:
+                        break
+            if in1 + in2 == 2:
+                _collision_column(i, k, c1, c2)
+    _collision_pack_out()
     for q in range(9):
         cluster_batch_pack[row, q] = collision_pack[q]
 
@@ -14596,19 +14657,22 @@ CONTACT_SURFACE_RADIUS = 4.0   # surface patch size: 3-4 best, 6+ drifts back to
 def contact_surface_kernel_row(o1: ti.i32, o2: ti.i32, x0: ti.i32, x1: ti.i32, y0: ti.i32, y1: ti.i32,
                                z0: ti.i32, z1: ti.i32, rad: ti.f32, row: ti.i32):
     lim = simulation.n_grid - 1
+    m1, t1 = _drawn_pose(o1)
+    m2, t2 = _drawn_pose(o2)
     csum = ti.math.vec3(0.0, 0.0, 0.0)
     cnt = 0
+    ti.loop_config(serialize=True)
     for i in range(ti.max(1, x0), ti.min(lim, x1)):
         for j in range(ti.max(1, y0), ti.min(lim, y1)):
             for k in range(ti.max(1, z0), ti.min(lim, z1)):
                 if simulation.beetle_owner(simulation.voxel_type[i, j, k]) == o1:
-                    p1 = _drawn_beetle_voxel(i, j, k, o1)
+                    p1 = _drawn_voxel_at(i, j, k, m1, t1)
                     for nb in range(27):
                         a = i + nb % 3 - 1
                         b = j + (nb // 3) % 3 - 1
                         c = k + nb // 9 - 1
                         if simulation.beetle_owner(simulation.voxel_type[a, b, c]) == o2:
-                            p2 = _drawn_beetle_voxel(a, b, c, o2)
+                            p2 = _drawn_voxel_at(a, b, c, m2, t2)
                             d = p1 - p2
                             if d.dot(d) <= 1.44:
                                 csum += 0.5 * (p1 + p2)
@@ -14622,12 +14686,13 @@ def contact_surface_kernel_row(o1: ti.i32, o2: ti.i32, x0: ti.i32, x1: ti.i32, y
     by = int(cp[1] - rad) - 1
     bz = int(cp[2] + 64.0 - rad) - 1
     side = int(2.0 * rad) + 4
+    ti.loop_config(serialize=True)
     for i in range(ti.max(0, bx), ti.min(lim, bx + side) + 1):
         for j in range(ti.max(0, by), ti.min(lim, by + side) + 1):
             for k in range(ti.max(0, bz), ti.min(lim, bz + side) + 1):
                 o = simulation.beetle_owner(simulation.voxel_type[i, j, k])
                 if cnt > 0 and (o == o1 or o == o2):
-                    p = _drawn_beetle_voxel(i, j, k, o)
+                    p = _drawn_voxel_at(i, j, k, m1, t1) if o == o1 else _drawn_voxel_at(i, j, k, m2, t2)
                     d = p - cp
                     if d.dot(d) < rad * rad:
                         if o == o1:
@@ -14645,17 +14710,18 @@ def contact_surface_kernel_row(o1: ti.i32, o2: ti.i32, x0: ti.i32, x1: ti.i32, y
     touch = 2.0 * renderer.VOXEL_RADIUS * renderer.beetle_voxel_scale[None]
     hx = dirv[0] / ti.max(hl, 1e-6)
     hz = dirv[2] / ti.max(hl, 1e-6)
+    ti.loop_config(serialize=True)
     for i in range(ti.max(1, x0), ti.min(lim, x1)):
         for j in range(ti.max(1, y0), ti.min(lim, y1)):
             for k in range(ti.max(1, z0), ti.min(lim, z1)):
                 if hl > 0.05 and simulation.beetle_owner(simulation.voxel_type[i, j, k]) == o1:
-                    p1 = _drawn_beetle_voxel(i, j, k, o1)
+                    p1 = _drawn_voxel_at(i, j, k, m1, t1)
                     for nb in range(27):
                         a = i + nb % 3 - 1
                         b = j + (nb // 3) % 3 - 1
                         c = k + nb // 9 - 1
                         if simulation.beetle_owner(simulation.voxel_type[a, b, c]) == o2:
-                            d = p1 - _drawn_beetle_voxel(a, b, c, o2)
+                            d = p1 - _drawn_voxel_at(a, b, c, m2, t2)
                             dd = d.dot(d)
                             if dd < touch * touch:
                                 along = d[0] * hx + d[2] * hz
@@ -23394,11 +23460,20 @@ def _crossing_is_real(b1, b2, s1, s2, prev, now1, now2, i, j, frac):
     k2 = ((np.maximum(p2, e2) >= np.minimum(p1, e1).min(0) - touch)
           & (np.minimum(p2, e2) <= np.maximum(p1, e1).max(0) + touch)).all(1)
     p1, d1, p2, d2 = p1[k1], d1[k1], p2[k2], d2[k2]
-    for n in range(0, len(p1), 256):
-        r0 = p1[n:n + 256, None] - p2[None]
-        dv = d1[n:n + 256, None] - d2[None]
-        u = np.clip(-(r0 * dv).sum(2) / np.maximum((dv * dv).sum(2), 1e-9), 0.0, 1.0)
-        if len(p2) and (((r0 + dv * u[..., None]) ** 2).sum(2) <= touch * touch).any():
+    if len(p1) == 0 or len(p2) == 0:
+        return False
+    # Only pairs whose swept boxes come within touch distance can meet: the exact test on
+    # ALL pairs took ~10 ms for 300 x 300 voxels (one frame of 12 ms per crossing)
+    ok = np.ones((len(p1), len(p2)), dtype=bool)
+    for ax in range(3):
+        ok &= (np.abs((p1[:, ax] + 0.5 * d1[:, ax])[:, None] - (p2[:, ax] + 0.5 * d2[:, ax])[None])
+               <= (0.5 * np.abs(d1[:, ax]))[:, None] + (0.5 * np.abs(d2[:, ax]))[None] + touch + 1e-9)
+    ia, ib = np.nonzero(ok)
+    for n in range(0, len(ia), 4096):   # in portions: the first hit settles it
+        a, b = ia[n:n + 4096], ib[n:n + 4096]
+        r0, dv = p1[a] - p2[b], d1[a] - d2[b]
+        u = np.clip(-(r0 * dv).sum(1) / np.maximum((dv * dv).sum(1), 1e-9), 0.0, 1.0)
+        if (((r0 + dv * u[:, None]) ** 2).sum(1) <= touch * touch).any():
             return True
     return False
 
