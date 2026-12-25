@@ -47,7 +47,9 @@ Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44
    d. scene.particles 1.5 + scene.mesh 1.4 + present 2.5: Taichi / GPU cost, only smaller buffers help. Look last.
 6. Venom DIRECT hits: BUILT 2026-12-26, awaiting user test. Tipped 90 deg off course on average (up to straight at the shooter),
    depending on the victim's facing; now always away from the shot, same strength (venom_tip.py). Slider Venom Tip, 0 = old.
-   Same old rule still in: bombardier DIRECT spray (pitch / roll swapped), bomb / mine / UFO / tornado-type tips. Ask before changing.
+   Bombardier spray + bomb, mine, comet, tornado, sandstorm, UFO, respawn wind: BUILT 2026-12-26 too, awaiting user test. Same fault,
+   same fix (_tip_away); same tilt strength in the sim (hazard_tip.py). Tornado scaled by TORNADO_TIP_SHARE 0.55 to keep its old tilt
+   (beetles ride ~2-3 voxels lower in the sim). Sliders: Venom / Spray Tip, Bomb / Hazard Tip, 0 = old. UFO not seen hitting in a bot run yet.
 7. User 2026-12-26: Horn Push stickiness no issue now, Hercules spin not so bad now, grip after a hit ok unless a clear bug shows up.
    Left for later: edges (front floating when backing over an edge), feet sinking on Saddle.
 8. Look of the splats on slopes (step 4 of weapon_ground_plan.md): only if the user sees a problem.
