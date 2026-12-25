@@ -12,8 +12,11 @@ def new(x,z,r):
 def step(b,hold,turn=0.):
     b.rotation+=turn; b.forward_bonus=1.5
     if hold and not b.airborne_h: b.vx,b.vz=hold*math.cos(b.rotation),hold*math.sin(b.rotation)
-    b.update_physics(DT); s=TS(b)
+    b.update_physics(DT)
+    if ns.get('_legs_on_slope') and hasattr(b,'_own_v0'): ns['_legs_on_slope'](b,DT)
+    s=TS(b)
     if s is None: return False
+    b._stood_gx,b._stood_gz=s[1],s[2]
     b.slope_gx,b.slope_gz=s[1],s[2]; p,q=math.atan(s[1]),-math.atan(s[2]); f=getattr(b,'_f',(p,q)); b.pitch+=p-f[0]; b.roll+=q-f[1]; b._f=(p,q); b.slope_pitch,b.slope_roll=p,q
     c=clear(b); b.air_gap=max(0.,c-.5); b.ground_vy=ns['_ground_rise'](b) if b.air_gap<=1. else 0.; ns['_update_feet_off'](b,True)
     if c<.5: b.y+=min(.5-c,1.2); b.vy=max(b.vy,ns['_ground_rise'](b)); b.on_ground=True

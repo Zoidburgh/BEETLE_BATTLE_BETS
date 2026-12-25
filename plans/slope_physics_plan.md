@@ -34,6 +34,13 @@ because our drive is not weakened by steepness. Now 45 -> 7, 60 -> 1, 68 -> -5 (
 Also built: tumbling beetles (hit tilt > 28.6) no longer copy the ground's turn. User OK'd: hit tip on slopes, leg speed.
 Still open: standing beetle turns 15-24 deg in a step when a foot crosses a rim; ~7 s hitch in net_prologue (11-21 ms).
 
+**Step 4 fix 2026-12-25 (user: "when i run up the half pipe i pop off the ground"), awaiting retest.** Letting go of a charge / reversing /
+a horn stopped by the wall cut the sideways speed but the climb went on alone: off the wall ~13-17 steps without grip.
+Now _legs_on_slope: legs push along the slope, slowing down slows the climb too. run_up_wall.py (args: slope speed 0/1, arena):
+rhino full charge, let go / reverse at z 31-36: 17-18 steps thrown -> 0 (old feel also 0).
+Still different from old: going over the TOP of the wall at full charge keeps the climb (vy 12 instead of -2), and full-charge
+turns on the wall are still partly counted as thrown (~3-20 steps). Ask the user before changing: a real halfpipe launches you.
+
 ## Build now, in this order (one commit + one user test each; flat arenas must stay step-for-step identical)
 1. **Low-ground clamp (code).** beetle_collision MIN_Y = 0.5: any touching beetle under y 0.5 is set to 0.5 with vy = 0. Ground goes to
    -2 on crater, dunes, saddle: there every contact lifts the beetle ~1 voxel and kills its hit pop. Use the beetle's own floor.

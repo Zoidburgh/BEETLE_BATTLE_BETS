@@ -22771,6 +22771,24 @@ def _ground_rise(b):
     return k * a
 
 
+def _legs_on_slope(b, dt):
+    """The legs (drive, grip, turning, a horn stopped by the wall) push ALONG the
+    slope: losing sideways speed while standing loses the climb that came with it.
+    Without this the climb went on alone and the beetle floated off the wall it was
+    running up (halfpipe: 1.6 voxels, 20 steps without grip). Hits are not legs, and
+    a crest (the slope changing, not the speed) still lets go. Before the new slope
+    is read: b.slope_g* is the ground it stood on."""
+    v0 = getattr(b, '_own_v0', None)
+    k = physics_params.get("SLOPE_SPEED", 1.0)
+    if (v0 is None or k <= 0.0 or not TERRAIN_ON or b.horn_type == "ball" or not getattr(b, '_ts_ok', False)
+            or getattr(b, 'feet_off', False) or getattr(b, 'feet_lift', 0.0) > 0.15 or _vy_on_ground(b) > 1.0):
+        return
+    d = k * (getattr(b, '_stood_gx', 0.0) * (b.vx - v0[0]) + getattr(b, '_stood_gz', 0.0) * (b.vz - v0[1]))
+    if d < 0.0:                      # (gaining height speed is the contact's job)
+        b.vy += d
+        b.y += d * dt                # this step's move already used the old climb
+
+
 def _vy_on_ground(b):
     """Vertical speed as seen from the ground the beetle stands on (its plain vy in
     the air and on flat arenas): running up a slope is not being thrown up."""
@@ -30061,6 +30079,8 @@ try:
         # type changes, respawns and live Weight/Inertia slider edits always
         # land (12 plain attr writes — negligible)
         apply_weight_to_beetles()
+        for _ob in beetles[:active_player_count]:
+            _ob._own_v0 = (_ob.vx, _ob.vz)   # speed before its own legs act this step (_legs_on_slope)
         for slot in range(active_player_count):
             beetle = beetles[slot]
             p_inputs = frame_inputs[slot]
@@ -34145,6 +34165,8 @@ try:
                             and not (_hhit > HORN_TERRAIN_MAX_TILT and physics_params.get("SLOPE_FIXES", 1.0) >= 0.5)):
                         _tb.pitch += _tb.slope_pitch - _sfp[0]
                         _tb.roll += _tb.slope_roll - _sfp[1]
+                    _legs_on_slope(_tb, PHYSICS_TIMESTEP)
+                    _tb._stood_gx, _tb._stood_gz = _tgx, _tgz
                     _tb._slope_follow_src = _ssrc
                     _tb._slope_follow_prev = (_tb.slope_pitch, _tb.slope_roll) if _grounded else None
                     terrain_diag['samples'] += 1
