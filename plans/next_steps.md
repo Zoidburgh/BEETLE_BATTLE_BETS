@@ -10,10 +10,11 @@ Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44
    Also FIXED: leaving a lobby really leaves it (the call missed the lobby id; tested against real Steam, not yet with a friend).
    Suspect, not verified (needs 2 PCs): _on_lobby_changed reads args[2] as the change type, the library passes
    (lobby, user, changer, state) = a guest whose game crashes in a 3-4P match may never be removed.
-2. Edge tipping (fl_tipping): BUILT, awaiting a log. Scans ~1.6-2.1 -> ~0.5 ms per tipping beetle per step, same results (tip_ab.py).
+2. Edge tipping (fl_tipping): DONE (log 214434, falls felt fine). ~1.6-2.1 -> ~0.5 ms per tipping beetle per step (tip_ab.py).
    Cause: field.to_numpy() costs ~0.2 ms however small the field (wakes all threads); read_small() ~0.1. Also used for the
    floor / clash readbacks every step. from_numpy() uploads of small fields: not looked at yet, probably the same.
-3. Slope ground check (fl_beetles): ~2-4 ms per frame on slopes, ~1 flat. No feel change.
+3. Slope ground check (fl_beetles): BUILT, awaiting a log. Ground scan 0.73 -> 0.12 ms per step (31 kernel arguments -> one array,
+   4 readbacks -> 0), feet + horn maths ~60 -> ~38 us per beetle (slope_ab.py). Next same kind: bc_batch (~1 ms, max 2).
 4. Big clashes (bc_response): DONE (log 213259, 4 rhinos: worst pair 0.48 ms, was 11.7; worst frame 3.5, was 16.4). Contact measuring 0.8 -> 0.5 ms per touching pair, horn-crossing check
    worst case about halved, 7.4 -> 3.5 ms in 400 random cases (clash_ab.py). Left: ~0.4 ms Python per touching pair.
 5. Drawing is now the largest part of a frame (~10-13 ms): look for savings.

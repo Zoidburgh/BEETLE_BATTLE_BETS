@@ -1,7 +1,7 @@
 """Contact measuring of touching beetles (cluster + surface kernels): result + time on real shapes.
 python clash_ab.py <source.py> <out.npy>, then compare two outputs."""
-import sys,os,ast,time; sys.path.insert(0,os.getcwd()); SRC,OUT=sys.argv[1:3]; T='plans/combat_audit_tools'; sys.argv=['x',T]
-exec(open(T+'/sim.py').read()); import taichi as ti, simulation, renderer
+import sys,os,ast,time; sys.path.insert(0,os.getcwd()); SRC_,OUT=sys.argv[1:3]; T='plans/combat_audit_tools'; sys.argv=['x',T]
+exec(open(T+'/sim.py').read()); SRC=SRC_; import taichi as ti, simulation, renderer
 s_=open(SRC,encoding='utf-8').read(); t=ast.parse(s_); G=dict(ti=ti,np=np,simulation=simulation,renderer=renderer,math=math,sys=sys)
 want={'_drawn_beetle_voxel','_drawn_pose','_drawn_voxel_at','contact_surface_kernel_row','cluster_pair_kernel_row','_occupied_scan','_collision_point_scan','_collision_reset','_collision_pack_out','_collision_column','cluster_batch_pack','collision_pack','CONTACT_SURFACE_RADIUS','RENDER_Y_OFFSET','MAX_COLLISION_PAIRS','MAX_OCCUPIED_VOXELS','scan_extra_rows','collision_spatial_hash'}
 for n in t.body:

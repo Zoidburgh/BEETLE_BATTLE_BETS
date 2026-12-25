@@ -1,7 +1,7 @@
 """Edge tipping kernels: results + time on real shapes at the rim of several arena kinds.
 python tip_ab.py <source.py> <out.npz>, then compare two outputs."""
-import sys,os,ast,time; sys.path.insert(0,os.getcwd()); SRC,OUT=sys.argv[1:3]; T='plans/combat_audit_tools'; sys.argv=['x',T]
-exec(open(T+'/sim.py').read()); import taichi as ti, simulation, renderer, builtins
+import sys,os,ast,time; sys.path.insert(0,os.getcwd()); SRC_,OUT=sys.argv[1:3]; T='plans/combat_audit_tools'; sys.argv=['x',T]
+exec(open(T+'/sim.py').read()); SRC=SRC_; import taichi as ti, simulation, renderer, builtins
 t=ast.parse(open(SRC,encoding='utf-8').read()); G=dict(ti=ti,np=np,simulation=simulation,renderer=renderer,math=math,sys=sys,os=os,time=time); D={}
 for n in t.body:
     if isinstance(n,(ast.FunctionDef,ast.ClassDef)): D.setdefault(n.name,[]).append(n)

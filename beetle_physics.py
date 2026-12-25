@@ -7617,8 +7617,9 @@ edge_lip_time = [0.0] * 4      # per slot: seconds tipping (hinge window)
 TIP_TRACE = '--notiptrace' not in sys.argv  # ON while the lip hinge is being tuned (rows only while tipping)
 # CLIP TRACE - TEMPORARY (2026-12-24, user: body/horn clipping inside the funnel).
 # Rows only on terrain, only when a voxel center is INSIDE the ground (body /
-# legs / tips: clear < 0; horn zone: hclear < 0). Remove once the cause is fixed
-CLIP_TRACE = True
+# legs / tips: clear < 0; horn zone: hclear < 0). Off since 2026-12-25 (it wrote a
+# file during the match); --cliptrace turns it on
+CLIP_TRACE = '--cliptrace' in sys.argv
 _clip_trace_rows = []
 _clip_trace_header_done = False
 
@@ -9179,19 +9180,36 @@ def probe_floor_contact(b):
     return _fy
 
 
+_ts_src = _ts_ext_src = None   # the arrays the lists below were made from
+_ts_rows = _ts_ext_rows = None
+
+
+def _terrain_lists():
+    """floor_height_np / floor_height_ext_np as plain lists: terrain_sample reads 4 single
+    heights ~200 times per step, and one numpy element costs several list reads."""
+    global _ts_src, _ts_ext_src, _ts_rows, _ts_ext_rows
+    _ts_src, _ts_ext_src = floor_height_np, floor_height_ext_np
+    _ts_rows, _ts_ext_rows = _ts_src.tolist(), _ts_ext_src.tolist()
+
+
 def terrain_sample(x, z):
     """Bilinear floor height at world (x, z) (cell centers at i - 63.5)."""
+    if _ts_src is not floor_height_np or _ts_ext_src is not floor_height_ext_np:
+        _terrain_lists()   # the arena changed (build_floor_height_cache makes new arrays)
     fx = x + 63.5
     fz = z + 63.5
-    i0 = max(0, min(126, int(math.floor(fx))))
-    k0 = max(0, min(126, int(math.floor(fz))))
-    tx = max(0.0, min(1.0, fx - i0))
-    tz = max(0.0, min(1.0, fz - k0))
-    h00 = floor_height_np[i0, k0]
-    h10 = floor_height_np[i0 + 1, k0]
-    h01 = floor_height_np[i0, k0 + 1]
-    h11 = floor_height_np[i0 + 1, k0 + 1]
-    if min(h00, h10, h01, h11) < -500.0:
+    i0 = int(fx)           # (below 0 both roundings end at 0)
+    k0 = int(fz)
+    i0 = 0 if i0 < 0 else 126 if i0 > 126 else i0
+    k0 = 0 if k0 < 0 else 126 if k0 > 126 else k0
+    tx = fx - i0
+    tz = fz - k0
+    tx = 0.0 if tx < 0.0 else 1.0 if tx > 1.0 else tx
+    tz = 0.0 if tz < 0.0 else 1.0 if tz > 1.0 else tz
+    r0, r1 = _ts_rows[i0], _ts_rows[i0 + 1]
+    h00, h01 = r0[k0], r0[k0 + 1]
+    h10, h11 = r1[k0], r1[k0 + 1]
+    if h00 < -500.0 or h10 < -500.0 or h01 < -500.0 or h11 < -500.0:
         # next to a missing cell: the missing cells take the arena's ground
         # CONTINUED past the edge (unmasked map) - the rim is the real surface
         # there. (Was: the average of the cells that exist - on a steep edge that
@@ -9200,13 +9218,13 @@ def terrain_sample(x, z):
         if max(h00, h10, h01, h11) < -500.0:
             return float(max(h00, h10, h01, h11))
         if h00 < -500.0:
-            h00 = float(floor_height_ext_np[i0, k0])
+            h00 = _ts_ext_rows[i0][k0]
         if h10 < -500.0:
-            h10 = float(floor_height_ext_np[i0 + 1, k0])
+            h10 = _ts_ext_rows[i0 + 1][k0]
         if h01 < -500.0:
-            h01 = float(floor_height_ext_np[i0, k0 + 1])
+            h01 = _ts_ext_rows[i0][k0 + 1]
         if h11 < -500.0:
-            h11 = float(floor_height_ext_np[i0 + 1, k0 + 1])
+            h11 = _ts_ext_rows[i0 + 1][k0 + 1]
     return float((h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz)
 
 
@@ -13491,12 +13509,10 @@ lip_point_kernels = [make_lip_point_kernel(_s) for _s in range(4)]
 # make_lowest_point_kernel, same rotation math, so results are identical.
 # Inner loops sit under a runtime mask branch (serial) — deliberate: we are
 # batching the launch overhead, not parallelizing the work.
-lowest_point_batch = ti.field(dtype=ti.f32, shape=4)
-# TERRAIN: min clearance of any body/leg/tip voxel above the ground under it,
-# and which part set it (0 body, 1 leg, 2 leg tip; -1 none = all over the void)
-lowest_clear_batch = ti.field(dtype=ti.f32, shape=4)
-lowest_clear_part = ti.field(dtype=ti.i32, shape=4)
-lowest_horn_clear = ti.field(dtype=ti.f32, shape=4)  # CLIP TRACE (temporary): horn-zone clearance, measured only
+# lowest_point_batch(...) -> 4 x 4 numbers. Per slot:
+# 0 lowest y; TERRAIN: 1 min clearance of any body/leg/tip voxel above the ground under it,
+# 2 which part set it (0 body, 1 leg, 2 leg tip; -1 none = all over the void),
+# 3 CLIP TRACE (--cliptrace): horn-zone clearance, measured only
 
 
 @ti.func
@@ -13555,52 +13571,26 @@ def make_lowest_point_batch_kernel():
     _tpe = [g['leg_tip_end_idx'] for g in _g]
 
     @ti.kernel
-    def lowest_point_batch_k(need_mask: ti.i32,
-                             y0: ti.f32, r0: ti.f32, p0: ti.f32, q0: ti.f32,
-                             y1: ti.f32, r1: ti.f32, p1: ti.f32, q1: ti.f32,
-                             y2: ti.f32, r2: ti.f32, p2: ti.f32, q2: ti.f32,
-                             y3: ti.f32, r3: ti.f32, p3: ti.f32, q3: ti.f32,
-                             x0: ti.f32, z0: ti.f32, x1: ti.f32, z1: ti.f32,
-                             x2: ti.f32, z2: ti.f32, x3: ti.f32, z3: ti.f32,
-                             h0: ti.i32, h1: ti.i32, h2: ti.i32, h3: ti.i32, terrain: ti.i32,
-                             horn_air: ti.i32):
-        for s in range(4):
-            lowest_point_batch[s] = 9999.0
-            lowest_clear_batch[s] = 9999.0
-            lowest_clear_part[s] = -1
-            lowest_horn_clear[s] = 9999.0
+    def lowest_point_batch_k(a: ti.types.ndarray(), out: ti.types.ndarray()):
+        """a = y, rotation, pitch, roll per slot (16), x, z per slot (8), horn type per slot (4),
+        need mask, terrain, horn-in-air mask. ONE array: 31 separate arguments cost more
+        to hand over than the whole scan."""
+        need_mask = int(a[28])
+        terrain = int(a[29])
+        horn_air = int(a[30])
+        for s in ti.static(range(4)):
+            out[s, 0] = 9999.0
+            out[s, 1] = 9999.0
+            out[s, 2] = -1.0
+            out[s, 3] = 9999.0
         for slot in ti.static(range(4)):
-            wy = y0
-            rot = r0
-            pit = p0
-            rol = q0
-            wx = x0
-            wz = z0
-            hty = h0
-            if ti.static(slot == 1):
-                wy = y1
-                rot = r1
-                pit = p1
-                rol = q1
-                wx = x1
-                wz = z1
-                hty = h1
-            if ti.static(slot == 2):
-                wy = y2
-                rot = r2
-                pit = p2
-                rol = q2
-                wx = x2
-                wz = z2
-                hty = h2
-            if ti.static(slot == 3):
-                wy = y3
-                rot = r3
-                pit = p3
-                rol = q3
-                wx = x3
-                wz = z3
-                hty = h3
+            wy = a[slot * 4]
+            rot = a[slot * 4 + 1]
+            pit = a[slot * 4 + 2]
+            rol = a[slot * 4 + 3]
+            wx = a[16 + slot * 2]
+            wz = a[17 + slot * 2]
+            hty = int(a[24 + slot])
             if (need_mask & ti.static(1 << slot)) != 0:
                 base_y = int(wy)
                 cos_yaw = ti.cos(rot)
@@ -13704,14 +13694,20 @@ def make_lowest_point_batch_kernel():
                                     clear = c_
                                     cpart = 2
 
-                lowest_point_batch[slot] = lowest_y
-                lowest_clear_batch[slot] = clear
-                lowest_clear_part[slot] = cpart
-                lowest_horn_clear[slot] = hclear
+                out[slot, 0] = lowest_y
+                out[slot, 1] = clear
+                out[slot, 2] = float(cpart)
+                out[slot, 3] = hclear
 
     return lowest_point_batch_k
 
 lowest_point_batch_kernel = make_lowest_point_batch_kernel()
+
+
+def lowest_point_batch(need_mask, pose, xz, horn_types, terrain, horn_air):
+    out = np.empty((4, 4), dtype=np.float32)
+    lowest_point_batch_kernel(np.array([*pose, *xz, *horn_types, need_mask, terrain, horn_air], dtype=np.float32), out)
+    return out.tolist()
 
 def make_place_beetle_kernel(slot):
     """
@@ -28864,7 +28860,7 @@ _ = read_small(lip_out)
 lip_grid_scan(0.0, 0.0, simulation.BEETLE_BLUE)  # horn-clip grid scan: compile at boot
 _ = read_small(lip_grid)
 _ = read_small(edge_tip_pack)
-for _rs in (lowest_point_batch, lowest_clear_batch, lowest_clear_part, lowest_horn_clear, pair_check_result,
+for _rs in (pair_check_result,
             comet_batch_hit, beetle_stamp_bounds, collision_pack, cluster_batch_pack):
     read_small(_rs)   # one small copy kernel per field: compile at boot
 # FIRST-BOMB spike (2-PC test 2026-12-17: hz_bomb ~130ms + ball_render ~340ms
@@ -28929,7 +28925,7 @@ spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 
 # (boot_time_plan.md 2026-12-17: dropped check_floor_collision — replaced by the
 # numpy probe_floor_height, never called — and calculate_beetle_lowest_point,
 # an alias of lowest_point_kernels[0] already warmed in the per-slot loop)
-lowest_point_batch_kernel(0, *([0.0] * 16), *([0.0] * 8), 0, 0, 0, 0, 0, 0)
+lowest_point_batch(0, [0.0] * 16, [0.0] * 8, [0] * 4, 0, 0)
 clear_ufo_bounded(0.0, -100.0, 0.0)
 place_ufo_kernel(0.0, -100.0, 0.0, 0.0)
 clear_ufo_beam_bounded(0.0, 0.0, 30.0)
@@ -34943,16 +34939,11 @@ try:
                 _ahit = math.hypot(_ab.pitch - _asf[0], _ab.roll - _asf[1]) if _asf is not None else 0.0
                 if not _ab.on_ground or _ahit > HORN_TERRAIN_MAX_TILT:
                     _lp_air |= 1 << _s
-            lowest_point_batch_kernel(_lp_mask, *_lp_args, *_lp_xz, *_lp_ht, 1 if TERRAIN_ON else 0, _lp_air)
-            _lp_np = read_small(lowest_point_batch)
-            if TERRAIN_ON:
-                _lc_np = read_small(lowest_clear_batch)
-                _lcp_np = read_small(lowest_clear_part)
-                _lhc_np = read_small(lowest_horn_clear) if CLIP_TRACE else None
+            _lp_rows = lowest_point_batch(_lp_mask, _lp_args, _lp_xz, _lp_ht, 1 if TERRAIN_ON else 0, _lp_air)
             for _s in _lp_slots:
-                _lp_vals[_s] = float(_lp_np[_s])
-                if TERRAIN_ON and _lcp_np[_s] >= 0:
-                    _lp_clear[_s] = (float(_lc_np[_s]), int(_lcp_np[_s]))
+                _lp_vals[_s] = _lp_rows[_s][0]
+                if TERRAIN_ON and _lp_rows[_s][2] >= 0.0:
+                    _lp_clear[_s] = (_lp_rows[_s][1], int(_lp_rows[_s][2]))
         elif _lp_slots:
             _s = _lp_slots[0]
             # float() wraps: a numpy scalar here (e.g. state-synced values
@@ -35031,7 +35022,7 @@ try:
                             _turned_in = min(_turned_in, 16.0 * (abs(_rb.pitch - _rlast[2]) + abs(_rb.roll - _rlast[3])))
                     _rb._floor_reach = (_reach, _exact, _rb.pitch, _rb.roll)
                     if CLIP_TRACE and _pole_low == 'off':
-                        _clip_trace_step(slot, _lp_clear[slot], float(_lhc_np[slot]),
+                        _clip_trace_step(slot, _lp_clear[slot], _lp_rows[slot][3],
                                          max(0.0, min(floor_surface - lowest_point, 1.2 + _turned_in)),
                                          (_lp_air >> slot) & 1)
                     if (lowest_point < floor_surface and _pole_low != 'off'
