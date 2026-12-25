@@ -24,6 +24,18 @@ pitch -0.7 -> 31.5 in ONE step; 3239 -> 3240 12 deg; (b) a horn already deep sud
 no smoothing on top. Check: no tilt step from the crossing, no lift from a horn that was let in; flat arenas identical (terrain only).
 Crater test otherwise: beetle clips normal (4.4% deep, 5.0% body); game ran 78% speed (WoW open).
 
+
+## SHAPE AUDIT (2026-12-25) - physics legs + horns now measured from the drawn beetle
+Slider "Real Shapes (0 old, 1 feet, 2 all)", default 2. NOT YET TESTED IN GAME.
+Found: back feet 5-7 voxels too far forward on every type but the spider's front pairs; scorpion /
+bombardier missing leg pairs; horn tip too long: atlas 10-13, rhino 5-6, giraffe 3, hercules 3-4;
+scorpion left claw moved the wrong way; hercules top horn turned around the wrong point; tip heights
+rounded to whole voxels. Bodies fine. Left alone: spider fangs (2.4 off), bombardier antennae.
+Tools: shape_audit.py, shape_audit_legs.py, horn_hang.py, shape_fights.py (REAL=0/1/2).
+Fight comparison (shape_fights.py) was still running at this commit.
+NEXT, one at a time: (1) keep the charge when a small gap opens running downhill (shapes do NOT fix
+it: still lost in most diagonal runs from the rim), (2) let downhill gravity raise the speed limit.
+
 ## CURRENT (2026-12-25, user's choice after testing round 1): everything is back EXCEPT the feet-past-edge fix. Game code = 3d7fc87
 In: a-e below + tumbling no-copy, SLOPE_SPEED, legs-on-slope. Out: EDGE_FEET (fd356cf, branch slopes_v2_saved): user thinks it caused
 the issues ("if i back up i float my front body over"). The micro pops running diagonally up walls are therefore back, accepted for now.

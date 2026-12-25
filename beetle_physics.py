@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -8750,6 +8750,9 @@ HORN_UNDERSIDE_HANG = {0: 2.9, 1: 2.1, 2: 3.5, 3: 3.1, 4: 2.5, 5: 2.5, 7: 2.5}  
 # + this much per prong voxel above 3 (measured over shaft 8-15 x prong 3-6: shaft length never
 # mattered; prong length does for the rhino + stag, whose prongs are the hanging parts)
 HORN_UNDERSIDE_HANG_PER_PRONG = {0: 0.2, 1: 0.33}
+# Same, below the lines measured from the drawn horn (REAL_SHAPES 2): no growth with prong
+# length left, the lines themselves follow it (plans/combat_audit_tools/horn_hang.py)
+HORN_UNDERSIDE_HANG_REAL = {0: 2.1, 1: 2.0, 2: 3.3, 3: 2.9, 4: 3.0, 5: 2.5, 7: 1.9}
 
 
 FEET_LINE_SPREAD = 1.0        # voxels (rms): feet closer than this to ONE LINE can't show a slope across it
@@ -8883,6 +8886,8 @@ def horn_terrain_contact(b, rest_y):
     _hid = getattr(b, 'horn_type_id', 0)
     _hang = (HORN_UNDERSIDE_HANG.get(_hid, 2.5)                          # the horn's underside, not its middle
              + HORN_UNDERSIDE_HANG_PER_PRONG.get(_hid, 0.0) * max(0.0, float(getattr(b, 'horn_prong_len', 3)) - 3.0))
+    if physics_params.get("REAL_SHAPES", 2.0) >= 1.5:
+        _hang = HORN_UNDERSIDE_HANG_REAL.get(_hid, 2.5)
     try:
         segs = horn_collision_segments(b)
     except Exception:
@@ -14896,6 +14901,9 @@ beetles[1].horn_length = initial_horn_length
 
 def calculate_horn_tip_position(beetle):
     """Calculate world position of horn tip using exact voxel placement transform chain"""
+    _real = _real_horn_tip(beetle, beetle.horn_pitch, beetle.horn_yaw)
+    if _real is not None:
+        return _real
     # Scorpion - use front of claws for collision
     if beetle.horn_type == "scorpion":
         tip_local_x = 9.0   # Front of claw pincers
@@ -15130,6 +15138,156 @@ def _slot_of(beetle):
                           simulation.BEETLE_P3: 2, simulation.BEETLE_P4: 3}
     return _COLOR_TO_SLOT.get(beetle.color, 0)
 
+# REAL SHAPES (2026-12-25): the physics legs and horn lines are measured from the DRAWN
+# beetle (generate_beetle_geometry, once per type + size) and moved by the drawing's own
+# steps (place_animated_beetle), so the two cannot drift apart. The hand-written versions
+# had: back feet 5-6 voxels too far forward, scorpion / bombardier missing whole leg pairs,
+# atlas horn tip 10+ voxels past the horn, rhino 5, giraffe 3, both scorpion claws moving
+# together (drawn: opposite), the horn turning around a point 1 voxel low, and tip heights
+# rounded to whole voxels (a slow horn read as 0 / 60 voxels per second).
+# Audit: plans/combat_audit_tools/shape_audit.py + shape_audit_legs.py
+# REAL_SHAPES slider: 0 = old, 1 = feet only, 2 = feet + horns
+_drawn_shape_cache = {}
+
+
+def _slot_body_width(slot):
+    """Body width for a slot, same sources as _slot_body_dims."""
+    if slot == 0:
+        return window.blue_body_width_value
+    if slot == 1:
+        return window.red_body_width_value
+    _g = _applied_remote_geo.get(slot)
+    if _g:  # (horn_id, shaft, prong, back_body, body_len, body_width, leg_len)
+        return _g[5]
+    return 7
+
+
+def _voxel_middle(vs):
+    n = float(len(vs))
+    return (sum(v[0] for v in vs) / n, sum(v[1] for v in vs) / n, sum(v[2] for v in vs) / n)
+
+
+def _measure_drawn_shape(ht, shaft, prong, back_h, body_len, body_w, leg_len):
+    """(legs, lines) in the beetle's own space, horn unrotated. legs = [(attach, foot)];
+    lines = [(start, end, how it moves)] in horn_collision_segments' order, None for the
+    types whose hand-written lines already match (bombardier, spider)."""
+    _keep = getattr(generate_beetle_geometry, '_giraffe_pivot', None)
+    _g = generate_beetle_geometry(shaft, prong, 4, back_h, body_len, body_w, leg_len, ht)
+    if _keep is not None:
+        generate_beetle_geometry._giraffe_pivot = _keep
+    legs = []
+    for _leg, _tips in zip(_g[1], _g[2]):
+        if not _leg or not _tips:
+            continue
+        _in = min(abs(v[2]) for v in _leg)
+        _lo = min(v[1] for v in _tips)
+        legs.append((_voxel_middle([v for v in _leg if abs(v[2]) == _in]),
+                     _voxel_middle([v for v in _tips if v[1] == _lo])))
+    horn = [v for v in _g[0] if v[0] >= 3]
+
+    def _end(vs):    # middle of the front-most layer
+        _x = max(v[0] for v in vs)
+        return _voxel_middle([v for v in vs if v[0] == _x])
+
+    def _start(vs):  # middle of the layer at the head
+        return _voxel_middle([v for v in vs if v[0] == 3])
+    lines = None
+    if ht == "rhino":
+        _base = _start([v for v in horn if abs(v[2]) <= 1])
+        lines = [(_base, _end([v for v in horn if v[2] == 0]), 'turn'),     # shaft, up to the fork
+                 (_base, _end([v for v in horn if v[2] < 0]), 'turn'),
+                 (_base, _end([v for v in horn if v[2] > 0]), 'turn')]
+    elif ht == "atlas":
+        _mid = [v for v in horn if abs(v[2]) <= 1]
+        lines = [(_start(_mid), _end(_mid), 'turn')]                        # + the two fixed horns
+    elif ht == "hercules":
+        _low = [v for v in horn if v[1] < 5 or (v[1] < 8 and v[0] >= 13)]   # the drawing's own split
+        _top = [v for v in horn if not (v[1] < 5 or (v[1] < 8 and v[0] >= 13))]
+        lines = [(_start(_top), _end(_top), 'roll'), (_start(_low), _end(_low), 'turn_roll')]
+    elif ht == "stag":
+        _n = max(1.0, float(round(shaft - 2)))
+        _tx, _tz = 2.0 + _n, float(int((_n - 1.0) * 0.36) + 1)
+        _ry = 1.0 + float(round(prong))
+        lines = []
+        for _sd, _how in ((-1.0, 'left'), (1.0, 'right')):
+            lines += [((2.0, 1.0, 0.0), (_tx, 1.0, _sd * _tz), _how),
+                      ((_tx, 1.0, _sd * _tz), (_tx, _ry, _sd * _tz), _how)]
+    elif ht == "scorpion":
+        lines = [((2.0, 3.0, -2.5), (8.5, 4.0, -5.0), 'claw_left'), ((2.0, 3.0, 2.5), (8.5, 4.0, 5.0), 'turn')]
+    elif ht == "giraffe":
+        lines = [(None, _end(horn), 'neck')]
+    return legs, lines
+
+
+def _drawn_shape(beetle):
+    _slot = _slot_of(beetle)
+    _bl, _bb = _slot_body_dims(_slot)
+    _k = (beetle.horn_type, round(beetle.horn_shaft_len), round(beetle.horn_prong_len), int(_bb), int(_bl),
+          int(_slot_body_width(_slot)), int(_slot_leg_length(_slot)))
+    _s = _drawn_shape_cache.get(_k)
+    if _s is None:
+        _s = _drawn_shape_cache[_k] = _measure_drawn_shape(*_k)
+    return _s
+
+
+def _real_horn_point(beetle, pt, how, pitch, yaw):
+    """A horn point (own space) -> world, body yaw only, by place_animated_beetle's steps."""
+    px, py = (2.0, 2.0) if beetle.horn_type == "scorpion" else (3.0, 2.0)
+    if how == 'neck':
+        px, py = _giraffe_pivot_local(beetle)
+    rx, ry, rz = pt[0] - px, pt[1] - py, pt[2]
+    if how == 'claw_left':
+        pitch = 2.0 * HORN_DEFAULT_PITCH_SCORPION - pitch   # the claws alternate
+    cp, sp, cy, sy = math.cos(pitch), math.sin(pitch), math.cos(yaw), math.sin(yaw)
+    if how == 'neck':                                       # giraffe: yaw first, then pitch
+        rx, rz = rx * cy - rz * sy, rx * sy + rz * cy
+        rx, ry = rx * cp - ry * sp, rx * sp + ry * cp
+    else:
+        if how != 'roll':                                   # hercules' top horn never pitches
+            rx, ry = rx * cp - ry * sp, rx * sp + ry * cp
+        if how in ('roll', 'turn_roll'):
+            ry, rz = ry * cy - rz * sy, ry * sy + rz * cy
+        elif how == 'right':                                # stag: right pincer mirrors the left
+            rx, rz = rx * cy - rz * sy, rx * sy + rz * cy
+        else:
+            rx, rz = rx * cy + rz * sy, -rx * sy + rz * cy
+    lx, ly = rx + px, ry + py
+    cr, sr = math.cos(beetle.rotation), math.sin(beetle.rotation)
+    return beetle.x + lx * cr - rz * sr, beetle.y + ly, beetle.z + lx * sr + rz * cr
+
+
+def _real_horn_lines(beetle, pitch, yaw):
+    """The measured horn lines in world space, or None (old shapes / a type that has none)."""
+    if physics_params.get("REAL_SHAPES", 2.0) < 1.5:
+        return None
+    lines = _drawn_shape(beetle)[1]
+    if lines is None:
+        return None
+    ht = beetle.horn_type
+    if ht == "giraffe":
+        elbow = calculate_giraffe_elbow_position(beetle)
+        return [calculate_horn_shaft_base_position(beetle) + elbow,
+                elbow + _real_horn_point(beetle, lines[0][1], 'neck', pitch, yaw)]
+    segs = [_real_horn_point(beetle, _a, _how, pitch, yaw) + _real_horn_point(beetle, _b, _how, pitch, yaw)
+            for _a, _b, _how in lines]
+    if ht == "atlas":
+        return segs + _atlas_pronotum_segments(beetle)
+    if ht == "scorpion":
+        return segs + _scorpion_tail_segments(beetle)
+    return segs
+
+
+def _real_horn_tip(beetle, pitch, yaw):
+    """One point for 'the horn's tip': between the two tips of a forked horn. None = old."""
+    if beetle.horn_type not in ("rhino", "stag", "hercules", "atlas", "giraffe"):
+        return None
+    segs = _real_horn_lines(beetle, pitch, yaw)
+    if segs is None:
+        return None
+    _a, _b = {"rhino": (1, 2), "stag": (0, 2), "hercules": (0, 1), "giraffe": (1, 1)}.get(beetle.horn_type, (0, 0))
+    return tuple(0.5 * (segs[_a][_i] + segs[_b][_i]) for _i in (3, 4, 5))
+
+
 def _leg_strut_capsules(beetle):
     """Coarse leg capsules for types whose stance opens ball-sized gaps
     (plan F4) — the ball ghosted through leg voxels because legs have no
@@ -15143,6 +15301,10 @@ def _leg_strut_capsules(beetle):
     _ll = float(_slot_leg_length(_slot))
     _cr = math.cos(beetle.rotation)
     _sr = math.sin(beetle.rotation)
+    if physics_params.get("REAL_SHAPES", 2.0) >= 0.5:
+        return [(beetle.x + _a[0] * _cr - _a[2] * _sr, beetle.y + max(2.0, _a[1]), beetle.z + _a[0] * _sr + _a[2] * _cr,
+                 beetle.x + _f[0] * _cr - _f[2] * _sr, beetle.y + 0.5, beetle.z + _f[0] * _sr + _f[2] * _cr, 1.2)
+                for _a, _f in _drawn_shape(beetle)[0]]
     # (attach_x, attach_y, length multiplier) per covered pair
     if ht == "bombardier":
         # Raised front stands on stilts (attach +4/+2 elevation)
@@ -15360,6 +15522,9 @@ def _horn_collision_segments_impl(beetle, pitch=None, yaw=None):
     _p = beetle.horn_pitch if pitch is None else pitch
     _y = beetle.horn_yaw if yaw is None else yaw
     _current = pitch is None and yaw is None
+    _real = _real_horn_lines(beetle, _p, _y)
+    if _real is not None:
+        return _real
     bx, by, bz = calculate_horn_shaft_base_position(beetle)
     ht = beetle.horn_type
     if ht == "giraffe":
@@ -15514,6 +15679,10 @@ def horn_segment_param(beetle, seg_index, t_local, n_segs):
     the full 0..1 by itself (a pincer-tip contact IS a tip contact)."""
     if beetle.horn_type == "giraffe" and n_segs > 1:
         return (seg_index + t_local) / n_segs
+    if beetle.horn_type == "rhino" and seg_index == 0 and physics_params.get("REAL_SHAPES", 2.0) >= 1.5:
+        # the shaft line ends at the FORK, not at the tip
+        _ln = _drawn_shape(beetle)[1]
+        return t_local * (_ln[0][1][0] - _ln[0][0][0]) / max(1.0, _ln[1][1][0] - _ln[1][0][0])
     if beetle.horn_type == "scorpion" and n_segs == 4 and seg_index >= 2:
         # Segments 0-1 are the claw arms (full 0..1 each); 2-3 chain as
         # the tail polyline (pivot->bulb->tip)
@@ -16173,6 +16342,9 @@ def calculate_horn_tip_position_with_pitch(beetle, pitch_angle):
 
 def calculate_horn_tip_position_with_both(beetle, pitch_angle, yaw_angle):
     """Calculate horn tip position with both pitch and yaw (optimized for combined movements)"""
+    _real = _real_horn_tip(beetle, pitch_angle, yaw_angle)
+    if _real is not None:
+        return _real
     if beetle.horn_type == "giraffe":
         return _giraffe_tip_with_angles(beetle, pitch_angle, yaw_angle)
 
@@ -27653,6 +27825,7 @@ physics_params = {
     "AIR_POP_SLOW": 0.30,  # One-shot horizontal speed cut when crossing AIR_SLOW_LIFT (0.50→0.30 2026-07-17 — the ramping NERF_SPEED_CUT now covers gradual slowdown, the one-shot cliff can be gentler)
     "LEG_SPEED_LIMIT": 19.0,  # Drawing only: leg cycle speed levels off toward this when running fast (60 = old, no limit)
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
+    "REAL_SHAPES": 2.0,  # Physics legs + horns measured from the drawn beetle. 0 = old, 1 = feet only, 2 = feet + horns
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
     "SLOPE_GRAVITY": 0.5,       # TERRAIN arenas: downhill pull on grounded beetles (x gravity x slope; 0 = old flat feel)
@@ -39544,6 +39717,7 @@ try:
             physics_params["AIR_FRICTION"] = window.GUI.slider_float("Air Friction", physics_params["AIR_FRICTION"], 0.88, 1.0)
             physics_params["LEG_SPEED_LIMIT"] = window.GUI.slider_float("Leg Speed Limit (60 old)", physics_params.get("LEG_SPEED_LIMIT", 19.0), 12.0, 60.0)
             physics_params["SLOPE_SPEED"] = window.GUI.slider_float("Slope Speed / Hops (0 old)", physics_params.get("SLOPE_SPEED", 1.0), 0.0, 1.0)
+            physics_params["REAL_SHAPES"] = float(window.GUI.slider_int("Real Shapes (0 old, 1 feet, 2 all)", int(physics_params.get("REAL_SHAPES", 2.0)), 0, 2))
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
