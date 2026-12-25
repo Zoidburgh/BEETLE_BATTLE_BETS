@@ -24,6 +24,17 @@ pitch -0.7 -> 31.5 in ONE step; 3239 -> 3240 12 deg; (b) a horn already deep sud
 no smoothing on top. Check: no tilt step from the crossing, no lift from a horn that was let in; flat arenas identical (terrain only).
 Crater test otherwise: beetle clips normal (4.4% deep, 5.0% body); game ran 78% speed (WoW open).
 
+## REVERTED 2026-12-25: game code is back at 757a4e5 (the version of halfpipe log 112402)
+User: that version "felt better overall (although some tuning needed)"; the changes after it "added some big differences".
+All four are saved on the local branch slopes_v2_saved (fd356cf). Notes below marked BUILT describe THAT branch, not the game now.
+Bring back ONE AT A TIME, user test in between, only what is wanted:
+1. 2dd59fb tumbling (tipped > 28.6 deg) beetles stop copying the ground's tilt. Small, rims only.
+2. 41d3a8b SLOPE_SPEED: beetle keeps the slope's up/down speed. THE BIG FEEL CHANGE: planted downhill, but pops / flies at wall tops.
+3. 3d7fc87 legs push along the slope: only repairs a pop that 2 caused. Pointless without 2.
+4. fd356cf EDGE_FEET: a foot past the edge still counts for tilt. Changes stance near every edge. User after it: "if i back up i
+   float my front body over" (log 120337) - cause NOT checked; suspect 4 (feet past the edge read as ground) or 2.
+Known at the reverted version: tilt jumps when a foot crosses the edge, downhill at full charge on 45 deg counts as in the air 76%.
+
 **Step 4 BUILT 2026-12-25, awaiting user test: slider SLOPE_SPEED (1 on, 0 old).** _ground_rise = slope x speed (gentler of feet plane and
 center); vy takes it on contact; launch test, settle spring, Hit Pop, horn lift, hit closing speed read vy from the ground
 (_vy_on_ground). slope_speed.py: 45 deg at 31 u/s in the air 76 -> 10%, 30 deg 24 -> 0%; flat fights identical (seeded sim old vs new).
