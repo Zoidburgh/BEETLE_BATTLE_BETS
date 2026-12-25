@@ -14,13 +14,14 @@ Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44
    Cause: field.to_numpy() costs ~0.2 ms however small the field (wakes all threads); read_small() ~0.1. Also used for the
    floor / clash readbacks every step. from_numpy() uploads of small fields: not looked at yet, probably the same.
 3. Slope ground check (fl_beetles): DONE (log 220147: 1.35 -> 0.66 ms average on Saddle).
-   Which beetles touch (bc_batch): BUILT, awaiting a log. 0.8 -> 0.34 ms per step, same answers (touch_ab.py).
+   Which beetles touch (bc_batch): DONE (log 220721: 1.15 -> 0.26 ms average, touch_ab.py).
 4. Big clashes (bc_response): DONE (log 213259, 4 rhinos: worst pair 0.48 ms, was 11.7; worst frame 3.5, was 16.4). Contact measuring 0.8 -> 0.5 ms per touching pair, horn-crossing check
    worst case about halved, 7.4 -> 3.5 ms in 400 random cases (clash_ab.py). Left: ~0.4 ms Python per touching pair.
 5. Drawing, the largest part of a frame (log 220147: frame 18.4 + present 2.5 ms, physics only 3.6). Read-only review, nothing built or
    timed yet. All of these keep the picture the same; do in this order:
-   a. sr_post 2.2 ms = overlay_draw: the settings overlay is drawn every frame of a match (show_settings_panel is never switched off),
-      also when only its tab bar shows, and uploads all 24000 vertices. Use a small buffer when few are used.
+   a. Settings overlay (sr_post 2.2 ms): BUILT, awaiting a log. Only the vertices in use are sent: 2.14 -> 1.06 ms offline, 9 pictures
+      pixel-identical. The other ~1 ms is Taichi's fixed price for ANY canvas.triangles call (3 vertices cost the same): only gone
+      if the overlay isn't drawn while its panels are closed (hides the tab bar: ask the user).
    b. ~2.3 ms per frame in no bucket, between ball_render and scene_render: score digit clear + 2 redraws, flush_owner_transforms
       (4 uploads), score flash writes. ~0.9 ms more inside sr_render: extract boxes upload, hit glide offsets uploaded twice.
       Suspect small from_numpy() uploads, same cause as the readbacks (first time from_numpy vs one array argument).

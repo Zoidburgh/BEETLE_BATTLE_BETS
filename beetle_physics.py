@@ -27010,14 +27010,34 @@ FONT_5X7 = {
 # === CANVAS TRIANGLE OVERLAY MENU ===
 # Tabbed menu rendered via canvas.triangles() - GPU-cheap, readable text
 # Tabs: BEETLES, ARENA (more later). Click active tab to minimize.
-# All vertex data built in numpy, single bulk copy to GPU on change.
+# All vertex data built in numpy; only the used part goes to the GPU.
 
 import numpy as np
+from taichi.ui.utils import get_field_info as _ggui_field_info
 
 OVERLAY_MAX_VERTS = 24000  # Generous for both panels
-overlay_positions = ti.Vector.field(2, dtype=ti.f32, shape=OVERLAY_MAX_VERTS)
-overlay_colors = ti.Vector.field(3, dtype=ti.f32, shape=OVERLAY_MAX_VERTS)
-overlay_positions.fill([-10.0, -10.0])
+OVERLAY_STEP_VERTS = 1500  # upload size grows in steps (a new size = a new GPU buffer)
+_overlay_pos_np = np.full((OVERLAY_MAX_VERTS, 2), -10.0, dtype=np.float32)
+_overlay_used = 0          # vertices the current menu needs
+# What canvas.triangles would build from fields every frame: x, y, _, 0, normal (3), uv (2)... as
+# Taichi 1.7.4 lays it out: 0-1 position, 8-10 color, 11 alpha. Persistent: GGUI reads it at show()
+_overlay_vbo = np.zeros((OVERLAY_MAX_VERTS, 12), dtype=np.float32)
+_overlay_vbo[:, 0:2] = -10.0
+_overlay_vbo[:, 11] = 1.0
+
+
+def _overlay_show(canvas, pos, col):
+    """canvas.triangles for the menu, but only the vertices in use: it took fields of all
+    24000 (1.1 MB per frame, also with every menu closed). pos / col: new data, or None."""
+    if pos is not None:
+        _overlay_vbo[:, 0:2] = pos
+    if col is not None:
+        _overlay_vbo[:, 8:11] = col
+    n = max(1, -(-_overlay_used // OVERLAY_STEP_VERTS)) * OVERLAY_STEP_VERTS
+    canvas.canvas.triangles(_ggui_field_info(_overlay_vbo[:min(n, OVERLAY_MAX_VERTS)]), _ggui_field_info(None),
+                            True, (0.5, 0.5, 0.5))
+
+
 
 # Menu state
 overlay_active_tab = 'beetles'  # 'beetles', 'arena', 'hazards', or None (minimized)
@@ -27247,7 +27267,7 @@ def _ovr_add_text_left(pos, col, vi, text, lx, cy, pixel_size, r, g, b):
 
 def _overlay_rebuild_all(state):
     """Rebuild entire overlay from current state. state is a dict of all needed values."""
-    global _overlay_btn_hitboxes, _overlay_pulse_ranges
+    global _overlay_btn_hitboxes, _overlay_pulse_ranges, _overlay_pos_np, _overlay_colors_np, _overlay_used
     pos = np.full((OVERLAY_MAX_VERTS, 2), -10.0, dtype=np.float32)
     col = np.zeros((OVERLAY_MAX_VERTS, 3), dtype=np.float32)
     vi = [0]
@@ -27696,8 +27716,7 @@ def _overlay_rebuild_all(state):
 
     _overlay_btn_hitboxes = hitboxes
     _overlay_pulse_ranges = pulse_ranges
-    overlay_positions.from_numpy(pos)
-    overlay_colors.from_numpy(col)
+    _overlay_pos_np, _overlay_colors_np, _overlay_used = pos, col, vi[0]
 
 def _overlay_get_state():
     """Gather current game state needed for overlay rendering."""
@@ -27829,19 +27848,17 @@ def overlay_draw(canvas):
         _overlay_cache = state.copy()
         _overlay_dirty = False
         _overlay_hover_idx = -1
-        _overlay_colors_np = overlay_colors.to_numpy()
         rebuilt = True
 
     if _overlay_colors_np is None:
-        canvas.triangles(overlay_positions, per_vertex_color=overlay_colors)
-        return
+        return   # nothing built yet
 
     colors_changed = rebuilt
-    positions_changed = False
+    positions_changed = rebuilt
 
     # --- Panel slide animation: scale ALL content area vertices toward tab bar ---
     if right_sliding or left_sliding:
-        pos_np = overlay_positions.to_numpy()
+        pos_np = _overlay_pos_np
         if right_sliding and overlay_active_tab is not None:
             # Right panel: squeeze every vertex in content area (bg, borders, buttons, text)
             mask = (pos_np[:, 0] > OVR_X0 - 0.005) & (pos_np[:, 0] < OVR_X1 + 0.005) & \
@@ -27859,14 +27876,13 @@ def overlay_draw(canvas):
                 orig = pos_np[mask, 1]
                 t = (orig - OVL_CONTENT_Y0) / (OVL_TAB_Y0 - OVL_CONTENT_Y0)
                 pos_np[mask, 1] = lerped_bottom + t * (OVL_TAB_Y0 - lerped_bottom)
-        overlay_positions.from_numpy(pos_np)
         positions_changed = True
         _overlay_dirty = True  # Force rebuild next frame to get fresh positions
 
     # --- Tab wipe: black out content area progressively top-to-bottom ---
     any_wipe = _wipe_active or _lwipe_active
     if any_wipe and _overlay_colors_np is not None:
-        pos_np = overlay_positions.to_numpy()
+        pos_np = _overlay_pos_np
         all_ranges = [(h[4], h[5]) for h in _overlay_btn_hitboxes]
         all_ranges.extend(_overlay_pulse_ranges)
         # Right panel wipe
@@ -27928,9 +27944,7 @@ def overlay_draw(canvas):
             _overlay_hover_idx = new_hover
             colors_changed = True
 
-    if colors_changed:
-        overlay_colors.from_numpy(_overlay_colors_np)
-    canvas.triangles(overlay_positions, per_vertex_color=overlay_colors)
+    _overlay_show(canvas, _overlay_pos_np if positions_changed else None, _overlay_colors_np if colors_changed else None)
 
 boot_mark("module code: menus/overlay")
 # === IMGUI LOADING SCREEN ===
