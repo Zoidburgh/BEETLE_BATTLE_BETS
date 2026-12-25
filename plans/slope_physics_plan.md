@@ -24,7 +24,12 @@ pitch -0.7 -> 31.5 in ONE step; 3239 -> 3240 12 deg; (b) a horn already deep sud
 no smoothing on top. Check: no tilt step from the crossing, no lift from a horn that was let in; flat arenas identical (terrain only).
 Crater test otherwise: beetle clips normal (4.4% deep, 5.0% body); game ran 78% speed (WoW open).
 
-## NOW: game code is back at bbc423d (2026-12-25, user's choice: "it feels much faster pace which is good", log 101329)
+## CURRENT (2026-12-25, user's choice after testing round 1): everything is back EXCEPT the feet-past-edge fix. Game code = 3d7fc87
+In: a-e below + tumbling no-copy, SLOPE_SPEED, legs-on-slope. Out: EDGE_FEET (fd356cf, branch slopes_v2_saved): user thinks it caused
+the issues ("if i back up i float my front body over"). The micro pops running diagonally up walls are therefore back, accepted for now.
+If it feels off again: first try slider "Slope Speed / Hops" at 0 (the biggest feel change of the rest).
+
+## EARLIER (superseded): game code was put back at bbc423d (2026-12-25, user's choice: "it feels much faster pace which is good", log 101329)
 In: everything up to SLOPE_LEGS (a slope no longer weakens the legs). Also taken out now, on top of the four below (all in git):
 a. 29ac717 a touch no longer lifts beetles standing below height 0 (crater, dunes, saddle low spots)
 b. a315f35 hits tip beetles as far on slopes as on flat ground (user liked it: "slope tip seems pretty good")
