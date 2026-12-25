@@ -10,7 +10,13 @@ User 2026-12-25: sliding on steep slopes with no keys is fine; high ground shoul
 rule) -> step 4 also takes the real slope pull, g x slope / (1 + slope^2), instead of 0.5 g x slope (item 6).
 Open question found on the way: the same MIN_Y clamp on ALL arenas, see "Edge rescue" below.
 
-**NEXT, before step 4: horn hand-over jerk at 28.6 deg (clip_trace, crater log 111004).** Two systems keep a horn out of the ground:
+**Horn hand-over jerk: BUILT 2026-12-25, awaiting user test (same switch SLOPE_FIXES).** One continuous rule: the ground ENDS the
+part of a hit it stops (was stored and released at once); a dropped rear-up stays in the body as plain tilt; taking a propped horn
+back starts from where it rests; the horn is measured at its real height when the beetle is held up. horn_handover.py (real slope
+block, 5 x 36 beetles): snaps > 12 deg in a step 146 -> 5 (max 66 -> 17), hits tip 29 -> 20 deg at peak on average (part of the old
+number WAS the snap: ask the user if hits on slopes still tip enough). Running over hills: 47 -> 21, LEFT OVER: crater, stag / rhino,
+hit tilt ~0, up to 58 deg (rear-up instant up against the crater wall): next to look at if the user still sees jerks there.
+Original finding (clip_trace, crater log 111004): Two systems keep a horn out of the ground:
 under HORN_TERRAIN_MAX_TILT of hit tilt the rear-up tilts the beetle; over it the clearance lifts the whole beetle, horn counted.
 At the crossing (a) the rear-up drops out of the slope target and the follow rule copies that into the tilt at once: step 2780 -> 2781
 pitch -0.7 -> 31.5 in ONE step; 3239 -> 3240 12 deg; (b) a horn already deep suddenly counts: 1.2 per step for 8+ steps

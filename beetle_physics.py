@@ -8869,6 +8869,12 @@ def horn_terrain_contact(b, rest_y):
     Heights are measured from rest_y (where the beetle RESTS on its feet), not
     the live b.y: b.y bobs with the climbing push/gravity rhythm, and on a
     bump that bob switched the rear-up on/off -> tilt wobble (trace 15:56)."""
+    _one_rule = physics_params.get("SLOPE_FIXES", 1.0) >= 0.5
+    if _one_rule:
+        # HELD UP (in the air, or propped on its horn): measure the horn where it IS.
+        # At rest height the check reared a beetle up for a horn that touched nothing.
+        # 1 voxel of slack keeps the small climbing bob out of it
+        rest_y += max(0.0, b.y - rest_y - 1.0)
     _ref = rest_y - b.y
     _hid = getattr(b, 'horn_type_id', 0)
     _hang = (HORN_UNDERSIDE_HANG.get(_hid, 2.5)                          # the horn's underside, not its middle
@@ -8897,6 +8903,13 @@ def horn_terrain_contact(b, rest_y):
     _hit_r = (b.roll - _sfp[1]) if _sfp is not None else 0.0
     _cp, _sp = math.cos(b.slope_pitch + _hit_p), math.sin(b.slope_pitch + _hit_p)
     _cr, _sr = math.cos(b.slope_roll + _hit_r), math.sin(b.slope_roll + _hit_r)
+    # TAKING OVER a horn the clearance was holding (tipped past the check, then back):
+    # it already rests on the ground, so what this rougher horn line reads as depth is
+    # its own error, not a new dig. Let that much through; it only ever shrinks
+    _fresh = _one_rule and not getattr(b, '_horn_chk', False)
+    b._horn_chk = True
+    _slack = 1e9 if _fresh else (getattr(b, '_horn_slack', 0.0) if _one_rule else 0.0)
+    _deep = 0.0
     best = 0.0
     box = boz = 0.0
     bjp = bjr = 0.0
@@ -8920,6 +8933,9 @@ def horn_terrain_contact(b, rest_y):
             continue
         surf += 0.5                       # surface top
         pen_t = surf - (rest_y + fy)      # underside at REST height, TARGET tilt
+        if pen_t > _deep:
+            _deep = pen_t
+        pen_t -= _slack
         if pen_t <= 0.0:
             continue
         # height gained per radian of pitch / roll at this point (same rotation)
@@ -8935,6 +8951,7 @@ def horn_terrain_contact(b, rest_y):
             best_ang = ang
             best, box, boz, btag = pen_t, t2x, fz, tag
             bjp, bjr = jp, jr
+    b._horn_slack = min(_slack, _deep)
     # REAR-UP needed this step (0 if the horn is clear), as an offset on the slope tilt
     base_p, base_r = b.slope_pitch, b.slope_roll
     need_p = need_r = 0.0
@@ -8958,6 +8975,19 @@ def horn_terrain_contact(b, rest_y):
         _undo = 0.0
         if mag > 1e-9:
             _undo = max(0.0, -(_hit_p * need_p + _hit_r * need_r) / mag)
+        if _one_rule and _undo > 0.0 and getattr(b, '_slope_follow_src', 0) == 1:
+            # THE GROUND STOPS THE HEAD: that part of the hit is over. It used to stay
+            # stored (hit 28 down + rear-up 28 back = a level beetle "tipped 28 deg"),
+            # until it passed the cap: the rear-up was dropped and the whole stored
+            # hit came out as one snap (32 deg in a step, horn then 6 in the ground)
+            _a = min(_undo, mag)
+            _ap, _ar = need_p * _a / mag, need_r * _a / mag
+            b.pitch += _ap
+            b.roll += _ar
+            need_p -= _ap
+            need_r -= _ar
+            mag -= _a
+            _undo = 0.0
         _cap = HORN_TERRAIN_MAX_TILT + _undo
         capped = mag > _cap
         if capped:
@@ -34055,6 +34085,14 @@ try:
                         # horn rests on mounds, never through them (measured from the REST
                         # height: feet contact + surface + this pose's origin-above-lowest)
                         horn_terrain_contact(_tb, _cy + 0.5 + getattr(_tb, '_y_above_low', 0.9))
+                    elif physics_params.get("SLOPE_FIXES", 1.0) >= 0.5:
+                        # tipped past the check: the rear-up it was holding becomes plain tilt.
+                        # Dropped from the target, it was turned back out of the body in one step
+                        _ro = getattr(_tb, '_rear_off', (0.0, 0.0))
+                        if _hsf is not None and (_ro[0] or _ro[1]):
+                            _tb._slope_follow_prev = (_hsf[0] - _ro[0], _hsf[1] - _ro[1])
+                        _tb._rear_off = (0.0, 0.0)
+                        _tb._horn_chk = False
                     # TILT FOLLOWS THE GROUND: the slope target's change this step is
                     # added straight to the tilt (no spring lag -> no legs/horn in the
                     # slope while moving/turning); the spring only handles hit tilt
