@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_LEVERAGE", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -23220,15 +23220,38 @@ def _hit_spin(torque, imp_x, imp_z, inertia, params, is_ball):
     return torque * tm / (inertia + tm * arm2 / max(k, 0.1))
 
 
-def _leverage_kept(other):
-    """HORN LEVERAGE: share of the old no-push head turning a horn touch still gives.
-    Hits turn and tip by where they land (_hit_spin, _hit_tilt); the leverage block turned
-    the head a second time with no push behind it, mostly in touches that barely moved
-    anyone = the head snaps. An opponent actively raising its horn (a scoop) keeps the
-    full TIP. 1 = old, 0 = cut."""
-    if other is not None and other.horn_pitch_velocity > 0.3:
+def _turn_kept(b, other, turn, scoop_ok=True):
+    """HORN PUSH: a horn touch turned the head with no push behind it (= the head snaps).
+    Returns the share of that turn (rad/s) b keeps; the rest is noted on b and becomes
+    speed away from the horn in _horn_push. A scoop (other raising its horn) keeps its
+    full tip. Slider HORN_PUSH: 0 = old, 1 = all of it pushes."""
+    k = min(1.0, max(0.0, physics_params.get("HORN_PUSH", 0.5)))
+    if scoop_ok and other.horn_pitch_velocity > 0.3:
         return 1.0
-    return physics_params.get("HORN_LEVERAGE", 0.25)
+    # 0.35: a queued turn is fed in over several steps against the brake, so the head only
+    # ever reached about a third of it; only that much energy was really there
+    b.turn_lost = getattr(b, 'turn_lost', 0.0) + abs(turn) * k * 0.35
+    return 1.0 - k
+
+
+def _horn_push(b1, b2, nx, nz, toward1, toward2):
+    """The turn _turn_kept took off comes back as speed with the same energy
+    (speed = turn x the body's spread), along the contact normal (b2 -> b1), mostly for the
+    one being run into. Raises the parting speed TO that value, never adds: a long touch
+    cannot pile it up."""
+    lost1, lost2 = getattr(b1, 'turn_lost', 0.0), getattr(b2, 'turn_lost', 0.0)
+    b1.turn_lost = b2.turn_lost = 0.0
+    nl = math.sqrt(nx * nx + nz * nz)
+    if lost1 + lost2 < 1e-6 or nl < 1e-3:
+        return
+    nx, nz = nx / nl, nz / nl
+    parting = max(0.0, (b1.vx - b2.vx) * nx + (b1.vz - b2.vz) * nz)
+    share1 = (toward2 + 0.5) / (toward1 + toward2 + 1.0)
+    for b, lost, share, sgn in ((b1, lost1, share1, 1.0), (b2, lost2, 1.0 - share1, -1.0)):
+        _drawn_shape(b)
+        up = max(0.0, lost * math.sqrt(_drawn_mass_cache[_drawn_shape_key(b)][2]) * 2.0 * share - parting)
+        b.vx += sgn * nx * up
+        b.vz += sgn * nz * up
 
 
 def _add_lift_tilt(b, lev_x, lev_z, f, old_pitch, old_roll):
@@ -25292,7 +25315,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r = math.sin(b2.rotation)
                         local_x = world_lever_x * cos_r + world_lever_z * sin_r
                         local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        _add_lift_tilt(b2, world_lever_x, world_lever_z, (_f * tumble_mult * PRESS_DOWN_SELF_MULT) * (1.0 if is_ball_collision else _leverage_kept(b1)),
+                        _add_lift_tilt(b2, world_lever_x, world_lever_z, (_f * tumble_mult * PRESS_DOWN_SELF_MULT) * (1.0 if is_ball_collision else _turn_kept(b2, b1, math.hypot(world_lever_x, world_lever_z) * (_f * tumble_mult * PRESS_DOWN_SELF_MULT) / b2.pitch_inertia)),
                                        (local_z * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b2.pitch_inertia, (local_x * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b2.roll_inertia)
 
                     elif lift_advantage < -ADVANTAGE_THRESHOLD and b1_pressing_down:
@@ -25308,7 +25331,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r = math.sin(b1.rotation)
                         local_x = world_lever_x * cos_r + world_lever_z * sin_r
                         local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        _add_lift_tilt(b1, world_lever_x, world_lever_z, (_f * tumble_mult * PRESS_DOWN_SELF_MULT) * (1.0 if is_ball_collision else _leverage_kept(b2)),
+                        _add_lift_tilt(b1, world_lever_x, world_lever_z, (_f * tumble_mult * PRESS_DOWN_SELF_MULT) * (1.0 if is_ball_collision else _turn_kept(b1, b2, math.hypot(world_lever_x, world_lever_z) * (_f * tumble_mult * PRESS_DOWN_SELF_MULT) / b1.pitch_inertia)),
                                        (local_z * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b1.pitch_inertia, (local_x * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b1.roll_inertia)
 
                     elif abs(lift_advantage) <= ADVANTAGE_THRESHOLD:
@@ -25324,7 +25347,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r1 = math.sin(b1.rotation)
                         local_x1 = world_lever_x1 * cos_r1 + world_lever_z1 * sin_r1
                         local_z1 = world_lever_z1 * cos_r1 - world_lever_x1 * sin_r1
-                        _add_lift_tilt(b1, world_lever_x1, world_lever_z1, (_f) * (1.0 if is_ball_collision else _leverage_kept(b2)),
+                        _add_lift_tilt(b1, world_lever_x1, world_lever_z1, (_f) * (1.0 if is_ball_collision else _turn_kept(b1, b2, math.hypot(world_lever_x1, world_lever_z1) * (_f) / b1.pitch_inertia)),
                                        (-local_z1 * _f) / b1.pitch_inertia, (local_x1 * _f) / b1.roll_inertia)
 
                         world_lever_x2 = collision_x - b2.x
@@ -25333,7 +25356,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r2 = math.sin(b2.rotation)
                         local_x2 = world_lever_x2 * cos_r2 + world_lever_z2 * sin_r2
                         local_z2 = world_lever_z2 * cos_r2 - world_lever_x2 * sin_r2
-                        _add_lift_tilt(b2, world_lever_x2, world_lever_z2, (_f) * (1.0 if is_ball_collision else _leverage_kept(b1)),
+                        _add_lift_tilt(b2, world_lever_x2, world_lever_z2, (_f) * (1.0 if is_ball_collision else _turn_kept(b2, b1, math.hypot(world_lever_x2, world_lever_z2) * (_f) / b2.pitch_inertia)),
                                        (-local_z2 * _f) / b2.pitch_inertia, (local_x2 * _f) / b2.roll_inertia)
 
                     elif lift_advantage > ADVANTAGE_THRESHOLD:
@@ -25355,7 +25378,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r = math.sin(b2.rotation)
                         local_x = world_lever_x * cos_r + world_lever_z * sin_r
                         local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        _add_lift_tilt(b2, world_lever_x, world_lever_z, (_f * tumble_mult) * (1.0 if is_ball_collision else _leverage_kept(b1)),
+                        _add_lift_tilt(b2, world_lever_x, world_lever_z, (_f * tumble_mult) * (1.0 if is_ball_collision else _turn_kept(b2, b1, math.hypot(world_lever_x, world_lever_z) * (_f * tumble_mult) / b2.pitch_inertia)),
                                        (local_z * _f * tumble_mult) / b2.pitch_inertia, (local_x * _f * tumble_mult) / b2.roll_inertia)
                     else:
                         # b2 actively out-lifts b1 (mirror, continuous)
@@ -25370,7 +25393,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         sin_r = math.sin(b1.rotation)
                         local_x = world_lever_x * cos_r + world_lever_z * sin_r
                         local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        _add_lift_tilt(b1, world_lever_x, world_lever_z, (_f * tumble_mult) * (1.0 if is_ball_collision else _leverage_kept(b2)),
+                        _add_lift_tilt(b1, world_lever_x, world_lever_z, (_f * tumble_mult) * (1.0 if is_ball_collision else _turn_kept(b1, b2, math.hypot(world_lever_x, world_lever_z) * (_f * tumble_mult) / b1.pitch_inertia)),
                                        (local_z * _f * tumble_mult) / b1.pitch_inertia, (local_x * _f * tumble_mult) / b1.roll_inertia)
 
                     # Add horizontal spin based on where horn hit BOTH beetles
@@ -25430,11 +25453,10 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                             _ay2 = _ayf
 
                     # Apply angular impulses with horn leverage (smoothed)
-                    _twk = 1.0 if is_ball_collision else _leverage_kept(None)   # the twist: never exempt
                     angular_impulse_b1 = (torque_b1 / b1.moment_of_inertia) * horn_leverage * 1.3
                     angular_impulse_b2 = (torque_b2 / b2.moment_of_inertia) * horn_leverage * 1.3
-                    b1.pending_yaw += angular_impulse_b1 * _ay1 * _twk
-                    b2.pending_yaw -= angular_impulse_b2 * _ay2 * _twk
+                    b1.pending_yaw += angular_impulse_b1 * _ay1 * (1.0 if is_ball_collision else _turn_kept(b1, b2, angular_impulse_b1 * _ay1, False))
+                    b2.pending_yaw -= angular_impulse_b2 * _ay2 * (1.0 if is_ball_collision else _turn_kept(b2, b1, angular_impulse_b2 * _ay2, False))
 
                     # AWAY-FROM-ATTACKER BIAS: Ensure hit beetle spins away from attacker
                     # This fixes counterintuitive behavior where shaft hits cause turning INTO attacker
@@ -25471,7 +25493,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         # Scale by momentum difference
                         momentum_factor = (b1_toward_bias - b2_toward_bias) / (b1_toward_bias + b2_toward_bias + 0.01)
                         bias_torque = away_spin * bias_strength * momentum_factor * horn_leverage
-                        b2.pending_yaw += bias_torque / b2.moment_of_inertia * _ay2 * _twk
+                        b2.pending_yaw += bias_torque / b2.moment_of_inertia * _ay2 * (1.0 if is_ball_collision else _turn_kept(b2, b1, bias_torque / b2.moment_of_inertia * _ay2, False))
 
                     # b2 is attacking b1 - make b1 spin away from b2
                     elif b2_toward_bias > b1_toward_bias + 0.5:
@@ -25485,7 +25507,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
 
                         momentum_factor = (b2_toward_bias - b1_toward_bias) / (b1_toward_bias + b2_toward_bias + 0.01)
                         bias_torque = away_spin * bias_strength * momentum_factor * horn_leverage
-                        b1.pending_yaw += bias_torque / b1.moment_of_inertia * _ay1 * _twk
+                        b1.pending_yaw += bias_torque / b1.moment_of_inertia * _ay1 * (1.0 if is_ball_collision else _turn_kept(b1, b2, bias_torque / b1.moment_of_inertia * _ay1, False))
 
             # Separation/tipping to prevent stuck collisions
             separation_force = params["SEPARATION_FORCE"]
@@ -25545,9 +25567,9 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     local2_z = world_lever2_z * cos_r2 - world_lever2_x * sin_r2  # front/back
 
                     # Pitch torque (collision in front tips nose up - both beetles tip back)
-                    _add_lift_tilt(b1, world_lever1_x, world_lever1_z, (b1_tip_received) * (1.0 if is_ball_collision else _leverage_kept(b2)),
+                    _add_lift_tilt(b1, world_lever1_x, world_lever1_z, (b1_tip_received) * (1.0 if is_ball_collision else _turn_kept(b1, b2, math.hypot(world_lever1_x, world_lever1_z) * (b1_tip_received) / b1.pitch_inertia)),
                                    local1_z * b1_tip_received / b1.pitch_inertia, -local1_x * b1_tip_received / b1.roll_inertia)
-                    _add_lift_tilt(b2, world_lever2_x, world_lever2_z, (b2_tip_received) * (1.0 if is_ball_collision else _leverage_kept(b1)),
+                    _add_lift_tilt(b2, world_lever2_x, world_lever2_z, (b2_tip_received) * (1.0 if is_ball_collision else _turn_kept(b2, b1, math.hypot(world_lever2_x, world_lever2_z) * (b2_tip_received) / b2.pitch_inertia)),
                                    local2_z * b2_tip_received / b2.pitch_inertia, -local2_x * b2_tip_received / b2.roll_inertia)
 
 
@@ -25559,6 +25581,13 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                     # Set tip cooldown (separate from lift forces)
                     b1.tip_cooldown = 0.03
                     b2.tip_cooldown = 0.03
+
+                # HORN PUSH: what the two blocks above took off the turning moves the bodies
+                _horn_push(b1, b2, normal_x, normal_z,
+                           max(0.0, -((b1.vx - (collision_z - b1.z) * b1.angular_velocity) * normal_x
+                                      + (b1.vz + (collision_x - b1.x) * b1.angular_velocity) * normal_z)),
+                           max(0.0, (b2.vx - (collision_z - b2.z) * b2.angular_velocity) * normal_x
+                               + (b2.vz + (collision_x - b2.x) * b2.angular_velocity) * normal_z))
 
                 # Reduced separation for horns (20% of normal to prevent complete overlap)
                 # Applied every frame regardless of cooldown
@@ -27972,7 +28001,7 @@ physics_params = {
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
     "AIR_GRIP": 0.0,  # Drive a beetle keeps once knocked/lifted off the ground (fades out by 0.6 voxels up). 1 = old: full drive up to AIR_GRACE_LIFT
     "LAND_FULLY": 1.0,  # Flat arenas: popped beetles come all the way down. 0 = old (hung up to 1 voxel over the floor). No slider: bug fix
-    "HORN_LEVERAGE": 0.25,  # No-push head turning from horn touches: 1 = old, 0 = cut (see _leverage_kept)
+    "HORN_PUSH": 0.5,  # Share of the head turning from horn touches that pushes the body instead: 0 = old (see _turn_kept)
     "HIT_TILT": 0.5,  # Hits tip the beetle by where they land (rigid body, see _hit_tilt). 1 = real amount, 0 = old (flat slide)
     "HIT_POP_LIMIT": 45.0,  # Fastest a real hit may throw a beetle up. 20 = old: every hard hit rose the same 1.6 voxels
     "HIT_POP": 0.9,  # Real hits also throw the beetle UP: share of the sideways speed it got, more with the horn under it, less on top. 0 = old ram pop
@@ -40080,7 +40109,7 @@ try:
         physics_params["HIT_POP"] = window.GUI.slider_float("Hit Pop (0 old)", physics_params.get("HIT_POP", 0.9), 0.0, 2.0)
         physics_params["HIT_POP_LIMIT"] = window.GUI.slider_float("Hit Pop Limit (20 old)", physics_params.get("HIT_POP_LIMIT", 45.0), 20.0, 60.0)
         physics_params["HIT_TILT"] = window.GUI.slider_float("Hit Tilt (0 old, 1 real)", physics_params.get("HIT_TILT", 0.5), 0.0, 2.0)
-        physics_params["HORN_LEVERAGE"] = window.GUI.slider_float("Horn Leverage (1 old)", physics_params.get("HORN_LEVERAGE", 0.25), 0.0, 1.0)
+        physics_params["HORN_PUSH"] = window.GUI.slider_float("Horn Push (0 old)", physics_params.get("HORN_PUSH", 0.5), 0.0, 1.0)
         # Push power left when knocked off the ground: 0 = none, 1 = old
         physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
