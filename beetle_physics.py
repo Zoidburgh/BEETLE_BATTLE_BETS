@@ -13738,7 +13738,7 @@ def make_place_beetle_kernel(slot):
      _horn_tip_id, _hook_id, _venom_id) = simulation.PLAYER_VOXEL_IDS[slot]
 
     @ti.kernel
-    def place_animated_beetle(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32, rotation: ti.f32, pitch: ti.f32, roll: ti.f32, horn_pitch: ti.f32, horn_yaw: ti.f32, tail_pitch: ti.f32, horn_type_id: ti.i32, body_pitch_offset: ti.f32, body_color: ti.i32, leg_color: ti.i32, leg_tip_color: ti.i32, walk_phase: ti.f32, is_lifted_high: ti.i32, default_horn_pitch: ti.f32, body_length: ti.i32, back_body_height: ti.i32, is_rotating_only: ti.i32, rotation_direction: ti.i32, butt_wiggle: ti.f32, butt_wiggle_dir: ti.f32, charge_glow: ti.f32, spray_aim_pitch: ti.f32, spider_aim_pitch: ti.f32):
+    def place_animated_beetle(a: ti.types.ndarray()):
         """Beetle placement with 3D rotation (yaw/pitch/roll) and animated legs
 
         Args:
@@ -13750,6 +13750,33 @@ def make_place_beetle_kernel(slot):
             spray_aim_pitch: Bombardier aim angle (radians) - tilts beetle from rear pivot
             spider_aim_pitch: Spider abdomen aim angle (radians) - tilts abdomen from front pivot
         """
+        # One array in: 26 separate arguments cost ~0.2 ms per beetle to hand over
+        world_x = a[0]
+        world_y = a[1]
+        world_z = a[2]
+        rotation = a[3]
+        pitch = a[4]
+        roll = a[5]
+        horn_pitch = a[6]
+        horn_yaw = a[7]
+        tail_pitch = a[8]
+        horn_type_id = int(a[9])
+        body_pitch_offset = a[10]
+        body_color = int(a[11])
+        leg_color = int(a[12])
+        leg_tip_color = int(a[13])
+        walk_phase = a[14]
+        is_lifted_high = int(a[15])
+        default_horn_pitch = a[16]
+        body_length = int(a[17])
+        back_body_height = int(a[18])
+        is_rotating_only = int(a[19])
+        rotation_direction = int(a[20])
+        butt_wiggle = a[21]
+        butt_wiggle_dir = a[22]
+        charge_glow = a[23]
+        spray_aim_pitch = a[24]
+        spider_aim_pitch = a[25]
         center_x = int(world_x + simulation.n_grid / 2.0)
         center_z = int(world_z + simulation.n_grid / 2.0)
         base_y = int(world_y + RENDER_Y_OFFSET)  # Apply Y offset for rendering below floor
@@ -29018,7 +29045,7 @@ calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_RED, 0.016, 1.0, 1.0)
 # compile on first game frame otherwise)
 for _wslot in range(4):
     _wbody, _wlegs, _wtip = simulation.PLAYER_VOXEL_IDS[_wslot][:3]
-    place_beetle_kernels[_wslot](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, _wbody, _wlegs, _wtip, 0.0, 0, 0.0, 12, 6, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    place_beetle_kernels[_wslot](np.array([0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, _wbody, _wlegs, _wtip, 0.0, 0, 0.0, 12, 6, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32))
 clear_beetles()  # kept: grid hygiene after the placement warmups
 # (dropped 2026-12-17: clear_beetles_bounded — never called in the game)
 update_loading(4)
@@ -36542,7 +36569,7 @@ try:
             float(int(_by_f)),
             float(int(render_z[slot] + 64.0)) - 64.0)
         renderer.owner_stamp_yaw_np[slot] = _rot_q  # body frame for the shell sheen
-        place_beetle_kernels[slot](
+        place_beetle_kernels[slot](np.array([
             render_x[slot], render_y[slot], render_z[slot],
             _rot_q, _pitch_q, _roll_q,
             render_horn_pitch[slot], render_horn_yaw[slot], render_tail_pitch[slot],
@@ -36555,7 +36582,7 @@ try:
             butt_wiggle[slot], butt_wiggle_dir[slot],
             charge_glow_by_slot[slot],
             render_spray_aim[slot] * SPRAY_AIM_MAX,
-            render_spider_aim[slot] * SPIDER_AIM_MAX)
+            render_spider_aim[slot] * SPIDER_AIM_MAX], dtype=np.float32))
 
     # Refresh the collision pair-window bounds cache (perf_bigwins Part B):
     # one to_numpy sync per frame, AFTER the stamps — the grid the NEXT

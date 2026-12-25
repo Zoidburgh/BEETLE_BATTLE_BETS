@@ -22,9 +22,12 @@ Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44
    a. Settings overlay: DONE (log 221328: sr_post 2.1 -> 0.8 ms average). Only the vertices in use are sent: 2.14 -> 1.06 ms offline, 9 pictures
       pixel-identical. The other ~1 ms is Taichi's fixed price for ANY canvas.triangles call (3 vertices cost the same): only gone
       if the overlay isn't drawn while its panels are closed (hides the tab bar: user said maybe later).
-   b. Unnamed time (~1.9 ms in log 221328): BUILT, awaiting a log. Offline, same blocks and values: score digits 0.86 -> 0.35 ms,
+   b. Unnamed time: DONE (1.9 -> ~0.9 ms per frame, log 224743). Offline, same blocks and values: score digits 0.86 -> 0.35 ms,
       owner transforms 0.61 -> 0.21 ms; score flash written only on change. Still unnamed: roughly 1 ms, not located yet.
-   c. br_stamp 1.5 ms: 26 arguments x 4 beetles -> one array each.
+   c. Placing beetles (br_stamp): BUILT, awaiting a log. One array instead of 26 arguments: 0.39 -> 0.22 ms per beetle offline,
+      same blocks (stamp_ab.py; the few differing blocks also differ old vs old = threads racing for a cell).
+      NEXT, from ball log 230455 (17.5 ms typical): ball_midtick_stamps 2.5-3.9 ms and ball_batch_check ~2 ms on slow ball frames.
+      Also open: net_prologue 21 ms blip (seen twice), single 67-190 ms freezes in log 224743, cause unknown.
    d. scene.particles 1.5 + scene.mesh 1.4 + present 2.5: Taichi / GPU cost, only smaller buffers help. Look last.
 6. Venom DIRECT hits still tip along the old direction rule (wrong once the victim has turned); use the splash / Hit Tilt rule.
 7. Feel leftovers: Hercules spin jerks, feet sinking on Saddle (re-measure), front floating when backing over an edge, grip after a big
