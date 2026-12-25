@@ -7719,14 +7719,13 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
         _cgx, _cgz = _weight_over_feet(b, float(_cg[0]), float(_cg[1]))
         _cdx = _cgx - float(b.x) if float(_cg[2]) > 0.5 else 0.0
         _cdz = _cgz - float(b.z) if float(_cg[2]) > 0.5 else 0.0
+        out = np.empty(30, dtype=np.float32)
         lip_point_kernels[slot](float(b.x), float(b.y), float(b.z),
-                                float(b.rotation), float(b.pitch), float(b.roll), _cdx, _cdz)
-        out = read_small(lip_out)
+                                float(b.rotation), float(b.pitch), float(b.roll), _cdx, _cdz, out)
         state = 'release_small' if out[4] < EDGE_LIP_MIN_VOXELS else 'apart'
         if EDGE_REAL_HORN:
             # the voxels AS DRAWN (horn in its real pose) — use them if lower
-            lip_grid_scan(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0])
-            _lg = lip_grid_read(b)
+            _lg = lip_grid_read(b, slot)
             if _lg is not None and _lg[0] < float(out[0]):
                 out[0], out[1], out[2], out[3] = _lg[0], _lg[1], _lg[2], _lg[3]
                 out[4] = max(float(out[4]), float(_lg[4]))
@@ -7815,8 +7814,7 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
             and state not in ('skip_bb_hover',)):
         _rg = _lg   # same drawn voxels as the scan above
         if not EDGE_REAL_HORN:
-            lip_grid_scan(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0])
-            _rg = lip_grid_read(b)
+            _rg = lip_grid_read(b, slot)
         if _rg is not None and _rg[5] > 0:
             _edge_slide_off(b, _rg[6], _rg[7], float(b.x), float(b.z), PHYSICS_TIMESTEP)
             state = state + '+rimslide'
@@ -13420,7 +13418,8 @@ def make_lip_point_kernel(slot):
 
     @ti.kernel
     def lip_point(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
-                  rotation: ti.f32, pitch: ti.f32, roll: ti.f32, cog_dx: ti.f32, cog_dz: ti.f32):
+                  rotation: ti.f32, pitch: ti.f32, roll: ti.f32, cog_dx: ti.f32, cog_dz: ti.f32,
+                  out: ti.types.ndarray(dtype=ti.f32, ndim=1)):
         lip_out[0] = 9999.0
         lip_out[1] = 0.0
         lip_out[2] = 0.0
@@ -13447,6 +13446,8 @@ def make_lip_point_kernel(slot):
             for i in range(leg_tip_start_idx[leg_id], leg_tip_end_idx[leg_id]):
                 _lip_consider(float(leg_tip_cache_x[i]), float(leg_tip_cache_y[i]), float(leg_tip_cache_z[i]),
                               world_x, world_z, base_y, cy, sy, cp, sp, cr, sr, leg_id, cog_dx, cog_dz)
+        for q in ti.static(range(30)):
+            out[q] = lip_out[q]
 
     return lip_point
 
@@ -14623,11 +14624,9 @@ def cluster_pair_kernel(x1: ti.f32, z1: ti.f32, c1: ti.i32,
 # sub-voxel difference that matters only when a separation nudge crosses an
 # int cell boundary on a multi-contact frame.
 CLUSTER_BATCH = '--noclusterbatch' not in sys.argv
-cluster_batch_pack = ti.field(ti.f32, shape=(MAX_COLLISION_PAIRS, 17))  # 0-8 cluster, 9-16 contact surface
 
-@ti.kernel
-def cluster_pair_kernel_row(x1: ti.f32, z1: ti.f32, c1: ti.i32,
-                            x2: ti.f32, z2: ti.f32, c2: ti.i32, row: ti.i32):
+@ti.func
+def _cluster_pair(x1, z1, c1, x2, z2, c2):
     # Same sums as cluster_pair_kernel, but only over the columns both 40 x 40 windows
     # share, on one thread: listing every column of both beetles first took most of the time
     _collision_reset()
@@ -14637,7 +14636,6 @@ def cluster_pair_kernel_row(x1: ti.f32, z1: ti.f32, c1: ti.i32,
     y0 = ti.max(0, int(RENDER_Y_OFFSET) - 5)
     y1 = ti.min(n, int(RENDER_Y_OFFSET) + 30 + scan_extra_rows[None])
     own1, own2 = simulation.beetle_owner(c1), simulation.beetle_owner(c2)
-    ti.loop_config(serialize=True)
     for i in range(ti.max(0, ti.max(ax, bx) - 20), ti.min(n, ti.min(ax, bx) + 20)):
         for k in range(ti.max(0, ti.max(az, bz) - 20), ti.min(n, ti.min(az, bz) + 20)):
             in1, in2 = 0, 0
@@ -14656,28 +14654,24 @@ def cluster_pair_kernel_row(x1: ti.f32, z1: ti.f32, c1: ti.i32,
             if in1 + in2 == 2:
                 _collision_column(i, k, c1, c2)
     _collision_pack_out()
-    for q in range(9):
-        cluster_batch_pack[row, q] = collision_pack[q]
 
 
 # HIT DIRECTION: where two beetles touch and which way the touched surfaces face,
 # from the drawn voxels. Row: contact x,y,z (physics space), touching pairs,
 # direction b2 -> b1 (not normalized), overlap (how far apart along the horizontal
 # part of that direction they must move so no drawn voxels touch).
-# Lives in cluster_batch_pack columns 9-16: one readback serves both.
+# Lives in columns 9-16 of contact_pairs_kernel's array, next to the cluster results.
 CONTACT_SURFACE_COL = 9
 CONTACT_SURFACE_RADIUS = 4.0   # surface patch size: 3-4 best, 6+ drifts back to whole-body directions
 
 
-@ti.kernel
-def contact_surface_kernel_row(o1: ti.i32, o2: ti.i32, x0: ti.i32, x1: ti.i32, y0: ti.i32, y1: ti.i32,
-                               z0: ti.i32, z1: ti.i32, rad: ti.f32, row: ti.i32):
+@ti.func
+def _contact_surface(o1, o2, x0, x1, y0, y1, z0, z1, rad):
     lim = simulation.n_grid - 1
     m1, t1 = _drawn_pose(o1)
     m2, t2 = _drawn_pose(o2)
     csum = ti.math.vec3(0.0, 0.0, 0.0)
     cnt = 0
-    ti.loop_config(serialize=True)
     for i in range(ti.max(1, x0), ti.min(lim, x1)):
         for j in range(ti.max(1, y0), ti.min(lim, y1)):
             for k in range(ti.max(1, z0), ti.min(lim, z1)):
@@ -14702,7 +14696,6 @@ def contact_surface_kernel_row(o1: ti.i32, o2: ti.i32, x0: ti.i32, x1: ti.i32, y
     by = int(cp[1] - rad) - 1
     bz = int(cp[2] + 64.0 - rad) - 1
     side = int(2.0 * rad) + 4
-    ti.loop_config(serialize=True)
     for i in range(ti.max(0, bx), ti.min(lim, bx + side) + 1):
         for j in range(ti.max(0, by), ti.min(lim, by + side) + 1):
             for k in range(ti.max(0, bz), ti.min(lim, bz + side) + 1):
@@ -14726,7 +14719,6 @@ def contact_surface_kernel_row(o1: ti.i32, o2: ti.i32, x0: ti.i32, x1: ti.i32, y
     touch = 2.0 * renderer.VOXEL_RADIUS * renderer.beetle_voxel_scale[None]
     hx = dirv[0] / ti.max(hl, 1e-6)
     hz = dirv[2] / ti.max(hl, 1e-6)
-    ti.loop_config(serialize=True)
     for i in range(ti.max(1, x0), ti.min(lim, x1)):
         for j in range(ti.max(1, y0), ti.min(lim, y1)):
             for k in range(ti.max(1, z0), ti.min(lim, z1)):
@@ -14742,14 +14734,30 @@ def contact_surface_kernel_row(o1: ti.i32, o2: ti.i32, x0: ti.i32, x1: ti.i32, y
                             if dd < touch * touch:
                                 along = d[0] * hx + d[2] * hz
                                 ti.atomic_max(depth, ti.sqrt(touch * touch - dd + along * along) - along)
-    cluster_batch_pack[row, 16] = depth
-    cluster_batch_pack[row, 9] = cp[0]
-    cluster_batch_pack[row, 10] = cp[1] - RENDER_Y_OFFSET
-    cluster_batch_pack[row, 11] = cp[2]
-    cluster_batch_pack[row, 12] = float(cnt)
-    cluster_batch_pack[row, 13] = dirv[0]
-    cluster_batch_pack[row, 14] = dirv[1]
-    cluster_batch_pack[row, 15] = dirv[2]
+    return ti.Vector([cp[0], cp[1] - RENDER_Y_OFFSET, cp[2], float(cnt), dirv[0], dirv[1], dirv[2], depth])
+
+
+# One row per touching pair, results in 0-16, inputs from CONTACT_IN on:
+# x, z, color of beetle 1 then 2, their owner slots, then the box both reach into (x, y, z from / to)
+CONTACT_IN = 17
+CONTACT_COLS = CONTACT_IN + 14
+
+
+@ti.kernel
+def contact_pairs_kernel(n: ti.i32, surface_on: ti.i32, a: ti.types.ndarray(dtype=ti.f32, ndim=2)):
+    """Everything measured per touching pair, all pairs in one launch, one array in and out."""
+    ti.loop_config(serialize=True)
+    for r in range(n):
+        if a[r, CONTACT_IN + 2] > 0.0:   # row in use (color of beetle 1)
+            q = ti.Vector([a[r, CONTACT_IN + c] for c in range(14)])
+            _cluster_pair(q[0], q[1], int(q[2]), q[3], q[4], int(q[5]))
+            for c in ti.static(range(9)):
+                a[r, c] = collision_pack[c]
+            if surface_on == 1:
+                v = _contact_surface(int(q[6]), int(q[7]), int(q[8]), int(q[9]), int(q[10]), int(q[11]),
+                                     int(q[12]), int(q[13]), CONTACT_SURFACE_RADIUS)
+                for c in ti.static(range(8)):
+                    a[r, CONTACT_SURFACE_COL + c] = v[c]
 
 
 def calculate_horn_length(shaft_len, prong_len, horn_type):
@@ -17415,15 +17423,14 @@ def _edge_scan_box(world_x, world_z, beetle_color):
     return x_min, x_max, y_min, y_max, z_min, z_max
 
 
-@ti.kernel
-def beetle_cog_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32):
-    """Only the weight point of the tipping scan (edge_tip_pack[3:6]): all a beetle NEAR an edge needs."""
+@ti.func
+def _beetle_weight(world_x, world_z, beetle_color):
+    """Only the weight point of the tipping scan (world x, z, found 0/1): all a beetle NEAR an edge needs."""
     x_min, x_max, y_min, y_max, z_min, z_max = _edge_scan_box(world_x, world_z, beetle_color)
     own = simulation.beetle_owner(beetle_color)
     sum_x = 0.0
     sum_z = 0.0
     count = 0
-    ti.loop_config(serialize=True)
     for i in range(x_min, x_max):
         for k in range(z_min, z_max):
             n = 0
@@ -17433,11 +17440,22 @@ def beetle_cog_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32):
             sum_z += float(n) * (float(k) - simulation.n_grid / 2.0)
             count += n
     d = ti.max(1.0, float(count))
-    edge_tip_pack[3], edge_tip_pack[4], edge_tip_pack[5] = sum_x / d, sum_z / d, float(ti.min(count, 1))
+    return ti.math.vec3(sum_x / d, sum_z / d, float(ti.min(count, 1)))
 
 
 @ti.kernel
-def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32, dt: ti.f32, pitch_inertia: ti.f32, roll_inertia: ti.f32):
+def beetle_weights_kernel(a: ti.types.ndarray(dtype=ti.f32, ndim=2)):
+    """Weight points of all beetles near an edge in one launch. Row = slot: wanted 0/1, x, z, color -> 4-6 result."""
+    ti.loop_config(serialize=True)
+    for s in range(4):
+        if a[s, 0] > 0.5:
+            w = _beetle_weight(a[s, 1], a[s, 2], int(a[s, 3]))
+            a[s, 4], a[s, 5], a[s, 6] = w[0], w[1], w[2]
+
+
+@ti.kernel
+def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32, dt: ti.f32, pitch_inertia: ti.f32, roll_inertia: ti.f32,
+                                  out: ti.types.ndarray(dtype=ti.f32, ndim=1)):
     """GPU-accelerated edge tipping calculation - OPTIMIZED: 2 passes instead of 3"""
     # Reset outputs
     for q in ti.static(range(6)):
@@ -17810,6 +17828,8 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
                         total_roll += (lever_x_norm * tipping_force * lever_dist / roll_inertia) * dt
 
             edge_tip_pack[0], edge_tip_pack[1], edge_tip_pack[2] = total_vy, total_pitch, total_roll
+    for q in ti.static(range(6)):
+        out[q] = edge_tip_pack[q]
 
 # Lowest DRAWN voxel of one beetle above solid floor (horn in its real pose)
 # + the voxels stuck INSIDE the floor slab. Lowest = min of a packed
@@ -17819,7 +17839,7 @@ lip_grid = ti.field(dtype=ti.i32, shape=5)
 
 
 @ti.kernel
-def lip_grid_scan(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32):
+def lip_grid_scan(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32, out: ti.types.ndarray(dtype=ti.i32, ndim=1)):
     lip_grid[0] = 2147483647
     lip_grid[1] = 0
     lip_grid[2] = 0
@@ -17850,11 +17870,14 @@ def lip_grid_scan(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32):
                             lip_grid[2] += 1
                             lip_grid[3] += i
                             lip_grid[4] += k
+    for q in ti.static(range(5)):
+        out[q] = lip_grid[q]
 
 
-def lip_grid_read(b):
+def lip_grid_read(b, slot):
     """-> (lowest y, dx, dz, floor h, n over floor, n in slab, slab cx, slab cz) or None."""
-    g = read_small(lip_grid)
+    g = np.empty(5, dtype=np.int32)
+    lip_grid_scan(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0], g)
     if g[1] <= 0:
         return None
     key = int(g[0])
@@ -23204,7 +23227,19 @@ def _body_tilt_segs(b, segs):
     if (abs(b.pitch) < 1e-4 and abs(b.roll) < 1e-4) \
             or physics_params.get("HORN_FOLLOWS_TILT", 1.0) < 0.5:
         return segs
-    return [_body_tilt_point(b, *q[0:3]) + _body_tilt_point(b, *q[3:6]) + tuple(q[6:]) for q in segs]
+    # same math as _body_tilt_point, sin / cos once per beetle instead of per point
+    cp, sp = math.cos(b.pitch), math.sin(b.pitch)
+    cr, sr = math.cos(b.roll), math.sin(b.roll)
+    bx, by, bz = b.x, b.y, b.z
+    out = []
+    for q in segs:
+        dx, dy, dz = q[0] - bx, q[1] - by, q[2] - bz
+        ex, ey, ez = q[3] - bx, q[4] - by, q[5] - bz
+        y2 = dx * sp + dy * cp
+        y3 = ex * sp + ey * cp
+        out.append((bx + dx * cp - dy * sp, by + y2 * cr - dz * sr, bz + y2 * sr + dz * cr,
+                    bx + ex * cp - ey * sp, by + y3 * cr - ez * sr, bz + y3 * sr + ez * cr) + tuple(q[6:]))
+    return out
 
 
 def _pair_horn_segments(b, pitch=None, yaw=None):
@@ -23654,7 +23689,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     """Handle collision with voxel-perfect detection, pushing, and horn leverage.
 
     precomputed_pack: this pair's cluster results row (lever 4 batch — the
-    caller pre-launched cluster_pair_kernel_row for all colliding pairs and
+    caller ran contact_pairs_kernel for all colliding pairs and
     read ONE packed field; None = legacy per-pair launch + sync here).
     precomputed_collision: result from the batched beetle_pairs_touch
     (main loop); None falls back to a standalone single-pair kernel launch."""
@@ -28776,13 +28811,11 @@ renderer.init_gradient_background()
 renderer.init_shimmer_lut()
 check_collision_kernel(0.0, 0.0, 0.0, 100.0, 100.0, 0.0, simulation.BEETLE_BLUE, simulation.BEETLE_RED)
 _gather_cross_voxels(0, 1, (0.0, -100.0, 0.0), 9.0)
-contact_surface_kernel_row(0, 1, 1, 3, 1, 3, 1, 3, CONTACT_SURFACE_RADIUS, 0)
+contact_pairs_kernel(1, 1, np.ones((1, CONTACT_COLS), dtype=np.float32))
 # Warm up the batched all-pairs kernel with the same pair
 beetle_pairs_touch(1)
 cluster_pair_kernel(0.0, 0.0, int(simulation.BEETLE_BLUE),
                     0.0, 0.0, int(simulation.BEETLE_RED))
-cluster_pair_kernel_row(0.0, 0.0, int(simulation.BEETLE_BLUE),
-                        0.0, 0.0, int(simulation.BEETLE_RED), 0)
 update_loading(1)
 
 boot_mark("warmup P1: LUT + collision")
@@ -28832,7 +28865,7 @@ clear_ball()
 clear_ladybug_voxels()
 # - Field <-> numpy copies compile a copy kernel per field on FIRST use:
 #   read-then-write-back the same contents (no state change)
-for _wf in (cluster_batch_pack, collision_pack, comet_batch_hit, comet_batch_data,
+for _wf in (collision_pack, comet_batch_hit, comet_batch_data,
             ball_cache_x, ball_cache_y, ball_cache_z, ball_cache_is_stripe,
             renderer.board_break_mask, ladybug_stamp_bounds):
     _wf.from_numpy(_wf.to_numpy())
@@ -28856,17 +28889,14 @@ boot_mark("  P2e dirty-region extract kernels")
 # Python-scope field access compiles a small accessor kernel PER FIELD on
 # first touch — these four are only touched when a beetle hangs off an edge
 bb_tip_immune[None] = bb_tip_immune[None]
-beetle_cog_kernel(0.0, 0.0, simulation.BEETLE_BLUE)  # weight check near an edge: compile at boot
+beetle_weights_kernel(np.ones((4, 7), dtype=np.float32))  # weight check near an edge: compile at boot
 edge_tip_axis_fix[None] = edge_tip_axis_fix[None]  # EDGE TIP AXES button: accessor compile at boot
 edge_tip_strength[None] = edge_tip_strength[None]  # EDGE TUNING slider: accessor compile at boot
 edge_tuning_load()  # edge_tuning.json (EDGE TUNING window SAVE) overrides the code defaults
 for _lps in range(4):  # lip hinge: per-slot kernels + readback, compiled at boot
-    lip_point_kernels[_lps](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-_ = read_small(lip_out)
-lip_grid_scan(0.0, 0.0, simulation.BEETLE_BLUE)  # horn-clip grid scan: compile at boot
-_ = read_small(lip_grid)
-_ = read_small(edge_tip_pack)
-for _rs in (comet_batch_hit, beetle_stamp_bounds, collision_pack, cluster_batch_pack):
+    lip_point_kernels[_lps](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, np.empty(30, dtype=np.float32))
+lip_grid_scan(0.0, 0.0, simulation.BEETLE_BLUE, np.empty(5, dtype=np.int32))  # horn-clip grid scan: compile at boot
+for _rs in (comet_batch_hit, beetle_stamp_bounds, collision_pack):
     read_small(_rs)   # one small copy kernel per field: compile at boot
 # FIRST-BOMB spike (2-PC test 2026-12-17: hz_bomb ~130ms + ball_render ~340ms
 # over 2 frames on the mini PC): in a combat match the bomb is the FIRST
@@ -29006,8 +29036,8 @@ update_loading(3)
 
 boot_mark("warmup P3: debris")
 # PHASE 4: Edge tipping, beetle placement, and beetle clear kernels
-calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_BLUE, 0.016, 1.0, 1.0)
-calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_RED, 0.016, 1.0, 1.0)
+calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_BLUE, 0.016, 1.0, 1.0, np.empty(6, dtype=np.float32))
+calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_RED, 0.016, 1.0, 1.0, np.empty(6, dtype=np.float32))
 # Warm up beetle placement kernels for all player slots (540 lines each,
 # compile on first game frame otherwise)
 for _wslot in range(4):
@@ -31996,8 +32026,7 @@ try:
                 _fb = beetles[slot]
                 _fr = getattr(_fb, 'fall_ref', 0.0)
                 if _fb.active and _fb.is_falling and -20.0 + _fr < _fb.y < 3.0 + _fr:
-                    lip_grid_scan(float(_fb.x), float(_fb.z), simulation.PLAYER_VOXEL_IDS[slot][0])
-                    _lg = lip_grid_read(_fb)
+                    _lg = lip_grid_read(_fb, slot)
                     if _lg is not None and _lg[5] > 0:
                         _edge_slide_off(_fb, _lg[6], _lg[7], float(_fb.x), float(_fb.z), PHYSICS_TIMESTEP)
         for slot in range(active_player_count):
@@ -35460,9 +35489,10 @@ try:
                 b.no_floor_below = floor_y_by_slot[slot] <= -100.0
                 if floor_y_by_slot[slot] <= -100.0:  # No floor support (use cached value)
                     bb_tip_immune[None] = 1 if spawn_immunity[slot] > 0 else 0
+                    _tpo = np.empty(6, dtype=np.float32)
                     calculate_edge_tipping_kernel(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0],
-                                                  PHYSICS_TIMESTEP, float(b.pitch_inertia), float(b.roll_inertia))
-                    _tp = read_small(edge_tip_pack).tolist()
+                                                  PHYSICS_TIMESTEP, float(b.pitch_inertia), float(b.roll_inertia), _tpo)
+                    _tp = _tpo.tolist()
                     edge_tip_cog_py[slot] = (_tp[3], _tp[4], _tp[5])
                     _tip_scanned.add(slot)
                     # tipping push (straddle-softened) + lip hinge, in one place
@@ -35483,14 +35513,25 @@ try:
         # clamp shoved it UP (user: 'weird pop up', shrink v1). It only
         # changes when the COG really moves.
         if EDGE_SUPPORT_WEIGHT and physics_frame % 2 == 0:
+            _near = []
+            _wa = None
             for slot in range(active_player_count):
                 b = beetles[slot]
                 if not b.active or b.is_falling or hovering[slot] or not _edge_near(b.x, b.z):
                     cog_floor_y[slot] = None
                     continue
+                _near.append(slot)
                 if slot not in _tip_scanned:   # tipping: scanned just above, same voxels
-                    beetle_cog_kernel(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0])
-                    edge_tip_cog_py[slot] = tuple(read_small(edge_tip_pack).tolist()[3:])
+                    if _wa is None:
+                        _wa = np.zeros((4, 7), dtype=np.float32)
+                    _wa[slot, :4] = (1.0, b.x, b.z, simulation.PLAYER_VOXEL_IDS[slot][0])
+            if _wa is not None:
+                beetle_weights_kernel(_wa)
+                for slot in _near:
+                    if slot not in _tip_scanned:
+                        edge_tip_cog_py[slot] = tuple(_wa[slot, 4:].tolist())
+            for slot in _near:
+                b = beetles[slot]
                 _cg = edge_tip_cog_py[slot]
                 if float(_cg[2]) < 0.5:
                     cog_floor_y[slot] = -1000.0  # sunk below the scan band: no support
@@ -35507,10 +35548,10 @@ try:
                     if cog_floor_y[slot] <= -100.0 and EDGE_BRIDGE_SUPPORT:
                         # COG over the void — but BRIDGING? (legs touching the
                         # floor all around the COG, e.g. an inner corner wedge)
+                        _bo = np.empty(30, dtype=np.float32)
                         lip_point_kernels[slot](float(b.x), float(b.y), float(b.z),
                                                 float(b.rotation), float(b.pitch), float(b.roll),
-                                                _cgx - float(b.x), _cgz - float(b.z))
-                        _bo = read_small(lip_out)
+                                                _cgx - float(b.x), _cgz - float(b.z), _bo)
                         if _bo[4] >= EDGE_LIP_MIN_VOXELS:
                             _blegs = int((_bo[22:30] > 0.5).sum())
                             if _blegs >= EDGE_BRIDGE_LEGS and _straddle_score(_bo) >= EDGE_BRIDGE_SCORE:
@@ -35591,28 +35632,24 @@ try:
                                 or physics_params.get("HORN_PUSH_OVERLAP", 1.0) > 0.0)
                                and _beetle_bounds_cache is not None)
                 if CLUSTER_BATCH or _surface_on:
-                    _any_contact = False
-                    for _pi, (_bi, _bj) in enumerate(_active_pairs):
-                        if _pair_results[_pi]:
-                            _any_contact = True
-                            if CLUSTER_BATCH:
-                                cluster_pair_kernel_row(
-                                    float(beetles[_bi].x), float(beetles[_bi].z), int(beetles[_bi].color),
-                                    float(beetles[_bj].x), float(beetles[_bj].z), int(beetles[_bj].color), _pi)
-                            if _surface_on:
-                                _ba, _bb2 = _beetle_bounds_cache[_bi], _beetle_bounds_cache[_bj]
-                                contact_surface_kernel_row(
-                                    _bi, _bj,
-                                    int(max(_ba[0], _bb2[0])) - 2, int(min(_ba[3], _bb2[3])) + 3,
-                                    int(max(_ba[1], _bb2[1])) - 2, int(min(_ba[4], _bb2[4])) + 3,
-                                    int(max(_ba[2], _bb2[2])) - 2, int(min(_ba[5], _bb2[5])) + 3,
-                                    CONTACT_SURFACE_RADIUS, _pi)
-                    if _any_contact:
-                        _pack_np = read_small(cluster_batch_pack)
+                    if any(_pair_results[_pi] for _pi in range(len(_active_pairs))):
+                        _pack_np = np.zeros((len(_active_pairs), CONTACT_COLS), dtype=np.float32)
+                        for _pi, (_bi, _bj) in enumerate(_active_pairs):
+                            if _pair_results[_pi]:
+                                _b1, _b2 = beetles[_bi], beetles[_bj]
+                                _cbox = (0,) * 6
+                                if _surface_on:
+                                    _ba, _bb2 = _beetle_bounds_cache[_bi], _beetle_bounds_cache[_bj]
+                                    _cbox = (int(max(_ba[0], _bb2[0])) - 2, int(min(_ba[3], _bb2[3])) + 3,
+                                             int(max(_ba[1], _bb2[1])) - 2, int(min(_ba[4], _bb2[4])) + 3,
+                                             int(max(_ba[2], _bb2[2])) - 2, int(min(_ba[5], _bb2[5])) + 3)
+                                _pack_np[_pi, CONTACT_IN:] = (_b1.x, _b1.z, _b1.color, _b2.x, _b2.z, _b2.color,
+                                                              _bi, _bj) + _cbox
+                        contact_pairs_kernel(len(_active_pairs), int(_surface_on), _pack_np)
                         if CLUSTER_BATCH:
                             _cluster_np = _pack_np
                         if _surface_on:
-                            _surface_np = _pack_np[:, CONTACT_SURFACE_COL:]
+                            _surface_np = _pack_np[:, CONTACT_SURFACE_COL:CONTACT_IN]
                 for _gs in range(active_player_count):
                     _glide_before[_gs] = _hit_glide_snapshot(beetles[_gs])
                 for _pi, (_bi, _bj) in enumerate(_active_pairs):

@@ -18,9 +18,9 @@ def need(nm):
         for q in ast.walk(n):
             if isinstance(q,ast.Name) and isinstance(q.ctx,ast.Load): need(q.id)
         exec(compile(ast.Module([n],[]),SRC,'exec'),G)
-for nm in ('calculate_edge_tipping_kernel','beetle_cog_kernel','lip_grid_scan','lip_grid','lip_out','lip_point_kernels','edge_tip_cog','edge_tip_pack','edge_tipping_vy','edge_tipping_pitch_vel','edge_tipping_roll_vel','beetle_stamp_bounds','floor_height_cache','bb_tip_immune','edge_tip_strength','edge_tip_axis_fix','hole_hazard_active','donut_mode_active','star_mode_active','star_params','square_mode_active','hourglass_mode_active','figure8_mode_active','yinyang_mode_active','hole_center_x','hole_center_z'): need(nm)
+for nm in ('calculate_edge_tipping_kernel','beetle_cog_kernel','beetle_weights_kernel','lip_grid_scan','lip_grid','lip_out','lip_point_kernels','edge_tip_cog','edge_tip_pack','edge_tipping_vy','edge_tipping_pitch_vel','edge_tipping_roll_vel','beetle_stamp_bounds','floor_height_cache','bb_tip_immune','edge_tip_strength','edge_tip_axis_fix','hole_hazard_active','donut_mode_active','star_mode_active','star_params','square_mode_active','hourglass_mode_active','figure8_mode_active','yinyang_mode_active','hole_center_x','hole_center_z'): need(nm)
 need('read_small'); rd=G.get('read_small') or (lambda f:f.to_numpy())
-print('loaded',len(done),'names'); g_=G.get
+print('loaded',len(done),'names'); g_=G.get; NEW='beetle_weights_kernel' in G
 G['edge_tip_strength'][None]=.51; G['edge_tip_axis_fix'][None]=1; rng=np.random.default_rng(6); col=[int(simulation.PLAYER_VOXEL_IDS[o][0]) for o in(0,1)]
 
 V=vox(mk('rhino',0,0,0,5)); V=(V-[0,V[:,1].min(),0]).round().astype(int); geo=G['beetle_geo'][0]
@@ -46,14 +46,20 @@ for trial in range(54):
     A=vox(a).astype(int)+np.array([64,33,64]); A=A[((A>=0)&(A<128)).all(1)]; g=np.zeros((128,)*3,dt_); g[A[:,0],A[:,1],A[:,2]]=col[0]; simulation.voxel_type.from_numpy(g)
     b=G['beetle_stamp_bounds'].to_numpy(); b[0,:6]=[*A.min(0),*A.max(0)]; G['beetle_stamp_bounds'].from_numpy(b)
     def tip():
+        if NEW: o=np.empty(6,np.float32); G['calculate_edge_tipping_kernel'](a.x,a.z,col[0],1/60,3.,2.5,o); return o
         G['calculate_edge_tipping_kernel'](a.x,a.z,col[0],1/60,3.,2.5)
         if 'edge_tip_pack' in G: return rd(G['edge_tip_pack'])
         c=G['edge_tip_cog'][None]; return np.array([G['edge_tipping_vy'][None],G['edge_tipping_pitch_vel'][None],G['edge_tipping_roll_vel'][None],c[0],c[1],c[2]],np.float32)
     def cog():
+        if NEW: w=np.zeros((4,7),np.float32); w[0,:4]=1,a.x,a.z,col[0]; G['beetle_weights_kernel'](w); return w[0,4:]
         if 'beetle_cog_kernel' in G: G['beetle_cog_kernel'](a.x,a.z,col[0]); return rd(G['edge_tip_pack'])[3:]
         G['calculate_edge_tipping_kernel'](a.x,a.z,col[0],1/60,3.,2.5); c=G['edge_tip_cog'][None]; return np.array([c[0],c[1],c[2]],np.float32)
-    def grid(): G['lip_grid_scan'](a.x,a.z,col[0]); return rd(G['lip_grid'])
-    def lip(): G['lip_point_kernels'][0](a.x,a.y,a.z,a.rotation,a.pitch,a.roll,.3,.2); return rd(G['lip_out'])
+    def grid():
+        if NEW: o=np.empty(5,np.int32); G['lip_grid_scan'](a.x,a.z,col[0],o); return o
+        G['lip_grid_scan'](a.x,a.z,col[0]); return rd(G['lip_grid'])
+    def lip():
+        if NEW: o=np.empty(30,np.float32); G['lip_point_kernels'][0](a.x,a.y,a.z,a.rotation,a.pitch,a.roll,.3,.2,o); return o
+        G['lip_point_kernels'][0](a.x,a.y,a.z,a.rotation,a.pitch,a.roll,.3,.2); return rd(G['lip_out'])
     r=clock('tip scan',tip); c=clock('weight only',cog); l=clock('grid scan',grid); o=clock('leg scan',lip); R.append(np.r_[r,c,l,o]); C.append(r[0]!=0)
 np.savez(OUT,np.array(R)); print('cases',len(R),'really over the edge',sum(C)); [print('%-12s ms p50 %.2f  max %.2f'%(k,np.median(v),max(v))) for k,v in tm.items()]
 print('body voxels in leg scan',G['beetle_geo'][0]['body_cache_size'][None])

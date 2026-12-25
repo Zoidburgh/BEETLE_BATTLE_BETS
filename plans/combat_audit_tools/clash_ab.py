@@ -3,7 +3,7 @@ python clash_ab.py <source.py> <out.npy>, then compare two outputs."""
 import sys,os,ast,time; sys.path.insert(0,os.getcwd()); SRC_,OUT=sys.argv[1:3]; T='plans/combat_audit_tools'; sys.argv=['x',T]
 exec(open(T+'/sim.py').read()); SRC=SRC_; import taichi as ti, simulation, renderer
 s_=open(SRC,encoding='utf-8').read(); t=ast.parse(s_); G=dict(ti=ti,np=np,simulation=simulation,renderer=renderer,math=math,sys=sys)
-want={'_drawn_beetle_voxel','_drawn_pose','_drawn_voxel_at','contact_surface_kernel_row','cluster_pair_kernel_row','_occupied_scan','_collision_point_scan','_collision_reset','_collision_pack_out','_collision_column','cluster_batch_pack','collision_pack','CONTACT_SURFACE_RADIUS','RENDER_Y_OFFSET','MAX_COLLISION_PAIRS','MAX_OCCUPIED_VOXELS','scan_extra_rows','collision_spatial_hash'}
+want={'_cluster_pair','_contact_surface','contact_pairs_kernel','CONTACT_IN','CONTACT_COLS','CONTACT_SURFACE_COL','_drawn_beetle_voxel','_drawn_pose','_drawn_voxel_at','contact_surface_kernel_row','cluster_pair_kernel_row','_occupied_scan','_collision_point_scan','_collision_reset','_collision_pack_out','_collision_column','cluster_batch_pack','collision_pack','CONTACT_SURFACE_RADIUS','RENDER_Y_OFFSET','MAX_COLLISION_PAIRS','MAX_OCCUPIED_VOXELS','scan_extra_rows','collision_spatial_hash'}
 for n in t.body:
     nm=getattr(n,'name',None) or (getattr(n.targets[0],'id',None) if isinstance(n,ast.Assign) else None)
     if nm in want or (isinstance(n,ast.Assign) and nm and (nm.startswith(('beetle1_occ','beetle2_occ','collision_')) and 'ti.' in ast.unparse(n.value))): exec(compile(ast.Module([n],[]),SRC,'exec'),G)
@@ -18,6 +18,13 @@ for trial in range(24):
     simulation.voxel_type.from_numpy(g); renderer.owner_frac_offset.from_numpy(rng.uniform(0,1,(10,3)).astype(np.float32)); renderer.owner_rot_residual.from_numpy(rng.uniform(-.05,.05,renderer.owner_rot_residual.to_numpy().shape).astype(np.float32)); renderer.owner_rot_pivot.from_numpy(np.tile(np.float32([0,34,0]),(renderer.owner_rot_pivot.shape[0],1)))
     lo=np.maximum(bx[0][0],bx[1][0])-2; hi=np.minimum(bx[0][1],bx[1][1])+3
     if (hi<=lo).any(): continue
+    if 'contact_pairs_kernel' in G:   # one launch for both: its time is split evenly over the two columns
+        q=[]
+        for r in range(9):
+            A_=np.zeros((3,G['CONTACT_COLS']),np.float32); A_[2,17:]=a.x,a.z,col[0],v.x,v.z,col[1],0,1,lo[0],hi[0],lo[1],hi[1],lo[2],hi[2]; t0=time.perf_counter(); G['contact_pairs_kernel'](3,1,A_); q.append(((time.perf_counter()-t0)/2,)*2)
+        r=A_[2,:17].copy(); q=np.median(np.array(q)[2:],0)*1000; res.append(r)
+        if r[12]>0: tc.append(q[0]); ts.append(q[1]); ct.append(r[12])
+        continue
     pc_=G['cluster_batch_pack']; q=[]
     for r in range(9):
         ti.sync(); t0=time.perf_counter(); G['cluster_pair_kernel_row'](a.x,a.z,col[0],v.x,v.z,col[1],2); ti.sync(); t1=time.perf_counter()
