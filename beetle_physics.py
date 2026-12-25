@@ -1353,7 +1353,7 @@ def _build_extract_boxes():
     boxes = []
     # Beetles: EXACT stamped AABB from the stamp kernel's atomics (+1 margin;
     # +2 on max = +1 margin and inclusive->exclusive)
-    bounds = beetle_stamp_bounds.to_numpy()
+    bounds = read_small(beetle_stamp_bounds)
     for _slot in range(active_player_count):
         if not beetles[_slot].active:
             continue
@@ -7699,18 +7699,19 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
     softened when straddling a gap — then the lip hinge."""
     state = 'off'
     out = None
+    _lg = None
     edge_lip_time[slot] += PHYSICS_TIMESTEP
     _tilt = math.degrees(math.hypot(b.pitch, b.roll))
     if hovering[slot] or (board_break_active and spawn_immunity[slot] > 0):
         state = 'skip_bb_hover'
     else:  # always measure: hinge, straddle AND scramble grip all read it
-        _cg = edge_tip_cog[None]  # this beetle's COG (tipping kernel just ran)
+        _cg = edge_tip_cog_py[slot]  # this beetle's COG (tipping kernel just ran)
         _cgx, _cgz = _weight_over_feet(b, float(_cg[0]), float(_cg[1]))
         _cdx = _cgx - float(b.x) if float(_cg[2]) > 0.5 else 0.0
         _cdz = _cgz - float(b.z) if float(_cg[2]) > 0.5 else 0.0
         lip_point_kernels[slot](float(b.x), float(b.y), float(b.z),
                                 float(b.rotation), float(b.pitch), float(b.roll), _cdx, _cdz)
-        out = lip_out.to_numpy()
+        out = read_small(lip_out)
         state = 'release_small' if out[4] < EDGE_LIP_MIN_VOXELS else 'apart'
         if EDGE_REAL_HORN:
             # the voxels AS DRAWN (horn in its real pose) — use them if lower
@@ -7802,8 +7803,10 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
     # slab push the beetle sideways off the board (same slide as the final fall)
     if (EDGE_FALL_SLIDE and out is not None and _tilt >= EDGE_HARD_FLOOR_TILT
             and state not in ('skip_bb_hover',)):
-        lip_grid_scan(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0])
-        _rg = lip_grid_read(b)
+        _rg = _lg   # same drawn voxels as the scan above
+        if not EDGE_REAL_HORN:
+            lip_grid_scan(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0])
+            _rg = lip_grid_read(b)
         if _rg is not None and _rg[5] > 0:
             _edge_slide_off(b, _rg[6], _rg[7], float(b.x), float(b.z), PHYSICS_TIMESTEP)
             state = state + '+rimslide'
@@ -7820,7 +7823,7 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
             b.y += _lift
             if b.vy < 0.0:
                 b.vy *= 0.5
-            _cg2 = edge_tip_cog[None]
+            _cg2 = edge_tip_cog_py[slot]
             _lx, _lz = float(b.x) + float(out[1]), float(b.z) + float(out[2])
             _c2x, _c2z = _weight_over_feet(b, float(_cg2[0]), float(_cg2[1]))
             _edge_slide_off(b, _lx, _lz, _c2x, _c2z, PHYSICS_TIMESTEP)
@@ -9730,6 +9733,45 @@ def _drawn_beetle_voxel(i: ti.i32, j: ti.i32, k: ti.i32, o: ti.i32) -> ti.math.v
         q = ti.math.vec3(q[0], q[1] * cr - q[2] * sr, q[1] * sr + q[2] * cr)
         pos = q + pv
     return pos + renderer.owner_frac_offset[o]
+
+
+# SMALL READBACK: field.to_numpy() wakes all threads to copy a handful of numbers.
+# Same values and a fresh array, copied on one thread by a small kernel per field.
+def _make_small_reader(field):
+    shape = field.shape
+    dtype = np.float32 if field.dtype == ti.f32 else np.int32
+    size = int(np.prod(shape))
+    s1 = shape[1] if len(shape) > 1 else 1
+    s2 = shape[2] if len(shape) > 2 else 1
+    dims = len(shape)
+
+    @ti.kernel
+    def read_small_kernel(out: ti.types.ndarray()):
+        ti.loop_config(serialize=True)
+        for n in range(size):
+            if ti.static(dims == 1):
+                out[n] = field[n]
+            elif ti.static(dims == 2):
+                out[n] = field[n // s1, n % s1]
+            else:
+                out[n] = field[n // (s1 * s2), n // s2 % s1, n % s2]
+
+    def read():
+        out = np.empty(size, dtype=dtype)
+        read_small_kernel(out)
+        return out.reshape(shape)
+    return read
+
+
+_small_readers = {}
+
+
+def read_small(field):
+    """field.to_numpy() for small scalar fields (float32 / int32)."""
+    r = _small_readers.get(id(field))
+    if r is None:
+        r = _small_readers[id(field)] = _make_small_reader(field)
+    return r()
 
 
 @ti.func
@@ -11879,15 +11921,14 @@ collision_has_hook_interiors = ti.field(ti.i32, shape=())  # 1 if stag hook inte
 collision_spatial_hash = ti.field(dtype=ti.i32, shape=(128, 128))
 
 # Edge tipping calculation fields
-edge_tipping_vy = ti.field(ti.f32, shape=())  # Downward velocity to apply
-edge_tipping_pitch_vel = ti.field(ti.f32, shape=())  # Pitch angular velocity
-edge_tipping_roll_vel = ti.field(ti.f32, shape=())  # Roll angular velocity
 bb_tip_immune = ti.field(ti.i32, shape=())  # 1 = skip board break tipping for current beetle
 edge_tip_axis_fix = ti.field(ti.i32, shape=())  # 1 = correct tipping axes (EDGE TIP AXES button; 0 = old)
 edge_tip_strength = ti.field(ti.f32, shape=())  # tip push per over-edge voxel (EDGE TUNING: Tip Strength)
 edge_tip_strength[None] = EDGE_TIPPING_STRENGTH
 edge_tip_axis_fix[None] = 0 if '--oldtipaxes' in sys.argv else 1
-edge_tip_cog = ti.Vector.field(3, dtype=ti.f32, shape=())  # last tipping scan's voxel COG (world x, z, found 0/1) — edge support check
+edge_tip_pack = ti.field(ti.f32, shape=6)  # tipping scan, one readback: vy, pitch, roll push, then the voxel weight point (world x, z, found 0/1)
+edge_col_n = ti.field(ti.i32, shape=(128, 128))  # tipping scan: this beetle's voxels per column
+edge_tip_cog_py = [(0.0, 0.0, 0.0)] * 4  # per slot: weight point of its last tipping scan
 
 # Donut mode state for GPU kernels (inner edge tipping)
 donut_mode_active = ti.field(ti.i32, shape=())  # 1 if donut mode, 0 otherwise
@@ -13414,7 +13455,7 @@ def make_lip_point_kernel(slot):
         lip_out[2] = 0.0
         lip_out[3] = -1000.0
         lip_out[4] = 0.0
-        for _bi in range(25):
+        for _bi in ti.static(range(25)):
             lip_out[5 + _bi] = 0.0
         base_y = float(int(world_y))  # same truncation as lowest_point
         cy = ti.cos(rotation)
@@ -17340,15 +17381,18 @@ def check_stag_inner_edge_collision(stag_beetle, target_beetle, pitch, yaw):
 # Stag squeeze damping constant (70% reduction when squeezing - closes at 30% speed)
 STAG_SQUEEZE_DAMPING = 0.70
 
-@ti.kernel
-def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32, dt: ti.f32, pitch_inertia: ti.f32, roll_inertia: ti.f32):
-    """GPU-accelerated edge tipping calculation - OPTIMIZED: 2 passes instead of 3"""
-    # Reset outputs
-    edge_tipping_vy[None] = 0.0
-    edge_tipping_pitch_vel[None] = 0.0
-    edge_tipping_roll_vel[None] = 0.0
-    edge_tip_cog[None] = ti.Vector([0.0, 0.0, 0.0])  # found=0 unless voxels are in the scan
+@ti.func
+def _edge_is_part(vtype, own):
+    """Any of player `own`'s parts, plus the shared stinger tip."""
+    hit = 0
+    if vtype != 0:
+        if vtype == simulation.STINGER_TIP_BLACK or (own >= 0 and simulation.beetle_owner(vtype) == own):
+            hit = 1
+    return hit
 
+
+@ti.func
+def _edge_scan_box(world_x, world_z, beetle_color):
     # Scan beetle voxels to calculate COG (reduced scan area for performance)
     center_x = int(world_x + simulation.n_grid / 2.0)
     center_z = int(world_z + simulation.n_grid / 2.0)
@@ -17376,13 +17420,44 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
             y_max = ti.min(simulation.n_grid, beetle_stamp_bounds[_own, 4] + 1)
             z_min = ti.max(0, beetle_stamp_bounds[_own, 2])
             z_max = ti.min(simulation.n_grid, beetle_stamp_bounds[_own, 5] + 1)
+    return x_min, x_max, y_min, y_max, z_min, z_max
+
+
+@ti.kernel
+def beetle_cog_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32):
+    """Only the weight point of the tipping scan (edge_tip_pack[3:6]): all a beetle NEAR an edge needs."""
+    x_min, x_max, y_min, y_max, z_min, z_max = _edge_scan_box(world_x, world_z, beetle_color)
+    own = simulation.beetle_owner(beetle_color)
+    sum_x = 0.0
+    sum_z = 0.0
+    count = 0
+    ti.loop_config(serialize=True)
+    for i in range(x_min, x_max):
+        for k in range(z_min, z_max):
+            n = 0
+            for j in range(y_min, y_max):
+                n += _edge_is_part(simulation.voxel_type[i, j, k], own)
+            sum_x += float(n) * (float(i) - simulation.n_grid / 2.0)
+            sum_z += float(n) * (float(k) - simulation.n_grid / 2.0)
+            count += n
+    d = ti.max(1.0, float(count))
+    edge_tip_pack[3], edge_tip_pack[4], edge_tip_pack[5] = sum_x / d, sum_z / d, float(ti.min(count, 1))
+
+
+@ti.kernel
+def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32, dt: ti.f32, pitch_inertia: ti.f32, roll_inertia: ti.f32):
+    """GPU-accelerated edge tipping calculation - OPTIMIZED: 2 passes instead of 3"""
+    # Reset outputs
+    for q in ti.static(range(6)):
+        edge_tip_pack[q] = 0.0  # found=0 unless voxels are in the scan
+
+    x_min, x_max, y_min, y_max, z_min, z_max = _edge_scan_box(world_x, world_z, beetle_color)
 
     arena_center_x = ARENA_CENTER_X - simulation.n_grid / 2.0
     arena_center_z = ARENA_CENTER_Z - simulation.n_grid / 2.0
 
     # First pass: calculate center of gravity AND count over-edge voxels AND find max lever distance
     sum_x = 0.0
-    sum_y = 0.0
     sum_z = 0.0
     voxel_count = 0
     over_edge_count = 0
@@ -17393,312 +17468,292 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
     top3_lever_z = ti.Vector([0.0, 0.0, 0.0])
     top3_lever_dist = ti.Vector([0.0, 0.0, 0.0])
 
+    own = simulation.beetle_owner(beetle_color)
+    ti.loop_config(serialize=True)  # small scan: starting the threads cost more than the work
     for i in range(x_min, x_max):
         for k in range(z_min, z_max):
+            n = 0
             for j in range(y_min, y_max):
-                vtype = simulation.voxel_type[i, j, k]
-                is_beetle = 0
-
-                # Any of the target player's parts except hook interiors,
-                # plus the shared stinger tip (matches the old per-color sets)
-                if vtype == simulation.STINGER_TIP_BLACK:
-                    is_beetle = 1
-                elif simulation.beetle_owner(vtype) >= 0 and simulation.beetle_owner(vtype) == simulation.beetle_owner(beetle_color):  # hook voxels count as normal parts (hook system removed 2026-07-26)
-                    is_beetle = 1
-
-                if is_beetle == 1:
-                    world_x_v = float(i) - simulation.n_grid / 2.0
-                    world_y_v = float(j) - RENDER_Y_OFFSET
-                    world_z_v = float(k) - simulation.n_grid / 2.0
-
-                    # Accumulate for COG
-                    sum_x += world_x_v
-                    sum_y += world_y_v
-                    sum_z += world_z_v
-                    voxel_count += 1
+                if _edge_is_part(simulation.voxel_type[i, j, k], own) == 1:
+                    n += 1
+            edge_col_n[i, k] = n
+            sum_x += float(n) * (float(i) - simulation.n_grid / 2.0)
+            sum_z += float(n) * (float(k) - simulation.n_grid / 2.0)
+            voxel_count += n
 
     # Only continue if voxels were found
     if voxel_count > 0:
         cog_x = sum_x / float(voxel_count)
-        cog_y = sum_y / float(voxel_count)
         cog_z = sum_z / float(voxel_count)
-        edge_tip_cog[None] = ti.Vector([cog_x, cog_z, 1.0])
+        edge_tip_pack[3], edge_tip_pack[4], edge_tip_pack[5] = cog_x, cog_z, 1.0
 
         # Second pass: find over-edge voxels and track top 3 farthest (merged pass 2+3)
         for i in range(x_min, x_max):
             for k in range(z_min, z_max):
-                for j in range(y_min, y_max):
-                    vtype = simulation.voxel_type[i, j, k]
-                    is_beetle = 0
+                # over the edge or not, and the lever, depend on the column only
+                n = edge_col_n[i, k]
+                if n > 0:
+                    world_x_v = float(i) - simulation.n_grid / 2.0
+                    world_z_v = float(k) - simulation.n_grid / 2.0
 
-                    # Any of the target player's parts except hook interiors,
-                    # plus the shared stinger tip (matches the old per-color sets)
-                    if vtype == simulation.STINGER_TIP_BLACK:
-                        is_beetle = 1
-                    elif simulation.beetle_owner(vtype) >= 0 and simulation.beetle_owner(vtype) == simulation.beetle_owner(beetle_color):  # hook voxels count as normal parts (hook system removed 2026-07-26)
-                        is_beetle = 1
+                    dist_from_center = ti.sqrt((world_x_v - arena_center_x)**2 + (world_z_v - arena_center_z)**2)
 
-                    if is_beetle == 1:
-                        world_x_v = float(i) - simulation.n_grid / 2.0
-                        world_z_v = float(k) - simulation.n_grid / 2.0
-
-                        dist_from_center = ti.sqrt((world_x_v - arena_center_x)**2 + (world_z_v - arena_center_z)**2)
-
-                        # Check outer edge OR inner edge (donut pit) OR corner (X stage)
-                        # Outer edge radius per arena (2-voxel inset, as the
-                        # circle's 32 -> 30): donut / X stage were resized
-                        # 2026-12-18 and used to share the circle's 30
-                        _edge_r = ARENA_EDGE_RADIUS
-                        if donut_mode_active[None] == 1:
-                            _edge_r = DONUT_OUTER_EDGE_GPU
-                        elif x_stage_mode_active[None] == 1:
-                            _edge_r = X_STAGE_OUTER_EDGE_GPU
-                        is_over_edge = dist_from_center > _edge_r
-                        if donut_mode_active[None] == 1 and dist_from_center < DONUT_INNER_EDGE_RADIUS:
+                    # Check outer edge OR inner edge (donut pit) OR corner (X stage)
+                    # Outer edge radius per arena (2-voxel inset, as the
+                    # circle's 32 -> 30): donut / X stage were resized
+                    # 2026-12-18 and used to share the circle's 30
+                    _edge_r = ARENA_EDGE_RADIUS
+                    if donut_mode_active[None] == 1:
+                        _edge_r = DONUT_OUTER_EDGE_GPU
+                    elif x_stage_mode_active[None] == 1:
+                        _edge_r = X_STAGE_OUTER_EDGE_GPU
+                    is_over_edge = dist_from_center > _edge_r
+                    if donut_mode_active[None] == 1 and dist_from_center < DONUT_INNER_EDGE_RADIUS:
+                        is_over_edge = 1
+                    # X stage: check if in corner (not in N/S or E/W arm)
+                    if x_stage_mode_active[None] == 1:
+                        rel_x = world_x_v - arena_center_x
+                        rel_z = world_z_v - arena_center_z
+                        in_ns_arm = ti.abs(rel_x) <= X_STAGE_ARM_HALF_WIDTH_GPU
+                        in_ew_arm = ti.abs(rel_z) <= X_STAGE_ARM_HALF_WIDTH_GPU
+                        # In corner if within arena radius but NOT in either arm
+                        if dist_from_center <= _edge_r and not in_ns_arm and not in_ew_arm:
                             is_over_edge = 1
-                        # X stage: check if in corner (not in N/S or E/W arm)
-                        if x_stage_mode_active[None] == 1:
-                            rel_x = world_x_v - arena_center_x
-                            rel_z = world_z_v - arena_center_z
-                            in_ns_arm = ti.abs(rel_x) <= X_STAGE_ARM_HALF_WIDTH_GPU
-                            in_ew_arm = ti.abs(rel_z) <= X_STAGE_ARM_HALF_WIDTH_GPU
-                            # In corner if within arena radius but NOT in either arm
-                            if dist_from_center <= _edge_r and not in_ns_arm and not in_ew_arm:
-                                is_over_edge = 1
-                        # Barbell: check if in left circle, right circle, or bridge
-                        if barbell_mode_active[None] == 1:
-                            # Distance from left and right circle centers
-                            dist_left = ti.sqrt((world_x_v - BARBELL_LEFT_CENTER_X_GPU)**2 + (world_z_v - arena_center_z)**2)
-                            dist_right = ti.sqrt((world_x_v - BARBELL_RIGHT_CENTER_X_GPU)**2 + (world_z_v - arena_center_z)**2)
-                            in_left = dist_left <= BARBELL_CIRCLE_RADIUS_GPU
-                            in_right = dist_right <= BARBELL_CIRCLE_RADIUS_GPU
-                            # Bridge: between the two circle centers, narrow strip
-                            in_bridge = (world_x_v >= BARBELL_LEFT_CENTER_X_GPU and
-                                        world_x_v <= BARBELL_RIGHT_CENTER_X_GPU and
-                                        ti.abs(world_z_v - arena_center_z) <= BARBELL_BRIDGE_HALF_WIDTH_GPU)
-                            # Over edge if NOT in any valid region
-                            if not in_left and not in_right and not in_bridge:
-                                is_over_edge = 1
-                            else:
-                                is_over_edge = 0  # Override normal arena check for barbell
-                        # Figure 8: two overlapping circle paths (infinity symbol)
-                        if figure8_mode_active[None] == 1:
-                            # into the figure-8's own frame (its loop axis may be diagonal)
-                            _f8x = world_x_v - arena_center_x
-                            _f8z = world_z_v - arena_center_z
-                            _f8lx = _f8x * FIGURE8_COS_GPU + _f8z * FIGURE8_SIN_GPU
-                            _f8lz = -_f8x * FIGURE8_SIN_GPU + _f8z * FIGURE8_COS_GPU
-                            dist_left = ti.sqrt((_f8lx - FIGURE8_LEFT_CENTER_X_GPU)**2 + _f8lz**2)
-                            dist_right = ti.sqrt((_f8lx - FIGURE8_RIGHT_CENTER_X_GPU)**2 + _f8lz**2)
-                            d = ti.min(ti.abs(dist_left - FIGURE8_CIRCLE_RADIUS_GPU), ti.abs(dist_right - FIGURE8_CIRCLE_RADIUS_GPU))
-                            if d > FIGURE8_PATH_HALF_WIDTH_GPU:
-                                is_over_edge = 1
-                            else:
-                                is_over_edge = 0
-                        # Yin-Yang: hollow ring with S-curved bridge through middle
-                        if yinyang_mode_active[None] == 1:
-                            rel_x = world_x_v - arena_center_x
-                            rel_z = world_z_v - arena_center_z
-                            # Check if in the hollow ring
-                            in_ring = dist_from_center <= YINYANG_OUTER_RADIUS_GPU and dist_from_center >= YINYANG_INNER_RADIUS_GPU
-                            # Check if on the S-curved bridge (only inside the hole)
-                            in_bridge_yy = 0
-                            if dist_from_center <= YINYANG_INNER_RADIUS_GPU:
-                                # Upper arc - extend past center for smooth blend
-                                if rel_z >= -YINYANG_BRIDGE_HALF_WIDTH_GPU:
-                                    arc_center_z = YINYANG_CURVE_RADIUS_GPU
-                                    arc_dx = rel_x
-                                    arc_dz = rel_z - arc_center_z
-                                    arc_dist = ti.sqrt(arc_dx * arc_dx + arc_dz * arc_dz)
-                                    if ti.abs(arc_dist - YINYANG_CURVE_RADIUS_GPU) <= YINYANG_BRIDGE_HALF_WIDTH_GPU and rel_x >= -YINYANG_BRIDGE_HALF_WIDTH_GPU:
-                                        in_bridge_yy = 1
-                                # Lower arc - extend past center for smooth blend
-                                if rel_z <= YINYANG_BRIDGE_HALF_WIDTH_GPU:
-                                    arc_center_z = -YINYANG_CURVE_RADIUS_GPU
-                                    arc_dx = rel_x
-                                    arc_dz = rel_z - arc_center_z
-                                    arc_dist = ti.sqrt(arc_dx * arc_dx + arc_dz * arc_dz)
-                                    if ti.abs(arc_dist - YINYANG_CURVE_RADIUS_GPU) <= YINYANG_BRIDGE_HALF_WIDTH_GPU and rel_x <= YINYANG_BRIDGE_HALF_WIDTH_GPU:
-                                        in_bridge_yy = 1
-                            # Over edge if NOT in ring and NOT on bridge
-                            if not in_ring and in_bridge_yy == 0:
-                                is_over_edge = 1
-                            else:
-                                is_over_edge = 0  # Override normal arena check for yin-yang
+                    # Barbell: check if in left circle, right circle, or bridge
+                    if barbell_mode_active[None] == 1:
+                        # Distance from left and right circle centers
+                        dist_left = ti.sqrt((world_x_v - BARBELL_LEFT_CENTER_X_GPU)**2 + (world_z_v - arena_center_z)**2)
+                        dist_right = ti.sqrt((world_x_v - BARBELL_RIGHT_CENTER_X_GPU)**2 + (world_z_v - arena_center_z)**2)
+                        in_left = dist_left <= BARBELL_CIRCLE_RADIUS_GPU
+                        in_right = dist_right <= BARBELL_CIRCLE_RADIUS_GPU
+                        # Bridge: between the two circle centers, narrow strip
+                        in_bridge = (world_x_v >= BARBELL_LEFT_CENTER_X_GPU and
+                                    world_x_v <= BARBELL_RIGHT_CENTER_X_GPU and
+                                    ti.abs(world_z_v - arena_center_z) <= BARBELL_BRIDGE_HALF_WIDTH_GPU)
+                        # Over edge if NOT in any valid region
+                        if not in_left and not in_right and not in_bridge:
+                            is_over_edge = 1
+                        else:
+                            is_over_edge = 0  # Override normal arena check for barbell
+                    # Figure 8: two overlapping circle paths (infinity symbol)
+                    if figure8_mode_active[None] == 1:
+                        # into the figure-8's own frame (its loop axis may be diagonal)
+                        _f8x = world_x_v - arena_center_x
+                        _f8z = world_z_v - arena_center_z
+                        _f8lx = _f8x * FIGURE8_COS_GPU + _f8z * FIGURE8_SIN_GPU
+                        _f8lz = -_f8x * FIGURE8_SIN_GPU + _f8z * FIGURE8_COS_GPU
+                        dist_left = ti.sqrt((_f8lx - FIGURE8_LEFT_CENTER_X_GPU)**2 + _f8lz**2)
+                        dist_right = ti.sqrt((_f8lx - FIGURE8_RIGHT_CENTER_X_GPU)**2 + _f8lz**2)
+                        d = ti.min(ti.abs(dist_left - FIGURE8_CIRCLE_RADIUS_GPU), ti.abs(dist_right - FIGURE8_CIRCLE_RADIUS_GPU))
+                        if d > FIGURE8_PATH_HALF_WIDTH_GPU:
+                            is_over_edge = 1
+                        else:
+                            is_over_edge = 0
+                    # Yin-Yang: hollow ring with S-curved bridge through middle
+                    if yinyang_mode_active[None] == 1:
+                        rel_x = world_x_v - arena_center_x
+                        rel_z = world_z_v - arena_center_z
+                        # Check if in the hollow ring
+                        in_ring = dist_from_center <= YINYANG_OUTER_RADIUS_GPU and dist_from_center >= YINYANG_INNER_RADIUS_GPU
+                        # Check if on the S-curved bridge (only inside the hole)
+                        in_bridge_yy = 0
+                        if dist_from_center <= YINYANG_INNER_RADIUS_GPU:
+                            # Upper arc - extend past center for smooth blend
+                            if rel_z >= -YINYANG_BRIDGE_HALF_WIDTH_GPU:
+                                arc_center_z = YINYANG_CURVE_RADIUS_GPU
+                                arc_dx = rel_x
+                                arc_dz = rel_z - arc_center_z
+                                arc_dist = ti.sqrt(arc_dx * arc_dx + arc_dz * arc_dz)
+                                if ti.abs(arc_dist - YINYANG_CURVE_RADIUS_GPU) <= YINYANG_BRIDGE_HALF_WIDTH_GPU and rel_x >= -YINYANG_BRIDGE_HALF_WIDTH_GPU:
+                                    in_bridge_yy = 1
+                            # Lower arc - extend past center for smooth blend
+                            if rel_z <= YINYANG_BRIDGE_HALF_WIDTH_GPU:
+                                arc_center_z = -YINYANG_CURVE_RADIUS_GPU
+                                arc_dx = rel_x
+                                arc_dz = rel_z - arc_center_z
+                                arc_dist = ti.sqrt(arc_dx * arc_dx + arc_dz * arc_dz)
+                                if ti.abs(arc_dist - YINYANG_CURVE_RADIUS_GPU) <= YINYANG_BRIDGE_HALF_WIDTH_GPU and rel_x <= YINYANG_BRIDGE_HALF_WIDTH_GPU:
+                                    in_bridge_yy = 1
+                        # Over edge if NOT in ring and NOT on bridge
+                        if not in_ring and in_bridge_yy == 0:
+                            is_over_edge = 1
+                        else:
+                            is_over_edge = 0  # Override normal arena check for yin-yang
 
-                        # Hourglass: two triangles meeting at narrow waist
-                        if hourglass_mode_active[None] == 1:
-                            rel_x = world_x_v - arena_center_x
-                            rel_z = world_z_v - arena_center_z
-                            dist_x = ti.abs(rel_x)
-                            # Check if within arena length
-                            if dist_x <= HOURGLASS_LENGTH_GPU:
-                                # Calculate allowed width at this x position
-                                allowed_width = HOURGLASS_WAIST_GPU + HOURGLASS_SLOPE_GPU * dist_x
-                                if ti.abs(rel_z) <= allowed_width:
-                                    is_over_edge = 0  # Inside hourglass
-                                else:
-                                    is_over_edge = 1  # Outside hourglass width
+                    # Hourglass: two triangles meeting at narrow waist
+                    if hourglass_mode_active[None] == 1:
+                        rel_x = world_x_v - arena_center_x
+                        rel_z = world_z_v - arena_center_z
+                        dist_x = ti.abs(rel_x)
+                        # Check if within arena length
+                        if dist_x <= HOURGLASS_LENGTH_GPU:
+                            # Calculate allowed width at this x position
+                            allowed_width = HOURGLASS_WAIST_GPU + HOURGLASS_SLOPE_GPU * dist_x
+                            if ti.abs(rel_z) <= allowed_width:
+                                is_over_edge = 0  # Inside hourglass
                             else:
-                                is_over_edge = 1  # Beyond hourglass length
+                                is_over_edge = 1  # Outside hourglass width
+                        else:
+                            is_over_edge = 1  # Beyond hourglass length
 
-                        # Square Bridge: rectangular ring with long bridge through middle
-                        if square_bridge_mode_active[None] == 1:
-                            rel_x = world_x_v - arena_center_x
-                            rel_z = world_z_v - arena_center_z
-                            # Check if within outer rectangle
-                            in_outer = ti.abs(rel_x) <= SQUARE_BRIDGE_OUTER_X_GPU and ti.abs(rel_z) <= SQUARE_BRIDGE_OUTER_Z_GPU
-                            # Check if in inner hole
-                            in_hole = ti.abs(rel_x) <= SQUARE_BRIDGE_INNER_X_GPU and ti.abs(rel_z) <= SQUARE_BRIDGE_INNER_Z_GPU
-                            # Check if on bridge (runs long way along x-axis)
-                            on_bridge = ti.abs(rel_x) <= SQUARE_BRIDGE_INNER_X_GPU and ti.abs(rel_z) <= SQUARE_BRIDGE_BRIDGE_HALF_GPU
-                            # On solid ground if: in outer AND (NOT in hole OR on bridge)
-                            if in_outer and (not in_hole or on_bridge):
-                                is_over_edge = 0  # On solid ground
-                            else:
-                                is_over_edge = 1  # Over edge or in hole
+                    # Square Bridge: rectangular ring with long bridge through middle
+                    if square_bridge_mode_active[None] == 1:
+                        rel_x = world_x_v - arena_center_x
+                        rel_z = world_z_v - arena_center_z
+                        # Check if within outer rectangle
+                        in_outer = ti.abs(rel_x) <= SQUARE_BRIDGE_OUTER_X_GPU and ti.abs(rel_z) <= SQUARE_BRIDGE_OUTER_Z_GPU
+                        # Check if in inner hole
+                        in_hole = ti.abs(rel_x) <= SQUARE_BRIDGE_INNER_X_GPU and ti.abs(rel_z) <= SQUARE_BRIDGE_INNER_Z_GPU
+                        # Check if on bridge (runs long way along x-axis)
+                        on_bridge = ti.abs(rel_x) <= SQUARE_BRIDGE_INNER_X_GPU and ti.abs(rel_z) <= SQUARE_BRIDGE_BRIDGE_HALF_GPU
+                        # On solid ground if: in outer AND (NOT in hole OR on bridge)
+                        if in_outer and (not in_hole or on_bridge):
+                            is_over_edge = 0  # On solid ground
+                        else:
+                            is_over_edge = 1  # Over edge or in hole
 
-                        # Square: solid 64x64 flat platform
-                        if square_mode_active[None] == 1:
-                            rel_x = world_x_v - arena_center_x
-                            rel_z = world_z_v - arena_center_z
-                            if ti.abs(rel_x) <= SQUARE_HALF_SIZE_GPU and ti.abs(rel_z) <= SQUARE_HALF_SIZE_GPU:
-                                is_over_edge = 0  # On solid ground
-                            else:
-                                is_over_edge = 1  # Over edge
+                    # Square: solid 64x64 flat platform
+                    if square_mode_active[None] == 1:
+                        rel_x = world_x_v - arena_center_x
+                        rel_z = world_z_v - arena_center_z
+                        if ti.abs(rel_x) <= SQUARE_HALF_SIZE_GPU and ti.abs(rel_z) <= SQUARE_HALF_SIZE_GPU:
+                            is_over_edge = 0  # On solid ground
+                        else:
+                            is_over_edge = 1  # Over edge
 
-                        # Cut Square: ring with hole and diagonal bridge
-                        if cut_square_mode_active[None] == 1:
-                            rel_x = world_x_v - arena_center_x
-                            rel_z = world_z_v - arena_center_z
-                            # Check if within outer square
-                            in_outer = ti.abs(rel_x) <= CUT_SQUARE_HALF_SIZE_GPU and ti.abs(rel_z) <= CUT_SQUARE_HALF_SIZE_GPU
-                            # Check if in inner hole
-                            in_hole = ti.abs(rel_x) <= CUT_SQUARE_INNER_HALF_GPU and ti.abs(rel_z) <= CUT_SQUARE_INNER_HALF_GPU
-                            # Check if on diagonal bridge (line dx=dz, distance = |dx-dz|/sqrt(2))
-                            on_bridge = ti.abs(rel_x - rel_z) / 1.4142 <= CUT_SQUARE_BRIDGE_HALF_GPU and in_hole
-                            # On solid ground if: in outer AND (NOT in hole OR on bridge)
-                            if in_outer and (not in_hole or on_bridge):
-                                is_over_edge = 0  # On solid ground
-                            else:
-                                is_over_edge = 1  # Over edge or in hole
+                    # Cut Square: ring with hole and diagonal bridge
+                    if cut_square_mode_active[None] == 1:
+                        rel_x = world_x_v - arena_center_x
+                        rel_z = world_z_v - arena_center_z
+                        # Check if within outer square
+                        in_outer = ti.abs(rel_x) <= CUT_SQUARE_HALF_SIZE_GPU and ti.abs(rel_z) <= CUT_SQUARE_HALF_SIZE_GPU
+                        # Check if in inner hole
+                        in_hole = ti.abs(rel_x) <= CUT_SQUARE_INNER_HALF_GPU and ti.abs(rel_z) <= CUT_SQUARE_INNER_HALF_GPU
+                        # Check if on diagonal bridge (line dx=dz, distance = |dx-dz|/sqrt(2))
+                        on_bridge = ti.abs(rel_x - rel_z) / 1.4142 <= CUT_SQUARE_BRIDGE_HALF_GPU and in_hole
+                        # On solid ground if: in outer AND (NOT in hole OR on bridge)
+                        if in_outer and (not in_hole or on_bridge):
+                            is_over_edge = 0  # On solid ground
+                        else:
+                            is_over_edge = 1  # Over edge or in hole
 
-                        # Squiggle: serpentine with 5 vertical segments + 4 horizontal connectors
-                        if squiggle_mode_active[None] == 1:
-                            rel_x = world_x_v - arena_center_x
-                            rel_z = world_z_v - arena_center_z
-                            min_dist = ti.cast(999.0, ti.f32)
-                            # 5 vertical segments
-                            for seg_i in ti.static(range(5)):
-                                sx = -42.0 + seg_i * SQUIGGLE_SEG_SPACING_GPU
-                                dx_s = rel_x - sx
-                                cz_s = ti.max(0.0, ti.max(-SQUIGGLE_SEG_HALF_LEN_GPU - rel_z, rel_z - SQUIGGLE_SEG_HALF_LEN_GPU))
-                                seg_d = ti.sqrt(dx_s * dx_s + cz_s * cz_s)
-                                min_dist = ti.min(min_dist, seg_d)
-                            # 4 horizontal connectors
-                            for conn_i in ti.static(range(4)):
-                                cx_l = -44.0 + conn_i * SQUIGGLE_SEG_SPACING_GPU
-                                cx_r = cx_l + SQUIGGLE_SEG_SPACING_GPU
-                                conn_z = SQUIGGLE_SEG_HALF_LEN_GPU if conn_i % 2 == 0 else -SQUIGGLE_SEG_HALF_LEN_GPU
-                                dz_c = rel_z - conn_z
-                                cx_c = ti.max(0.0, ti.max(cx_l - rel_x, rel_x - cx_r))
-                                conn_d = ti.sqrt(cx_c * cx_c + dz_c * dz_c)
-                                min_dist = ti.min(min_dist, conn_d)
-                            if min_dist <= SQUIGGLE_HALF_WIDTH_GPU:
-                                is_over_edge = 0
-                            else:
-                                is_over_edge = 1
+                    # Squiggle: serpentine with 5 vertical segments + 4 horizontal connectors
+                    if squiggle_mode_active[None] == 1:
+                        rel_x = world_x_v - arena_center_x
+                        rel_z = world_z_v - arena_center_z
+                        min_dist = ti.cast(999.0, ti.f32)
+                        # 5 vertical segments
+                        for seg_i in ti.static(range(5)):
+                            sx = -42.0 + seg_i * SQUIGGLE_SEG_SPACING_GPU
+                            dx_s = rel_x - sx
+                            cz_s = ti.max(0.0, ti.max(-SQUIGGLE_SEG_HALF_LEN_GPU - rel_z, rel_z - SQUIGGLE_SEG_HALF_LEN_GPU))
+                            seg_d = ti.sqrt(dx_s * dx_s + cz_s * cz_s)
+                            min_dist = ti.min(min_dist, seg_d)
+                        # 4 horizontal connectors
+                        for conn_i in ti.static(range(4)):
+                            cx_l = -44.0 + conn_i * SQUIGGLE_SEG_SPACING_GPU
+                            cx_r = cx_l + SQUIGGLE_SEG_SPACING_GPU
+                            conn_z = SQUIGGLE_SEG_HALF_LEN_GPU if conn_i % 2 == 0 else -SQUIGGLE_SEG_HALF_LEN_GPU
+                            dz_c = rel_z - conn_z
+                            cx_c = ti.max(0.0, ti.max(cx_l - rel_x, rel_x - cx_r))
+                            conn_d = ti.sqrt(cx_c * cx_c + dz_c * dz_c)
+                            min_dist = ti.min(min_dist, conn_d)
+                        if min_dist <= SQUIGGLE_HALF_WIDTH_GPU:
+                            is_over_edge = 0
+                        else:
+                            is_over_edge = 1
 
-                        # Star: 5-pointed star with straight edges
-                        if star_mode_active[None] == 1 and star_params[6] > 0.5:
-                            # SHAPE arenas (clover / hexagon / gear): over the edge
-                            # = no floor under this voxel's column (real grid)
-                            if floor_height_cache[i, k] <= -100.0:
-                                is_over_edge = 1
-                            else:
-                                is_over_edge = 0
-                        elif star_mode_active[None] == 1:
-                            rel_x = world_x_v - arena_center_x
-                            rel_z = world_z_v - arena_center_z
-                            dist = ti.sqrt(rel_x * rel_x + rel_z * rel_z)
-                            angle = ti.atan2(rel_z, rel_x)
-                            _so = star_params[0]
-                            _si = star_params[1]
-                            _snp2 = ti.cast(star_params[3], ti.i32) * 2
-                            shifted = angle - star_params[4]   # tip angle (star: -pi/2)
-                            shifted = shifted - ti.floor(shifted / 6.2831853) * 6.2831853
-                            sector_angle = 6.2831853 / ti.cast(_snp2, ti.f32)
-                            sin_sa = ti.sin(sector_angle)
-                            sector_pos = shifted - ti.floor(shifted / sector_angle) * sector_angle
-                            sector_idx = ti.cast(ti.floor(shifted / sector_angle), ti.i32) % _snp2
+                    # Star: 5-pointed star with straight edges
+                    if star_mode_active[None] == 1 and star_params[6] > 0.5:
+                        # SHAPE arenas (clover / hexagon / gear): over the edge
+                        # = no floor under this voxel's column (real grid)
+                        if floor_height_cache[i, k] <= -100.0:
+                            is_over_edge = 1
+                        else:
+                            is_over_edge = 0
+                    elif star_mode_active[None] == 1:
+                        rel_x = world_x_v - arena_center_x
+                        rel_z = world_z_v - arena_center_z
+                        dist = ti.sqrt(rel_x * rel_x + rel_z * rel_z)
+                        angle = ti.atan2(rel_z, rel_x)
+                        _so = star_params[0]
+                        _si = star_params[1]
+                        _snp2 = ti.cast(star_params[3], ti.i32) * 2
+                        shifted = angle - star_params[4]   # tip angle (star: -pi/2)
+                        shifted = shifted - ti.floor(shifted / 6.2831853) * 6.2831853
+                        sector_angle = 6.2831853 / ti.cast(_snp2, ti.f32)
+                        sin_sa = ti.sin(sector_angle)
+                        sector_pos = shifted - ti.floor(shifted / sector_angle) * sector_angle
+                        sector_idx = ti.cast(ti.floor(shifted / sector_angle), ti.i32) % _snp2
+                        r1 = _so
+                        r2 = _si
+                        if sector_idx % 2 == 0:
                             r1 = _so
                             r2 = _si
-                            if sector_idx % 2 == 0:
-                                r1 = _so
-                                r2 = _si
-                            else:
-                                r1 = _si
-                                r2 = _so
-                            sin_alpha = ti.sin(sector_pos)
-                            sin_rem = ti.sin(sector_angle - sector_pos)
-                            denom = r2 * sin_alpha + r1 * sin_rem
-                            r_boundary = _so
-                            if denom > 0.001:
-                                r_boundary = r1 * r2 * sin_sa / denom
-                            else:
-                                r_boundary = r1
-                            sdf = dist - r_boundary
-                            if star_params[5] > 0.0:
-                                sdf = ti.min(sdf, dist - star_params[5])  # tri-star: disc UNION star
-                            if sdf <= star_params[2]:
-                                is_over_edge = 0
-                            else:
+                        else:
+                            r1 = _si
+                            r2 = _so
+                        sin_alpha = ti.sin(sector_pos)
+                        sin_rem = ti.sin(sector_angle - sector_pos)
+                        denom = r2 * sin_alpha + r1 * sin_rem
+                        r_boundary = _so
+                        if denom > 0.001:
+                            r_boundary = r1 * r2 * sin_sa / denom
+                        else:
+                            r_boundary = r1
+                        sdf = dist - r_boundary
+                        if star_params[5] > 0.0:
+                            sdf = ti.min(sdf, dist - star_params[5])  # tri-star: disc UNION star
+                        if sdf <= star_params[2]:
+                            is_over_edge = 0
+                        else:
+                            is_over_edge = 1
+
+                    # Tri-Pad: three pads + three bridges (from the arena table)
+                    if tripad_mode_active[None] == 1:
+                        rel_x = world_x_v - arena_center_x
+                        rel_z = world_z_v - arena_center_z
+                        on_tp = 0
+                        if ((rel_x - TRIPAD_C0X_GPU) ** 2 + (rel_z - TRIPAD_C0Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2 or
+                                (rel_x - TRIPAD_C1X_GPU) ** 2 + (rel_z - TRIPAD_C1Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2 or
+                                (rel_x - TRIPAD_C2X_GPU) ** 2 + (rel_z - TRIPAD_C2Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2):
+                            on_tp = 1
+                        elif (simulation._seg_dist(rel_x, rel_z, TRIPAD_C0X_GPU, TRIPAD_C0Z_GPU, TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU) <= TRIPAD_BRIDGE_GPU or
+                              simulation._seg_dist(rel_x, rel_z, TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU, TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU) <= TRIPAD_BRIDGE_GPU or
+                              simulation._seg_dist(rel_x, rel_z, TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU, TRIPAD_C0X_GPU, TRIPAD_C0Z_GPU) <= TRIPAD_BRIDGE_GPU):
+                            on_tp = 1
+                        if on_tp == 1:
+                            is_over_edge = 0
+                        else:
+                            is_over_edge = 1
+
+                    # Moving hole hazard: voxels inside hole circle are "over edge"
+                    if hole_hazard_active[None] == 1 and is_over_edge == 0:
+                        h_dx = world_x_v - hole_center_x[None]
+                        h_dz = world_z_v - hole_center_z[None]
+                        if h_dx * h_dx + h_dz * h_dz < HOLE_RADIUS * HOLE_RADIUS:
+                            is_over_edge = 1
+
+                    # Board break: beetle voxel over a broken cell → over edge
+                    # Removed floor: 1 = board break (spawn immunity applies),
+                    # 2 = shrinking edge (normal physics, no immunity)
+                    if renderer.board_break_mask_active[None] == 1 and is_over_edge == 0:
+                        if 0 <= i < 128 and 0 <= k < 128:
+                            _rm = renderer.board_break_mask[i, k]
+                            if _rm == 2 or (_rm == 1 and bb_tip_immune[None] == 0):
                                 is_over_edge = 1
 
-                        # Tri-Pad: three pads + three bridges (from the arena table)
-                        if tripad_mode_active[None] == 1:
-                            rel_x = world_x_v - arena_center_x
-                            rel_z = world_z_v - arena_center_z
-                            on_tp = 0
-                            if ((rel_x - TRIPAD_C0X_GPU) ** 2 + (rel_z - TRIPAD_C0Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2 or
-                                    (rel_x - TRIPAD_C1X_GPU) ** 2 + (rel_z - TRIPAD_C1Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2 or
-                                    (rel_x - TRIPAD_C2X_GPU) ** 2 + (rel_z - TRIPAD_C2Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2):
-                                on_tp = 1
-                            elif (simulation._seg_dist(rel_x, rel_z, TRIPAD_C0X_GPU, TRIPAD_C0Z_GPU, TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU) <= TRIPAD_BRIDGE_GPU or
-                                  simulation._seg_dist(rel_x, rel_z, TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU, TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU) <= TRIPAD_BRIDGE_GPU or
-                                  simulation._seg_dist(rel_x, rel_z, TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU, TRIPAD_C0X_GPU, TRIPAD_C0Z_GPU) <= TRIPAD_BRIDGE_GPU):
-                                on_tp = 1
-                            if on_tp == 1:
-                                is_over_edge = 0
-                            else:
-                                is_over_edge = 1
+                    if is_over_edge:
+                        over_edge_count += n
+                        lever_x = world_x_v - cog_x
+                        lever_z = world_z_v - cog_z
+                        lever_dist = ti.sqrt(lever_x * lever_x + lever_z * lever_z)
 
-                        # Moving hole hazard: voxels inside hole circle are "over edge"
-                        if hole_hazard_active[None] == 1 and is_over_edge == 0:
-                            h_dx = world_x_v - hole_center_x[None]
-                            h_dz = world_z_v - hole_center_z[None]
-                            if h_dx * h_dx + h_dz * h_dz < HOLE_RADIUS * HOLE_RADIUS:
-                                is_over_edge = 1
+                        if lever_dist > max_lever_dist:
+                            max_lever_dist = lever_dist
 
-                        # Board break: beetle voxel over a broken cell → over edge
-                        # Removed floor: 1 = board break (spawn immunity applies),
-                        # 2 = shrinking edge (normal physics, no immunity)
-                        if renderer.board_break_mask_active[None] == 1 and is_over_edge == 0:
-                            if 0 <= i < 128 and 0 <= k < 128:
-                                _rm = renderer.board_break_mask[i, k]
-                                if _rm == 2 or (_rm == 1 and bb_tip_immune[None] == 0):
-                                    is_over_edge = 1
-
-                        if is_over_edge:
-                            over_edge_count += 1
-                            lever_x = world_x_v - cog_x
-                            lever_z = world_z_v - cog_z
-                            lever_dist = ti.sqrt(lever_x * lever_x + lever_z * lever_z)
-
-                            if lever_dist > max_lever_dist:
-                                max_lever_dist = lever_dist
-
-                            # Track top 3 farthest voxels (insertion sort style)
+                        # Track top 3 farthest voxels (insertion sort style)
+                        for _same in range(ti.min(n, 3)):  # every voxel of the column has this lever
                             if lever_dist > top3_lever_dist[2]:
                                 if lever_dist > top3_lever_dist[1]:
                                     if lever_dist > top3_lever_dist[0]:
@@ -17762,12 +17817,10 @@ def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color
                         total_pitch += (lever_z_norm * tipping_force * lever_dist / pitch_inertia) * dt
                         total_roll += (lever_x_norm * tipping_force * lever_dist / roll_inertia) * dt
 
-            edge_tipping_vy[None] = total_vy
-            edge_tipping_pitch_vel[None] = total_pitch
-            edge_tipping_roll_vel[None] = total_roll
+            edge_tip_pack[0], edge_tip_pack[1], edge_tip_pack[2] = total_vy, total_pitch, total_roll
 
 # Lowest DRAWN voxel of one beetle above solid floor (horn in its real pose)
-# + the voxels stuck INSIDE the floor slab. Parallel: atomic_min on a packed
+# + the voxels stuck INSIDE the floor slab. Lowest = min of a packed
 # key (j, i, k); sums for the in-slab centroid.
 # lip_grid = [min key, count over floor, count in slab, sum i (slab), sum k (slab)]
 lip_grid = ti.field(dtype=ti.i32, shape=5)
@@ -17780,32 +17833,11 @@ def lip_grid_scan(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32):
     lip_grid[2] = 0
     lip_grid[3] = 0
     lip_grid[4] = 0
-    cx = int(world_x + simulation.n_grid / 2.0)
-    cz = int(world_z + simulation.n_grid / 2.0)
-    y_base = int(RENDER_Y_OFFSET)
-    gx0 = ti.max(0, cx - 25)
-    gx1 = ti.min(simulation.n_grid, cx + 25)
-    gz0 = ti.max(0, cz - 25)
-    gz1 = ti.min(simulation.n_grid, cz + 25)
-    gy0 = ti.max(0, y_base - 3)
-    gy1 = ti.min(simulation.n_grid, y_base + 20)
-    _own = simulation.beetle_owner(beetle_color)   # EXACT stamped box (any horn/tail at any setting)
-    if 0 <= _own < 4:
-        if beetle_stamp_bounds[_own, 0] <= beetle_stamp_bounds[_own, 3]:
-            gx0 = ti.max(0, beetle_stamp_bounds[_own, 0])
-            gx1 = ti.min(simulation.n_grid, beetle_stamp_bounds[_own, 3] + 1)
-            gy0 = ti.max(0, beetle_stamp_bounds[_own, 1])
-            gy1 = ti.min(simulation.n_grid, beetle_stamp_bounds[_own, 4] + 1)
-            gz0 = ti.max(0, beetle_stamp_bounds[_own, 2])
-            gz1 = ti.min(simulation.n_grid, beetle_stamp_bounds[_own, 5] + 1)
-    for i, k, j in ti.ndrange((gx0, gx1), (gz0, gz1), (gy0, gy1)):
-        vtype = simulation.voxel_type[i, j, k]
-        is_beetle = 0
-        if vtype == simulation.STINGER_TIP_BLACK:
-            is_beetle = 1
-        elif simulation.beetle_owner(vtype) >= 0 and simulation.beetle_owner(vtype) == simulation.beetle_owner(beetle_color):
-            is_beetle = 1
-        if is_beetle == 1 and i < 128 and k < 128:
+    gx0, gx1, gy0, gy1, gz0, gz1 = _edge_scan_box(world_x, world_z, beetle_color)
+    own = simulation.beetle_owner(beetle_color)
+    ti.loop_config(serialize=True)  # small scan: starting the threads cost more than the work
+    for i in range(gx0, ti.min(gx1, 128)):
+        for k in range(gz0, ti.min(gz1, 128)):
             fh = floor_height_cache[i, k]
             solid = fh > -100.0
             if solid and renderer.board_break_mask_active[None] == 1:
@@ -17817,18 +17849,20 @@ def lip_grid_scan(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32):
                 if _hx * _hx + _hz * _hz < HOLE_RADIUS * HOLE_RADIUS:
                     solid = False
             if solid:
-                ti.atomic_add(lip_grid[1], 1)
-                ti.atomic_min(lip_grid[0], j * 100000 + i * 128 + k)
-                wy = float(j) - RENDER_Y_OFFSET
-                if wy < fh + 0.5 and wy > fh - 1.5:      # center inside the slab
-                    ti.atomic_add(lip_grid[2], 1)
-                    ti.atomic_add(lip_grid[3], i)
-                    ti.atomic_add(lip_grid[4], k)
+                for j in range(gy0, gy1):
+                    if _edge_is_part(simulation.voxel_type[i, j, k], own) == 1:
+                        lip_grid[1] += 1
+                        lip_grid[0] = ti.min(lip_grid[0], j * 100000 + i * 128 + k)
+                        wy = float(j) - RENDER_Y_OFFSET
+                        if wy < fh + 0.5 and wy > fh - 1.5:      # center inside the slab
+                            lip_grid[2] += 1
+                            lip_grid[3] += i
+                            lip_grid[4] += k
 
 
 def lip_grid_read(b):
     """-> (lowest y, dx, dz, floor h, n over floor, n in slab, slab cx, slab cz) or None."""
-    g = lip_grid.to_numpy()
+    g = read_small(lip_grid)
     if g[1] <= 0:
         return None
     key = int(g[0])
@@ -24219,7 +24253,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
 
                 # Read ALL results in ONE sync (packed field; the old per-scalar
                 # [None] reads were ~8 round-trips per colliding pair)
-                _cpk = collision_pack.to_numpy()
+                _cpk = read_small(collision_pack)
             collision_x = float(_cpk[0])
             collision_y = float(_cpk[1])
             collision_z = float(_cpk[2])
@@ -28820,16 +28854,19 @@ boot_mark("  P2e dirty-region extract kernels")
 # Python-scope field access compiles a small accessor kernel PER FIELD on
 # first touch — these four are only touched when a beetle hangs off an edge
 bb_tip_immune[None] = bb_tip_immune[None]
-edge_tip_cog[None] = edge_tip_cog[None]  # shrink COG check: first-use accessor compile at boot
+beetle_cog_kernel(0.0, 0.0, simulation.BEETLE_BLUE)  # weight check near an edge: compile at boot
 edge_tip_axis_fix[None] = edge_tip_axis_fix[None]  # EDGE TIP AXES button: accessor compile at boot
 edge_tip_strength[None] = edge_tip_strength[None]  # EDGE TUNING slider: accessor compile at boot
 edge_tuning_load()  # edge_tuning.json (EDGE TUNING window SAVE) overrides the code defaults
 for _lps in range(4):  # lip hinge: per-slot kernels + readback, compiled at boot
     lip_point_kernels[_lps](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-_ = lip_out.to_numpy()
+_ = read_small(lip_out)
 lip_grid_scan(0.0, 0.0, simulation.BEETLE_BLUE)  # horn-clip grid scan: compile at boot
-_ = lip_grid.to_numpy()
-_ = (edge_tipping_vy[None], edge_tipping_pitch_vel[None], edge_tipping_roll_vel[None])
+_ = read_small(lip_grid)
+_ = read_small(edge_tip_pack)
+for _rs in (lowest_point_batch, lowest_clear_batch, lowest_clear_part, lowest_horn_clear, pair_check_result,
+            comet_batch_hit, beetle_stamp_bounds, collision_pack, cluster_batch_pack):
+    read_small(_rs)   # one small copy kernel per field: compile at boot
 # FIRST-BOMB spike (2-PC test 2026-12-17: hz_bomb ~130ms + ball_render ~340ms
 # over 2 frames on the mini PC): in a combat match the bomb is the FIRST
 # ball-like entity, so its launch/render made the first Python-scope touches
@@ -31315,7 +31352,7 @@ try:
             pair_check_data.from_numpy(_pair_np_data)
             pair_check_colors.from_numpy(_pair_np_colors)
             check_collision_pairs_kernel_ball(len(_ballpair_rows))  # ball-centered small tile (perf_plan #6)
-            _bp_results = pair_check_result.to_numpy()
+            _bp_results = read_small(pair_check_result)
             for _ri, (_rbi, _rps) in enumerate(_ballpair_rows):
                 _ballpair_hit[(_rbi, _rps)] = int(_bp_results[_ri])
             collision_stats['ball_batch_launches'] += 1
@@ -33896,7 +33933,7 @@ try:
                 if _cc_row_of:
                     comet_batch_data.from_numpy(_comet_batch_np)
                     check_comet_collision_batch(len(_cc_row_of))
-                    _hit_np = comet_batch_hit.to_numpy()
+                    _hit_np = read_small(comet_batch_hit)
                 _fx_rows = len(_cc_row_of)  # extra fx rows (hole-fallers) appended past these
 
                 # PASS 2: responses + fx staging (logic unchanged from the
@@ -34907,11 +34944,11 @@ try:
                 if not _ab.on_ground or _ahit > HORN_TERRAIN_MAX_TILT:
                     _lp_air |= 1 << _s
             lowest_point_batch_kernel(_lp_mask, *_lp_args, *_lp_xz, *_lp_ht, 1 if TERRAIN_ON else 0, _lp_air)
-            _lp_np = lowest_point_batch.to_numpy()
+            _lp_np = read_small(lowest_point_batch)
             if TERRAIN_ON:
-                _lc_np = lowest_clear_batch.to_numpy()
-                _lcp_np = lowest_clear_part.to_numpy()
-                _lhc_np = lowest_horn_clear.to_numpy() if CLIP_TRACE else None
+                _lc_np = read_small(lowest_clear_batch)
+                _lcp_np = read_small(lowest_clear_part)
+                _lhc_np = read_small(lowest_horn_clear) if CLIP_TRACE else None
             for _s in _lp_slots:
                 _lp_vals[_s] = float(_lp_np[_s])
                 if TERRAIN_ON and _lcp_np[_s] >= 0:
@@ -35447,6 +35484,7 @@ try:
         _physics_timing['fl_balls'] += (_t_fl2 - _t_fl) * 1000
 
         # Apply edge tipping physics (GPU-accelerated)
+        _tip_scanned = set()   # slots whose voxels the tipping scan read this step
         # Reuse cached floor_y values from penetration check above
         # Tick spawn immunity timers
         for _slot in range(active_player_count):
@@ -35465,9 +35503,11 @@ try:
                     bb_tip_immune[None] = 1 if spawn_immunity[slot] > 0 else 0
                     calculate_edge_tipping_kernel(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0],
                                                   PHYSICS_TIMESTEP, float(b.pitch_inertia), float(b.roll_inertia))
+                    _tp = read_small(edge_tip_pack).tolist()
+                    edge_tip_cog_py[slot] = (_tp[3], _tp[4], _tp[5])
+                    _tip_scanned.add(slot)
                     # tipping push (straddle-softened) + lip hinge, in one place
-                    _edge_lip_hinge(slot, b, float(edge_tipping_vy[None]),
-                                    float(edge_tipping_pitch_vel[None]), float(edge_tipping_roll_vel[None]))
+                    _edge_lip_hinge(slot, b, _tp[0], _tp[1], _tp[2])
                 else:
                     edge_lip_time[slot] = 0.0  # supported: next tip starts a fresh hinge window
                     edge_scramble_mult[slot] = 1.0
@@ -35489,10 +35529,10 @@ try:
                 if not b.active or b.is_falling or hovering[slot] or not _edge_near(b.x, b.z):
                     cog_floor_y[slot] = None
                     continue
-                bb_tip_immune[None] = 1 if spawn_immunity[slot] > 0 else 0
-                calculate_edge_tipping_kernel(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0],
-                                              PHYSICS_TIMESTEP, float(b.pitch_inertia), float(b.roll_inertia))
-                _cg = edge_tip_cog[None]
+                if slot not in _tip_scanned:   # tipping: scanned just above, same voxels
+                    beetle_cog_kernel(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0])
+                    edge_tip_cog_py[slot] = tuple(read_small(edge_tip_pack).tolist()[3:])
+                _cg = edge_tip_cog_py[slot]
                 if float(_cg[2]) < 0.5:
                     cog_floor_y[slot] = -1000.0  # sunk below the scan band: no support
                 else:
@@ -35511,7 +35551,7 @@ try:
                         lip_point_kernels[slot](float(b.x), float(b.y), float(b.z),
                                                 float(b.rotation), float(b.pitch), float(b.roll),
                                                 _cgx - float(b.x), _cgz - float(b.z))
-                        _bo = lip_out.to_numpy()
+                        _bo = read_small(lip_out)
                         if _bo[4] >= EDGE_LIP_MIN_VOXELS:
                             _blegs = int((_bo[22:30] > 0.5).sum())
                             if _blegs >= EDGE_BRIDGE_LEGS and _straddle_score(_bo) >= EDGE_BRIDGE_SCORE:
@@ -35581,7 +35621,7 @@ try:
                 pair_check_colors.from_numpy(_pair_np_colors)
                 _sync_exact_contact()
                 check_collision_pairs_kernel(len(_active_pairs))
-                _pair_results = pair_check_result.to_numpy()  # single sync for all pairs
+                _pair_results = read_small(pair_check_result)  # single sync for all pairs
                 _t_batch_ms = (time.perf_counter() - _t_batch_start) * 1000
                 collision_stats['batch_check_ms'].append(_t_batch_ms)
                 _physics_timing['bc_batch'] += _t_batch_ms
@@ -35612,7 +35652,7 @@ try:
                                     int(max(_ba[2], _bb2[2])) - 2, int(min(_ba[5], _bb2[5])) + 3,
                                     CONTACT_SURFACE_RADIUS, _pi)
                     if _any_contact:
-                        _pack_np = cluster_batch_pack.to_numpy()
+                        _pack_np = read_small(cluster_batch_pack)
                         if CLUSTER_BATCH:
                             _cluster_np = _pack_np
                         if _surface_on:
@@ -36522,7 +36562,7 @@ try:
     # one to_numpy sync per frame, AFTER the stamps — the grid the NEXT
     # frame's physics scans is exactly what these bounds describe.
     # (Main loop is module scope, so plain assignment rebinds the global.)
-    _beetle_bounds_cache = beetle_stamp_bounds.to_numpy()
+    _beetle_bounds_cache = read_small(beetle_stamp_bounds)
 
     perf_monitor.stop('br_stamp')
     perf_monitor.start('br_assembly')
