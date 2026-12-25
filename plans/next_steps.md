@@ -45,9 +45,11 @@ Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44
       Still open: the ~260 ms START MATCH click itself.
       START MATCH keeps the picked arena since 2026-12-25 (host + guest; guest side untested with a real second PC).
    d. scene.particles 1.5 + scene.mesh 1.4 + present 2.5: Taichi / GPU cost, only smaller buffers help. Look last.
-6. Venom DIRECT hits still tip along the old direction rule (wrong once the victim has turned); use the splash / Hit Tilt rule.
-7. Feel leftovers: Hercules spin jerks, feet sinking on Saddle (re-measure), front floating when backing over an edge, grip after a big
-   hit, stickiness from Horn Push.
+6. Venom DIRECT hits: BUILT 2026-12-26, awaiting user test. Tipped 90 deg off course on average (up to straight at the shooter),
+   depending on the victim's facing; now always away from the shot, same strength (venom_tip.py). Slider Venom Tip, 0 = old.
+   Same old rule still in: bombardier DIRECT spray (pitch / roll swapped), bomb / mine / UFO / tornado-type tips. Ask before changing.
+7. User 2026-12-26: Horn Push stickiness no issue now, Hercules spin not so bad now, grip after a hit ok unless a clear bug shows up.
+   Left for later: edges (front floating when backing over an edge), feet sinking on Saddle.
 8. Look of the splats on slopes (step 4 of weapon_ground_plan.md): only if the user sees a problem.
 9. Remove the old ram pop code. Later: juice (hit pause, camera shake).
 

@@ -1517,7 +1517,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -5742,19 +5742,22 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         target_beetle.vy += 0.05 * leverage_mult * VENOM_HIT_MULT / _hw
         _stack_cap(VENOM_KNOCKBACK_CAP)
 
-        # Topple away from the venom's travel direction, rotated into the
-        # victim's body frame (same proven idiom as the hazard tip torques —
-        # the old version flipped on the world-frame hit offset instead, so
-        # center hits did nothing and the tip direction ignored the shooter).
-        # High hits on the body topple harder than shin hits.
+        # Topple away from the shot. High hits on the body topple harder than shin hits.
         height_mult = max(0.4, min(1.6, 1.0 + lever_y * 0.15))
         tip_mag = VENOM_FLIP_STRENGTH * leverage_mult * height_mult * VENOM_HIT_MULT
-        cos_r = math.cos(target_beetle.rotation)
-        sin_r = math.sin(target_beetle.rotation)
-        local_x = push_dir_x * cos_r + push_dir_z * sin_r
-        local_z = -push_dir_x * sin_r + push_dir_z * cos_r
-        target_beetle.roll_velocity += local_x * tip_mag / max(target_beetle.roll_inertia, 0.1)
-        target_beetle.pitch_velocity += local_z * tip_mag / max(target_beetle.pitch_inertia, 0.1)
+        _vt = physics_params.get("VENOM_TIP", 1.0)
+        if _vt > 0.0:
+            # pitch / roll turn about the WORLD z / x axis, whatever way the victim faces
+            # (same rule as the splash and _hit_tilt)
+            target_beetle.pitch_velocity -= push_dir_x * tip_mag * _vt / max(target_beetle.pitch_inertia, 0.1)
+            target_beetle.roll_velocity += push_dir_z * tip_mag * _vt / max(target_beetle.roll_inertia, 0.1)
+        else:   # old: turned into the victim's own axes = tipped some other way, depending on its facing
+            cos_r = math.cos(target_beetle.rotation)
+            sin_r = math.sin(target_beetle.rotation)
+            local_x = push_dir_x * cos_r + push_dir_z * sin_r
+            local_z = -push_dir_x * sin_r + push_dir_z * cos_r
+            target_beetle.roll_velocity += local_x * tip_mag / max(target_beetle.roll_inertia, 0.1)
+            target_beetle.pitch_velocity += local_z * tip_mag / max(target_beetle.pitch_inertia, 0.1)
 
         # Moderate yaw spin for off-center hits (unchanged flavor)
         yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * leverage_mult * 0.8 * VENOM_HIT_MULT
@@ -28382,6 +28385,7 @@ physics_params = {
     "WEAPON_SPLASH": 0.25,  # Venom / bombardier shots landing NEAR you: share of a direct burst (0 = only the visual burst)
     "CHARGE_GUARD": 0.5,  # Your own speed protects you in a hit: 0 = old (only the other one's speed counts), 1 = full difference
     "HORN_PUSH": 0.5,  # Share of the head turning from horn touches that pushes the body instead: 0 = old (see _turn_kept)
+    "VENOM_TIP": 1.0,  # Direct venom hits tip the victim away from the shot: strength (0 = old, direction depended on its facing)
     "HIT_TILT": 0.5,  # Hits tip the beetle by where they land (rigid body, see _hit_tilt). 1 = real amount, 0 = old (flat slide)
     "HIT_POP_LIMIT": 45.0,  # Fastest a real hit may throw a beetle up. 20 = old: every hard hit rose the same 1.6 voxels
     "HIT_POP": 0.9,  # Real hits also throw the beetle UP: share of the sideways speed it got, more with the horn under it, less on top. 0 = old ram pop
@@ -40454,6 +40458,7 @@ try:
         physics_params["HIT_TILT"] = window.GUI.slider_float("Hit Tilt (0 old, 1 real)", physics_params.get("HIT_TILT", 0.5), 0.0, 2.0)
         physics_params["HORN_PUSH"] = window.GUI.slider_float("Horn Push (0 old)", physics_params.get("HORN_PUSH", 0.5), 0.0, 1.0)
         physics_params["WEAPON_SPLASH"] = window.GUI.slider_float("Weapon Splash (0 off)", physics_params.get("WEAPON_SPLASH", 0.25), 0.0, 1.0)
+        physics_params["VENOM_TIP"] = window.GUI.slider_float("Venom Tip (0 old, 1 normal)", physics_params.get("VENOM_TIP", 1.0), 0.0, 2.0)
         physics_params["CHARGE_GUARD"] = window.GUI.slider_float("Charge Guard (0 old)", physics_params.get("CHARGE_GUARD", 0.5), 0.0, 1.0)
         # Push power left when knocked off the ground: 0 = none, 1 = old
         physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
