@@ -15,14 +15,17 @@ Line numbers = beetle_physics.py at commit 14ab7f0. Search by name if they moved
   up on their back on the board.
 - Spin against charge is pure physics: how fast that part visibly moves (plus the weight behind it).
 
-### Stated by Claude, user has seen them and not objected (confirm by play, do not treat as fixed)
-1. A swing slows when it hits, more against heavy beetles.
-2. Your own hit pushes you back a little when planted, a lot in the air.
+### Agreed feel (user, 2026-12-26; 3 and 4 are Claude's words, not objected to)
+1. A swing slows when it hits, more against heavy beetles. ("yes ofc, but it just needs to make sense")
+2. Your own hit pushes you back a little when planted, a lot in the air. (same answer)
 3. A full charge pushes hardest; a spin is quicker and better at turning and tipping; both together beat either.
    (What the physics gives for most types; the exact order per type is the user's own type tuning, see 3.3.)
 4. The biggest hit costs control for under a second.
 
+5. A scoop standing still throws mostly UP and tips them away; charging or turning is what aims and carries a throw. (confirmed)
+
 ### Not changing
+Edge tipping (all of it: falling, hanging, weight over the edge, EDGE TUNING window): works well now, stays as it is (user).
 Gravity, all friction, ice, walk / turn / horn speeds, charge ramp, slide after a hit, speed limits, recovery (the
 levelling springs, damping, tilt limit, edge rule in update_physics), voxel touch detection, soft legs, beetle weights,
 back landings, hazards and weapons, the ball (until phase G3). If one of these seems to need a change: show why, ask first.
@@ -167,8 +170,8 @@ a landing beetle and gives them to the other one: it compares x/z/v/tilt before 
 - **What you see is what hits:** if the picture and the physics disagree about where a part is or how fast it moves, that is
   a bug to fix first (S1), not something to tune around.
 - **Weight:** use the type's weight stat, as today. Shape decides where the middle is and how hard the body is to turn / tip, so a
-  longer horn already swings faster and carries less behind its tip. Whether bigger custom builds should also WEIGH more
-  is a question for the user (default no).
+  longer horn already swings faster and carries less behind its tip. DECIDED (user): more voxels = more weight for that type comes
+  LATER, after this base is good. So read the weight in ONE place (a small helper), to make that an easy change.
 - **Two weight systems:** `apply_weight_to_beetles` sets one inertia for all axes (9.4-ish x weight), while the drawn voxels
   give 54-70 for yaw. The new rule uses the drawn ones. The old fields stay for hazards and the ball.
 - **pending_lift divides by weight at the drain, pending pitch / roll / yaw do not.** Do not divide twice.
@@ -177,7 +180,9 @@ a landing beetle and gives them to the other one: it compares x/z/v/tilt before 
 - **Both attack at once:** the rule has no attacker / victim, only two moving surfaces. Clash of two equal charges = symmetric.
 - **Slopes:** speeds up / down relative to the ground (`_vy_on_ground`, `ground_vy`), planted = close to ITS ground, tilt
   measured from the slope (`_knock_tilt_frac`). A push along the ground must not become a launch.
-- **Near the edge:** tipping over the edge has its own code; a hit there must hand over speed / tilt exactly as now.
+- **Near the edge:** tipping over the edge has its own code; a hit there must hand over speed / tilt through the same fields as now. The
+  edge code stays untouched, but it gets different hits: in S6 also run fights at the edge old against new (fall when
+  they should, do not hang or fall when barely touched).
 - **Landing (respawn) beetles** are anchors: they push but cannot be pushed.
 - **Bots** use the same inputs, nothing to change; watch that they do not get stuck pushing.
 - **Type tuning later:** `beetle_tuning.json` is tracked and saved from the game. Do not overwrite the user's values. Suggest saving a
