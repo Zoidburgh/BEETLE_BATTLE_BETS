@@ -10168,9 +10168,6 @@ PAIR_TILE = 77           # max intersection box width (2 * 38 reach + 1)
 # margin for the column test's cardinal-neighbor edge checks) is detection-
 # identical to the old fixed REACH=38 window at a fraction of the columns.
 # --fullpairwindow restores the old full windows (kill switch + A/B).
-pair_check_data = ti.field(dtype=ti.f32, shape=(MAX_COLLISION_PAIRS, 10))
-pair_check_colors = ti.field(dtype=ti.i32, shape=(MAX_COLLISION_PAIRS, 2))
-pair_check_result = ti.field(dtype=ti.i32, shape=MAX_COLLISION_PAIRS)
 # P1 fill fix (ball_perf_plan.md, benchmarked 2026-07-18): writing these
 # fields element-by-element from Python costs ~26us PER WRITE through the
 # Taichi runtime — ~2.5ms/substep at 12 rows, the top ball cost by far.
@@ -10254,53 +10251,6 @@ def beetle_pairs_touch(pair_count):
     out = np.zeros(MAX_COLLISION_PAIRS, dtype=np.int32)
     _beetle_pairs_touch_kernel(pair_count, _pair_np_data, _pair_np_colors, out)
     return out
-
-BALL_PAIR_TILE = 25  # covers ball diameter at max Ball Radius slider (10) + stamp margin — MUST stay > 2*max_radius+2
-
-@ti.kernel
-def check_collision_pairs_kernel_ball(pair_count: ti.i32):
-    """Ball-row variant of the beetle pair check (perf_plan.md #6,
-    2026-07-24): the tile centers on the BALL (row cols 3/4) and covers only
-    the ball's own footprint. A ball-vs-beetle contact can only exist in a
-    column the BALL occupies, so this is detection-IDENTICAL to the 77-tile
-    scan at ~11% of the cells — extra columns without ball voxels can never
-    report contact, and every ball-occupied column is inside the tile. Same
-    column test, same too-far rejection as the shared kernel."""
-    for p in range(MAX_COLLISION_PAIRS):
-        pair_check_result[p] = 0
-
-    for p, ix, iz in ti.ndrange(pair_count, BALL_PAIR_TILE, BALL_PAIR_TILE):
-        if pair_check_result[p] == 0:
-            x1 = pair_check_data[p, 0]
-            z1 = pair_check_data[p, 1]
-            y1 = pair_check_data[p, 2]
-            x2 = pair_check_data[p, 3]
-            z2 = pair_check_data[p, 4]
-            y2 = pair_check_data[p, 5]
-            color1 = pair_check_colors[p, 0]
-            color2 = pair_check_colors[p, 1]
-
-            center1_x = int(x1 + simulation.n_grid / 2.0)
-            center1_z = int(z1 + simulation.n_grid / 2.0)
-            ball_cx = int(x2 + simulation.n_grid / 2.0)
-            ball_cz = int(z2 + simulation.n_grid / 2.0)
-
-            dx = center1_x - ball_cx
-            dz = center1_z - ball_cz
-            dist_sq = dx * dx + dz * dz
-            if dist_sq <= 5776:  # same too_far rejection as the shared kernel
-                # Per-pair window from cols 6-9 (old ball tile intersected
-                # with the beetle's stamped AABB — Python fill decides)
-                x_min = ti.max(0, int(pair_check_data[p, 6]))
-                x_max = ti.min(simulation.n_grid, int(pair_check_data[p, 7]))
-                z_min = ti.max(0, int(pair_check_data[p, 8]))
-                z_max = ti.min(simulation.n_grid, int(pair_check_data[p, 9]))
-
-                gx = x_min + ix
-                gz = z_min + iz
-                if gx < x_max and gz < z_max:
-                    if _column_pair_contact(gx, gz, y1, y2, color1, color2) == 1:
-                        pair_check_result[p] = 1
 
 
 @ti.kernel
@@ -15028,13 +14978,44 @@ def render_ball_fast(grid_x: ti.i32, grid_y: ti.i32, grid_z: ti.i32,
                 else:
                     simulation.voxel_type[vx, vy, vz] = body_id
 
+@ti.kernel
+def restamp_ball(a: ti.types.ndarray()):
+    """clear_ball_fast + render_ball_fast + the last-position fields in one launch on one thread
+    (2 launches and 9 single field accesses cost far more than the ~260 voxels).
+    a: ball index, grid x, y, z, body id, yaw, pitch, roll."""
+    b = int(a[0])
+    g = ti.Vector([int(a[1]), int(a[2]), int(a[3])])
+    body_id = int(a[4])
+    n = ball_cache_size[None]   # 0 = cache not built yet: draws nothing
+    last = ti.Vector([ball_last_grid_x[b], ball_last_grid_y[b], ball_last_grid_z[b]])
+    had = ball_last_rendered[b]
+    cos_yaw, sin_yaw = ti.cos(a[5]), ti.sin(a[5])
+    cos_pitch, sin_pitch = ti.cos(a[6]), ti.sin(a[6])   # roll turns about the stripe's own axis: no effect
+    ti.loop_config(serialize=True)
+    for i in range(n):
+        if had == 1:
+            v = last + ti.Vector([ball_cache_x[i], ball_cache_y[i], ball_cache_z[i]])
+            if 0 <= v[0] < 128 and 0 <= v[1] < 128 and 0 <= v[2] < 128:
+                vtype = simulation.voxel_type[v]
+                if vtype == body_id or vtype == body_id + 1:
+                    simulation.voxel_type[v] = 0
+    ti.loop_config(serialize=True)
+    for i in range(n):
+        dx, dy, dz = ball_cache_x[i], ball_cache_y[i], ball_cache_z[i]
+        v = g + ti.Vector([dx, dy, dz])
+        if 0 <= v[0] < 128 and 0 <= v[1] < 128 and 0 <= v[2] < 128:
+            if simulation.voxel_type[v] == 0:  # Only set if empty
+                temp_x = float(dx) * cos_yaw - float(dz) * sin_yaw
+                stripe_x = temp_x * cos_pitch - float(dy) * sin_pitch
+                simulation.voxel_type[v] = body_id + 1 if ti.abs(stripe_x) <= 2.0 else body_id
+    ball_last_grid_x[b], ball_last_grid_y[b], ball_last_grid_z[b] = g[0], g[1], g[2]
+    ball_last_rendered[b] = 1
+
+
 def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, roll):
     """Clear a ball's old stamp and render at the new position using the shared
     cache. PER-BALL (MB2): ids from ball.color (stripe = +1), last-grid by
     ball.index, renderer owner fields by ball.owner_slot (4/6/7)."""
-    num_voxels = ball_cache_size[None]
-    if num_voxels == 0:
-        return  # Cache not initialized
     _bi = ball.index
     _slot = ball.owner_slot
 
@@ -15060,21 +15041,7 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
     renderer.owner_rot_pivot_np[_slot] = (float(grid_x) - 64.0, float(grid_y), float(grid_z) - 64.0)
     rotation, pitch, roll = _rq, _pq, _lq
 
-    # Clear old position if this ball was previously rendered
-    if ball_last_rendered[_bi] == 1:
-        try:
-            clear_ball_fast(ball_last_grid_x[_bi], ball_last_grid_y[_bi], ball_last_grid_z[_bi], num_voxels, ball.color)
-        except (RuntimeError, Exception):
-            ball_last_rendered[_bi] = 0  # Reset so next frame starts fresh
-
-    # Render at new position
-    render_ball_fast(grid_x, grid_y, grid_z, rotation, pitch, roll, num_voxels, ball.color)
-
-    # Store current position for next clear
-    ball_last_grid_x[_bi] = grid_x
-    ball_last_grid_y[_bi] = grid_y
-    ball_last_grid_z[_bi] = grid_z
-    ball_last_rendered[_bi] = 1
+    restamp_ball(np.array([_bi, grid_x, grid_y, grid_z, ball.color, rotation, pitch, roll], dtype=np.float32))
 
 def check_ball_beetle_collision(beetle_x, beetle_y, beetle_z, beetle_vx, beetle_vz):
     """Check if ball collides with beetle using voxel-perfect detection and apply impulse"""
@@ -28806,14 +28773,7 @@ check_collision_kernel(0.0, 0.0, 0.0, 100.0, 100.0, 0.0, simulation.BEETLE_BLUE,
 _gather_cross_voxels(0, 1, (0.0, -100.0, 0.0), 9.0)
 contact_surface_kernel_row(0, 1, 1, 3, 1, 3, 1, 3, CONTACT_SURFACE_RADIUS, 0)
 # Warm up the batched all-pairs kernel with the same pair
-pair_check_data[0, 3] = 100.0
-pair_check_data[0, 4] = 100.0
-pair_check_data[0, 7] = 77.0  # warmup window x_max (cols 6-9 pair window)
-pair_check_data[0, 9] = 77.0  # warmup window z_max
-pair_check_colors[0, 0] = simulation.BEETLE_BLUE
-pair_check_colors[0, 1] = simulation.BEETLE_RED
 beetle_pairs_touch(1)
-check_collision_pairs_kernel_ball(1)
 cluster_pair_kernel(0.0, 0.0, int(simulation.BEETLE_BLUE),
                     0.0, 0.0, int(simulation.BEETLE_RED))
 cluster_pair_kernel_row(0.0, 0.0, int(simulation.BEETLE_BLUE),
@@ -28830,6 +28790,9 @@ spawn_ball_roll_dust(0.0, -100.0, 0.0, 10.0, 4.0)
 # them until the first bomb launch — they JIT-compiled mid-match = lag spike)
 render_ball_fast(64, 2, 64, 0.0, 0.0, 0.0, 0, simulation.BALL)
 clear_ball_fast(64, 2, 64, 0, simulation.BALL)
+_lr = ball_last_rendered[3]
+restamp_ball(np.array([3, 64, -500, 64, simulation.BALL, 0.0, 0.0, 0.0], dtype=np.float32))   # off the grid
+ball_last_rendered[3] = _lr
 boot_mark("  P2a death/ball explosions + ball stamp")
 # Round 2 (2026-12-16, spike log frame 673: physics +73.7ms / ball_render
 # +28.2ms at first bomb launch): the rest of the ball-path kernels that only
@@ -28898,8 +28861,7 @@ _ = read_small(lip_out)
 lip_grid_scan(0.0, 0.0, simulation.BEETLE_BLUE)  # horn-clip grid scan: compile at boot
 _ = read_small(lip_grid)
 _ = read_small(edge_tip_pack)
-for _rs in (pair_check_result,
-            comet_batch_hit, beetle_stamp_bounds, collision_pack, cluster_batch_pack):
+for _rs in (comet_batch_hit, beetle_stamp_bounds, collision_pack, cluster_batch_pack):
     read_small(_rs)   # one small copy kernel per field: compile at boot
 # FIRST-BOMB spike (2-PC test 2026-12-17: hz_bomb ~130ms + ball_render ~340ms
 # over 2 frames on the mini PC): in a combat match the bomb is the FIRST
@@ -31383,10 +31345,7 @@ try:
                     _pair_np_colors[_row, 1] = _pb.color
                     _ballpair_rows.append((_pb.index, _ps))
         if _ballpair_rows:
-            pair_check_data.from_numpy(_pair_np_data)
-            pair_check_colors.from_numpy(_pair_np_colors)
-            check_collision_pairs_kernel_ball(len(_ballpair_rows))  # ball-centered small tile (perf_plan #6)
-            _bp_results = read_small(pair_check_result)
+            _bp_results = beetle_pairs_touch(len(_ballpair_rows))   # window = the ball's tile (_pair_window_ball)
             for _ri, (_rbi, _rps) in enumerate(_ballpair_rows):
                 _ballpair_hit[(_rbi, _rps)] = int(_bp_results[_ri])
             collision_stats['ball_batch_launches'] += 1
