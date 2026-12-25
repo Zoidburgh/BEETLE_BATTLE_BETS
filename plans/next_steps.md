@@ -17,7 +17,15 @@ Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44
    Which beetles touch (bc_batch): BUILT, awaiting a log. 0.8 -> 0.34 ms per step, same answers (touch_ab.py).
 4. Big clashes (bc_response): DONE (log 213259, 4 rhinos: worst pair 0.48 ms, was 11.7; worst frame 3.5, was 16.4). Contact measuring 0.8 -> 0.5 ms per touching pair, horn-crossing check
    worst case about halved, 7.4 -> 3.5 ms in 400 random cases (clash_ab.py). Left: ~0.4 ms Python per touching pair.
-5. Drawing is now the largest part of a frame (~10-13 ms): look for savings.
+5. Drawing, the largest part of a frame (log 220147: frame 18.4 + present 2.5 ms, physics only 3.6). Read-only review, nothing built or
+   timed yet. All of these keep the picture the same; do in this order:
+   a. sr_post 2.2 ms = overlay_draw: the settings overlay is drawn every frame of a match (show_settings_panel is never switched off),
+      also when only its tab bar shows, and uploads all 24000 vertices. Use a small buffer when few are used.
+   b. ~2.3 ms per frame in no bucket, between ball_render and scene_render: score digit clear + 2 redraws, flush_owner_transforms
+      (4 uploads), score flash writes. ~0.9 ms more inside sr_render: extract boxes upload, hit glide offsets uploaded twice.
+      Suspect small from_numpy() uploads, same cause as the readbacks (first time from_numpy vs one array argument).
+   c. br_stamp 1.5 ms: 26 arguments x 4 beetles -> one array each.
+   d. scene.particles 1.5 + scene.mesh 1.4 + present 2.5: Taichi / GPU cost, only smaller buffers help. Look last.
 6. Venom DIRECT hits still tip along the old direction rule (wrong once the victim has turned); use the splash / Hit Tilt rule.
 7. Feel leftovers: Hercules spin jerks, feet sinking on Saddle (re-measure), front floating when backing over an edge, grip after a big
    hit, stickiness from Horn Push.
