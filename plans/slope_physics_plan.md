@@ -31,6 +31,7 @@ b. a315f35 hits tip beetles as far on slopes as on flat ground (user liked it: "
 c. 3c146f1 popped beetles don't copy the hills below / stop at slopes they fly over (user on a+b+c: "tested saddle and half pipe its great")
 d. 9d79d44 legs animation slower when fast (drawing only; user: "legs are moving too fast" before it, "seem better" after)
 e. 757a4e5 no snap when a tipped beetle's horn meets the ground
+ADDING BACK (one per user test): round 1 = a + d (d bundled on user request), awaiting test. Next: b, then c, then e.
 Bring back ONE AT A TIME with a user test between. Note: log 101329 ran at 90% game speed (short bursts of very low FPS, WoW was open).
 
 ## EARLIER REVERT (superseded by the one above): game code was put back at 757a4e5 (the version of halfpipe log 112402)
