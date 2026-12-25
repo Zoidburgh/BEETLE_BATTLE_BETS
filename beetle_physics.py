@@ -34530,7 +34530,15 @@ try:
                         _clip_trace_step(slot, _lp_clear[slot], float(_lhc_np[slot]),
                                          max(0.0, min(floor_surface - lowest_point, 1.2)),
                                          (_lp_air >> slot) & 1)
+                    # FLAT BOARD, how far the body reaches down in this pose (whole-row based like
+                    # the measurement, so no bob): what TURNING added since the last step
+                    _reach = float(int(beetles[slot].y)) - lowest_point
+                    _turned_in = max(0.0, _reach - getattr(beetles[slot], '_floor_reach', _reach)) if not TERRAIN_ON else 0.0
+                    beetles[slot]._floor_reach = _reach
                     if (lowest_point < floor_surface and _pole_low != 'off'
+                            # ...only near an edge / hole, what it was made for: in the middle of the
+                            # board it switched the floor off under any beetle tipped past 80 deg
+                            and (TERRAIN_ON or cog_floor_y[slot] is not None)
                             and _is_pole_support(beetles[slot], lowest_point if _pole_low is None else _pole_low)):
                         pass   # NO POGO: a horn/neck/tail pole can't hold the beetle up
                     elif lowest_point < floor_surface:
@@ -34539,7 +34547,10 @@ try:
 
                         # Clamp correction to prevent jumps from pitch changes
                         MAX_FLOOR_CORRECTION = 1.2  # Raised from 0.5 — smoothed rotation reduces jump risk
-                        beetles[slot].y += min(penetration_depth, MAX_FLOOR_CORRECTION)
+                        # A turning body lifts itself off a solid floor: that part is never held
+                        # back (venom turns 15 deg per step = 3-6 voxels of leg into the board,
+                        # the 1.2 limit left it 7-16 deep; plans/combat_audit_tools/venom_sink.py)
+                        beetles[slot].y += min(penetration_depth, MAX_FLOOR_CORRECTION + _turned_in)
 
                         # Stop downward motion but don't add upward velocity (prevents bouncing)
                         # (on a slope: it moves with the ground, see _ground_rise)
