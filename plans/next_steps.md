@@ -12,7 +12,7 @@ Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44
    (lobby, user, changer, state) = a guest whose game crashes in a 3-4P match may never be removed.
 2. Edge tipping (fl_tipping): 6-10 ms jumps when a beetle tips at the edge. No feel change.
 3. Slope ground check (fl_beetles): ~2-4 ms per frame on slopes, ~1 flat. No feel change.
-4. Big clashes (bc_response): 5-8 ms jumps.
+4. Big clashes (bc_response): 5-8 ms jumps, up to 16 ms in log 212125 = now the largest single jump, do before 2.
 5. Drawing is now the largest part of a frame (~10-13 ms): look for savings.
 6. Venom DIRECT hits still tip along the old direction rule (wrong once the victim has turned); use the splash / Hit Tilt rule.
 7. Feel leftovers: Hercules spin jerks, feet sinking on Saddle (re-measure), front floating when backing over an edge, grip after a big

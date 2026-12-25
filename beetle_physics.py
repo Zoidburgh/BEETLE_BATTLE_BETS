@@ -19273,6 +19273,14 @@ boot_mark("module code: ball system")
 SILK_GRID_REACH = 4       # cells around a strand searched for a drawn beetle voxel first
 SILK_HIT_RADIUS = 18.0   # a flying strand this close to a beetle gets the voxel-exact check
 
+@ti.func
+def _transform_trig(rotation, pitch, roll, horn_pitch, horn_yaw, tail_pitch,
+                    spray_aim_pitch, spider_aim_pitch, default_horn_pitch):
+    """cos, sin of every angle transform_body_voxel_to_world needs, same for all voxels."""
+    a = ti.Vector([rotation, pitch, roll, horn_pitch, horn_yaw, default_horn_pitch, horn_pitch - default_horn_pitch, tail_pitch, spray_aim_pitch, spider_aim_pitch])
+    return ti.Vector([ti.cos(a[0]), ti.sin(a[0]), ti.cos(a[1]), ti.sin(a[1]), ti.cos(a[2]), ti.sin(a[2]), ti.cos(a[3]), ti.sin(a[3]), ti.cos(a[4]), ti.sin(a[4]), ti.cos(a[5]), ti.sin(a[5]), ti.cos(a[6]), ti.sin(a[6]), ti.cos(a[7]), ti.sin(a[7]), ti.cos(a[8]), ti.sin(a[8]), ti.cos(a[9]), ti.sin(a[9])])
+
+
 def make_transform_func(slot):
     """Per-slot body-voxel -> world transform (mirrors place_animated_beetle
     logic exactly, bound to this slot's geometry caches)."""
@@ -19291,7 +19299,7 @@ def make_transform_func(slot):
         horn_pitch: ti.f32, horn_yaw: ti.f32, tail_pitch: ti.f32,
         horn_type_id: ti.i32, body_length: ti.i32, back_body_height: ti.i32,
         spray_aim_pitch: ti.f32, spider_aim_pitch: ti.f32,
-        default_horn_pitch: ti.f32
+        default_horn_pitch: ti.f32, tr
     ) -> ti.math.vec3:
         """Transform a body cache voxel to world position - mirrors place_animated_beetle logic exactly"""
 
@@ -19305,24 +19313,25 @@ def make_transform_func(slot):
         orig_local_y = local_y
         orig_local_z = local_z
 
-        # Pre-calculate trig values
-        cos_yaw = ti.cos(rotation)
-        sin_yaw = ti.sin(rotation)
-        cos_pitch_body = ti.cos(pitch)
-        sin_pitch_body = ti.sin(pitch)
-        cos_roll = ti.cos(roll)
-        sin_roll = ti.sin(roll)
-        cos_horn_pitch = ti.cos(horn_pitch)
-        sin_horn_pitch = ti.sin(horn_pitch)
-        cos_horn_yaw = ti.cos(horn_yaw)
-        sin_horn_yaw = ti.sin(horn_yaw)
+        # Trig values: tr from _transform_trig (once per strand: calculated per VOXEL they
+        # were most of the web hit check, 0.4 ms per beetle)
+        cos_yaw = tr[0]  # cos(rotation)
+        sin_yaw = tr[1]  # sin(rotation)
+        cos_pitch_body = tr[2]  # cos(pitch)
+        sin_pitch_body = tr[3]  # sin(pitch)
+        cos_roll = tr[4]  # cos(roll)
+        sin_roll = tr[5]  # sin(roll)
+        cos_horn_pitch = tr[6]  # cos(horn_pitch)
+        sin_horn_pitch = tr[7]  # sin(horn_pitch)
+        cos_horn_yaw = tr[8]  # cos(horn_yaw)
+        sin_horn_yaw = tr[9]  # sin(horn_yaw)
 
         # Scorpion-specific: pitch deviation from default
         pitch_deviation = horn_pitch - default_horn_pitch
-        cos_default = ti.cos(default_horn_pitch)
-        sin_default = ti.sin(default_horn_pitch)
-        cos_deviation = ti.cos(pitch_deviation)
-        sin_deviation = ti.sin(pitch_deviation)
+        cos_default = tr[10]  # cos(default_horn_pitch)
+        sin_default = tr[11]  # sin(default_horn_pitch)
+        cos_deviation = tr[12]  # cos(pitch_deviation)
+        sin_deviation = tr[13]  # sin(pitch_deviation)
 
         # Horn pivot (scorpion claws at x=2, others at x=3, giraffe dynamic)
         horn_pivot_x = 2.0 if horn_type_id == 3 else 3.0
@@ -19450,16 +19459,16 @@ def make_transform_func(slot):
                 tail_pivot_y = float(back_body_height)
                 tail_rel_x = local_x - tail_pivot_x
                 tail_rel_y = float(local_y) - tail_pivot_y
-                cos_tail = ti.cos(tail_pitch)
-                sin_tail = ti.sin(tail_pitch)
+                cos_tail = tr[14]  # cos(tail_pitch)
+                sin_tail = tr[15]  # sin(tail_pitch)
                 local_x = tail_pivot_x + tail_rel_x * cos_tail - tail_rel_y * sin_tail
                 local_y = int(ti.round(tail_pivot_y + tail_rel_x * sin_tail + tail_rel_y * cos_tail))
 
         # BOMBARDIER AIM ROTATION
         if horn_type_id == 5 and spray_aim_pitch != 0.0:
             rear_pivot_x = float(-body_length)
-            cos_aim = ti.cos(spray_aim_pitch)
-            sin_aim = ti.sin(spray_aim_pitch)
+            cos_aim = tr[16]  # cos(spray_aim_pitch)
+            sin_aim = tr[17]  # sin(spray_aim_pitch)
             rel_x = local_x - rear_pivot_x
             ly_aim = float(local_y)
             local_x = rear_pivot_x + rel_x * cos_aim - ly_aim * sin_aim
@@ -19469,8 +19478,8 @@ def make_transform_func(slot):
         if horn_type_id == 6 and spider_aim_pitch != 0.0:
             spider_pivot_x = 3.0
             if orig_local_x < spider_pivot_x:
-                cos_spider = ti.cos(spider_aim_pitch)
-                sin_spider = ti.sin(spider_aim_pitch)
+                cos_spider = tr[18]  # cos(spider_aim_pitch)
+                sin_spider = tr[19]  # sin(spider_aim_pitch)
                 rel_x = local_x - spider_pivot_x
                 ly_spider = float(local_y)
                 local_x = spider_pivot_x + rel_x * cos_spider - ly_spider * sin_spider
@@ -19750,6 +19759,8 @@ def make_silk_collision_kernel(slot):
         COLLISION_RADIUS = SILK_HIT_RADIUS  # Bounding sphere for fast rejection
         VOXEL_HIT_DIST = 1.5  # Distance to count as hit
 
+        # one thread: only a few strands get past the checks below, waking 8 threads cost more
+        ti.loop_config(serialize=True)
         for idx in range(simulation.num_silk[None]):
             # Skip inactive particles (free list pattern)
             if simulation.silk_active[idx] == 0:
@@ -19772,6 +19783,8 @@ def make_silk_collision_kernel(slot):
                 # A voxel is close - check voxels exactly
                 best_dist = 999.0
                 best_voxel = -1
+                trig = _transform_trig(rotation, pitch, roll, horn_pitch, horn_yaw, tail_pitch,
+                                       spray_aim_p, spider_aim_p, default_horn_pitch)
 
                 for vi in range(body_cache_size[None]):
                     if best_dist > 0.5:  # Early exit once close enough
@@ -19780,7 +19793,7 @@ def make_silk_collision_kernel(slot):
                             rotation, pitch, roll,
                             horn_pitch, horn_yaw, tail_pitch,
                             horn_type_id, body_length, back_height,
-                            spray_aim_p, spider_aim_p, default_horn_pitch
+                            spray_aim_p, spider_aim_p, default_horn_pitch, trig
                         )
 
                         vdx = pos.x - voxel_world.x
@@ -19863,7 +19876,9 @@ def make_stuck_silk_update_kernel(slot):
                     rotation, pitch, roll,
                     horn_pitch, horn_yaw, tail_pitch,
                     horn_type_id, body_length, back_height,
-                    spray_aim_p, spider_aim_p, default_horn_pitch
+                    spray_aim_p, spider_aim_p, default_horn_pitch,
+                    _transform_trig(rotation, pitch, roll, horn_pitch, horn_yaw, tail_pitch,
+                                    spray_aim_p, spider_aim_p, default_horn_pitch)
                 )
                 simulation.silk_pos[idx] = world_pos + simulation.silk_stuck_offset[idx]
 
