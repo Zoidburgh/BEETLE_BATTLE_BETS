@@ -28,7 +28,7 @@ Crater test otherwise: beetle clips normal (4.4% deep, 5.0% body); game ran 78% 
 ## HITS FEEL PREPLANNED (2026-12-25, user) - found offline, one step at a time
 Every hard hit threw the victim up at exactly 20 (glitch guard) = 1.6 voxels, ~1 deg tilt, flat slide back.
 1. DONE, untested in game: HIT_POP_LIMIT 45 (slider "Hit Pop Limit (20 old)"), height grows with the hit.
-2. NEXT if wanted: the body rocks with the hit (high = tips back, low = nose up).
+2. DONE, untested in game: HIT_TILT 1 (slider "Hit Tilt (0 old, 1 real)"): rigid-body tip from the real touch point; no leg brake in the air or while falling back level.
 3. THEN: lose leg grip after a big hit, back as you slow down. Two beetles head-on re-hit every
    0.1-0.3 s because the legs drive at full power while knocked back. Weakening the drive to 0.35 or
    wiping only the charge did NOT help; a fixed 0.7 s cut made a 1 s beat. Tools: snap_cycle.py, head_snap.py

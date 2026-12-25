@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3773,7 +3773,8 @@ class Beetle:
             ball_spin_retain = physics_params.get("BALL_ANGULAR_FRICTION", 0.98)
             self.pitch_velocity *= ball_spin_retain
             self.roll_velocity *= ball_spin_retain
-        elif self.on_ground and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False)):
+        elif (self.on_ground and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))
+              and not self._hit_rocking()):
             # Blend damping only when landing (vy < -1) and tilted — lets restoring slam beetle flat
             # Don't blend when on ground being tipped by hazards (vy >= -1)
             tilt = abs(self.pitch) + abs(self.roll)
@@ -3974,6 +3975,22 @@ class Beetle:
             elif self.roll < -MAX_TILT_ANGLE and self.roll_velocity < 0.0:
                 self.roll_velocity = 0.0
         # When airborne, allow full 360° tumbling (no clamping)
+
+    def _hit_rocking(self):
+        """After a hit tipped it: True = no leg brake on the tilt this step. Off the floor there
+        is nothing to brake on (on_ground is sticky, so the ~40% per step brake kept running).
+        Back on the floor the legs stop it tipping FURTHER, but gravity drops it back level
+        freely; the brake used to hold the nose up for over half a second."""
+        if not getattr(self, 'hit_rock', False):
+            return False
+        if self.air_gap > 0.5 or self.vy - getattr(self, 'ground_vy', 0.0) > 0.0:
+            return True
+        _p = self.pitch - getattr(self, 'slope_pitch', 0.0)
+        _r = self.roll - getattr(self, 'slope_roll', 0.0)
+        if _p * _p + _r * _r < 0.0036:   # level again (3.4 deg)
+            self.hit_rock = False
+            return False
+        return _p * self.pitch_velocity + _r * self.roll_velocity < 0.0
 
     # NOTE: the old arena_collision() wall-bounce method was DEAD CODE
     # (never called) and booby-trapped — it clamped at ARENA_RADIUS -
@@ -15148,6 +15165,7 @@ def _slot_of(beetle):
 # Audit: plans/combat_audit_tools/shape_audit.py + shape_audit_legs.py
 # REAL_SHAPES slider: 0 = old, 1 = feet only, 2 = feet + horns
 _drawn_shape_cache = {}
+_drawn_mass_cache = {}   # same keys: (middle forward, middle height, spread^2 nose-up, spread^2 sideways) of all drawn voxels
 
 
 def _slot_body_width(slot):
@@ -15175,6 +15193,12 @@ def _measure_drawn_shape(ht, shaft, prong, back_h, body_len, body_w, leg_len):
     _g = generate_beetle_geometry(shaft, prong, 4, back_h, body_len, body_w, leg_len, ht)
     if _keep is not None:
         generate_beetle_geometry._giraffe_pivot = _keep
+    _all = np.array([v[:3] for v in _g[0]] + [v[:3] for _pt in (_g[1], _g[2]) for _l in _pt for v in _l], dtype=float)
+    _mid_all = _all.mean(axis=0)
+    # spread^2 about the middle = how hard the body is to tip (nose-up / sideways)
+    _var = ((_all - _mid_all) ** 2).mean(axis=0)
+    _drawn_mass_cache[(ht, shaft, prong, back_h, body_len, body_w, leg_len)] = (
+        float(_mid_all[0]), float(_mid_all[1]), float(_var[0] + _var[1]), float(_var[2] + _var[1]))
     legs = []
     for _leg, _tips in zip(_g[1], _g[2]):
         if not _leg or not _tips:
@@ -15219,11 +15243,15 @@ def _measure_drawn_shape(ht, shaft, prong, back_h, body_len, body_w, leg_len):
     return legs, lines
 
 
-def _drawn_shape(beetle):
+def _drawn_shape_key(beetle):
     _slot = _slot_of(beetle)
     _bl, _bb = _slot_body_dims(_slot)
-    _k = (beetle.horn_type, round(beetle.horn_shaft_len), round(beetle.horn_prong_len), int(_bb), int(_bl),
-          int(_slot_body_width(_slot)), int(_slot_leg_length(_slot)))
+    return (beetle.horn_type, round(beetle.horn_shaft_len), round(beetle.horn_prong_len), int(_bb), int(_bl),
+            int(_slot_body_width(_slot)), int(_slot_leg_length(_slot)))
+
+
+def _drawn_shape(beetle):
+    _k = _drawn_shape_key(beetle)
     _s = _drawn_shape_cache.get(_k)
     if _s is None:
         _s = _drawn_shape_cache[_k] = _measure_drawn_shape(*_k)
@@ -23209,6 +23237,33 @@ def _add_lift_tilt(b, lev_x, lev_z, f, old_pitch, old_roll):
 # stays tiny.
 _pair_tip_blend = {}
 
+def _hit_tilt(b, cx, cy, cz, jx, jy, jz):
+    """A real hit TIPS a beetle: it got the speed (jx, jy, jz) through the point (cx, cy, cz),
+    so it turns about its own middle by lever x speed / spread^2 (a rigid body; middle and
+    spread measured from the drawn voxels). Pushed above the middle = tips away from the hit,
+    below = tips toward it, thrown up at the nose = nose up. Only balls had this before,
+    beetles slid back flat (~1 deg, plans/combat_audit_tools/head_snap.py).
+    Slider HIT_TILT: 1 = the real amount, 0 = old."""
+    k = physics_params.get("HIT_TILT", 1.0)
+    if k <= 0.0:
+        return
+    _drawn_shape(b)
+    fwd, mid, sp_nose, sp_side = _drawn_mass_cache[_drawn_shape_key(b)]
+    c, s = math.cos(b.rotation), math.sin(b.rotation)
+    ry = cy - (b.y + mid)
+    rf = (cx - b.x) * c + (cz - b.z) * s - fwd        # forward / side levers and speeds
+    rs = (cz - b.z) * c - (cx - b.x) * s
+    jf, js = jx * c + jz * s, jz * c - jx * s
+    # an off-center hit gives way at the struck point (+ lever^2, same rule as _hit_spin):
+    # without it the full push counted for the center AND the lever, ordinary hits tipped 70 deg
+    tn, ts = rf * jy - ry * jf, ry * js - rs * jy
+    nose = k * tn / max(1.0, sp_nose + tn * tn / max(jf * jf + jy * jy, 1e-6))
+    side = k * ts / max(1.0, sp_side + ts * ts / max(js * js + jy * jy, 1e-6))
+    b.pending_pitch += nose * c + side * s            # pitch / roll turn about WORLD z / x
+    b.pending_roll += side * c - nose * s
+    b.hit_rock = True
+
+
 def _hit_throw_up(b, up):
     """HIT POP's upward part. It stopped at MAX_VERTICAL_VELOCITY (20, a guard against
     glitch launches), which every hard hit reached: all of them rose the same 1.6 voxels
@@ -26238,6 +26293,10 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                             _hul = math.sqrt(float(surface[4]) ** 2 + float(surface[5]) ** 2 + float(surface[6]) ** 2)
                             if _hul > 0.05:
                                 _hup = float(surface[5]) / _hul
+                    # where they really touch (the averaged point counts whole columns)
+                    _hit_x, _hit_y, _hit_z = collision_x, collision_y, collision_z
+                    if surface is not None and surface[3] > 0.5:
+                        _hit_x, _hit_y, _hit_z = float(surface[0]), float(surface[1]), float(surface[2])
                     if _imp_h * _b1_scale > 6.0:
                         _prev1 = getattr(b1, 'knockback_cap_hit', 0.0) \
                             if getattr(b1, 'knockback_timer', 0.0) > 0.0 else 0.0
@@ -26246,8 +26305,11 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         # active window) pops, so shove-trains can't pump
                         if getattr(b1, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
                             b1.pending_lift += min(_imp_h * _b1_scale * _ram_pop, _ram_cap)
+                        _up0 = b1.vy
                         if _hpop > 0.0 and not b1.airborne_h:
                             _hit_throw_up(b1, _imp_h * _b1_scale * _brought2 * _hpop * (1.0 + _hup))
+                        _hit_tilt(b1, _hit_x, _hit_y, _hit_z, impulse_x * _b1_scale,
+                                  b1.vy - max(_up0, 0.0) if b1.vy > _up0 else 0.0, impulse_z * _b1_scale)
                         b1.knockback_timer = _kb_grace
                         b1.knock_dir = (impulse_x / _imp_h, impulse_z / _imp_h)
                         b1.turn_hold_time = 0.0  # a real knock wipes the turn ramp
@@ -26257,8 +26319,11 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         b2.knockback_cap_hit = max(_kb_floor, _imp_h * _b2_scale * 0.95, _prev2)
                         if getattr(b2, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
                             b2.pending_lift += min(_imp_h * _b2_scale * _ram_pop, _ram_cap)
+                        _up0 = b2.vy
                         if _hpop > 0.0 and not b2.airborne_h:
                             _hit_throw_up(b2, _imp_h * _b2_scale * _brought1 * _hpop * (1.0 - _hup))
+                        _hit_tilt(b2, _hit_x, _hit_y, _hit_z, -impulse_x * _b2_scale,
+                                  b2.vy - max(_up0, 0.0) if b2.vy > _up0 else 0.0, -impulse_z * _b2_scale)
                         b2.knockback_timer = _kb_grace
                         b2.knock_dir = (-impulse_x / _imp_h, -impulse_z / _imp_h)
                         b2.turn_hold_time = 0.0  # a real knock wipes the turn ramp
@@ -27880,6 +27945,7 @@ physics_params = {
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
     "AIR_GRIP": 0.0,  # Drive a beetle keeps once knocked/lifted off the ground (fades out by 0.6 voxels up). 1 = old: full drive up to AIR_GRACE_LIFT
     "LAND_FULLY": 1.0,  # Flat arenas: popped beetles come all the way down. 0 = old (hung up to 1 voxel over the floor). No slider: bug fix
+    "HIT_TILT": 1.0,  # Hits tip the beetle by where they land (rigid body, see _hit_tilt). 1 = real amount, 0 = old (flat slide)
     "HIT_POP_LIMIT": 45.0,  # Fastest a real hit may throw a beetle up. 20 = old: every hard hit rose the same 1.6 voxels
     "HIT_POP": 0.9,  # Real hits also throw the beetle UP: share of the sideways speed it got, more with the horn under it, less on top. 0 = old ram pop
     "HIT_POWER": 2.2,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
@@ -39985,6 +40051,7 @@ try:
         # Real hits throw up as well as back, more with the horn under: 0 = old
         physics_params["HIT_POP"] = window.GUI.slider_float("Hit Pop (0 old)", physics_params.get("HIT_POP", 0.9), 0.0, 2.0)
         physics_params["HIT_POP_LIMIT"] = window.GUI.slider_float("Hit Pop Limit (20 old)", physics_params.get("HIT_POP_LIMIT", 45.0), 20.0, 60.0)
+        physics_params["HIT_TILT"] = window.GUI.slider_float("Hit Tilt (0 old, 1 real)", physics_params.get("HIT_TILT", 1.0), 0.0, 2.0)
         # Push power left when knocked off the ground: 0 = none, 1 = old
         physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
