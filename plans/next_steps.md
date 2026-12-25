@@ -3,6 +3,21 @@
 Order = suggested. One at a time, user tests each in game, slider or toggle with the old feel.
 Details and numbers: plans/combat_audit_findings.md. Test scripts: plans/combat_audit_tools/.
 
+## START HERE (2026-12-25 evening; older sections below stay as background)
+Done and user tested: cheaper webs, shots + webs on real ground, landing bursts + splash (WEAPON_SPLASH 0.25), Slope Momentum 1.0.
+Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44 fps), particles 1.8 ms, no crash.
+1. Network stall (net_prologue): 12-22 ms every few seconds (logs 151537, 154044, 154354). Cause unknown; suspects: beetle rebuild on a bot
+   type change, a periodic send. Read the code first.
+2. Edge tipping (fl_tipping): 6-10 ms jumps when a beetle tips at the edge. No feel change.
+3. Slope ground check (fl_beetles): ~2-4 ms per frame on slopes, ~1 flat. No feel change.
+4. Big clashes (bc_response): 5-8 ms jumps.
+5. Drawing is now the largest part of a frame (~10-13 ms): look for savings.
+6. Venom DIRECT hits still tip along the old direction rule (wrong once the victim has turned); use the splash / Hit Tilt rule.
+7. Feel leftovers: Hercules spin jerks, feet sinking on Saddle (re-measure), front floating when backing over an edge, grip after a big
+   hit, stickiness from Horn Push.
+8. Look of the splats on slopes (step 4 of weapon_ground_plan.md): only if the user sees a problem.
+9. Remove the old ram pop code. Later: juice (hit pause, camera shake).
+
 ## 0. New from the 2026-12-25 playtest (user: "felt much better")
 **A. Feet / body parts sink into the ground on Saddle.** Not fixed, cause unknown. clip_trace of log 003846: 118 rows, ~45 moments,
 where a part was still > 1 voxel deeper than its rest height after the ground push (max 1.2 per step); a few 5-7 deep, mostly one step.

@@ -1,4 +1,4 @@
-# Venom, bombardier spray, webs: real ground + splash + cheaper (2026-12-25, PLAN, nothing built)
+# Venom, bombardier spray, webs: real ground + splash + cheaper (2026-12-25, steps 1-3 BUILT + user tested, step 4 only if needed)
 
 User: venom + bombardier shots should EXPLODE on the board when they land instead of going through,
 and anything nearby gets a small effect (small range, much weaker than a direct hit). Webs must land
