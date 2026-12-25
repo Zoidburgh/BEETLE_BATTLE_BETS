@@ -4,7 +4,7 @@ import sys,ast,math,re,time; import numpy as np; sys.path.insert(0,'.'); P=(sys.
 import taichi as ti, simulation
 src=open(P,encoding='utf-8').read(); T=ast.parse(src)
 ns=dict(ti=ti,simulation=simulation,math=math,np=np,RENDER_Y_OFFSET=33.0,board_break_active=False,shrink_radius=None)
-want={'floor_height_cache','floor_height_ext','floor_height_ext_np','floor_height_np','hole_hazard_active','hole_center_x','hole_center_z','HOLE_RADIUS','ARENA_RADIUS','SILK_HIT_RADIUS','shot_open','_shot_open_key','bb_mask_np','shrink_mask_np',
+want={'floor_height_cache','floor_height_ext','floor_height_ext_np','floor_height_np','hole_hazard_active','hole_center_x','hole_center_z','HOLE_RADIUS','ARENA_RADIUS','SILK_HIT_RADIUS','shot_open','spray_landed','_shot_open_key','bb_mask_np','shrink_mask_np',
  '_ground_bilinear','terrain_sample','sync_shot_holes','_shot_ground','_shot_land','update_spray_particles','silk_pos_to_grid','check_silk_nearby_grid','update_silk_particles'}
 for n in T.body:
     nm=n.name if isinstance(n,ast.FunctionDef) else n.targets[0].id if isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) else ''

@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -5925,8 +5925,99 @@ def process_spray_hits_batched(num_spray):
                                        float(_r[7]), float(_r[8]), float(_r[9]),
                                        fx_out=fx)
     _spray_ball_and_mines_batched(pack, fx)
+    _spray_landings(pack, slot_mask, fx)
     if fx:
         spray_hits_fx_batch(np.asarray(fx, dtype=np.float32), len(fx))
+
+
+SPLASH_RADIUS = 4.0       # voxels from the landing spot to the body
+SPLASH_FULL_SHARE = 0.4   # this share of a burst landing right at the feet = the full splash
+# push / up / tip speed of a full splash at slider 1, venom and bombardier. Measured so that
+# 0.25 tilts / moves a rhino about a quarter of a direct burst (plans/combat_audit_tools/splash.py)
+SPLASH_DIRECT = ((10.0, 8.0, 40.0), (40.0, 30.0, 12.0))
+_splash_used = {}         # (shooter, victim, kind) -> [share of the full splash given, frame]
+
+
+def _splash_share(key, amount):
+    """One burst gives a target at most ONE full splash, however many shots land near it."""
+    u = _splash_used.get(key)
+    if u is None or physics_frame - u[1] > 45 or physics_frame < u[1]:
+        u = _splash_used[key] = [0.0, physics_frame]
+    give = min(amount, 1.0 - u[0])
+    u[0] += give
+    u[1] = physics_frame
+    return give
+
+
+def _spray_landings(pack, slot_mask, fx_out):
+    """Venom / bombardier shots BURST where they land (they used to lie on the floor until
+    they timed out). Anyone near gets a splash: WEAPON_SPLASH x a direct burst, fading to 0
+    at SPLASH_RADIUS, away from the spot (venom mostly tips, bombardier mostly pushes)."""
+    if len(pack) == 0:
+        return
+    rows = np.nonzero(pack[:, 11] == 2)[0]
+    if rows.size and fx_out:
+        rows = rows[~np.isin(rows, [int(_f[7]) for _f in fx_out])]   # hit someone directly
+    if rows.size == 0:
+        return
+    pk = pack[rows]
+    for _r, _i in zip(pk.tolist(), rows.tolist()):
+        fx_out.append((_r[1], _r[2] + 0.3, _r[3], _r[7], _r[8], _r[9],
+                       1.5 if _r[8] > _r[7] else 1.0, float(_i)))
+    k = physics_params.get("WEAPON_SPLASH", 0.25)
+    if k <= 0.0:
+        return
+    owner = (pk[:, 0].astype(np.int32) >> 8) - 1
+    kind = (pk[:, 8] > pk[:, 7]).astype(np.int32)   # 0 = venom (R > G), 1 = bombardier
+    px, py, pz = pk[:, 1], pk[:, 2] - RENDER_Y_OFFSET, pk[:, 3]
+    targets = [(_s, beetles[_s]) for _s in range(active_player_count) if (slot_mask >> _s) & 1]
+    targets += [(10 + _j, _b) for _j, _b in enumerate(balls + [bomb_ball]) if _b.active]
+    for _s, b in targets:
+        dx, dz = b.x - px, b.z - pz
+        is_ball = _s >= 10
+        if is_ball:
+            gap = np.sqrt(dx * dx + dz * dz + (b.y - py) ** 2) - b.radius
+        else:
+            # to the body's outline, and up to the feet (the spot is ON the ground, so the
+            # height that matters is how far this beetle is above its own ground)
+            c, sn = math.cos(b.rotation), math.sin(b.rotation)
+            af = np.maximum(np.abs(dx * c + dz * sn) - (_slot_body_dims(_s)[0] * 0.5 + 2.0), 0.0)
+            sd = np.maximum(np.abs(dz * c - dx * sn) - 5.0, 0.0)
+            g = (terrain_sample(b.x, b.z) if TERRAIN_ON else 0.0)
+            up = max(0.0, b.y - g - 1.5) if g > -500.0 else np.maximum(np.abs(b.y - py) - 1.5, 0.0)
+            gap = np.sqrt(af * af + sd * sd + up * up)
+        w = np.clip(1.0 - gap / SPLASH_RADIUS, 0.0, 1.0)
+        w[owner == _s] = 0.0   # never your own
+        if not (w > 0.0).any():
+            continue
+        d = np.maximum(np.sqrt(dx * dx + dz * dz), 0.5)
+        for _o in np.unique(owner[w > 0.0]).tolist():
+            for _k in (0, 1):
+                m = (owner == _o) & (kind == _k)
+                tot = float(w[m].sum())
+                if tot <= 0.0:
+                    continue
+                share = _splash_share((_o, _s, _k), tot / (SPLASH_FULL_SHARE * (SPRAY_BURST_PARTICLES if _k else VENOM_BURST_PARTICLES)))
+                if share <= 0.0:
+                    continue
+                # average direction away from the spots: bursts on both sides cancel out
+                ax, az = float((w[m] * dx[m] / d[m]).sum()) / tot, float((w[m] * dz[m] / d[m]).sum()) / tot
+                push, lift, tip = SPLASH_DIRECT[_k]
+                f = math.sqrt(k) * share / hazard_weight(b)   # root: tilt / distance grow with speed squared
+                b.vx += ax * push * f
+                b.vz += az * push * f
+                b.vy += lift * f * (0.5 if is_ball else 1.0)
+                if is_ball:
+                    if _o >= 0:
+                        b.last_touch = (_o, physics_frame)
+                    continue
+                note_touch(_s, _o)
+                b.pitch_velocity -= ax * tip * f   # near side up (pitch / roll turn about WORLD z / x)
+                b.roll_velocity += az * tip * f
+                # the walk speed clamp must not eat the push the next step
+                _live = getattr(b, 'knockback_timer', 0.0) > 0.0
+                b.knockback_cap_hit = max(SPRAY_KNOCKBACK_CAP, getattr(b, 'knockback_cap_hit', 0.0) if _live else 0.0)
+                b.knockback_timer = max(getattr(b, 'knockback_timer', 0.0), 0.3)
 
 
 def _spray_ball_and_mines_batched(pack, fx_out):
@@ -5941,18 +6032,20 @@ def _spray_ball_and_mines_batched(pack, fx_out):
     pos = pack[:, 1:4]
     act = pack[:, 11]
     # LANDMINE detonation by projectile (spray/venom): same test as before
+    _mine_r2 = SPLASH_RADIUS ** 2 if physics_params.get("WEAPON_SPLASH", 0.25) > 0.0 else 3.24
     for _m in _armed_mines:
         _mdx = pos[:, 0] - _m['x']
         _mdy = pos[:, 1] - float(_m['gy'])
         _mdz = pos[:, 2] - _m['z']
-        if ((act == 1) & (_mdx * _mdx + _mdy * _mdy + _mdz * _mdz < 3.24)).any():  # within 1.8
+        _md2 = _mdx * _mdx + _mdy * _mdy + _mdz * _mdz
+        if (((act > 0) & (_md2 < 3.24)) | ((act == 2) & (_md2 < _mine_r2))).any():  # within 1.8 (a landing burst: its reach)
             _m['chain'] = 0.0  # Detonates this substep via the chain path
     if not active_balls:
         return
     # Eligible = live and past the grace period. (The old path read lifetime
     # AFTER beetle-hit kills set it to 0 — still <= 1.7, so eligibility is
     # identical to reading it before)
-    elig = np.nonzero((act == 1) & (pack[:, 10] <= 1.7))[0]
+    elig = np.nonzero((act > 0) & (pack[:, 10] <= 1.7))[0]
     if elig.size == 0:
         return
     bx = np.array([_b.x for _b in active_balls], dtype=np.float32)
@@ -19058,6 +19151,7 @@ def spawn_spray_burst(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
 
 # SHOTS vs GROUND: venom, bombardier spray and webs land on the real floor (slopes, any
 # board shape) and fall through holes, the moving hole, and broken / shrunk away floor.
+spray_landed = ti.field(ti.i32, shape=simulation.MAX_SPRAY)   # 1 = reached the floor this step (bursts in the hit pass)
 shot_open = ti.field(ti.i32, shape=(128, 128))   # 1 = floor cell currently missing (board break, shrink)
 _shot_open_key = b''
 
@@ -19146,6 +19240,7 @@ def update_spray_particles(dt: ti.f32, terrain: ti.i32):
         p0 = simulation.spray_pos[idx]
         land = _shot_land(p0, p0 + simulation.spray_vel[idx] * dt, terrain)
         simulation.spray_pos[idx] = land.xyz
+        spray_landed[idx] = ti.cast(land.w, ti.i32)
         if land.w > 0.5:
             simulation.spray_vel[idx].y = 0.0
             # Reduce horizontal velocity (friction/splat)
@@ -22783,7 +22878,7 @@ def check_spray_hits_all(slot_mask: ti.i32, n_slots: ti.i32):
         spray_pack[idx, 8] = sc[1]
         spray_pack[idx, 9] = sc[2]
         spray_pack[idx, 10] = life
-        spray_pack[idx, 11] = ti.cast(act, ti.f32)
+        spray_pack[idx, 11] = ti.cast(act * (1 + spray_landed[idx]), ti.f32)   # 2 = landed this step
 
 
 @ti.kernel
@@ -28103,6 +28198,7 @@ physics_params = {
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
     "AIR_GRIP": 0.0,  # Drive a beetle keeps once knocked/lifted off the ground (fades out by 0.6 voxels up). 1 = old: full drive up to AIR_GRACE_LIFT
     "LAND_FULLY": 1.0,  # Flat arenas: popped beetles come all the way down. 0 = old (hung up to 1 voxel over the floor). No slider: bug fix
+    "WEAPON_SPLASH": 0.25,  # Venom / bombardier shots landing NEAR you: share of a direct burst (0 = only the visual burst)
     "CHARGE_GUARD": 0.5,  # Your own speed protects you in a hit: 0 = old (only the other one's speed counts), 1 = full difference
     "HORN_PUSH": 0.5,  # Share of the head turning from horn touches that pushes the body instead: 0 = old (see _turn_kept)
     "HIT_TILT": 0.5,  # Hits tip the beetle by where they land (rigid body, see _hit_tilt). 1 = real amount, 0 = old (flat slide)
@@ -40230,6 +40326,7 @@ try:
         physics_params["HIT_POP_LIMIT"] = window.GUI.slider_float("Hit Pop Limit (20 old)", physics_params.get("HIT_POP_LIMIT", 45.0), 20.0, 60.0)
         physics_params["HIT_TILT"] = window.GUI.slider_float("Hit Tilt (0 old, 1 real)", physics_params.get("HIT_TILT", 0.5), 0.0, 2.0)
         physics_params["HORN_PUSH"] = window.GUI.slider_float("Horn Push (0 old)", physics_params.get("HORN_PUSH", 0.5), 0.0, 1.0)
+        physics_params["WEAPON_SPLASH"] = window.GUI.slider_float("Weapon Splash (0 off)", physics_params.get("WEAPON_SPLASH", 0.25), 0.0, 1.0)
         physics_params["CHARGE_GUARD"] = window.GUI.slider_float("Charge Guard (0 old)", physics_params.get("CHARGE_GUARD", 0.5), 0.0, 1.0)
         # Push power left when knocked off the ground: 0 = none, 1 = old
         physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
