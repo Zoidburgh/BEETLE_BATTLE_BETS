@@ -34671,15 +34671,24 @@ try:
                         _sgv = physics_params.get("SLOPE_GRAVITY", 0.5) * physics_params["GRAVITY"] * PHYSICS_TIMESTEP
                         beetles[slot].vx -= getattr(beetles[slot], 'slope_gx', 0.0) * _sgv
                         beetles[slot].vz -= getattr(beetles[slot], 'slope_gz', 0.0) * _sgv
+                    # How far the body reaches down into the floor in this pose (flat: whole-row
+                    # based like the measurement, so no bob): what TURNING added since last step
+                    _rb = beetles[slot]
+                    _exact = _pole_low == 'off'   # terrain, measured per voxel
+                    _reach = (float(_rb.y) if TERRAIN_ON else float(int(_rb.y))) - lowest_point
+                    _rlast = getattr(_rb, '_floor_reach', None)   # (reach, how measured, pitch, roll)
+                    _turned_in = 0.0
+                    if _rlast is not None and _rlast[1] == _exact and (_exact or not TERRAIN_ON):
+                        _turned_in = max(0.0, _reach - _rlast[0])
+                        if TERRAIN_ON:
+                            # WALKING into rising ground deepens it too, that part keeps the
+                            # limit: turning can add at most angle x body length (16 voxels)
+                            _turned_in = min(_turned_in, 16.0 * (abs(_rb.pitch - _rlast[2]) + abs(_rb.roll - _rlast[3])))
+                    _rb._floor_reach = (_reach, _exact, _rb.pitch, _rb.roll)
                     if CLIP_TRACE and _pole_low == 'off':
                         _clip_trace_step(slot, _lp_clear[slot], float(_lhc_np[slot]),
-                                         max(0.0, min(floor_surface - lowest_point, 1.2)),
+                                         max(0.0, min(floor_surface - lowest_point, 1.2 + _turned_in)),
                                          (_lp_air >> slot) & 1)
-                    # FLAT BOARD, how far the body reaches down in this pose (whole-row based like
-                    # the measurement, so no bob): what TURNING added since the last step
-                    _reach = float(int(beetles[slot].y)) - lowest_point
-                    _turned_in = max(0.0, _reach - getattr(beetles[slot], '_floor_reach', _reach)) if not TERRAIN_ON else 0.0
-                    beetles[slot]._floor_reach = _reach
                     if (lowest_point < floor_surface and _pole_low != 'off'
                             # ...only near an edge / hole, what it was made for: in the middle of the
                             # board it switched the floor off under any beetle tipped past 80 deg
