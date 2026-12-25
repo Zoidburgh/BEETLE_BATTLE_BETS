@@ -213,6 +213,9 @@ a landing beetle and gives them to the other one: it compares x/z/v/tilt before 
 Each step: build, run the grid, write old against new here, commit. New code goes in `plans/combat_audit_tools/hit_rule.py`
 with the final function names and only `math` + game helpers, so it can be moved into beetle_physics.py as it is.
 - **S0** Read this file. Run `hit_grid.py rhino`, compare with section 2 (must match). Add an old / new switch to the grid.
+  DONE 2026-12-26: rhino baseline reproduced exactly (all 11 rows). `hit_grid.py rhino old|new|both`; `new` calls `beetle_hit` in
+  `hit_rule.py` and skips YAW_GRIND. With the rule still empty the victim moves 0.00 in every row, so the grid itself pushes nobody.
+  The controlled turn is handed over as `beetle.turn_input_rate` (rad/s): the input code must set it in G1.
 - **S1** Surface speed (3.2). Check on its own: move a beetle one step, compare with how far its drawn voxel really moved,
   for walk, turn, sweep, pitch, twist, tilt and all together, all 8 types. Must agree before going on.
 - **S2** Push + push-out (3.3, 3.5), grid without spin / tip / lift.

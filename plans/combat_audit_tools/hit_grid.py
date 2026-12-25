@@ -1,8 +1,10 @@
 # TURN / SWEEP / WALK / SCOOP grid, old or new hit rule (plans/hit_system_plan.md).
-# Run from repo root: python plans/combat_audit_tools/hit_grid.py [rhino stag hercules]
-import sys; WHO=sys.argv[1:] or ['rhino','stag','hercules']
+# Run from repo root: python plans/combat_audit_tools/hit_grid.py [rhino stag hercules] [old | new | both]   (default old)
+import sys; RULES=[r for w in sys.argv[1:] for r in {'old':[0],'new':[1],'both':[0,1]}.get(w,[])] or [0]
+WHO=[w for w in sys.argv[1:] if w not in('old','new','both')] or ['rhino','stag','hercules']; HIT_SYSTEM=RULES[0]
 exec(open('plans/combat_audit_tools/hit_sweep.py').read().split("if __name__")[0])
 import time as T0
+exec(compile(open('plans/combat_audit_tools/hit_rule.py').read(),'hit_rule.py','exec'),ns)   # new rule, inside the game's namespace
 RS=ns['ROTATION_SPEED']; MF=120.
 def surf(a,cp,vx,vz,w):   # real velocity (x,z,y) of a's surface at cp
     rx,rz=cp[0]-a.x,cp[2]-a.z; u,wz,uy=vx-rz*w,vz+rx*w,0.
@@ -46,7 +48,7 @@ def go(ta,part,act,face,d,sg,steps=50,tv='rhino'):
         if a.in_horn_collision:
             e=min(1.,a.horn_engagement); fl=P.get('HORN_LOCK_TURN_FACTOR',.35); lk=fl+(1-fl)*(1-e)
             if a.horn_burial>1.5: lk*=max(0.,1-(a.horn_burial-1.5)/4)
-        w=turn*sg*RS*st['turn']*(1. if walk else 1.3)*lk; a.rotation+=w*DT
+        w=turn*sg*RS*st['turn']*(1. if walk else 1.3)*lk; a.rotation+=w*DT; a.turn_input_rate=w; v.turn_input_rate=0.   # the new rule reads the controlled turn here
         if walk: a.apply_force(MF*st['accel']/st['weight']*math.cos(a.rotation),MF*st['accel']/st['weight']*math.sin(a.rotation),DT)
         a.horn_yaw_velocity=a.horn_pitch_velocity=0.; grind=0
         if sw:
@@ -57,7 +59,7 @@ def go(ta,part,act,face,d,sg,steps=50,tv='rhino'):
             sp=2.*st['tilt']*(1-min(a.horn_pitch_damping,P['HORN_DAMPING_CAP'])); ny=min(math.radians(st['pitch_up']),a.horn_pitch+sp*DT)
             if ny-a.horn_pitch>.001: a.horn_pitch_velocity=sp
             a.horn_pitch=ny
-        if grind:
+        if grind and not HIT_SYSTEM:   # the fixed shove belongs to the old rule
             fx,fz=math.cos(a.rotation),math.sin(a.rotation); q=P['YAW_GRIND_PUSH']*DT; v.vx+=fx*q; v.vz+=fz*q
             v.pending_lift+=P['YAW_GRIND_LIFT']*DT; g=P['YAW_GRIND_TILT']/DT*.71; v.pitch_velocity-=fx*g; v.roll_velocity+=fz*g
         for b in(a,v): b.rotation+=b.angular_velocity*DT; b.update_physics(DT); floorstep(b)
@@ -69,7 +71,8 @@ def go(ta,part,act,face,d,sg,steps=50,tv='rhino'):
             J+=(u,wz,uy); nc+=1
             if L>.05:
                 n/=L; rx,rz=sf[0]-a.x,sf[2]-a.z; real+=max(0,u*n[0]+wz*n[1]); seen+=max(0,a.vx*n[0]+a.vz*n[1])
-        bc(a,v,P,precomputed_collision=1 if pk else 0,precomputed_pack=pk,surface=sf)
+        if HIT_SYSTEM: ns['beetle_hit'](a,v,P,pk,sf)
+        else: bc(a,v,P,precomputed_collision=1 if pk else 0,precomputed_pack=pk,surface=sf)
         if first is not None:
             mxy=max(mxy,v.y-y0); tl=max(tl,math.hypot(v.pitch,v.roll)); wmax=max(wmax,abs(v.angular_velocity))
             if s-first>=25: break
@@ -88,7 +91,8 @@ JOB=[('horn','T','turn only'),('horn','S','sweep only'),('horn','TS','turn + swe
 if __name__=='__main__':
     for ta in WHO:
         print('=====',ta,'attacker, rhino victim',flush=True)
-        for part,act,nm in JOB:
+        for (part,act,nm),HIT_SYSTEM in ((j,r) for j in JOB for r in RULES):
+            if len(RULES)>1: nm=('NEW ' if HIT_SYSTEM else 'old ')+nm
             t0=T0.time(); q=[]
             for i,f in enumerate((0.,PI/2,PI,-PI/2)):
                 for k,d in enumerate({'horn':(15,19,23),'side':(12,14,16),'butt':(14,17,20)}[part]):
@@ -96,4 +100,4 @@ if __name__=='__main__':
                     if r: q.append(r)
             if not q: print(nm,'no touch'); continue
             m={k:np.nanmean([r[k] for r in q]) for k in q[0]}; bad=sum(r['along']<.3 for r in q)
-            print(f"{nm:24} n{len(q):2} real speed into victim {m['real']:5.1f} formula sees {m['seen']:5.1f} | victim goes with motion {m['along']:5.2f} off to side {m['side']:5.2f} up {m['up']:4.2f} tilt {m['tilt']:4.1f} turn {m['turn']:5.1f} | no full control {m['ctl']:4.2f}s (worst {max(r['ctl'] for r in q):4.2f}) total travel {m['end']:5.2f} | attacker slides {m['rec']:4.2f} | not pushed/wrong way {bad}/{len(q)} ({T0.time()-t0:.0f}s)",flush=True)
+            print(f"{nm:{28 if len(RULES)>1 else 24}} n{len(q):2} real speed into victim {m['real']:5.1f} formula sees {m['seen']:5.1f} | victim goes with motion {m['along']:5.2f} off to side {m['side']:5.2f} up {m['up']:4.2f} tilt {m['tilt']:4.1f} turn {m['turn']:5.1f} | no full control {m['ctl']:4.2f}s (worst {max(r['ctl'] for r in q):4.2f}) total travel {m['end']:5.2f} | attacker slides {m['rec']:4.2f} | not pushed/wrong way {bad}/{len(q)} ({T0.time()-t0:.0f}s)",flush=True)
