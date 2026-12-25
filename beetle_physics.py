@@ -27845,9 +27845,9 @@ auto_follow_enabled = False  # Start with 3rd person camera (press C to toggle)
 
 # 3rd person follow camera settings
 third_person_camera = True  # Toggle for 3rd person follow cam
-camera_distance_level = 6  # Unified distance 1-8, maps to both TP distance and fixed zoom
-_tp_distance_target = 35.0 + 6 * 5.0   # Target third-person distance
-_zoom_target = 0.7 + 6 * 0.1           # Target fixed camera zoom
+camera_distance_level = 5  # Unified distance 1-8, maps to both TP distance and fixed zoom
+_tp_distance_target = 35.0 + 5 * 5.0   # Target third-person distance
+_zoom_target = 0.7 + 5 * 0.1           # Target fixed camera zoom
 THIRD_PERSON_DISTANCE = _tp_distance_target  # Current (smoothed toward target)
 fixed_camera_zoom = _zoom_target              # Current (smoothed toward target)
 TP_CAMERA_RAISE = 4.0  # 3rd person only: camera this much higher at the same angle = your beetle sits lower on screen
