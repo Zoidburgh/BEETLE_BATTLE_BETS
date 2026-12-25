@@ -29164,6 +29164,26 @@ if not SPRAY_BATCH:  # per-field spray readbacks: only the --oldspray path reads
 _ = simulation.silk_counts_batched.to_numpy()
 update_loading(9)
 
+# FIRST-USE FREEZES (2026-12-26): Taichi compiles a small kernel the first time Python reads, and
+# another the first time it writes, each field (10-30 ms apiece, up to 75 seen in a match). These were
+# still cold here: first giraffe (150 + 75 ms), first sloped arena (~100 ms), first match start.
+# Every write puts back what is already there.
+for _geo in beetle_geo:
+    for _wf in (_geo['giraffe_pivot_x'], _geo['giraffe_pivot_y']):
+        _wf[None] = _wf[None]
+for _wf in (renderer.hole_params, renderer.ice_params, simulation.stadium_excitement_target,
+            simulation.star_ripple_origin):
+    _wf[None] = _wf[None]
+for _wf in (floor_height_cache, floor_height_ext, renderer.terrain_col_top, renderer.terrain_h,
+            renderer.terrain_h_ext):
+    _wf.from_numpy(_wf.to_numpy())
+for _wf in (simulation.silk_on, simulation.silk_under, simulation.spray_active):
+    _wf.fill(0)   # as reset_match does; nothing is alive yet
+simulation.upload_lily_pads()
+simulation.voxel_type.to_numpy()
+_ = simulation.voxel_type[0, 0, 0]
+_ = renderer.board_break_mask[0, 0]
+_ = ufo_beam_hit[0]
 boot_mark("warmup P9: syncs + field copies")
 # PHASE 10: Final cleanup
 simulation.num_spray[None] = 0

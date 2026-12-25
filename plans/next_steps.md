@@ -34,9 +34,13 @@ Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44
       Freezes: the 100-290 ms ones are match start / arena switch (board rebuild). One 254 ms ball hit (log 232351) could NOT be
       reproduced, also not with an empty kernel cache (so not a first-time compile): only look again if it recurs.
       Two ~100 ms "present" freezes early in log 234742 fit the user resizing the window: ignore.
-      Hard hits / edge tipping: BUILT 2026-12-25, awaiting a log. One launch for all touching pairs (contact_pairs_kernel) and for
+      Hard hits / edge tipping: DONE 2026-12-25 (log 20261226_000241: smooth, 14 ms typical at the end). One launch for all touching pairs (contact_pairs_kernel) and for
       all near-edge weights (beetle_weights_kernel). Slow steps, bots: tipping 1.29 -> 0.88 ms, hits 1.28 -> 0.68 (4 rhinos).
       One ~14 ms hit step per run with rhino/scorpion/giraffe/stag, same before this change: cause not looked at yet.
+      FIRST-USE FREEZES: BUILT 2026-12-26, awaiting a log. Taichi compiles on Python's first read / write of each field; the ones
+      loading missed are now prepared there. Test copy: first sloped arena 96 -> 11 ms, first match reset 90 -> 21, first giraffe
+      11 -> 1 plus 10 -> 0 on first touch (in the user's match it was 151 + 75: confirm there). Tool: cold_fields.py.
+      Still open: the ~260 ms START MATCH click itself.
       START MATCH keeps the picked arena since 2026-12-25 (host + guest; guest side untested with a real second PC).
    d. scene.particles 1.5 + scene.mesh 1.4 + present 2.5: Taichi / GPU cost, only smaller buffers help. Look last.
 6. Venom DIRECT hits still tip along the old direction rule (wrong once the victim has turned); use the splash / Hit Tilt rule.
