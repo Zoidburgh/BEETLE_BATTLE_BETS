@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -26174,10 +26174,16 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                                + (b2.vz + (collision_x - b2.x) * b2.angular_velocity) * normal_z)
                     _hpt = _hp1 + _hp2
                     if _hpt > 0.01:
-                        _b1_scale *= 1.0 + (_hpw - 1.0) * _hp2 / _hpt
-                        _b2_scale *= 1.0 + (_hpw - 1.0) * _hp1 / _hpt
-                        _brought1 = _hp1 / _hpt
-                        _brought2 = _hp2 / _hpt
+                        # CHARGE GUARD: your own speed into the hit counts against what it
+                        # does to you (extra throw back + throw up). Without it only the other
+                        # one's speed mattered: a full charge was popped like someone standing.
+                        # At 0.5: twice as fast = plow through, equal = about half, standing =
+                        # full. 0 = old
+                        _cg = params.get("CHARGE_GUARD", 0.5)
+                        _brought1 = max(0.0, _hp1 - _cg * _hp2) / _hpt
+                        _brought2 = max(0.0, _hp2 - _cg * _hp1) / _hpt
+                        _b1_scale *= 1.0 + (_hpw - 1.0) * _brought2
+                        _b2_scale *= 1.0 + (_hpw - 1.0) * _brought1
                 # Horn-contact vertical is PER SIDE: only airborne recipients
                 # take it (see AIR NUDGE above); grounded stays lift-owned
                 _iy1 = impulse_y
@@ -28001,6 +28007,7 @@ physics_params = {
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
     "AIR_GRIP": 0.0,  # Drive a beetle keeps once knocked/lifted off the ground (fades out by 0.6 voxels up). 1 = old: full drive up to AIR_GRACE_LIFT
     "LAND_FULLY": 1.0,  # Flat arenas: popped beetles come all the way down. 0 = old (hung up to 1 voxel over the floor). No slider: bug fix
+    "CHARGE_GUARD": 0.5,  # Your own speed protects you in a hit: 0 = old (only the other one's speed counts), 1 = full difference
     "HORN_PUSH": 0.5,  # Share of the head turning from horn touches that pushes the body instead: 0 = old (see _turn_kept)
     "HIT_TILT": 0.5,  # Hits tip the beetle by where they land (rigid body, see _hit_tilt). 1 = real amount, 0 = old (flat slide)
     "HIT_POP_LIMIT": 45.0,  # Fastest a real hit may throw a beetle up. 20 = old: every hard hit rose the same 1.6 voxels
@@ -40110,6 +40117,7 @@ try:
         physics_params["HIT_POP_LIMIT"] = window.GUI.slider_float("Hit Pop Limit (20 old)", physics_params.get("HIT_POP_LIMIT", 45.0), 20.0, 60.0)
         physics_params["HIT_TILT"] = window.GUI.slider_float("Hit Tilt (0 old, 1 real)", physics_params.get("HIT_TILT", 0.5), 0.0, 2.0)
         physics_params["HORN_PUSH"] = window.GUI.slider_float("Horn Push (0 old)", physics_params.get("HORN_PUSH", 0.5), 0.0, 1.0)
+        physics_params["CHARGE_GUARD"] = window.GUI.slider_float("Charge Guard (0 old)", physics_params.get("CHARGE_GUARD", 0.5), 0.0, 1.0)
         # Push power left when knocked off the ground: 0 = none, 1 = old
         physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
