@@ -34104,7 +34104,10 @@ try:
                     _ssrc = 1 if _sup is not None else 2
                     # ...and not in the air: a popped beetle copied the tilt of the hills passing below
                     if (_grounded and _sfp is not None and getattr(_tb, '_slope_follow_src', 0) == _ssrc
-                            and not _flying(_tb)):
+                            and not _flying(_tb)
+                            # ...nor tumbling: tipped past its feet it lies ON the ground, rolling over
+                            # a rim added the rim's turn to its own (10-25 deg snaps, crater 112038)
+                            and not (_hhit > HORN_TERRAIN_MAX_TILT and physics_params.get("SLOPE_FIXES", 1.0) >= 0.5)):
                         _tb.pitch += _tb.slope_pitch - _sfp[0]
                         _tb.roll += _tb.slope_roll - _sfp[1]
                     _tb._slope_follow_src = _ssrc
