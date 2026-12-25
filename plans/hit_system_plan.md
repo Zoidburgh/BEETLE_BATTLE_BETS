@@ -218,6 +218,21 @@ with the final function names and only `math` + game helpers, so it can be moved
   The controlled turn is handed over as `beetle.turn_input_rate` (rad/s): the input code must set it in G1.
 - **S1** Surface speed (3.2). Check on its own: move a beetle one step, compare with how far its drawn voxel really moved,
   for walk, turn, sweep, pitch, twist, tilt and all together, all 8 types. Must agree before going on.
+  DONE 2026-12-26: `_surface_speed(b, x, y, z)` in `hit_rule.py`. Checked against the drawing itself (`hit_surface_speed.py` runs
+  place_animated_beetle's own source): 8 types, 3 sizes, every motion alone and together. Body / horn voxels: average error 0.0-0.2 u/s at
+  speeds of 50-90, worst 1.0 at ~350 (step size, not the formula). A real update_physics step moves x / z / tilt by exactly these speeds.
+  - Goes beyond 3.2 where the drawing does: a tilted beetle turns about its TILTED axis; scorpion's left claw runs backwards;
+    bombardier's butt tip dips against its aim. Which part a touch is on = the part with the nearest DRAWN voxel, no horn lines.
+  - At a touch: the touch point lies half a voxel off each surface = ~3% (1.3 u/s of 44 when turning). A touch that covers a moving and
+    a fixed part at once counts as one of the two (rare, up to 13-16 u/s off).
+  - Left out: walking gait, bombardier's feet sliding while it aims (up to 3.5 u/s), butt pucker when it sprays. A few spider hip voxels
+    inside the abdomen read as abdomen.
+  - No speed limits needed (3.2 asked for them): every rate is limited where it is set, and the turn is recorded, not measured.
+  - ~23 us per point (one point per beetle per touching pair).
+  - TO DO at the start of S2: the grid's own `surf()` tilts hercules' TOP horn, which never pitches (turn + scoop up to 40 u/s off). Use
+    `_surface_speed` there and run the old-system baseline again for hercules, or its "wrong way" count is judged by a wrong direction.
+    Rhino and stag differ by 0.05-2 on average, mostly the attacker's own up / down speed, which surf() ignores.
+  - For S4: hercules' lower horn DOES rise at ~10 u/s at the touch in walk + scoop, so today's 0.1 lift is lost in the old rule.
 - **S2** Push + push-out (3.3, 3.5), grid without spin / tip / lift.
 - **S3** Spin and tip. **S4** Lift and throws. Match today's good throws (walk + scoop) for height first, then compare.
 - **S5** Footing and swing slowdown. Print the charge / spin table per type again.
