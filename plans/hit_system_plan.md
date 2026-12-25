@@ -1,0 +1,221 @@
+# ONE HIT RULE for beetle fights (written 2026-12-26)
+
+**Status: approved to PLAN and to build IN THE SIMULATOR. Nothing in beetle_physics.py has changed.**
+Putting it in the game needs the user's OK after they have seen old against new.
+Line numbers = beetle_physics.py at commit 14ab7f0. Search by name if they moved.
+
+## 1. What the user wants (their words, 2026-12-26)
+- "i think it can be made SOOO much better, thats the thesis of the game": turning, sweeping the horn, moving and
+  scooping/throwing must each work alone AND work together "in a physics way that makes sense".
+- Every beetle type, every geometry the player builds, slopes making new angles, butt and leg hits too.
+- "throws feel ok, but we need to look at them from first principles too".
+- "we need to get to the root" (not another layer on top).
+- The ball "is nice now", must fit in later without getting worse.
+- "the beetle does need to restore from a hit so you dont lose control for too long". They like that beetles do not end
+  up on their back on the board.
+- Spin against charge is pure physics: how fast that part visibly moves (plus the weight behind it).
+
+### Stated by Claude, user has seen them and not objected (confirm by play, do not treat as fixed)
+1. A swing slows when it hits, more against heavy beetles.
+2. Your own hit pushes you back a little when planted, a lot in the air.
+3. A full charge pushes hardest; a spin is quicker and better at turning and tipping; both together beat either.
+4. The biggest hit costs control for under a second.
+
+### Not changing
+Gravity, all friction, ice, walk / turn / horn speeds, charge ramp, slide after a hit, speed limits, recovery (the
+levelling springs, damping, tilt limit, edge rule in update_physics), voxel touch detection, soft legs, beetle weights,
+back landings, hazards and weapons, the ball (until phase G3). If one of these seems to need a change: show why, ask first.
+
+## 2. What is wrong today (measured)
+**A. Turning is invisible.** A/D writes `beetle.rotation` directly (~30807). Every beetle-vs-beetle formula reads
+`angular_velocity`, which only holds spin received from hits. Only the ball uses the real turn (`_body_yaw_rate`, 15339).
+
+**B. Horn motion is mostly invisible.** The main hit (`rel_vx = b1.vx - b2.vx`, ~26320) uses body speed only. The
+side-of-horn block (24560-25200) and horn-against-horn block (25201-25410) do count horn motion. Frontal tip touches skip
+the first, and touches near a tip skip the second.
+
+**C. The "main hit" is a small part of the push.** Share of the victim's sideways travel, `hit_share.py`, rhino on
+rhino (position moves + speed gained / ground friction; back-and-forth counts double, so read it as rough):
+
+| Move | Biggest contributors |
+|---|---|
+| Walk | "horn push" (turn converted to push) 59%, side of horn 24%, **main hit 8%** |
+| Turn, horn hits | side of horn 33%, overlap push-out 26%, horn against horn 20%, horn push 11% |
+| Turn + sweep | side of horn 45%, horn against horn 24%, overlap push-out 20% |
+| Turn, side/legs or butt hits | overlap push-out ~85% |
+
+Order matters: earlier blocks change the speeds first, so the main hit (last) sees what is left. HIT_POWER, hit pop,
+hit tilt, knock slide all hang on that last block. This is why tuning one slider moves everything.
+
+**D. The sweep has a fixed "forward and up" shove** (YAW_GRIND_*, input code, two copies ~31150 and ~31205): along the
+way the attacker FACES, whichever way the horn moves. One face-to-face sweep with / without it: forward 6.7 / 1.9, lift
+4.5 / 0.1, tilt 16 / 0.1 deg, sideways 3.9 / 2.4.
+
+**E. Horn resistance looks at the wrong thing.** `calculate_horn_damping` (~23177) decides "into / away" by whether the
+touch is in front of the horn TIP, not by which side it is on. Mirrored sweeps can differ (80 vs 69 deg/s).
+
+**F. Throws follow the button.** Lift = horn pitch speed x height x reach (25640-25760), no body turn or charge in it.
+
+**G. The attacker is not braced.** In turn and sweep hits it slides about as far as the victim.
+
+**H. Baseline of today's system** (full output: `combat_audit_tools/hit_grid_baseline_old.txt`, 387 hits, 2026-12-26).
+"Wrong" = the victim went less than 0.3 voxels along the way the touching part really moved, 25 steps after the touch.
+
+| Move (rhino / stag / hercules attackers, standing rhino) | Wrong | Longest time without full control |
+|---|---|---|
+| walk | 0 of 36 | 0 s |
+| walk + scoop | 1 of 36 | 1.9 s |
+| walk + turn | 9 of 36 | 1.6 s |
+| walk + turn + sweep | 10 of 35 | 2.2 s |
+| turn, butt | 14 of 36 | 0 s |
+| turn, legs / side | 19 of 36 | 0 s |
+| turn, horn | 25 of 35 | 0 s |
+| turn + scoop | 27 of 35 | 2.4 s |
+| sweep only | 15 of 21 | 1.9 s |
+
+"No full control" = off the ground or tipped more than 18 deg (where walking starts to fade); average when it happens at all
+0.3-1.1 s. The simulator's floor is simple, so treat the seconds as good for comparing old with new, not as real play time.
+Hercules' walk + scoop lifts 0.1 voxels against 2.9 (rhino) and 3.8 (stag), also with the scoop timed right: cause not found
+yet (his upper horn does not pitch and counts his TWIST as lift, ~25569). Look at it in S4.
+
+## 3. The new rule
+One function, `beetle_hit(b1, b2, params, pack, surface)`, called INSTEAD of `beetle_collision` for beetle pairs from the
+pair loop (~35666) when the switch HIT_SYSTEM is 1. `beetle_collision` itself stays untouched, so 0 = today exactly, and
+the ball (own call at ~31602) keeps using it.
+
+### 3.1 Where they touch (already measured, reuse)
+`contact_pairs_kernel` gives per touching pair: touch point, number of touching voxel pairs, direction out of the surface
+(points b2 -> b1, 3D), overlap depth. Drawn voxels, tilt included. NEVER decide "touching" from horn lines or distances:
+that failed three times (ghost pushes). If the direction is ~0 (two separate places cancel out), use overlap push-out only.
+
+### 3.2 How fast that bit of beetle is moving
+u(point) = sum of
+1. body: vx, `_vy_on_ground(b)`, vz
+2. yaw: (controlled turn rate + angular_velocity) x offset: (-rz, +rx). Record the controlled rate where the input code
+   turns the beetle. Do not use the rotation difference: teleports and network corrections would count as hits.
+3. tilt: pitch turns about world z: (-ry*pv, +rx*pv, 0); roll about world x: (0, -rz*rv, +ry*rv). Offsets from the point
+   the body turns about.
+4. horn, only if the touched voxel belongs to a moving part: the speed of THAT voxel under its own joint, by type, with
+   the steps of `_transform_trig` (19395) / `_real_horn_point` (15471): rhino + atlas swing, stag pincers mirror, hercules
+   top horn twists and does not pitch, scorpion claws alternate, giraffe yaw first then pitch. Tail / abdomen / head aim:
+   `_tail_sweep_velocity`, `_channel_sweep_velocity`. Horn at its limit = speed 0 (input code already does this).
+Speed limits per part so one bad step cannot launch anyone; they must not cut normal play (tip turn = ~62-68 u/s).
+
+### 3.3 The hit
+closing = (u1 - u2) . n. Only if they close: J = closing x (1 + bounce) / (1/M1 + 1/M2).
+M = weight behind the touch point = weight / (1 + lever^2 / spread^2), lever and spread measured from the drawn voxels
+(the middle and spreads already exist in `_drawn_mass_cache`; add the yaw one). Friction along the surface: up to
+HIT_GRIP x J, as today. The victim's speed is brought UP TO the result, never added on top each step, so a long touch
+becomes a shove and a short one a smack without a timer.
+
+`hit_weight.py` (sideways push, centered on a standing rhino, before any tuning; u/s the victim leaves with):
+
+| | weight behind tip | tip speed turning | walk | full charge | tip, turn | tip, turn + sweep | butt, turn |
+|---|---|---|---|---|---|---|---|
+| Rhino | 0.15 | 62 | 6.2 | **15.6** | 8.3 | 11.4 | 10.1 |
+| Stag | 0.25 | 26 | 6.2 | **14.2** | 5.9 | 9.2 | 6.9 |
+| Hercules | 0.20 | 68 | 6.5 | 13.0 | **17.6** | **23.7** | **15.0** |
+
+**OPEN DESIGN POINT, spin-to-win:** the weight behind the part gives "charge pushes hardest" for rhino and stag, NOT for
+Hercules (heavy, quick turner, low charge). The player's turn is also a motor that never runs out of speed. Answer in this
+order: (a) make the turn and the swing really lose speed on a hit (3.4), which limits repeats; (b) a slider SWING_WEIGHT
+(share of turn / horn speed that counts, 1 = pure physics); (c) otherwise it is Hercules' identity or a turn-speed tune:
+the user decides. Show the numbers, do not hide it with a cap.
+
+### 3.4 What J does (all from the same J, at the same point)
+- **Push:** J / weight, horizontal.
+- **Spin:** yaw from the lever (today's `_hit_spin` idea: struck point cannot leave faster than the hit).
+- **Tip:** pitch / roll from the 3D lever, reuse `_hit_tilt` (raises TO a value). World axes, see `_body_tilt_point`.
+- **Lift / throw:** the upward part of J. A horn moving up under a beetle has an upward surface speed, so a scoop comes out
+  of the same formula; charging or turning at the same time throws forward or sideways by itself. Off-center = tips it.
+  Down on a grounded beetle: the floor takes it.
+- **Back on the attacker:** the same J, reduced by FOOTING while its feet are planted, full in the air or tipped (use
+  `air_gap`, `_knock_tilt_frac`). What footing takes is taken by the ground.
+- **The swing slows:** part of J goes into the horn / turn: lower the horn speed and turn rate for the next steps by what
+  the hit cost, more against heavy victims, easing back when clear. Replaces calculate_horn_damping + horn_lock_mult inputs.
+- **Real hit** (sideways speed given > 6 u/s, as today): knockback_timer, knockback_cap_hit, knock_dir, turn_hold_time = 0,
+  hit_rock, throw up via `_hit_throw_up`. One clash = one event.
+
+### 3.5 Overlap push-out (anti-clipping only)
+Moves them apart by the measured depth, shared by weight and footing. Gives NO speed, tip, spin or lift. Must not be able
+to win a fight: in the grid its share of the victim's travel should drop from ~85% (butt / legs) to a small part.
+
+### 3.6 Sliders (few, one job each)
+HIT_SYSTEM (0 old, 1 new) - Hit Strength - Hit Spin - Hit Tip - Throw Height - Footing - Swing Weight. Legs keep
+LEG_CONTACT_FORCE. Everything else fixed. Old sliders keep working for the old system.
+
+### 3.7 What happens to each old rule (beetle pairs only)
+| Old rule | New |
+|---|---|
+| main hit, side of horn, horn against horn, horn push, press-down / even / advantage lift, YAW_GRIND, away-from-attacker spin, lever spin, horn tip tilt, body tilt, hit pop / tilt / power / charge guard | replaced by 3.3-3.4 (charge guard should come out of the closing speed by itself: check) |
+| overlap push-out, body overlap | one push-out, 3.5 |
+| horns crossing detector | KEEP: fast horns jump through each other between steps. Only un-cross, its speed part goes |
+| tips about to meet, body near a horn | drop, put back only if clipping gets worse |
+| legs vs horn cage | keep, soft |
+| back landing, PUSH_SMOOTH / AIR_MATCH / TILT_SMOOTH / AIR_TURN_SMOOTH / TIP_SMOOTH | back landing keep; smoothing not carried over, "raise to" should make it needless (check chatter) |
+
+### 3.8 Things other code reads from beetle_collision: the new function must still set them
+in_horn_collision, horn_engagement, horn_burial (turn lock ~30765, scorpion tail, bombardier aim), horn_pitch/yaw_damping,
+knockback_timer / _cap_hit / knock_dir, turn_hold_time, hit_rock, launch_vy_*, contact_normal_*, predictive_push_*,
+collision_stats counters (perf log), pair_collision_last (caller). Callers around it: drop_anchor snapshot (undoes moves of
+a landing beetle and gives them to the other one: it compares x/z/v/tilt before and after) and `_hit_glide_*`.
+
+## 4. Lessons that bind this work
+- **Replace, do not stack.** July's smoothing pile was rewound: "i just cant tell visually whats knocking me up, the combat
+  is not clear now". Every push must have a visible cause.
+- Hits stay events. Continuous forces and added resistances were reverted ~every time (memory: physics-feel-compass).
+  The swing slowdown is a resistance: tie it to real hits, own slider, 0 = off.
+- **Why turning was not counted before:** it was built once (9fab8ca, July 2026) TOGETHER with early "about to touch"
+  detection, which caused ghost pushes; all of it was removed in 938a137. Deep clips were 14% better with it. So the notes
+  do not say that counting the turn itself felt bad. (Claude told the user "too much force" was a guess; it was wrong.)
+- No caps, thresholds or smoothing as a fix. Numbers first, then change.
+- 2026-12-24/25 fights the user liked = tag `checkpoint_combat_good` (d26d0d7).
+
+## 5. The simulator (all in plans/combat_audit_tools, run from the repo root)
+- `h.py` runs the real functions without Taichi; `sim.py` shapes + touch; `hit_sweep.py` horn sweep, adds horn yaw to the
+  shapes and the measured surface; `hit_grid.py [types]` the main grid + recovery; `hit_share.py` which rule moves the
+  victim; `hit_weight.py` weights and clean-hit estimates. Run with PYTHONDONTWRITEBYTECODE=1. Not while the user plays.
+- It repeats the input code (turn, sweep, scoop, YAW_GRIND) by hand: keep it equal to ~30765-31250.
+- **Limits:** only rhino, stag, hercules shapes; victim is always a rhino, standing still; flat floor; default sizes; no leg
+  swing; the touch count includes a rough "tip" flag. For the stag "same / opposite" sweep only means closing / opening.
+- The first runs of the scoop raised the horn too early (it had stopped in >90% of touches). Fixed: scoop starts at the
+  touch. Ignore older scoop numbers.
+
+## 6. Build order in the simulator
+Each step: build, run the grid, write old against new here, commit. New code goes in `plans/combat_audit_tools/hit_rule.py`
+with the final function names and only `math` + game helpers, so it can be moved into beetle_physics.py as it is.
+- **S0** Read this file. Run `hit_grid.py rhino`, compare with section 2 (must match). Add an old / new switch to the grid.
+- **S1** Surface speed (3.2). Check on its own: move a beetle one step, compare with how far its drawn voxel really moved,
+  for walk, turn, sweep, pitch, twist, tilt and all together, all 8 types. Must agree before going on.
+- **S2** Push + push-out (3.3, 3.5), grid without spin / tip / lift.
+- **S3** Spin and tip. **S4** Lift and throws. Match today's good throws (walk + scoop) for height first, then compare.
+- **S5** Footing and swing slowdown. Settle the spin-to-win point here.
+- **S6** Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
+  airborne, big / small custom shapes, 2-3 hits in a row, then random fights (`random_fights.py`, `horn_push_fights.py`
+  style: clips, spin jumps, jitter) old against new.
+- **S7** Report to the user, simple table, their OK to put it in the game.
+
+### Must be true before S7
+1. The part's motion decides: pushed the wrong way or hardly moved: turn and turn + scoop cases from most to < 10%
+   (glancing touches aside, list them); walk stays at 0.
+2. Combining: turn + sweep the same way > each alone > opposite, for rhino, hercules, atlas, giraffe.
+3. Same hit mirrored left / right or at any compass heading = same result (within voxel rounding).
+4. Charge against spin per type is shown, and whatever the user picked holds.
+5. Recovery: aim under 1 s without full control for the biggest single hit. Today's system reaches 2.4 s here, so first check
+   in the game how long that really is; at the very least never longer than today. A 3-hit chain leaves the victim a chance
+   to act. If it does not fit, turn Throw Height / Hit Tip down, do not touch the recovery springs.
+6. No push without a touch. Clipping, spin jumps and jitter not worse than today's.
+7. A victim turning with the hit gets less, swinging into it gets more.
+8. Attacker slides clearly less than the victim when planted.
+
+## 7. Then the game (only after the user's OK)
+- **G1** `beetle_hit` behind HIT_SYSTEM, default 0, slider tab. Compile check, offline same-numbers check with 0. User tests.
+  With 1 the YAW_GRIND block in the input code is skipped.
+- **G2** Tune with the user, one slider at a time. Check speed (perf_testing.md): it should be cheaper, fewer blocks.
+- **Online:** the host decides, but guests run the same step locally, and physics sliders are NOT sent. Host and guest with
+  different switches would rubber-band. Fine for local tests; before it ships send the switch (PROTOCOL_VERSION bump, now
+  18, and every send_game_options call) or make it the only system.
+- **G3** Ball last, own switch. First record dribble, turn-carry, scoop, volley, charge and bounce numbers. The ball already
+  counts real turn + horn speed. Drop a ball rule only if the shared rule is at least as good in numbers and in play; keep
+  the fun ones (loft, bounce) as ball settings. Beetle fights in ball matches change from G1 on: play one after each step.
+- **G4** Remove the old rules and sliders once the user is sure.
