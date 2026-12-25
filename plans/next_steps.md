@@ -7,8 +7,9 @@ Details and numbers: plans/combat_audit_findings.md. Test scripts: plans/combat_
 Done and user tested: cheaper webs, shots + webs on real ground, landing bursts + splash (WEAPON_SPLASH 0.25), Slope Momentum 1.0.
 Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44 fps), particles 1.8 ms, no crash.
 1. Network stall: FIXED (asking Steam for the lobby members froze 9-21 ms every 5 s; gone in log 210346).
-   Found on the way, NOT fixed (ask user, test with a friend): leave_lobby() is called without the lobby id, the error is
-   swallowed, so the player likely stays in the Steam lobby until the game closes.
+   Also FIXED: leaving a lobby really leaves it (the call missed the lobby id; tested against real Steam, not yet with a friend).
+   Suspect, not verified (needs 2 PCs): _on_lobby_changed reads args[2] as the change type, the library passes
+   (lobby, user, changer, state) = a guest whose game crashes in a 3-4P match may never be removed.
 2. Edge tipping (fl_tipping): 6-10 ms jumps when a beetle tips at the edge. No feel change.
 3. Slope ground check (fl_beetles): ~2-4 ms per frame on slopes, ~1 flat. No feel change.
 4. Big clashes (bc_response): 5-8 ms jumps.

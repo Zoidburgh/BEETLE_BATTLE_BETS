@@ -507,9 +507,11 @@ class NetworkManager:
         """Leave current lobby."""
         if self.in_lobby:
             try:
-                self.client.leave_lobby()
-            except:
-                pass
+                # needs the id: without it every call failed silently and the player stayed
+                # in the Steam lobby until the game closed
+                self.client.leave_lobby(self.lobby_id)
+            except Exception as e:
+                print(f"[Network] leave_lobby error: {e}")
 
         self._reset_state()
         print("[Network] Left lobby")
