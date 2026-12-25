@@ -5907,8 +5907,8 @@ def process_spray_hits_batched(num_spray):
         _tb = beetles[_s]
         if _tb.active and not _tb.is_falling:
             slot_mask |= (1 << _s)
-    check_spray_hits_all(slot_mask, active_player_count)
-    pack = spray_pack.to_numpy()[:num_spray]
+    check_spray_hits_all(slot_mask, active_player_count, _spray_pack_np)
+    pack = _spray_pack_np[:num_spray]
     fx = []
     if slot_mask:
         masks = pack[:, 0].astype(np.int32)
@@ -14318,14 +14318,13 @@ place_animated_beetle_blue = place_beetle_kernels[0]
 place_animated_beetle_red = place_beetle_kernels[1]
 
 @ti.kernel
-def reset_dirty_voxels():
-    """Reset dirty voxel counter before placing beetles"""
-    dirty_voxel_count[None] = 0
-
-@ti.kernel
 def clear_dirty_voxels():
-    """Clear only the voxels we tracked during placement (400x faster than scanning 250K voxels) - Parallel GPU execution"""
-    for i in ti.ndrange(dirty_voxel_count[None]):  # Parallel iteration on GPU
+    """Clear only the voxels we tracked during placement (~600 a beetle), then restart the
+    tracking. One thread: waking them all cost more than the work."""
+    n = ti.min(dirty_voxel_count[None], MAX_DIRTY_VOXELS)
+    dirty_voxel_count[None] = 0
+    ti.loop_config(serialize=True)
+    for i in range(n):
         vtype = simulation.voxel_type[dirty_voxel_x[i], dirty_voxel_y[i], dirty_voxel_z[i]]
         # Only clear beetle voxels (not floor/concrete/shadow/slippery/goal) - shadows cleared separately
         if vtype >= simulation.BEETLE_BLUE and vtype != simulation.SHADOW and vtype != simulation.SLIPPERY and vtype != simulation.GOAL and vtype != simulation.MINE and vtype != simulation.MINE_CORE:
@@ -22937,18 +22936,18 @@ boot_mark("module code: board break/kernels")
 # particle Python loop against every ball, and one explosion kernel launch +
 # one Python field write PER HIT. Now: ONE kernel checks every particle
 # against every targetable beetle and packs everything Python needs into
-# spray_pack; ONE to_numpy; hits/balls/mines all read that copy; ONE kernel
+# _spray_pack_np (written directly); hits/balls/mines all read it; ONE kernel
 # spawns every explosion and kills every hit particle.
 # EQUIVALENCE: the old per-slot kernels never saw each other's kills (a kill
 # sets lifetime 0, and the checks only skip lifetime > 1.7), so checking all
 # slots in one pass gives the identical hit set. --oldspray = old path.
 SPRAY_BATCH = '--oldspray' not in sys.argv
 SPRAY_PACK_COLS = 12  # mask, pos xyz, vel xyz, color rgb, lifetime, active
-spray_pack = ti.field(ti.f32, shape=(simulation.MAX_SPRAY, SPRAY_PACK_COLS))
+_spray_pack_np = np.zeros((simulation.MAX_SPRAY, SPRAY_PACK_COLS), dtype=np.float32)
 
 
 @ti.kernel
-def check_spray_hits_all(slot_mask: ti.i32, n_slots: ti.i32):
+def check_spray_hits_all(slot_mask: ti.i32, n_slots: ti.i32, spray_pack: ti.types.ndarray()):
     """One launch: per live particle, test the same +-1 voxel neighborhood as
     check_spray_voxel_collision_kernel against EVERY slot in slot_mask (bit s
     = slot s is a candidate target) except the particle's owner. Bit s of
@@ -22956,6 +22955,7 @@ def check_spray_hits_all(slot_mask: ti.i32, n_slots: ti.i32):
     carry active = 0) so Python never reads stale data."""
     n_grid = simulation.n_grid
     num = simulation.num_spray[None]
+    ti.loop_config(serialize=True)   # <= 500 particles: faster than waking the threads
     for idx in range(num):
         sp = simulation.spray_pos[idx]
         sv = simulation.spray_vel[idx]
@@ -22968,19 +22968,14 @@ def check_spray_hits_all(slot_mask: ti.i32, n_slots: ti.i32):
             grid_x = int(sp[0] + n_grid / 2.0)
             grid_y = int(sp[1])  # Already includes RENDER_Y_OFFSET
             grid_z = int(sp[2] + n_grid / 2.0)
-            for s in range(n_slots):
-                if ((slot_mask >> s) & 1) == 1 and owner != s:
-                    hit = 0
-                    for dx, dy, dz in ti.ndrange((-1, 2), (-1, 2), (-1, 2)):
-                        gx = grid_x + dx
-                        gy = grid_y + dy
-                        gz = grid_z + dz
-                        if 0 <= gx < n_grid and 0 <= gy < n_grid and 0 <= gz < n_grid:
-                            o = simulation.beetle_owner(simulation.voxel_type[gx, gy, gz])
-                            if o == s and o >= 0:
-                                hit = 1
-                    if hit == 1:
-                        mask = mask | (1 << s)
+            for dx, dy, dz in ti.ndrange((-1, 2), (-1, 2), (-1, 2)):
+                gx = grid_x + dx
+                gy = grid_y + dy
+                gz = grid_z + dz
+                if 0 <= gx < n_grid and 0 <= gy < n_grid and 0 <= gz < n_grid:
+                    o = simulation.beetle_owner(simulation.voxel_type[gx, gy, gz])
+                    if 0 <= o < n_slots and o != owner and ((slot_mask >> o) & 1) == 1:
+                        mask = mask | (1 << o)
         if act != 0:
             # shooter slot rides along in bits 8+ (owner+1; 0 = none) for kill
             # + ball-goal credit — the hit bits 0-3 are unchanged
@@ -28841,7 +28836,7 @@ boot_mark("  P2d grid cleanups + 10 field copies")
 # build still runs on the first gameplay frame, it just no longer compiles.
 renderer.upload_dyn_boxes(np.zeros((renderer.MAX_DYN_BOXES, 7), dtype=np.int32), renderer.MAX_DYN_BOXES)
 renderer.upload_owner_frac(renderer.owner_frac_np)
-renderer.set_shadow_params(0, 0.0, 0.0, 0.0)
+renderer.set_num_shadows(0)
 renderer.build_static_index(simulation.voxel_type)
 renderer.emit_static_index(simulation.voxel_type, simulation.n_grid, -1)
 renderer.emit_dynamic_windows(simulation.voxel_type, simulation.n_grid, 0, 0, -1)
@@ -29118,8 +29113,7 @@ if not SPRAY_BATCH:  # legacy --oldspray readbacks
     _ = simulation.spray_hit_pos.to_numpy()
 # Batched spray-hit path (2026-12-17): detection kernel (mask 0 = no targets,
 # just packs), the pack readback, and the FX kernel with n = 0 (no-op)
-check_spray_hits_all(0, 4)
-_ = spray_pack.to_numpy()
+check_spray_hits_all(0, 4, _spray_pack_np)
 spray_hits_fx_batch(np.zeros((1, 8), dtype=np.float32), 0)
 if not SPRAY_BATCH:  # per-field spray readbacks: only the --oldspray path reads these now
     _ = simulation.spray_active.to_numpy()
@@ -36224,7 +36218,6 @@ try:
     perf_monitor.start('voxel_clear')
     # OPTIMIZATION: Use dirty voxel tracking instead of scanning 250K voxels
     clear_dirty_voxels()  # Clear voxels from previous frame (only ~600 voxels)
-    reset_dirty_voxels()  # Reset counter for this frame's tracking
     perf_monitor.stop('voxel_clear')
 
     # Shadow discs for airborne beetles (mesh-based, no voxel grid stamping)
@@ -36770,16 +36763,13 @@ try:
                 # Side hit: compress along the impact axis (sq[0] in the
                 # yaw-rotated squash frame), bulge vertical + tangential;
                 # pivot at ball CENTER (no floor to press against)
-                renderer.owner_squash[_mb_ball.owner_slot] = [_sq_y, _sq_xz, _sq_xz]
-                renderer.owner_squash_yaw[_mb_ball.owner_slot] = _mb_ball.squash_yaw
-                renderer.owner_squash_pivot_y[_mb_ball.owner_slot] = ball_render_y + RENDER_Y_OFFSET
+                renderer.set_owner_squash(_mb_ball.owner_slot, _sq_y, _sq_xz, _sq_xz, _mb_ball.squash_yaw,
+                                          ball_render_y + RENDER_Y_OFFSET)
             else:
-                renderer.owner_squash[_mb_ball.owner_slot] = [_sq_xz, _sq_y, _sq_xz]
-                renderer.owner_squash_yaw[_mb_ball.owner_slot] = 0.0
-                renderer.owner_squash_pivot_y[_mb_ball.owner_slot] = ball_render_y + RENDER_Y_OFFSET - _mb_ball.radius
+                renderer.set_owner_squash(_mb_ball.owner_slot, _sq_xz, _sq_y, _sq_xz, 0.0,
+                                          ball_render_y + RENDER_Y_OFFSET - _mb_ball.radius)
         else:
-            renderer.owner_squash[_mb_ball.owner_slot] = [1.0, 1.0, 1.0]
-            renderer.owner_squash_yaw[_mb_ball.owner_slot] = 0.0
+            renderer.set_owner_squash(_mb_ball.owner_slot, 1.0, 1.0, 1.0, 0.0)
 
         # Only render ball if it hasn't exploded - OPTIMIZED (clear+render in one call)
         # CPU OPTIMIZATION: Skip re-render if ball hasn't moved significantly

@@ -1299,9 +1299,15 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
             tnorms[base + 1 + s] = up
             tcols[base + 1 + s] = edge_color
 
+_shadow_np = np.zeros((MAX_SHADOW_DISCS, 3), dtype=np.float32)
+
+
 @ti.kernel
-def _write_shadow_params(index: ti.i32, x: ti.f32, z: ti.f32, radius: ti.f32):
-    shadow_disc_params[index] = [x, z, radius]
+def _upload_shadows(a: ti.types.ndarray(), n: ti.i32):
+    num_shadow_discs[None] = n
+    ti.loop_config(serialize=True)
+    for d in range(n):
+        shadow_disc_params[d] = [a[d, 0], a[d, 1], a[d, 2]]
 
 
 def set_shadow_params(index, x, z, radius):
@@ -1309,11 +1315,11 @@ def set_shadow_params(index, x, z, radius):
     Bounds-clamped: an over-index would silently corrupt the Taichi field."""
     if index >= MAX_SHADOW_DISCS:
         return
-    _write_shadow_params(int(index), float(x), float(z), float(radius))
+    _shadow_np[index] = (x, z, radius)   # sent by set_num_shadows, all in one go
 
 def set_num_shadows(count):
-    """Set number of active shadow discs (called from beetle_physics)"""
-    num_shadow_discs[None] = min(count, MAX_SHADOW_DISCS)
+    """Set number of active shadow discs and send them (called from beetle_physics)"""
+    _upload_shadows(_shadow_np, min(count, MAX_SHADOW_DISCS))
 
 # TERRAIN floor mode (slope arenas): set by beetle_physics.build_floor_height_cache
 terrain_floor_mode = ti.field(ti.i32, shape=())
@@ -3207,6 +3213,22 @@ MAX_ASSEMBLY_PARTICLES = 8000  # 4 slots x MAX_BODY_VOXELS(2000)
 num_assembly_particles = ti.field(ti.i32, shape=())
 assembly_pt_pos = ti.Vector.field(3, dtype=ti.f32, shape=MAX_ASSEMBLY_PARTICLES)
 assembly_pt_color = ti.Vector.field(3, dtype=ti.f32, shape=MAX_ASSEMBLY_PARTICLES)
+
+_owner_squash_sent = {}
+
+
+def set_owner_squash(slot, sx, sy, sz, yaw, pivot_y=None):
+    """Bounce squash of a ball-like owner, written only when it changes (three field writes
+    per ball per frame, almost always 1, 1, 1). pivot_y None = leave it (unsquashed)."""
+    v = (sx, sy, sz, yaw, pivot_y)
+    if _owner_squash_sent.get(slot) == v:
+        return
+    _owner_squash_sent[slot] = v
+    owner_squash[slot] = [sx, sy, sz]
+    owner_squash_yaw[slot] = yaw
+    if pivot_y is not None:
+        owner_squash_pivot_y[slot] = pivot_y
+
 
 @ti.kernel
 def extract_particles():
