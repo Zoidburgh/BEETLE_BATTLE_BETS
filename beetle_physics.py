@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3879,7 +3879,7 @@ class Beetle:
             _ad = physics_params.get("AIR_DEAD_LIFT", 2.5)
             if self.air_gap > _ag:
                 _cap_mult *= 1.0 - _cut * min((self.air_gap - _ag) / max(1e-6, _ad - _ag), 1.0)
-            _tfrac = max(abs(self.pitch), abs(self.roll)) / (math.pi * 0.5)
+            _tfrac = _knock_tilt_frac(self)
             _tstart = physics_params.get("TILT_DRIVE_START", 0.2)
             if _tfrac > _tstart:
                 _cap_mult *= 1.0 - _cut * min((_tfrac - _tstart) / max(1e-6, 1.0 - _tstart), 1.0)
@@ -22705,6 +22705,16 @@ def _update_feet_off(b, exact_gap):
         b.feet_off = True
 
 
+def _knock_tilt_frac(b):
+    """How far the beetle is tipped, 0..1 of 90 deg, for the rules that weaken a
+    tipped beetle's legs. Measured from the GROUND it stands on: standing normally
+    on a slope is not tipped (it used to cost 38% of the push at 45 deg, 69% at 68).
+    SLOPE_LEGS 1 = from the ground, 0 = old, from level. Flat arenas: same thing."""
+    k = physics_params.get("SLOPE_LEGS", 1.0)
+    return max(abs(b.pitch - k * getattr(b, 'slope_pitch', 0.0)),
+               abs(b.roll - k * getattr(b, 'slope_roll', 0.0))) / (math.pi * 0.5)
+
+
 def _air_grip(b):
     """Share of the drive left once hit or lifted off the ground: gone by 0.6
     voxels. AIR_GRIP 1 = old (full drive up to AIR_GRACE_LIFT)."""
@@ -27528,6 +27538,7 @@ physics_params = {
     "AIR_DEAD_LIFT": 2.5,  # At/above this lift: drive at the AIR_CONTROL floor until landing
     "AIR_SLOW_LIFT": 1.5,  # Lift (daylight under leg tips) that triggers the one-shot speed cut
     "AIR_POP_SLOW": 0.30,  # One-shot horizontal speed cut when crossing AIR_SLOW_LIFT (0.50→0.30 2026-07-17 — the ramping NERF_SPEED_CUT now covers gradual slowdown, the one-shot cliff can be gentler)
+    "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
     "SLOPE_GRAVITY": 0.5,       # TERRAIN arenas: downhill pull on grounded beetles (x gravity x slope; 0 = old flat feel)
     "SLOPE_BALL_GRAVITY": 1.0,  # TERRAIN arenas: downhill pull on balls
     "AIR_FRICTION": 0.985,  # Horizontal friction while popped up (vs ground 0.88 — launches keep their momentum)
@@ -30135,7 +30146,7 @@ try:
                 # tilted airborne beetle gets both, a beetle tipped up on
                 # its side can't drive at full force even grounded.
                 # Turning stays full, same as the air design
-                _tilt_frac = max(abs(beetle.pitch), abs(beetle.roll)) / (math.pi * 0.5)
+                _tilt_frac = _knock_tilt_frac(beetle)
                 _td_start = physics_params.get("TILT_DRIVE_START", 0.2)
                 if _tilt_frac > _td_start:
                     _td_floor = physics_params.get("TILT_DRIVE_FLOOR", 0.0)
@@ -39391,6 +39402,7 @@ try:
             physics_params["AIR_SLOW_LIFT"] = window.GUI.slider_float("Air Slow Lift", physics_params["AIR_SLOW_LIFT"], 1.1, 5.0)
             physics_params["AIR_POP_SLOW"] = window.GUI.slider_float("Air Pop Slow", physics_params["AIR_POP_SLOW"], 0.0, 0.8)
             physics_params["AIR_FRICTION"] = window.GUI.slider_float("Air Friction", physics_params["AIR_FRICTION"], 0.88, 1.0)
+            physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
             physics_params["SLOPE_BALL_GRAVITY"] = window.GUI.slider_float("Slope Ball Gravity", physics_params.get("SLOPE_BALL_GRAVITY", 1.0), 0.0, 2.0)
             physics_params["AIRBORNE_DAMPING"] = window.GUI.slider_float("Air Damping", physics_params["AIRBORNE_DAMPING"], 0.2, 0.99)

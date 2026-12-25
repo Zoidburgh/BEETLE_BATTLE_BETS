@@ -17,12 +17,13 @@ branch) is the largest spin source in most runs and HIT_SPIN does not limit it. 
 
 **C. Slopes: rules that still assume a flat floor** (found by reading the code 2026-12-25; numbers calculated, not tested in game).
 Already fine on slopes: height off the ground (per voxel), Air Grip (only after going UP), touchdown.
-C1. Slope counts as body tilt. TILT DRIVE NERF (input block) and the NERF_SPEED_CUT tilt part (update_physics) read the full
+C1. BUILT 2026-12-25, awaiting user test (SLOPE_LEGS 1, 0 = old; slope_legs.py: flat identical, rhino uphill at 45 deg
+    1.4 -> 6.9 u/s, full charge 15 -> 29). Was: Slope counts as body tilt. TILT DRIVE NERF (input block) and the NERF_SPEED_CUT tilt part (update_physics) read the full
     pitch/roll, slope included: push left ~62% on 45 deg, ~31% on 68 deg, though standing normally.
     Fix: use hit tilt only = pitch/roll minus slope_pitch/slope_roll. Flat arenas must stay identical. Climbing gets easier:
     SLOPE_GRAVITY (existing slider) is the counterweight.
 C2. Vertical speed does not follow the slope: vy is zeroed at each ground contact, so fast downhill = tiny hops. When
-    speed x slope > ~16 u/s (full charge on ~45 deg+) the gap can pass 1.2: airborne_h = grip, speed boost lost.
+    speed x slope > ~16 u/s (rhino: normal speed ~13 = 52 deg+, full charge ~31 = 27 deg+; C1 makes this easier to reach) the gap can pass 1.2: airborne_h = grip, speed boost lost.
     Same reason: no launch when charging over a crest (whether we WANT that is a feel question for the user).
 
 **ORDER for section 0:** 1) C1  2) A Saddle feet  3) C2 (may share a cause with A)  4) B Hercules spin (needs what the user was doing)
