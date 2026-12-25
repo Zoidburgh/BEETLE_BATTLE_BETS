@@ -10110,7 +10110,7 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
 @ti.kernel
 def check_collision_kernel(x1: ti.f32, z1: ti.f32, y1: ti.f32, x2: ti.f32, z2: ti.f32, y2: ti.f32, color1: ti.i32, color2: ti.i32) -> ti.i32:
     """Fast GPU-based collision check - returns 1 if collision, 0 otherwise.
-    Single-pair fallback; the main loop uses check_collision_pairs_kernel."""
+    Single-pair fallback; the main loop uses beetle_pairs_touch."""
     collision = 0
 
     # Convert to grid coordinates
@@ -10218,54 +10218,37 @@ def _pair_window_ball(slot, ball_cx, ball_cz):
     return x0, max(x0, x1), z0, max(z0, z1)
 
 @ti.kernel
-def check_collision_pairs_kernel(pair_count: ti.i32):
-    """Check all active pairs in one launch. Results in pair_check_result."""
-    for p in range(MAX_COLLISION_PAIRS):
-        pair_check_result[p] = 0
+def _beetle_pairs_touch_kernel(pair_count: ti.i32, d: ti.types.ndarray(), colors: ti.types.ndarray(),
+                               out: ti.types.ndarray()):
+    ti.loop_config(serialize=True)   # starting the threads cost more than the scan
+    for p in range(pair_count):
+        out[p] = 0
+        dx = int(d[p, 0] + simulation.n_grid / 2.0) - int(d[p, 3] + simulation.n_grid / 2.0)
+        dz = int(d[p, 1] + simulation.n_grid / 2.0) - int(d[p, 4] + simulation.n_grid / 2.0)
+        if dx * dx + dz * dz <= 5776:  # same too_far rejection as single-pair kernel
+            # Per-pair window from cols 6-9 (stamped-AABB intersection, or
+            # the old REACH window as fallback - Python fill decides)
+            for gx in range(ti.max(0, int(d[p, 6])), ti.min(simulation.n_grid, int(d[p, 7]))):
+                if out[p] == 1:
+                    break
+                for gz in range(ti.max(0, int(d[p, 8])), ti.min(simulation.n_grid, int(d[p, 9]))):
+                    if _column_pair_contact(gx, gz, d[p, 2], d[p, 5], colors[p, 0], colors[p, 1]) == 1:
+                        out[p] = 1
+                        break
 
-    # Parallelize over (pair, column tile), bounded to the LIVE pair count —
-    # the fixed 18-row domain ran ~82% dead iterations at typical 3-4 active
-    # rows (perf_plan.md candidate #1). Out-of-bounds tile cells and
-    # already-decided pairs skip cheaply; each in-bounds cell runs the same
-    # column test the single-pair kernel uses.
-    for p, ix, iz in ti.ndrange(pair_count, PAIR_TILE, PAIR_TILE):
-        if pair_check_result[p] == 0:
-            x1 = pair_check_data[p, 0]
-            z1 = pair_check_data[p, 1]
-            y1 = pair_check_data[p, 2]
-            x2 = pair_check_data[p, 3]
-            z2 = pair_check_data[p, 4]
-            y2 = pair_check_data[p, 5]
-            color1 = pair_check_colors[p, 0]
-            color2 = pair_check_colors[p, 1]
 
-            center1_x = int(x1 + simulation.n_grid / 2.0)
-            center1_z = int(z1 + simulation.n_grid / 2.0)
-            center2_x = int(x2 + simulation.n_grid / 2.0)
-            center2_z = int(z2 + simulation.n_grid / 2.0)
-
-            dx = center1_x - center2_x
-            dz = center1_z - center2_z
-            dist_sq = dx * dx + dz * dz
-            if dist_sq <= 5776:  # same too_far rejection as single-pair kernel
-                # Per-pair window from cols 6-9 (stamped-AABB intersection, or
-                # the old REACH window as fallback — Python fill decides)
-                x_min = ti.max(0, int(pair_check_data[p, 6]))
-                x_max = ti.min(simulation.n_grid, int(pair_check_data[p, 7]))
-                z_min = ti.max(0, int(pair_check_data[p, 8]))
-                z_max = ti.min(simulation.n_grid, int(pair_check_data[p, 9]))
-
-                gx = x_min + ix
-                gz = z_min + iz
-                if gx < x_max and gz < z_max:
-                    if _column_pair_contact(gx, gz, y1, y2, color1, color2) == 1:
-                        pair_check_result[p] = 1
+def beetle_pairs_touch(pair_count):
+    """Which of the first pair_count staged pairs (_pair_np_data / _pair_np_colors) touch: one
+    launch, arrays in and out (field uploads + readback took most of the ~0.9 ms)."""
+    out = np.zeros(MAX_COLLISION_PAIRS, dtype=np.int32)
+    _beetle_pairs_touch_kernel(pair_count, _pair_np_data, _pair_np_colors, out)
+    return out
 
 BALL_PAIR_TILE = 25  # covers ball diameter at max Ball Radius slider (10) + stamp margin — MUST stay > 2*max_radius+2
 
 @ti.kernel
 def check_collision_pairs_kernel_ball(pair_count: ti.i32):
-    """Ball-row variant of check_collision_pairs_kernel (perf_plan.md #6,
+    """Ball-row variant of the beetle pair check (perf_plan.md #6,
     2026-07-24): the tile centers on the BALL (row cols 3/4) and covers only
     the ball's own footprint. A ball-vs-beetle contact can only exist in a
     column the BALL occupies, so this is detection-IDENTICAL to the 77-tile
@@ -23663,7 +23646,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     precomputed_pack: this pair's cluster results row (lever 4 batch — the
     caller pre-launched cluster_pair_kernel_row for all colliding pairs and
     read ONE packed field; None = legacy per-pair launch + sync here).
-    precomputed_collision: result from the batched check_collision_pairs_kernel
+    precomputed_collision: result from the batched beetle_pairs_touch
     (main loop); None falls back to a standalone single-pair kernel launch."""
     collision_stats['pairs_checked'] += 1
     # Detect if this is a ball collision (ball uses different, gentler physics)
@@ -28776,7 +28759,7 @@ pair_check_data[0, 7] = 77.0  # warmup window x_max (cols 6-9 pair window)
 pair_check_data[0, 9] = 77.0  # warmup window z_max
 pair_check_colors[0, 0] = simulation.BEETLE_BLUE
 pair_check_colors[0, 1] = simulation.BEETLE_RED
-check_collision_pairs_kernel(1)
+beetle_pairs_touch(1)
 check_collision_pairs_kernel_ball(1)
 cluster_pair_kernel(0.0, 0.0, int(simulation.BEETLE_BLUE),
                     0.0, 0.0, int(simulation.BEETLE_RED))
@@ -35608,11 +35591,8 @@ try:
                     _pair_np_data[_pi, 9] = _pw[3]
                     _pair_np_colors[_pi, 0] = beetles[_bi].color
                     _pair_np_colors[_pi, 1] = beetles[_bj].color
-                pair_check_data.from_numpy(_pair_np_data)
-                pair_check_colors.from_numpy(_pair_np_colors)
                 _sync_exact_contact()
-                check_collision_pairs_kernel(len(_active_pairs))
-                _pair_results = read_small(pair_check_result)  # single sync for all pairs
+                _pair_results = beetle_pairs_touch(len(_active_pairs))
                 _t_batch_ms = (time.perf_counter() - _t_batch_start) * 1000
                 collision_stats['batch_check_ms'].append(_t_batch_ms)
                 _physics_timing['bc_batch'] += _t_batch_ms
