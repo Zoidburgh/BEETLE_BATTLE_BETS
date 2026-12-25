@@ -19119,6 +19119,7 @@ def cleanup_dead_spray():
 
 boot_mark("module code: ball system")
 # ============== SPIDER SILK PARTICLE SYSTEM ==============
+SILK_HIT_RADIUS = 18.0   # a flying strand this close to a beetle gets the voxel-exact check
 
 def make_transform_func(slot):
     """Per-slot body-voxel -> world transform (mirrors place_animated_beetle
@@ -19419,26 +19420,6 @@ def silk_pos_to_grid(x: ti.f32, z: ti.f32) -> ti.math.ivec2:
     gz = ti.max(0, ti.min(simulation.SILK_GRID_SIZE - 1, gz))
     return ti.math.ivec2(gx, gz)
 
-@ti.kernel
-def build_silk_spatial_grid():
-    """Build spatial grid from floor-stuck silk for O(1) neighbor queries"""
-    # Clear grid counts
-    for i, j in simulation.silk_grid_count:
-        simulation.silk_grid_count[i, j] = 0
-
-    # Insert floor-stuck silk into grid
-    for idx in range(simulation.num_silk[None]):
-        # Skip inactive particles (free list pattern)
-        if simulation.silk_active[idx] == 0:
-            continue
-        if simulation.silk_stuck[idx] == 1:  # Floor-stuck only
-            pos = simulation.silk_pos[idx]
-            cell = silk_pos_to_grid(pos.x, pos.z)
-            # Atomically add to cell
-            slot = ti.atomic_add(simulation.silk_grid_count[cell.x, cell.y], 1)
-            if slot < simulation.SILK_MAX_PER_CELL:
-                simulation.silk_grid_particles[cell.x, cell.y, slot] = idx
-
 @ti.func
 def check_silk_nearby_grid(x: ti.f32, z: ti.f32, min_dist_sq: ti.f32) -> ti.i32:
     """Check if there's floor silk within min_dist using spatial grid. Returns 1 if collision."""
@@ -19464,8 +19445,17 @@ def check_silk_nearby_grid(x: ti.f32, z: ti.f32, min_dist_sq: ti.f32) -> ti.i32:
     return collision
 
 @ti.kernel
-def update_silk_particles(dt: ti.f32):
+def update_silk_particles(dt: ti.f32,
+                          x0: ti.f32, y0: ti.f32, z0: ti.f32, a0: ti.f32,
+                          x1: ti.f32, y1: ti.f32, z1: ti.f32, a1: ti.f32,
+                          x2: ti.f32, y2: ti.f32, z2: ti.f32, a2: ti.f32,
+                          x3: ti.f32, y3: ti.f32, z3: ti.f32, a3: ti.f32) -> ti.i32:
     """Update silk positions, apply gravity, stick to floor
+
+    x, y, z, a (1 = can be hit) of each beetle, as plain floats: building Taichi vectors in
+    Python costs more than the whole pass. Returns who needs the voxel-exact
+    hit check this step: bit s = a flying strand of someone else is near beetle s, bit 4 =
+    a strand is flying (ball check). 0 = everything lies still, no further work.
 
     Uses free list pattern: loops over all slots, skips inactive ones.
     Dead particles marked inactive (not compacted) for GPU parallelism.
@@ -19473,6 +19463,22 @@ def update_silk_particles(dt: ti.f32):
     """
     # Cap iteration to prevent performance spiral when high water mark grows
     check_count = ti.min(simulation.num_silk[None], simulation.MAX_SILK_CHECK)
+
+    # The spacing grid (floor strands per cell) is only read when a flying strand lands
+    flying = 0
+    ti.loop_config(serialize=True)
+    for idx in range(check_count):
+        if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 0:
+            flying += 1
+    if flying > 0:
+        for i, j in ti.ndrange(simulation.SILK_GRID_SIZE, simulation.SILK_GRID_SIZE):
+            simulation.silk_grid_count[i, j] = 0
+        for idx in range(check_count):
+            if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 1:
+                cell = silk_pos_to_grid(simulation.silk_pos[idx].x, simulation.silk_pos[idx].z)
+                slot = ti.atomic_add(simulation.silk_grid_count[cell.x, cell.y], 1)
+                if slot < simulation.SILK_MAX_PER_CELL:
+                    simulation.silk_grid_particles[cell.x, cell.y, slot] = idx
 
     # SERIAL (<= 600 light iterations): a strand that sticks is added to the
     # spacing grid immediately, so strands landing in the SAME step are spaced
@@ -19537,6 +19543,19 @@ def update_silk_particles(dt: ti.f32):
                     # Too close to existing silk - expire quickly
                     simulation.silk_lifetime[idx] = 0.0
 
+    near = 0
+    if flying > 0:
+        bs = ti.Matrix([[x0, y0, z0, a0], [x1, y1, z1, a1], [x2, y2, z2, a2], [x3, y3, z3, a3]])
+        for idx in range(check_count):
+            if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 0:
+                near = near | 16
+                for s in ti.static(range(4)):
+                    if bs[s, 3] > 0.5 and simulation.silk_owner[idx] != s:
+                        d = simulation.silk_pos[idx] - ti.math.vec3(bs[s, 0], bs[s, 1] + RENDER_Y_OFFSET, bs[s, 2])
+                        if d.dot(d) < SILK_HIT_RADIUS * SILK_HIT_RADIUS:
+                            near = near | (1 << s)
+    return near
+
 
 @ti.kernel
 def release_beetle_silk(slot: ti.i32):
@@ -19563,7 +19582,7 @@ def make_silk_collision_kernel(slot):
                        horn_pitch: ti.f32, horn_yaw: ti.f32, tail_pitch: ti.f32,
                        horn_type_id: ti.i32, body_length: ti.i32, back_height: ti.i32,
                        spray_aim_p: ti.f32, spider_aim_p: ti.f32, default_horn_pitch: ti.f32):
-        COLLISION_RADIUS = 18.0  # Bounding sphere for fast rejection
+        COLLISION_RADIUS = SILK_HIT_RADIUS  # Bounding sphere for fast rejection
         VOXEL_HIT_DIST = 1.5  # Distance to count as hit
 
         for idx in range(simulation.num_silk[None]):
@@ -19770,51 +19789,38 @@ def cleanup_dead_silk():
 
 
 @ti.kernel
-def reset_floor_silk_counts():
-    """Reset per-slot + ball floor-silk counters before recounting"""
+def count_floor_silk_kernel(x0: ti.f32, z0: ti.f32, a0: ti.f32,
+                            x1: ti.f32, z1: ti.f32, a1: ti.f32,
+                            x2: ti.f32, z2: ti.f32, a2: ti.f32,
+                            x3: ti.f32, z3: ti.f32, a3: ti.f32,
+                            ball_x: ti.f32, ball_z: ti.f32, ball_on: ti.f32):
+    """Floor strands within 8 of each beetle and 6 of the ball (speed effects).
+    x, z, a (1 = active) of each."""
     for s in range(4):
         simulation.silk_under[s] = 0
     simulation.silk_under_ball[None] = 0
-
-@ti.kernel
-def count_floor_silk_under(x: ti.f32, z: ti.f32, slot: ti.i32):
-    """Count floor silk near one player's beetle (speed effects)"""
-    FLOOR_SILK_RADIUS = 8.0  # How close counts as "under" the beetle
-    RADIUS_SQ = FLOOR_SILK_RADIUS * FLOOR_SILK_RADIUS
+    ti.loop_config(serialize=True)
     for idx in range(simulation.num_silk[None]):
-        if simulation.silk_active[idx] == 0:
-            continue
-        if simulation.silk_stuck[idx] == 1:  # Floor silk only
+        if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 1:
             pos = simulation.silk_pos[idx]
-            dx = pos.x - x
-            dz = pos.z - z
-            if dx * dx + dz * dz < RADIUS_SQ:
-                ti.atomic_add(simulation.silk_under[slot], 1)
-
-@ti.kernel
-def count_floor_silk_under_ball(x: ti.f32, z: ti.f32):
-    """Count floor silk near the ball (friction effects)"""
-    BALL_SILK_RADIUS = 6.0   # Smaller radius for ball
-    BALL_RADIUS_SQ = BALL_SILK_RADIUS * BALL_SILK_RADIUS
-    for idx in range(simulation.num_silk[None]):
-        if simulation.silk_active[idx] == 0:
-            continue
-        if simulation.silk_stuck[idx] == 1:
-            pos = simulation.silk_pos[idx]
-            dx = pos.x - x
-            dz = pos.z - z
-            if dx * dx + dz * dz < BALL_RADIUS_SQ:
-                ti.atomic_add(simulation.silk_under_ball[None], 1)
+            bs = ti.Matrix([[x0, z0, a0], [x1, z1, a1], [x2, z2, a2], [x3, z3, a3]])
+            for s in ti.static(range(4)):
+                dx, dz = pos.x - bs[s, 0], pos.z - bs[s, 1]
+                if bs[s, 2] > 0.5 and dx * dx + dz * dz < 64.0:
+                    simulation.silk_under[s] += 1
+            bx, bz = pos.x - ball_x, pos.z - ball_z
+            if ball_on > 0.5 and bx * bx + bz * bz < 36.0:
+                simulation.silk_under_ball[None] += 1
 
 def count_floor_silk_under_all():
-    """Count floor silk near every active beetle + the ball"""
-    reset_floor_silk_counts()
+    """Count floor silk near every active beetle + the ball. Once per frame, right before
+    the counts are read (it ran every physics step, the result was only read per frame)."""
+    a = [0.0] * 12
     for slot in range(active_player_count):
         b = beetles[slot]
         if b.active:
-            count_floor_silk_under(float(b.x), float(b.z), slot)
-    if beetle_ball.active:
-        count_floor_silk_under_ball(float(beetle_ball.x), float(beetle_ball.z))
+            a[slot * 3:slot * 3 + 3] = float(b.x), float(b.z), 1.0
+    count_floor_silk_kernel(*a, float(beetle_ball.x), float(beetle_ball.z), 1.0 if beetle_ball.active else 0.0)
 
 
 @ti.kernel
@@ -28503,7 +28509,6 @@ boot_mark("  P2a death/ball explosions + ball stamp")
 # they reference the removed simulation.ball_active field and would fail to
 # compile if ever called; not warmed, not the spike)
 update_ball_stuck_silk(0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0)
-count_floor_silk_under_ball(0.0, 0.0)
 check_silk_ball_collision(0.0, -100.0, 0.0, 4.0, 0.0, 0.0, 0.0)
 bomb_fuse_field.from_numpy(np.zeros((9, 3), dtype=np.float32))  # first-upload JIT
 render_ball_assembly_fast(0.0, -100.0, 0.0, 0.5)  # ball-mode match start pays this otherwise
@@ -28527,8 +28532,6 @@ boot_mark("  P2c per-slot families x4")
 # - Grid-scan cleanups (nothing of theirs exists yet — real ones restamp per frame)
 clear_ball()
 clear_ladybug_voxels()
-reset_floor_silk_counts()
-count_floor_silk_under(0.0, 0.0, 0)
 # - Field <-> numpy copies compile a copy kernel per field on FIRST use:
 #   read-then-write-back the same contents (no state change)
 for _wf in (cluster_batch_pack, collision_pack, comet_batch_hit, comet_batch_data,
@@ -28781,8 +28784,7 @@ update_loading(6)
 boot_mark("warmup P6: spray/venom")
 # PHASE 7: Spider silk kernels
 spawn_silk(0.0, -100.0, 0.0, 1.0, 0.0, 50.0, 0.0, 0, 0.0)
-build_silk_spatial_grid()
-update_silk_particles(0.016)
+update_silk_particles(0.016, *[0.0] * 16)
 _warm_silk_state = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 8, 4, 0.0, 0.0, 0.0, 1)
 # Warm ALL FOUR slots' silk kernels (was 2 - slots 2/3 would JIT-spike on
 # first silk contact with a bot now that silk targets every slot)
@@ -30279,6 +30281,7 @@ try:
     silk_counts = None
     if silk_might_exist:
         _t_pre = time.perf_counter()
+        count_floor_silk_under_all()
         simulation.batch_silk_counts()
         silk_counts = simulation.silk_counts_batched.to_numpy()
         _silk_released[:] = [False] * 4   # fresh counts: release may run again
@@ -31655,8 +31658,12 @@ try:
                                 and not _silk_released[_rs]:
                             release_beetle_silk(_rs)
                             _silk_released[_rs] = True
-                build_silk_spatial_grid()  # Build O(1) lookup grid before anti-stacking check
-                update_silk_particles(PHYSICS_TIMESTEP)
+                _sq = [0.0] * 16
+                for _ss in range(active_player_count):
+                    _sb = beetles[_ss]
+                    if _sb.active:
+                        _sq[_ss * 4:_ss * 4 + 4] = float(_sb.x), float(_sb.y), float(_sb.z), 1.0
+                _silk_near = update_silk_particles(PHYSICS_TIMESTEP, *_sq)
                 _t_silk_update = time.perf_counter()
                 _physics_timing['silk_update'] = _physics_timing.get('silk_update', 0) + (_t_silk_update - _t_silk_start) * 1000
 
@@ -31668,6 +31675,9 @@ try:
                                   HORN_DEFAULT_PITCH_SCORPION, HORN_DEFAULT_PITCH_ATLAS, 0.0, 0.0, 0.0)
                 _silk_states = []
                 for _ss in range(active_player_count):
+                    if not (_silk_near >> _ss) & 1:   # nothing flying near this beetle
+                        _silk_states.append(None)
+                        continue
                     _sb = beetles[_ss]
                     _bl, _bb = _slot_body_dims(_ss)
                     _silk_states.append((
@@ -31683,7 +31693,7 @@ try:
                 check_silk_beetle_collisions(_silk_states)
 
                 # Check silk-ball collision if ball mode is active
-                if beetle_ball.active:
+                if beetle_ball.active and _silk_near & 16:
                     check_silk_ball_collision(
                         beetle_ball.x, beetle_ball.y + RENDER_Y_OFFSET, beetle_ball.z,
                         beetle_ball.radius,
@@ -31696,9 +31706,6 @@ try:
                 # Without compaction, num_silk high water mark grows and blocks new silk!
                 if actual_silk_count > 500:
                     cleanup_dead_silk()
-
-                # Count floor silk under each beetle and ball for speed/friction effects
-                count_floor_silk_under_all()
             else:
                 # All silk expired - clear flag so we skip GPU reads next frame
                 silk_might_exist = False
