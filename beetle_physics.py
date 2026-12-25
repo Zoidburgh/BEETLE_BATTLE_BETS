@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3776,16 +3776,8 @@ class Beetle:
             # Blend damping only when landing (vy < -1) and tilted — lets restoring slam beetle flat
             # Don't blend when on ground being tipped by hazards (vy >= -1)
             tilt = abs(self.pitch) + abs(self.roll)
-            _landing = self.vy < -1.0
-            if TERRAIN_ON and physics_params.get("SLOPE_FIXES", 1.0) >= 0.5:
-                # Tilt FROM THE GROUND, and standing is not landing (vy is one gravity
-                # step here, flat arenas zero it): a slope counted as a tilted landing,
-                # so the same hit tipped a beetle up to 2x further than on flat
-                tilt = (abs(self.pitch - getattr(self, 'slope_pitch', 0.0))
-                        + abs(self.roll - getattr(self, 'slope_roll', 0.0)))
-                _landing = _landing and self.air_gap > 0.5
             ground_damp = ANGULAR_FRICTION * 0.9  # Heavy when flat (~0.585)
-            if _landing and tilt > 0.3:
+            if self.vy < -1.0 and tilt > 0.3:
                 tilted_damp = 0.78
                 blend = min(1.0, tilt / 1.2)
                 damp = ground_damp + (tilted_damp - ground_damp) * blend
@@ -8869,12 +8861,6 @@ def horn_terrain_contact(b, rest_y):
     Heights are measured from rest_y (where the beetle RESTS on its feet), not
     the live b.y: b.y bobs with the climbing push/gravity rhythm, and on a
     bump that bob switched the rear-up on/off -> tilt wobble (trace 15:56)."""
-    _one_rule = physics_params.get("SLOPE_FIXES", 1.0) >= 0.5
-    if _one_rule:
-        # HELD UP (in the air, or propped on its horn): measure the horn where it IS.
-        # At rest height the check reared a beetle up for a horn that touched nothing.
-        # 1 voxel of slack keeps the small climbing bob out of it
-        rest_y += max(0.0, b.y - rest_y - 1.0)
     _ref = rest_y - b.y
     _hid = getattr(b, 'horn_type_id', 0)
     _hang = (HORN_UNDERSIDE_HANG.get(_hid, 2.5)                          # the horn's underside, not its middle
@@ -8903,13 +8889,6 @@ def horn_terrain_contact(b, rest_y):
     _hit_r = (b.roll - _sfp[1]) if _sfp is not None else 0.0
     _cp, _sp = math.cos(b.slope_pitch + _hit_p), math.sin(b.slope_pitch + _hit_p)
     _cr, _sr = math.cos(b.slope_roll + _hit_r), math.sin(b.slope_roll + _hit_r)
-    # TAKING OVER a horn the clearance was holding (tipped past the check, then back):
-    # it already rests on the ground, so what this rougher horn line reads as depth is
-    # its own error, not a new dig. Let that much through; it only ever shrinks
-    _fresh = _one_rule and not getattr(b, '_horn_chk', False)
-    b._horn_chk = True
-    _slack = 1e9 if _fresh else (getattr(b, '_horn_slack', 0.0) if _one_rule else 0.0)
-    _deep = 0.0
     best = 0.0
     box = boz = 0.0
     bjp = bjr = 0.0
@@ -8933,9 +8912,6 @@ def horn_terrain_contact(b, rest_y):
             continue
         surf += 0.5                       # surface top
         pen_t = surf - (rest_y + fy)      # underside at REST height, TARGET tilt
-        if pen_t > _deep:
-            _deep = pen_t
-        pen_t -= _slack
         if pen_t <= 0.0:
             continue
         # height gained per radian of pitch / roll at this point (same rotation)
@@ -8951,7 +8927,6 @@ def horn_terrain_contact(b, rest_y):
             best_ang = ang
             best, box, boz, btag = pen_t, t2x, fz, tag
             bjp, bjr = jp, jr
-    b._horn_slack = min(_slack, _deep)
     # REAR-UP needed this step (0 if the horn is clear), as an offset on the slope tilt
     base_p, base_r = b.slope_pitch, b.slope_roll
     need_p = need_r = 0.0
@@ -8975,19 +8950,6 @@ def horn_terrain_contact(b, rest_y):
         _undo = 0.0
         if mag > 1e-9:
             _undo = max(0.0, -(_hit_p * need_p + _hit_r * need_r) / mag)
-        if _one_rule and _undo > 0.0 and getattr(b, '_slope_follow_src', 0) == 1:
-            # THE GROUND STOPS THE HEAD: that part of the hit is over. It used to stay
-            # stored (hit 28 down + rear-up 28 back = a level beetle "tipped 28 deg"),
-            # until it passed the cap: the rear-up was dropped and the whole stored
-            # hit came out as one snap (32 deg in a step, horn then 6 in the ground)
-            _a = min(_undo, mag)
-            _ap, _ar = need_p * _a / mag, need_r * _a / mag
-            b.pitch += _ap
-            b.roll += _ar
-            need_p -= _ap
-            need_r -= _ar
-            mag -= _a
-            _undo = 0.0
         _cap = HORN_TERRAIN_MAX_TILT + _undo
         capped = mag > _cap
         if capped:
@@ -9009,7 +8971,7 @@ def horn_terrain_contact(b, rest_y):
         b._tr_rear = ('', 0.0, 0)
         return
     b._tr_rear = (btag, math.degrees(math.hypot(off_p, off_r)), int(capped))
-    if capped and not _flying(b):   # (checked at REST height: in the air it stopped beetles flying OVER the slope)
+    if capped:
         # too steep to rear over: the slope is a WALL for the horn's direction
         ol = math.sqrt(l2)
         ux, uz = box / ol, boz / ol
@@ -22753,24 +22715,6 @@ def _knock_tilt_frac(b):
                abs(b.roll - k * getattr(b, 'slope_roll', 0.0))) / (math.pi * 0.5)
 
 
-def _leg_anim_speed(v):
-    """Leg cycle speed for a running speed: the same up to 10, then it levels off
-    toward LEG_SPEED_LIMIT (was 1:1: a full charge ran ~3.5 cycles/s, a blur).
-    60 = old. Drawing only."""
-    lim = physics_params.get("LEG_SPEED_LIMIT", 19.0)
-    if lim >= 60.0 or v <= 10.0:
-        return v
-    room = max(0.1, lim - 10.0)
-    return 10.0 + room * (1.0 - math.exp(-(v - 10.0) / room))
-
-
-def _flying(b):
-    """Thrown up by a hit and clearly over the ground (on_ground stays True through
-    hit pops). Running off a crest or downhill is not flying."""
-    return (physics_params.get("SLOPE_FIXES", 1.0) >= 0.5
-            and getattr(b, 'feet_off', False) and getattr(b, 'airborne_h', False))
-
-
 def _air_grip(b):
     """Share of the drive left once hit or lifted off the ground: gone by 0.6
     voxels. AIR_GRIP 1 = old (full drive up to AIR_GRACE_LIFT)."""
@@ -25596,18 +25540,13 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
             # it on the way down into the goal
             MIN_Y = 0.5  # Minimum Y to prevent center going below floor at y=0
             for _mb in (b1, b2):
-                # TERRAIN: ground goes down to -2; there every touch lifted the beetle
-                # ~1 voxel and stopped its vertical speed (hit pops too)
-                _min_y = MIN_Y
-                if TERRAIN_ON and _mb.horn_type != "ball" and params.get("SLOPE_FIXES", 1.0) >= 0.5:
-                    _min_y += min(0.0, getattr(_mb, 'floor_h', 0.0))
-                if _mb.y < _min_y:
+                if _mb.y < MIN_Y:
                     if _mb.horn_type == "ball" and (_in_goal_lane(_mb.x, _mb.z)
                                                     or getattr(_mb, 'is_bomb', False)):
                         # Bomb also exempt: a beetle touching a bomb falling off
                         # ANY edge must not snap it back onto the board
                         continue
-                    _mb.y = _min_y
+                    _mb.y = MIN_Y
                     _mb.vy = 0.0
 
             # Calculate 3D relative velocity
@@ -27599,8 +27538,6 @@ physics_params = {
     "AIR_DEAD_LIFT": 2.5,  # At/above this lift: drive at the AIR_CONTROL floor until landing
     "AIR_SLOW_LIFT": 1.5,  # Lift (daylight under leg tips) that triggers the one-shot speed cut
     "AIR_POP_SLOW": 0.30,  # One-shot horizontal speed cut when crossing AIR_SLOW_LIFT (0.50→0.30 2026-07-17 — the ramping NERF_SPEED_CUT now covers gradual slowdown, the one-shot cliff can be gentler)
-    "LEG_SPEED_LIMIT": 19.0,  # Drawing only: leg cycle speed levels off toward this when running fast (60 = old, no limit)
-    "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
     "SLOPE_GRAVITY": 0.5,       # TERRAIN arenas: downhill pull on grounded beetles (x gravity x slope; 0 = old flat feel)
     "SLOPE_BALL_GRAVITY": 1.0,  # TERRAIN arenas: downhill pull on balls
@@ -34085,14 +34022,6 @@ try:
                         # horn rests on mounds, never through them (measured from the REST
                         # height: feet contact + surface + this pose's origin-above-lowest)
                         horn_terrain_contact(_tb, _cy + 0.5 + getattr(_tb, '_y_above_low', 0.9))
-                    elif physics_params.get("SLOPE_FIXES", 1.0) >= 0.5:
-                        # tipped past the check: the rear-up it was holding becomes plain tilt.
-                        # Dropped from the target, it was turned back out of the body in one step
-                        _ro = getattr(_tb, '_rear_off', (0.0, 0.0))
-                        if _hsf is not None and (_ro[0] or _ro[1]):
-                            _tb._slope_follow_prev = (_hsf[0] - _ro[0], _hsf[1] - _ro[1])
-                        _tb._rear_off = (0.0, 0.0)
-                        _tb._horn_chk = False
                     # TILT FOLLOWS THE GROUND: the slope target's change this step is
                     # added straight to the tilt (no spring lag -> no legs/horn in the
                     # slope while moving/turning); the spring only handles hit tilt
@@ -34102,9 +34031,7 @@ try:
                     # ONE step (clip_trace 2026-12-24); the settle spring takes it instead
                     _sfp = getattr(_tb, '_slope_follow_prev', None)
                     _ssrc = 1 if _sup is not None else 2
-                    # ...and not in the air: a popped beetle copied the tilt of the hills passing below
-                    if (_grounded and _sfp is not None and getattr(_tb, '_slope_follow_src', 0) == _ssrc
-                            and not _flying(_tb)):
+                    if _grounded and _sfp is not None and getattr(_tb, '_slope_follow_src', 0) == _ssrc:
                         _tb.pitch += _tb.slope_pitch - _sfp[0]
                         _tb.roll += _tb.slope_roll - _sfp[1]
                     _tb._slope_follow_src = _ssrc
@@ -35162,10 +35089,7 @@ try:
             # the latched airborne flag (hysteresis) AND 0.15s in the air first;
             # paddle 9 -> 6
             _anim_floor = 4.0 if getattr(b, '_air_anim_t', 0.0) >= 0.25 else 3.0   # (user 2026-12-24: 6/0.15s still spazzy -> 4/0.25s)
-            _anim_speed = _leg_anim_speed(p_speed)
-            if (physics_params.get("LEG_SPEED_LIMIT", 19.0) < 60.0
-                    and getattr(b, 'feet_off', False) and getattr(b, 'airborne_h', False)):
-                _anim_speed = min(_anim_speed, 4.0)   # thrown by a hit: a slow paddle, not a sprint at flight speed
+            _anim_speed = p_speed
             if p_moving and _anim_speed < _anim_floor:
                 _anim_speed = _anim_floor
                 if p_speed <= 0.5:
@@ -35397,8 +35321,7 @@ try:
     # Detect if beetles are lifted high (for leg spaz animation)
     LIFT_THRESHOLD = 5.0  # 4 voxels above normal ground
     for slot in range(active_player_count):
-        # above ITS ground (absolute y: just standing on a hill made the legs spaz)
-        beetles[slot].is_lifted_high = (beetles[slot].y - getattr(beetles[slot], 'floor_h', 0.0) > LIFT_THRESHOLD)
+        beetles[slot].is_lifted_high = (beetles[slot].y > LIFT_THRESHOLD)
 
     # Victory pulse effect - each beetle has independent celebration timer
     confetti_height = 50.0  # High above the arena
@@ -39479,8 +39402,6 @@ try:
             physics_params["AIR_SLOW_LIFT"] = window.GUI.slider_float("Air Slow Lift", physics_params["AIR_SLOW_LIFT"], 1.1, 5.0)
             physics_params["AIR_POP_SLOW"] = window.GUI.slider_float("Air Pop Slow", physics_params["AIR_POP_SLOW"], 0.0, 0.8)
             physics_params["AIR_FRICTION"] = window.GUI.slider_float("Air Friction", physics_params["AIR_FRICTION"], 0.88, 1.0)
-            physics_params["LEG_SPEED_LIMIT"] = window.GUI.slider_float("Leg Speed Limit (60 old)", physics_params.get("LEG_SPEED_LIMIT", 19.0), 12.0, 60.0)
-            physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
             physics_params["SLOPE_BALL_GRAVITY"] = window.GUI.slider_float("Slope Ball Gravity", physics_params.get("SLOPE_BALL_GRAVITY", 1.0), 0.0, 2.0)

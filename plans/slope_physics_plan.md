@@ -24,7 +24,16 @@ pitch -0.7 -> 31.5 in ONE step; 3239 -> 3240 12 deg; (b) a horn already deep sud
 no smoothing on top. Check: no tilt step from the crossing, no lift from a horn that was let in; flat arenas identical (terrain only).
 Crater test otherwise: beetle clips normal (4.4% deep, 5.0% body); game ran 78% speed (WoW open).
 
-## REVERTED 2026-12-25: game code is back at 757a4e5 (the version of halfpipe log 112402)
+## NOW: game code is back at bbc423d (2026-12-25, user's choice: "it feels much faster pace which is good", log 101329)
+In: everything up to SLOPE_LEGS (a slope no longer weakens the legs). Also taken out now, on top of the four below (all in git):
+a. 29ac717 a touch no longer lifts beetles standing below height 0 (crater, dunes, saddle low spots)
+b. a315f35 hits tip beetles as far on slopes as on flat ground (user liked it: "slope tip seems pretty good")
+c. 3c146f1 popped beetles don't copy the hills below / stop at slopes they fly over (user on a+b+c: "tested saddle and half pipe its great")
+d. 9d79d44 legs animation slower when fast (drawing only; user: "legs are moving too fast" before it, "seem better" after)
+e. 757a4e5 no snap when a tipped beetle's horn meets the ground
+Bring back ONE AT A TIME with a user test between. Note: log 101329 ran at 90% game speed (short bursts of very low FPS, WoW was open).
+
+## EARLIER REVERT (superseded by the one above): game code was put back at 757a4e5 (the version of halfpipe log 112402)
 User: that version "felt better overall (although some tuning needed)"; the changes after it "added some big differences".
 All four are saved on the local branch slopes_v2_saved (fd356cf). Notes below marked BUILT describe THAT branch, not the game now.
 Bring back ONE AT A TIME, user test in between, only what is wanted:
