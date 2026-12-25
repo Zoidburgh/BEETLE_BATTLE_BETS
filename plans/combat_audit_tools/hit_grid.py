@@ -6,17 +6,8 @@ exec(open('plans/combat_audit_tools/hit_sweep.py').read().split("if __name__")[0
 import time as T0
 exec(compile(open('plans/combat_audit_tools/hit_rule.py').read(),'hit_rule.py','exec'),ns)   # new rule, inside the game's namespace
 RS=ns['ROTATION_SPEED']; MF=120.
-def surf(a,cp,vx,vz,w):   # real velocity (x,z,y) of a's surface at cp
-    rx,rz=cp[0]-a.x,cp[2]-a.z; u,wz,uy=vx-rz*w,vz+rx*w,0.
-    c,s=math.cos(a.rotation),math.sin(a.rotation); lx=rx*c+rz*s; lz=rz*c-rx*s; ly=cp[1]-a.y
-    if lx>=3:
-        q=a.horn_yaw_velocity; p=a.horn_pitch_velocity; hx=hz=0.
-        if a.horn_type=='rhino': hx,hz=q*lz,-q*(lx-3)
-        elif a.horn_type=='stag':
-            k=-1 if lz>0 else 1; hx,hz=k*q*lz,-k*q*(lx-3)
-        else: hz=q*(ly-2); uy+=-q*lz
-        hx-=p*(ly-2); uy+=p*(lx-3); u+=hx*c-hz*s; wz+=hx*s+hz*c
-    return u,wz,uy
+def surf(a,cp,vx,vz,w):   # real velocity (x,z,y) of a's surface at cp: the checked S1 measure (its own copy tilted hercules' fixed horn)
+    u=ns['_surface_speed'](a,*cp); return u[0],u[2],u[1]
 def go(ta,part,act,face,d,sg,steps=50,tv='rhino'):
     for k in ('horn_cross_sign_prev','_pair_tip_blend','horn_cross_fire_frame'):
         if k in ns: ns[k].clear()

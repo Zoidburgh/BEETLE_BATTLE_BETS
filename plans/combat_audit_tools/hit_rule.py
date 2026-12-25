@@ -140,8 +140,87 @@ def _surface_speed(b, x, y, z):
     return b.vx + u + pu, _vy_on_ground(b) + v + pv, b.vz + w + pw, name
 
 
+# ---------------------------------------------------------------- S2: the push
+_drawn_spread_cache = {}
+
+
+def _beetle_weight(b):
+    """The ONE place the new rule reads a beetle's weight (more voxels = more weight comes later: change it here)."""
+    return max(0.05, BEETLE_TYPE_STATS[b.horn_type_id]["weight"])
+
+
+def _flat_spread(b):
+    """(middle forward of the beetle's center, spread^2 around it seen from above) of all drawn voxels: how hard it is to turn."""
+    k = _drawn_shape_key(b)
+    s = _drawn_spread_cache.get(k)
+    if s is None:
+        v = np.vstack([p[1] for p in _drawn_parts(b)])
+        mid = v.mean(axis=0)
+        s = _drawn_spread_cache[k] = (float(mid[0]), float(((v[:, 0] - mid[0]) ** 2 + (v[:, 2] - mid[2]) ** 2).mean()))
+    return s
+
+
 def beetle_hit(b1, b2, params, pack=None, surface=None):
     """One physical hit between two beetles. Called every step for every close pair; pack / surface = None: no touch.
 
-    S0-S1: empty on purpose. Nobody is pushed: the control run that shows what the grid reads without any hit rule."""
-    return
+    surface: touch point (3), number of touching voxel pairs, direction out of b2 toward b1 (3), overlap depth.
+    How fast the two touching bits close in decides the hit, the weight behind them how hard it is. The hit is as big as
+    it takes to stop them closing in, so it settles by itself: a long touch is a shove, a short one a smack.
+    S2: push along the ground + the turning that belongs to it. Tipping = S3, lifting = S4, footing = S5."""
+    if surface is None or surface[3] < 0.5:
+        return
+    nx, nz = float(surface[4]), float(surface[6])
+    nl = math.sqrt(nx * nx + nz * nz)
+    if nl < 0.05:                            # touching in two places that cancel out, or straight on top: no way to push
+        return
+    nx, nz = nx / nl, nz / nl
+    cx, cy, cz = float(surface[0]), float(surface[1]), float(surface[2])
+    m1, m2 = _beetle_weight(b1), _beetle_weight(b2)
+
+    u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
+    rvx, rvz = u1[0] - u2[0], u1[2] - u2[2]
+    closing = -(rvx * nx + rvz * nz)
+    if closing > 0.0:
+        turn = params.get("NEW_HIT_SPIN", 1.0)
+        lever = []                           # per beetle: weight, touch from its center, from its middle, how hard to turn
+        for b, m in ((b1, m1), (b2, m2)):
+            fwd, spread = _flat_spread(b)
+            rx, rz = cx - b.x, cz - b.z
+            lever.append((b, m, rx, rz, rx - fwd * math.cos(b.rotation), rz - fwd * math.sin(b.rotation), m * spread))
+
+        def give(dx, dz):                    # speed the two touching bits part with, per unit of hit along (dx, dz)
+            t = 0.0
+            for _b, m, rx, rz, qx, qz, hard in lever:
+                t += 1.0 / m + max(0.0, (qx * dz - qz * dx) * (rx * dz - rz * dx)) / hard
+            return t
+        j = closing * (1.0 + params["RESTITUTION"]) / give(nx, nz) * params.get("NEW_HIT_STRENGTH", 1.0)
+        if pack is not None and pack[8] <= 0.5:   # legs only: springy, not a battering ram
+            j *= params.get("LEG_CONTACT_FORCE", 0.6)
+        jx, jz = nx * j, nz * j
+        tx, tz = rvx + closing * nx, rvz + closing * nz      # shells grip: part of the sliding goes along
+        slide = math.sqrt(tx * tx + tz * tz)
+        if slide > 1e-3:
+            tx, tz = tx / slide, tz / slide
+            g = min(params.get("HIT_GRIP", 0.5) * j, slide / give(tx, tz))
+            jx, jz = jx - tx * g, jz - tz * g
+        for (b, m, rx, rz, qx, qz, hard), sgn in zip(lever, (1.0, -1.0)):
+            px, pz = sgn * jx / m, sgn * jz / m
+            b.vx += px
+            b.vz += pz
+            b.angular_velocity += turn * sgn * (qx * jz - qz * jx) / hard
+            got = math.sqrt(px * px + pz * pz)
+            if got > 6.0:                    # a real hit: it slides, and nothing cuts the speed it was given
+                old = getattr(b, 'knockback_cap_hit', 0.0) if getattr(b, 'knockback_timer', 0.0) > 0.0 else 0.0
+                b.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), got * 0.95, old)
+                b.knockback_timer = params.get("KNOCKBACK_GRACE", 0.7)
+                b.knock_dir = (px / got, pz / got)
+                b.turn_hold_time = 0.0
+
+    # ANTI-CLIPPING ONLY: apart by what really overlaps, the lighter one yields more. No speed, spin or tip
+    depth = float(surface[7])
+    if depth > 0.0:
+        a1 = depth * m2 / (m1 + m2)
+        b1.x += nx * a1
+        b1.z += nz * a1
+        b2.x -= nx * (depth - a1)
+        b2.z -= nz * (depth - a1)

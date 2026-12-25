@@ -237,9 +237,28 @@ with the final function names and only `math` + game helpers, so it can be moved
     above 8, counts as the fixed top horn, speed 0, no lift. With only that check corrected in a scratch copy: walk + scoop 0.13 ->
     3.16 up (rhino 2.88, stag 3.83), turn + scoop 3.53 -> 4.35. `_surface_speed` already gets it right, so the new rule is not affected.
 - **S2** Push + push-out (3.3, 3.5), grid without spin / tip / lift.
-- **S3** Spin and tip. **S4** Lift and throws. Match today's good throws (walk + scoop) for height first, then compare.
+  DONE 2026-12-26 (`beetle_hit` in hit_rule.py; `hit_push_check.py`, `hit_wrong_way.py`, full grid old | new in `hit_grid_s2.txt`).
+  - FLAT SPIN CAME ALONG from S3: a swing does not slow down before S5, so a push without the turning repeats every step up to full tip
+    speed. With it one hit stops the closing completely and settles by itself, no timer, no memory of the clash. It also gives most of the
+    swing slowdown for free (rhino tip hit: own turn 3.25, thrown back 2.36 rad/s, eases off through the normal spin friction).
+  - Clean hits = the table in 3.3 worked out by hand. Any heading, mirrored, slots swapped: identical. Never adds energy.
+  - Pushed the wrong way or hardly moved: old 159 of 376, NEW 80 of 381. Of the 80: 41 the touching bit moves away or along the shell,
+    19 glancing or weak, 20 real hits (5%). Walk stays at 0.
+  - The grid's surf() now uses _surface_speed (the hercules mistake above); old numbers in the file are run again with it.
+  - Turn + sweep (rhino, along the motion): same way 3.6 > turn alone 2.6 > opposite 2.4.
+  OPEN:
+  - Push-out is still 40-66% of the travel for butt / legs / side (was ~85%), 13-48% elsewhere. Goal is a small part. Likely: the turn motor
+    closes again every step, and leg touches pass on only 60%. Measure again after S5, do not tune it away before.
+  - Walking pushes less than today (2.2-2.9 against 3.5-4.1): the walker loses half its speed to the hit until it has footing (S5).
+  - Attacker still slides about as far as today: also S5.
+  - Hercules: same-way sweep adds nothing to his turn (2.8 against 3.2): he twists, and these touches are mostly on his body.
+- **S3** Tip (flat spin is in S2). **S4** Lift and throws. Match today's good throws (walk + scoop) for height first, then compare.
+  AGREED WITH USER 2026-12-26: hercules' weak scoop is a bug (S1 notes): fixed in the new rule, the OLD system stays as it is. So do not match
+  his 0.13: rhino (2.9) and stag (3.8) are the reference, his own number comes out of his real horn speed and weight. His stats were
+  tuned around the broken scoop: tell the user he is probably the first one to re-tune.
 - **S5** Footing and swing slowdown. Print the charge / spin table per type again.
-- **S6** Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
+- **S6** (Atlas: the old code gives a touch > 1.5 off his center line no lift; with the horn swung sideways that is probably his moving horn,
+  same mistake as hercules, not measured yet.) Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
   airborne, big / small custom shapes, 2-3 hits in a row, then random fights (`random_fights.py`, `horn_push_fights.py`
   style: clips, spin jumps, jitter) old against new.
 - **S7** Report to the user, simple table, their OK to put it in the game.
