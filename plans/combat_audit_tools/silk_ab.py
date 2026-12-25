@@ -27,6 +27,15 @@ bs=[]
 for i in range(4): b=B(); b.x,b.z=[(-14,0),(14,0),(0,16),(0,-18)][i]; b.y=1.; b.active=True; bs.append(b)
 ball=B(); ball.active=False; ball.x=ball.y=ball.z=0.; ball.radius=4.; ns.update(beetles=bs,beetle_ball=ball,active_player_count=4)
 st=lambda b:(b.x,b.y,b.z,.3,0.,0.,0.,0.,0.,0,8,4,0.,0.,0.,1)
+# draw the beetles into the voxel grid one step late, like the game does
+def _mk(s):
+    tf=ns['transform_funcs'][s]; n=ns['beetle_geo'][s]['body_cache_size']; vid=simulation.PLAYER_VOXEL_IDS[s][0]
+    @ti.kernel
+    def stamp(x:ti.f32,y:ti.f32,z:ti.f32,v:ti.i32):
+        for i in range(n[None]):
+            w=tf(i,x,y,z,.3,0.,0.,0.,0.,0.,0,8,4,0.,0.,0.); simulation.voxel_type[ti.cast(ti.round(w.x),ti.i32)+64,ti.cast(ti.round(w.y),ti.i32),ti.cast(ti.round(w.z),ti.i32)+64]=v
+    return lambda q,on: stamp(*q,vid if on else 0)
+ST=[_mk(s) for s in range(4)]; old=[None]*4
 new='build_silk_spatial_grid' not in ns; out=[]; tt=dict(flying=[],still=[])
 for step in range(420):
     if step<200:
@@ -34,6 +43,9 @@ for step in range(420):
             i=simulation.num_silk[None]
             if i<600: 
                 an=rng.uniform(0,2*np.pi); sp=rng.uniform(15,60); simulation.num_silk[None]=i+1; simulation.silk_active[i]=1; simulation.silk_stuck[i]=0; simulation.silk_owner[i]=k; simulation.silk_lifetime[i]=3.; simulation.silk_pos[i]=[bs[k].x+4*np.cos(an),39.,bs[k].z+4*np.sin(an)]; simulation.silk_vel[i]=[sp*np.cos(an),rng.uniform(-5,8),sp*np.sin(an)]
+    for s in range(4):
+        if old[s]: ST[s](old[s],0)
+    for s in range(4): old[s]=(bs[s].x,bs[s].y,bs[s].z); ST[s](old[s],1)
     for i,b in enumerate(bs): b.x+=.05*math.sin(step*.05+i)
     t0=time.perf_counter()
     if new:

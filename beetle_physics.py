@@ -19270,6 +19270,7 @@ def cleanup_dead_spray():
 
 boot_mark("module code: ball system")
 # ============== SPIDER SILK PARTICLE SYSTEM ==============
+SILK_GRID_REACH = 4       # cells around a strand searched for a drawn beetle voxel first
 SILK_HIT_RADIUS = 18.0   # a flying strand this close to a beetle gets the voxel-exact check
 
 def make_transform_func(slot):
@@ -19595,6 +19596,21 @@ def check_silk_nearby_grid(x: ti.f32, z: ti.f32, min_dist_sq: ti.f32) -> ti.i32:
                         collision = 1
     return collision
 
+@ti.func
+def _strand_near_beetle(p, s):
+    """1 = a voxel of beetle s is really close (looked up in the drawn grid; the reach covers
+    the stick distance 1.5 + rounding + movement since it was drawn). Goes before the exact
+    check, which transforms every body voxel: most strands within 18 only fly past."""
+    c = ti.cast(p + ti.math.vec3(64.0, 0.0, 64.0), ti.i32)
+    hit = 0
+    for i in range(ti.max(0, c.x - SILK_GRID_REACH), ti.min(128, c.x + SILK_GRID_REACH + 1)):
+        for j in range(ti.max(0, c.y - SILK_GRID_REACH), ti.min(128, c.y + SILK_GRID_REACH + 1)):
+            for k in range(ti.max(0, c.z - SILK_GRID_REACH), ti.min(128, c.z + SILK_GRID_REACH + 1)):
+                if hit == 0 and simulation.beetle_owner(simulation.voxel_type[i, j, k]) == s:
+                    hit = 1
+    return hit
+
+
 @ti.kernel
 def update_silk_particles(dt: ti.f32, terrain: ti.i32,
                           x0: ti.f32, y0: ti.f32, z0: ti.f32, a0: ti.f32,
@@ -19701,8 +19717,8 @@ def update_silk_particles(dt: ti.f32, terrain: ti.i32,
                 for s in ti.static(range(4)):
                     if bs[s, 3] > 0.5 and simulation.silk_owner[idx] != s:
                         d = simulation.silk_pos[idx] - ti.math.vec3(bs[s, 0], bs[s, 1] + RENDER_Y_OFFSET, bs[s, 2])
-                        if d.dot(d) < SILK_HIT_RADIUS * SILK_HIT_RADIUS:
-                            near = near | (1 << s)
+                        if d.dot(d) < SILK_HIT_RADIUS * SILK_HIT_RADIUS and (near >> s) & 1 == 0:
+                            near = near | (_strand_near_beetle(simulation.silk_pos[idx], s) << s)
     return near
 
 
@@ -19749,8 +19765,11 @@ def make_silk_collision_kernel(slot):
             dz = pos.z - bz
             dist_sq = dx * dx + dy * dy + dz * dz
 
+            near = 0
             if dist_sq < COLLISION_RADIUS * COLLISION_RADIUS:
-                # Within bounding sphere - check voxels
+                near = _strand_near_beetle(pos, _slot)
+            if near == 1:
+                # A voxel is close - check voxels exactly
                 best_dist = 999.0
                 best_voxel = -1
 
