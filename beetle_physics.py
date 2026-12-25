@@ -23017,12 +23017,12 @@ def _slope_momentum_step(b, forward, on_board, dt):
     """SLOPE MOMENTUM (terrain arenas, slider, 0 = old), called once per step before the drive.
     1. Running downhill raises the top speed, uphill lowers it: +-SLOPE_MOMENTUM x the
        steepness along the run (sine). The speed limit used to swallow all of gravity (same
-       speed at the bottom with any Slope Gravity). It builds and fades over ~half a second,
+       speed at the bottom with any Slope Gravity). It builds in ~0.2 s and fades over ~half a second,
        so speed from a hill carries onto the flat and part way up the next one.
     2. A gap that opens by itself (ground falling away) no longer wipes the charge, it only
        pauses. Being thrown by a hit still wipes it.
     Returns (keep the charge in this gap, drive multiplier)."""
-    k = physics_params.get("SLOPE_MOMENTUM", 0.75)
+    k = physics_params.get("SLOPE_MOMENTUM", 1.0)
     if k <= 0.0 or not TERRAIN_ON or b.horn_type == "ball":
         b.slope_mom, b.slope_gap = 0.0, False
         return False, 1.0
@@ -23031,8 +23031,9 @@ def _slope_momentum_step(b, forward, on_board, dt):
         want = 0.0
         if forward and getattr(b, '_ts_ok', False):
             up = getattr(b, 'slope_gx', 0.0) * math.cos(b.rotation) + getattr(b, 'slope_gz', 0.0) * math.sin(b.rotation)
-            want = -k * up / math.sqrt(1.0 + up * up)
-        m += (want - m) * min(1.0, 2.0 * dt)
+            want = max(-0.7, -k * up / math.sqrt(1.0 + up * up))   # the steepest walls stay climbable
+        # on a hill it builds fast (one half pipe wall is only ~1 s), on the flat it fades slowly
+        m += (want - m) * min(1.0, (5.0 if abs(want) > 0.05 else 2.0) * dt)
     b.slope_mom = m
     b.slope_gap = (not on_board and not getattr(b, 'no_floor_below', False)
                    and not getattr(b, 'feet_off', False) and getattr(b, 'knockback_timer', 0.0) <= 0.0)
@@ -27998,7 +27999,7 @@ physics_params = {
     "REAL_SHAPES": 2.0,  # Physics legs + horns measured from the drawn beetle. 0 = old, 1 = feet only, 2 = feet + horns
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
-    "SLOPE_MOMENTUM": 0.75,  # TERRAIN arenas: downhill raises / uphill lowers the top speed, small gaps keep the charge (see _slope_momentum_step). 0 = old
+    "SLOPE_MOMENTUM": 1.0,  # TERRAIN arenas: downhill raises / uphill lowers the top speed, small gaps keep the charge (see _slope_momentum_step). 0 = old
     "SLOPE_GRAVITY": 0.5,       # TERRAIN arenas: downhill pull on grounded beetles (x gravity x slope; 0 = old flat feel)
     "SLOPE_BALL_GRAVITY": 1.0,  # TERRAIN arenas: downhill pull on balls
     "AIR_FRICTION": 0.985,  # Horizontal friction while popped up (vs ground 0.88 — launches keep their momentum)
@@ -39919,7 +39920,7 @@ try:
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
-            physics_params["SLOPE_MOMENTUM"] = window.GUI.slider_float("Slope Momentum (0 old)", physics_params.get("SLOPE_MOMENTUM", 0.75), 0.0, 1.5)
+            physics_params["SLOPE_MOMENTUM"] = window.GUI.slider_float("Slope Momentum (0 old)", physics_params.get("SLOPE_MOMENTUM", 1.0), 0.0, 1.5)
             physics_params["SLOPE_BALL_GRAVITY"] = window.GUI.slider_float("Slope Ball Gravity", physics_params.get("SLOPE_BALL_GRAVITY", 1.0), 0.0, 2.0)
             physics_params["AIRBORNE_DAMPING"] = window.GUI.slider_float("Air Damping", physics_params["AIRBORNE_DAMPING"], 0.2, 0.99)
             physics_params["AIRBORNE_TILT_SPEED"] = window.GUI.slider_float("Air Tilt Speed", physics_params["AIRBORNE_TILT_SPEED"], 4.0, 200.0)
