@@ -19056,9 +19056,71 @@ def spawn_spray_burst(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
             simulation.spray_lifetime[idx] = lifetime + ti.random() * 0.3
             simulation.spray_owner[idx] = owner
 
+# SHOTS vs GROUND: venom, bombardier spray and webs land on the real floor (slopes, any
+# board shape) and fall through holes, the moving hole, and broken / shrunk away floor.
+shot_open = ti.field(ti.i32, shape=(128, 128))   # 1 = floor cell currently missing (board break, shrink)
+_shot_open_key = b''
+
+
+def sync_shot_holes():
+    """Upload the currently missing floor cells for the shots, only when they changed."""
+    global _shot_open_key
+    m = None
+    if board_break_active:
+        m = bb_mask_np > 0
+    if shrink_radius is not None:
+        m = (shrink_mask_np > 0) if m is None else m | (shrink_mask_np > 0)
+    key = b'' if m is None else m.tobytes()
+    if key != _shot_open_key:
+        _shot_open_key = key
+        shot_open.from_numpy(np.zeros((128, 128), dtype=np.int32) if m is None else m.astype(np.int32))
+
+
+@ti.func
+def _shot_ground(x, z, terrain):
+    """Floor height at world (x, z); -1000 = no floor there right now."""
+    ci = ti.max(0, ti.min(127, ti.cast(ti.floor(x + 64.0), ti.i32)))
+    ck = ti.max(0, ti.min(127, ti.cast(ti.floor(z + 64.0), ti.i32)))
+    h = floor_height_cache[ci, ck]
+    if h <= -100.0 or shot_open[ci, ck] == 1:
+        h = -1000.0
+    elif terrain == 1:
+        h = _ground_bilinear(x, z)
+    if hole_hazard_active[None] == 1:
+        dx, dz = x - hole_center_x[None], z - hole_center_z[None]
+        if dx * dx + dz * dz < HOLE_RADIUS * HOLE_RADIUS:
+            h = -1000.0
+    return h
+
+
+@ti.func
+def _shot_land(p0, p1, terrain):
+    """Did a shot moving p0 -> p1 this step reach the floor from above? Returns
+    (x, y, z, 1) = the spot where its path meets the surface, or (p1, 0). A shot already
+    UNDER the board (fell in a hole, passed the edge) does not snap up onto it."""
+    out = ti.math.vec4(p1.x, p1.y, p1.z, 0.0)
+    h1 = _shot_ground(p1.x, p1.z, terrain)
+    if h1 > -500.0:
+        d1 = p1.y - RENDER_Y_OFFSET - h1
+        if d1 < 0.0:
+            h0 = _shot_ground(p0.x, p0.z, terrain)
+            if h0 > -500.0:
+                d0 = p0.y - RENDER_Y_OFFSET - h0
+                if d0 > -3.0:   # up to 3 under = fired with the nozzle inside a hill
+                    t = ti.max(0.0, ti.min(1.0, d0 / ti.max(d0 - d1, 1e-4)))
+                    x, z = p0.x + (p1.x - p0.x) * t, p0.z + (p1.z - p0.z) * t
+                    h = _shot_ground(x, z, terrain)
+                    if h < -500.0:
+                        h = h1
+                    out = ti.math.vec4(x, RENDER_Y_OFFSET + h, z, 1.0)
+            elif p0.y - RENDER_Y_OFFSET - h1 > -0.5:   # came in over the rim
+                out = ti.math.vec4(p1.x, RENDER_Y_OFFSET + h1, p1.z, 1.0)
+    return out
+
+
 @ti.kernel
-def update_spray_particles(dt: ti.f32):
-    """Update spray positions and apply gravity, with ground collision inside arena
+def update_spray_particles(dt: ti.f32, terrain: ti.i32):
+    """Update spray positions and apply gravity, landing on the real floor
 
     Uses free list pattern: loops over all slots, skips inactive ones.
     Dead particles marked inactive (not compacted) for GPU parallelism.
@@ -19081,16 +19143,10 @@ def update_spray_particles(dt: ti.f32):
             continue
 
         simulation.spray_vel[idx].y -= 15.0 * dt  # Light gravity
-        simulation.spray_pos[idx] += simulation.spray_vel[idx] * dt
-
-        # Ground collision - only inside arena, particles can fall off edge
-        pos = simulation.spray_pos[idx]
-        dist_from_center = ti.sqrt(pos.x * pos.x + pos.z * pos.z)
-        ground_y = RENDER_Y_OFFSET  # 33.0 - ground level in grid space
-
-        if pos.y < ground_y and dist_from_center < ARENA_RADIUS:
-            # Inside arena - stop at ground level
-            simulation.spray_pos[idx].y = ground_y
+        p0 = simulation.spray_pos[idx]
+        land = _shot_land(p0, p0 + simulation.spray_vel[idx] * dt, terrain)
+        simulation.spray_pos[idx] = land.xyz
+        if land.w > 0.5:
             simulation.spray_vel[idx].y = 0.0
             # Reduce horizontal velocity (friction/splat)
             simulation.spray_vel[idx].x *= 0.3
@@ -19445,7 +19501,7 @@ def check_silk_nearby_grid(x: ti.f32, z: ti.f32, min_dist_sq: ti.f32) -> ti.i32:
     return collision
 
 @ti.kernel
-def update_silk_particles(dt: ti.f32,
+def update_silk_particles(dt: ti.f32, terrain: ti.i32,
                           x0: ti.f32, y0: ti.f32, z0: ti.f32, a0: ti.f32,
                           x1: ti.f32, y1: ti.f32, z1: ti.f32, a1: ti.f32,
                           x2: ti.f32, y2: ti.f32, z2: ti.f32, a2: ti.f32,
@@ -19508,22 +19564,12 @@ def update_silk_particles(dt: ti.f32,
         if simulation.silk_stuck[idx] == 0:  # Flying
             # Heavier gravity than spray (silk is denser)
             simulation.silk_vel[idx].y -= SILK_GRAVITY * dt
-            simulation.silk_pos[idx] += simulation.silk_vel[idx] * dt
+            p0 = simulation.silk_pos[idx]
+            land = _shot_land(p0, p0 + simulation.silk_vel[idx] * dt, terrain)
+            pos = land.xyz
+            simulation.silk_pos[idx] = pos
 
-            # Floor collision - STICK instead of bounce
-            pos = simulation.silk_pos[idx]
-            dist_from_center = ti.sqrt(pos.x * pos.x + pos.z * pos.z)
-
-            # Check floor_height_cache to see if there's actually floor at this position
-            # (handles holes in donut, yin-yang, figure-8, x-stage modes)
-            grid_x = ti.cast(pos.x + 64.0, ti.i32)
-            grid_z = ti.cast(pos.z + 64.0, ti.i32)
-            grid_x = ti.max(0, ti.min(127, grid_x))
-            grid_z = ti.max(0, ti.min(127, grid_z))
-            floor_y = floor_height_cache[grid_x, grid_z]
-            has_floor = floor_y > -100.0  # -1000 means no floor, valid floor is around 0
-
-            if pos.y < RENDER_Y_OFFSET and has_floor:
+            if land.w > 0.5:   # reached the floor - STICK instead of bounce
                 # Check if there's already floor silk nearby using spatial grid (O(1) instead of O(n²))
                 MIN_FLOOR_SPACING = 0.5  # Minimum distance between floor silk
                 MIN_FLOOR_SPACING_SQ = MIN_FLOOR_SPACING * MIN_FLOOR_SPACING
@@ -19531,7 +19577,15 @@ def update_silk_particles(dt: ti.f32,
 
                 if has_collision == 0:
                     # Hit floor inside arena - stick!
-                    simulation.silk_pos[idx].y = RENDER_Y_OFFSET + 0.65
+                    # 0.65 off the surface, measured square to the slope
+                    lift = 0.65
+                    if terrain == 1:
+                        gx0, gx1 = _shot_ground(pos.x - 1.0, pos.z, 1), _shot_ground(pos.x + 1.0, pos.z, 1)
+                        gz0, gz1 = _shot_ground(pos.x, pos.z - 1.0, 1), _shot_ground(pos.x, pos.z + 1.0, 1)
+                        if ti.min(ti.min(gx0, gx1), ti.min(gz0, gz1)) > -500.0:
+                            sx, sz = (gx1 - gx0) * 0.5, (gz1 - gz0) * 0.5
+                            lift = 0.65 * ti.sqrt(1.0 + sx * sx + sz * sz)
+                    simulation.silk_pos[idx].y = pos.y + lift
                     simulation.silk_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
                     simulation.silk_stuck[idx] = 1
                     simulation.silk_lifetime[idx] = SILK_LIFETIME_STUCK  # Extended lifetime when stuck
@@ -19789,13 +19843,14 @@ def cleanup_dead_silk():
 
 
 @ti.kernel
-def count_floor_silk_kernel(x0: ti.f32, z0: ti.f32, a0: ti.f32,
-                            x1: ti.f32, z1: ti.f32, a1: ti.f32,
-                            x2: ti.f32, z2: ti.f32, a2: ti.f32,
-                            x3: ti.f32, z3: ti.f32, a3: ti.f32,
-                            ball_x: ti.f32, ball_z: ti.f32, ball_on: ti.f32):
+def count_floor_silk_kernel(x0: ti.f32, y0: ti.f32, z0: ti.f32, a0: ti.f32,
+                            x1: ti.f32, y1: ti.f32, z1: ti.f32, a1: ti.f32,
+                            x2: ti.f32, y2: ti.f32, z2: ti.f32, a2: ti.f32,
+                            x3: ti.f32, y3: ti.f32, z3: ti.f32, a3: ti.f32,
+                            ball_x: ti.f32, ball_y: ti.f32, ball_z: ti.f32, ball_r: ti.f32, ball_on: ti.f32):
     """Floor strands within 8 of each beetle and 6 of the ball (speed effects).
-    x, z, a (1 = active) of each."""
+    x, y, z, a (1 = active) of each. Height counts too (minus the standing height), so
+    webs far up / down a hill or far below a flying beetle do not slow it."""
     for s in range(4):
         simulation.silk_under[s] = 0
     simulation.silk_under_ball[None] = 0
@@ -19803,24 +19858,28 @@ def count_floor_silk_kernel(x0: ti.f32, z0: ti.f32, a0: ti.f32,
     for idx in range(simulation.num_silk[None]):
         if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 1:
             pos = simulation.silk_pos[idx]
-            bs = ti.Matrix([[x0, z0, a0], [x1, z1, a1], [x2, z2, a2], [x3, z3, a3]])
+            wy = pos.y - RENDER_Y_OFFSET
+            bs = ti.Matrix([[x0, y0, z0, a0], [x1, y1, z1, a1], [x2, y2, z2, a2], [x3, y3, z3, a3]])
             for s in ti.static(range(4)):
-                dx, dz = pos.x - bs[s, 0], pos.z - bs[s, 1]
-                if bs[s, 2] > 0.5 and dx * dx + dz * dz < 64.0:
+                dx, dz = pos.x - bs[s, 0], pos.z - bs[s, 2]
+                dy = ti.max(ti.abs(wy - bs[s, 1]) - 2.0, 0.0)
+                if bs[s, 3] > 0.5 and dx * dx + dy * dy + dz * dz < 64.0:
                     simulation.silk_under[s] += 1
             bx, bz = pos.x - ball_x, pos.z - ball_z
-            if ball_on > 0.5 and bx * bx + bz * bz < 36.0:
+            by = ti.max(ti.abs(wy - ball_y) - ball_r - 1.0, 0.0)
+            if ball_on > 0.5 and bx * bx + by * by + bz * bz < 36.0:
                 simulation.silk_under_ball[None] += 1
 
 def count_floor_silk_under_all():
     """Count floor silk near every active beetle + the ball. Once per frame, right before
     the counts are read (it ran every physics step, the result was only read per frame)."""
-    a = [0.0] * 12
+    a = [0.0] * 16
     for slot in range(active_player_count):
         b = beetles[slot]
         if b.active:
-            a[slot * 3:slot * 3 + 3] = float(b.x), float(b.z), 1.0
-    count_floor_silk_kernel(*a, float(beetle_ball.x), float(beetle_ball.z), 1.0 if beetle_ball.active else 0.0)
+            a[slot * 4:slot * 4 + 4] = float(b.x), float(b.y), float(b.z), 1.0
+    count_floor_silk_kernel(*a, float(beetle_ball.x), float(beetle_ball.y), float(beetle_ball.z),
+                            float(beetle_ball.radius), 1.0 if beetle_ball.active else 0.0)
 
 
 @ti.kernel
@@ -28761,7 +28820,8 @@ _t6a = time.perf_counter()
 spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 28.0, 0, 3, -28.0, 1.5, 1.0, 0.9, 0.1, 0.15, 0.15)
 print(f"[Timing]   6b spawn_spray_burst(2): {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
-update_spray_particles(0.016)
+shot_open.from_numpy(np.zeros((128, 128), dtype=np.int32))
+update_spray_particles(0.016, 0)
 print(f"[Timing]   6c update_spray_particles: {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
 if not SPRAY_BATCH:
@@ -28784,7 +28844,7 @@ update_loading(6)
 boot_mark("warmup P6: spray/venom")
 # PHASE 7: Spider silk kernels
 spawn_silk(0.0, -100.0, 0.0, 1.0, 0.0, 50.0, 0.0, 0, 0.0)
-update_silk_particles(0.016, *[0.0] * 16)
+update_silk_particles(0.016, 0, *[0.0] * 16)
 _warm_silk_state = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 8, 4, 0.0, 0.0, 0.0, 1)
 # Warm ALL FOUR slots' silk kernels (was 2 - slots 2/3 would JIT-spike on
 # first silk contact with a bot now that silk targets every slot)
@@ -31595,7 +31655,8 @@ try:
         if spray_might_exist:
             actual_spray_count = simulation.num_spray[None]
             if actual_spray_count > 0:
-                update_spray_particles(PHYSICS_TIMESTEP)
+                sync_shot_holes()
+                update_spray_particles(PHYSICS_TIMESTEP, 1 if TERRAIN_ON else 0)
                 _t_spray_update = time.perf_counter()
                 _physics_timing['spray_update'] = _physics_timing.get('spray_update', 0) + (_t_spray_update - _t_spray_start) * 1000
 
@@ -31658,12 +31719,13 @@ try:
                                 and not _silk_released[_rs]:
                             release_beetle_silk(_rs)
                             _silk_released[_rs] = True
+                sync_shot_holes()
                 _sq = [0.0] * 16
                 for _ss in range(active_player_count):
                     _sb = beetles[_ss]
                     if _sb.active:
                         _sq[_ss * 4:_ss * 4 + 4] = float(_sb.x), float(_sb.y), float(_sb.z), 1.0
-                _silk_near = update_silk_particles(PHYSICS_TIMESTEP, *_sq)
+                _silk_near = update_silk_particles(PHYSICS_TIMESTEP, 1 if TERRAIN_ON else 0, *_sq)
                 _t_silk_update = time.perf_counter()
                 _physics_timing['silk_update'] = _physics_timing.get('silk_update', 0) + (_t_silk_update - _t_silk_start) * 1000
 

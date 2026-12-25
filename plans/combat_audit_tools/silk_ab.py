@@ -15,6 +15,9 @@ for g in ns['beetle_geo']:
         f=g['body_cache_'+'xyz'[k]]; arr=f.to_numpy(); arr[:len(vox)]=[v[k] for v in vox]; f.from_numpy(arr)
     g['body_cache_size'][None]=len(vox)
 ns['floor_height_cache'].fill(0.)
+W={'floor_height_ext','hole_hazard_active','hole_center_x','hole_center_z','HOLE_RADIUS','shot_open','_ground_bilinear','_shot_ground','_shot_land'}
+for n in T.body:
+    if getattr(n,'name',None) in W or (isinstance(n,ast.Assign) and getattr(n.targets[0],'id',None) in W): put(n)
 for n in T.body:
     if la<=n.lineno<=lb:
         if isinstance(n,ast.Expr) and not (isinstance(n.value,ast.Constant)): continue
@@ -22,7 +25,7 @@ for n in T.body:
 class B: pass
 bs=[]
 for i in range(4): b=B(); b.x,b.z=[(-14,0),(14,0),(0,16),(0,-18)][i]; b.y=1.; b.active=True; bs.append(b)
-ball=B(); ball.active=False; ball.x=ball.z=0.; ns.update(beetles=bs,beetle_ball=ball,active_player_count=4)
+ball=B(); ball.active=False; ball.x=ball.y=ball.z=0.; ball.radius=4.; ns.update(beetles=bs,beetle_ball=ball,active_player_count=4)
 st=lambda b:(b.x,b.y,b.z,.3,0.,0.,0.,0.,0.,0,8,4,0.,0.,0.,1)
 new='build_silk_spatial_grid' not in ns; out=[]; tt=dict(flying=[],still=[])
 for step in range(420):
@@ -34,7 +37,7 @@ for step in range(420):
     for i,b in enumerate(bs): b.x+=.05*math.sin(step*.05+i)
     t0=time.perf_counter()
     if new:
-        nr=ns['update_silk_particles'](1/60,*[q for b in bs for q in (b.x,b.y,b.z,1.)]); ns['check_silk_beetle_collisions']([st(b) if nr>>i&1 else None for i,b in enumerate(bs)])
+        nr=ns['update_silk_particles'](1/60,*([0] if '_shot_land' in ns else []),*[q for b in bs for q in (b.x,b.y,b.z,1.)]); ns['check_silk_beetle_collisions']([st(b) if nr>>i&1 else None for i,b in enumerate(bs)])
         if step%2: ns['count_floor_silk_under_all']()      # once per frame at 2 steps per frame
     else:
         ns['build_silk_spatial_grid'](); ns['update_silk_particles'](1/60); ns['check_silk_beetle_collisions']([st(b) for b in bs]); ns['count_floor_silk_under_all']()
