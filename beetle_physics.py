@@ -1364,7 +1364,9 @@ def _build_extract_boxes():
                       int(_bb[3]) + 2, int(_bb[4]) + 2, int(_bb[5]) + 2))
     # Balls: center +- (radius + stripe/offset margin); bomb included
     for _bx in balls + [bomb_ball]:
-        if _bx.active and getattr(_bx, 'visible', True):
+        # Drawn unless it blew up AND was hidden. Never on `visible` alone: a stale False left
+        # a live ball without a window, so it only showed inside other things' windows
+        if _bx.active and (not _bx.has_exploded or getattr(_bx, 'visible', True)):
             _br = int(_bx.radius) + 4
             _bi = int(_bx.x) + 64
             _bj = int(_bx.y + RENDER_Y_OFFSET)
@@ -19123,6 +19125,7 @@ def set_network_ball_mode(active):
         beetle_ball.has_exploded = False
         beetle_ball.explosion_delay = 0.0
         beetle_ball.explosion_timer = 0.0
+        beetle_ball.visible = True; beetle_ball.assembling = False; beetle_ball.assembly_timer = 0.0
         beetle_ball.active = True
         queue_arena_switch('ball')
         print("Ball mode ON (from host)")
@@ -37410,6 +37413,7 @@ try:
                             scores[0] = 0; scores[1] = 0
                             beetle_ball.scored_this_fall = False; beetle_ball.has_exploded = False
                             beetle_ball.explosion_delay = 0.0; beetle_ball.explosion_timer = 0.0
+                            beetle_ball.visible = True; beetle_ball.assembling = False; beetle_ball.assembly_timer = 0.0
                             beetle_ball.spawn_x, beetle_ball.spawn_y, beetle_ball.spawn_z = 0.0, 22.5, 0.0
                             beetle_ball.active = True
                             # MULTI-BALL (--balls N): same hook as the other
@@ -38482,6 +38486,7 @@ try:
                     beetle_ball.has_exploded = False
                     beetle_ball.explosion_delay = 0.0
                     beetle_ball.explosion_timer = 0.0
+                    beetle_ball.visible = True; beetle_ball.assembling = False; beetle_ball.assembly_timer = 0.0
                     beetle_ball.spawn_x, beetle_ball.spawn_y, beetle_ball.spawn_z = 0.0, 22.5, 0.0
                     beetle_ball.active = True
                     # MULTI-BALL (--balls N): extras spawn OFFSET sideways for
