@@ -232,6 +232,7 @@ class NetworkManager:
         self.slot_to_steam = {} # {slot: steam_id} - inverse mapping
         self.my_slot = 0        # Our own slot (0 until host assigns otherwise)
         self.player_count = 1   # Total players including us
+        self._last_member_scan = 0.0  # when Steam was last asked who is in the lobby
         self.bot_peers = set()  # Fake steam ids of host-side bots (--bots N);
                                 # counted in the roster but never sent to
         self.pending_peer_departures = []  # Slots of guests who left mid-match
@@ -1213,8 +1214,16 @@ class NetworkManager:
         # FALLBACK: If we're in a lobby but haven't detected opponent, check member list directly
         # This handles cases where the lobby_changed callback doesn't fire.
         # The host also rescans every ~2s so late joiners (players 3/4) are caught.
-        if self.in_lobby and self.lobby_id and (
-                not self.connected or (self.is_host and self.poll_count % 120 == 0)):
+        # IN A MATCH (input_buffer given) asking Steam for the member list froze the game
+        # 9-21 ms every 5 s (measured 2026-12-25; the other Steam calls stay under 0.2 ms),
+        # and a bot match asked every frame. There it only finds newcomers: never needed
+        # with a full roster, otherwise every 30 s.
+        if input_buffer is None:
+            _scan = not self.connected or (self.is_host and self.poll_count % 120 == 0)
+        else:
+            _scan = self.player_count < MAX_PLAYERS and now - self._last_member_scan >= 30.0
+        if self.in_lobby and self.lobby_id and _scan:
+            self._last_member_scan = now
             try:
                 members = self.client.get_lobby_members(self.lobby_id)
                 for member in members:
