@@ -19,6 +19,7 @@ Line numbers = beetle_physics.py at commit 14ab7f0. Search by name if they moved
 1. A swing slows when it hits, more against heavy beetles.
 2. Your own hit pushes you back a little when planted, a lot in the air.
 3. A full charge pushes hardest; a spin is quicker and better at turning and tipping; both together beat either.
+   (What the physics gives for most types; the exact order per type is the user's own type tuning, see 3.3.)
 4. The biggest hit costs control for under a second.
 
 ### Not changing
@@ -116,11 +117,13 @@ becomes a shove and a short one a smack without a timer.
 | Stag | 0.25 | 26 | 6.2 | **14.2** | 5.9 | 9.2 | 6.9 |
 | Hercules | 0.20 | 68 | 6.5 | 13.0 | **17.6** | **23.7** | **15.0** |
 
-**OPEN DESIGN POINT, spin-to-win:** the weight behind the part gives "charge pushes hardest" for rhino and stag, NOT for
-Hercules (heavy, quick turner, low charge). The player's turn is also a motor that never runs out of speed. Answer in this
-order: (a) make the turn and the swing really lose speed on a hit (3.4), which limits repeats; (b) a slider SWING_WEIGHT
-(share of turn / horn speed that counts, 1 = pure physics); (c) otherwise it is Hercules' identity or a turn-speed tune:
-the user decides. Show the numbers, do not hide it with a cap.
+**DECIDED (user, 2026-12-26): no balancing inside the rule.** "i can of course will tune the betle types again to get the feel
+I want, as long as im tuning on a good base that is consistent with physics and visuals and all the movement options".
+So the rule stays honest physics, the same for every type: no per-type exceptions, no hidden caps. That Hercules spins harder
+than it charges is a TYPE tuning matter, done by the user in the BEETLE TUNING panel (turn, weight, charge, yaw, accel).
+Our job: make those stats do exactly what they say, and show the table above again with final numbers. SWING_WEIGHT stays
+at 1 (= pure physics) unless the user asks. The turn is a motor that never runs out, so 3.4 (a hit costs swing and turn
+speed) is part of the physics, not a balance trick.
 
 ### 3.4 What J does (all from the same J, at the same point)
 - **Push:** J / weight, horizontal.
@@ -160,6 +163,26 @@ knockback_timer / _cap_hit / knock_dir, turn_hold_time, hit_rock, launch_vy_*, c
 collision_stats counters (perf log), pair_collision_last (caller). Callers around it: drop_anchor snapshot (undoes moves of
 a landing beetle and gives them to the other one: it compares x/z/v/tilt before and after) and `_hit_glide_*`.
 
+### 3.9 Details that are easy to miss
+- **What you see is what hits:** if the picture and the physics disagree about where a part is or how fast it moves, that is
+  a bug to fix first (S1), not something to tune around.
+- **Weight:** use the type's weight stat, as today. Shape decides where the middle is and how hard the body is to turn / tip, so a
+  longer horn already swings faster and carries less behind its tip. Whether bigger custom builds should also WEIGH more
+  is a question for the user (default no).
+- **Two weight systems:** `apply_weight_to_beetles` sets one inertia for all axes (9.4-ish x weight), while the drawn voxels
+  give 54-70 for yaw. The new rule uses the drawn ones. The old fields stay for hazards and the ball.
+- **pending_lift divides by weight at the drain, pending pitch / roll / yaw do not.** Do not divide twice.
+- **One beetle against two or three:** pairs run one after another in the same step. The result must not depend much on the order:
+  test A hits B while C pushes B, and swap the slots.
+- **Both attack at once:** the rule has no attacker / victim, only two moving surfaces. Clash of two equal charges = symmetric.
+- **Slopes:** speeds up / down relative to the ground (`_vy_on_ground`, `ground_vy`), planted = close to ITS ground, tilt
+  measured from the slope (`_knock_tilt_frac`). A push along the ground must not become a launch.
+- **Near the edge:** tipping over the edge has its own code; a hit there must hand over speed / tilt exactly as now.
+- **Landing (respawn) beetles** are anchors: they push but cannot be pushed.
+- **Bots** use the same inputs, nothing to change; watch that they do not get stuck pushing.
+- **Type tuning later:** `beetle_tuning.json` is tracked and saved from the game. Do not overwrite the user's values. Suggest saving a
+  copy as the old-system tune before they start re-tuning for the new one, since both systems read the same stats.
+
 ## 4. Lessons that bind this work
 - **Replace, do not stack.** July's smoothing pile was rewound: "i just cant tell visually whats knocking me up, the combat
   is not clear now". Every push must have a visible cause.
@@ -189,7 +212,7 @@ with the final function names and only `math` + game helpers, so it can be moved
   for walk, turn, sweep, pitch, twist, tilt and all together, all 8 types. Must agree before going on.
 - **S2** Push + push-out (3.3, 3.5), grid without spin / tip / lift.
 - **S3** Spin and tip. **S4** Lift and throws. Match today's good throws (walk + scoop) for height first, then compare.
-- **S5** Footing and swing slowdown. Settle the spin-to-win point here.
+- **S5** Footing and swing slowdown. Print the charge / spin table per type again.
 - **S6** Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
   airborne, big / small custom shapes, 2-3 hits in a row, then random fights (`random_fights.py`, `horn_push_fights.py`
   style: clips, spin jumps, jitter) old against new.
@@ -200,7 +223,7 @@ with the final function names and only `math` + game helpers, so it can be moved
    (glancing touches aside, list them); walk stays at 0.
 2. Combining: turn + sweep the same way > each alone > opposite, for rhino, hercules, atlas, giraffe.
 3. Same hit mirrored left / right or at any compass heading = same result (within voxel rounding).
-4. Charge against spin per type is shown, and whatever the user picked holds.
+4. Charge against spin per type is shown (information for the user's type tuning, not a pass / fail).
 5. Recovery: aim under 1 s without full control for the biggest single hit. Today's system reaches 2.4 s here, so first check
    in the game how long that really is; at the very least never longer than today. A 3-hit chain leaves the victim a chance
    to act. If it does not fit, turn Throw Height / Hit Tip down, do not touch the recovery springs.
