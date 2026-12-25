@@ -3776,8 +3776,16 @@ class Beetle:
             # Blend damping only when landing (vy < -1) and tilted — lets restoring slam beetle flat
             # Don't blend when on ground being tipped by hazards (vy >= -1)
             tilt = abs(self.pitch) + abs(self.roll)
+            _landing = self.vy < -1.0
+            if TERRAIN_ON and physics_params.get("SLOPE_FIXES", 1.0) >= 0.5:
+                # Tilt FROM THE GROUND, and standing is not landing (vy is one gravity
+                # step here, flat arenas zero it): a slope counted as a tilted landing,
+                # so the same hit tipped a beetle up to 2x further than on flat
+                tilt = (abs(self.pitch - getattr(self, 'slope_pitch', 0.0))
+                        + abs(self.roll - getattr(self, 'slope_roll', 0.0)))
+                _landing = _landing and self.air_gap > 0.5
             ground_damp = ANGULAR_FRICTION * 0.9  # Heavy when flat (~0.585)
-            if self.vy < -1.0 and tilt > 0.3:
+            if _landing and tilt > 0.3:
                 tilted_damp = 0.78
                 blend = min(1.0, tilt / 1.2)
                 damp = ground_damp + (tilted_damp - ground_damp) * blend
