@@ -8979,7 +8979,7 @@ def horn_terrain_contact(b, rest_y):
         b._tr_rear = ('', 0.0, 0)
         return
     b._tr_rear = (btag, math.degrees(math.hypot(off_p, off_r)), int(capped))
-    if capped:
+    if capped and not _flying(b):   # (checked at REST height: in the air it stopped beetles flying OVER the slope)
         # too steep to rear over: the slope is a WALL for the horn's direction
         ol = math.sqrt(l2)
         ux, uz = box / ol, boz / ol
@@ -22723,6 +22723,13 @@ def _knock_tilt_frac(b):
                abs(b.roll - k * getattr(b, 'slope_roll', 0.0))) / (math.pi * 0.5)
 
 
+def _flying(b):
+    """Thrown up by a hit and clearly over the ground (on_ground stays True through
+    hit pops). Running off a crest or downhill is not flying."""
+    return (physics_params.get("SLOPE_FIXES", 1.0) >= 0.5
+            and getattr(b, 'feet_off', False) and getattr(b, 'airborne_h', False))
+
+
 def _air_grip(b):
     """Share of the drive left once hit or lifted off the ground: gone by 0.6
     voxels. AIR_GRIP 1 = old (full drive up to AIR_GRACE_LIFT)."""
@@ -34045,7 +34052,9 @@ try:
                     # ONE step (clip_trace 2026-12-24); the settle spring takes it instead
                     _sfp = getattr(_tb, '_slope_follow_prev', None)
                     _ssrc = 1 if _sup is not None else 2
-                    if _grounded and _sfp is not None and getattr(_tb, '_slope_follow_src', 0) == _ssrc:
+                    # ...and not in the air: a popped beetle copied the tilt of the hills passing below
+                    if (_grounded and _sfp is not None and getattr(_tb, '_slope_follow_src', 0) == _ssrc
+                            and not _flying(_tb)):
                         _tb.pitch += _tb.slope_pitch - _sfp[0]
                         _tb.roll += _tb.slope_roll - _sfp[1]
                     _tb._slope_follow_src = _ssrc

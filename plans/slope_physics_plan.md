@@ -4,6 +4,12 @@ Root: the physics was written for a floor at height 0. Terrain fixed height, til
 "level / not moving up or down / y = 0". Test script: plans/combat_audit_tools/slope_audit.py (real update_physics, straight slope).
 "calc" = from that script; "code" = read in the code, not yet seen in a match.
 
+STATUS 2026-12-25: steps 1-3 BUILT, awaiting user test (switch SLOPE_FIXES, 0 = old). Offline: standing spots lifted by a touch crater
+17 -> 2%, saddle 3 -> 0%; tilt knock 10 deg on every slope; flat identical; step 3 only compiled + read, not simulated.
+User 2026-12-25: sliding on steep slopes with no keys is fine; high ground should win NATURALLY through right gravity (no special
+rule) -> step 4 also takes the real slope pull, g x slope / (1 + slope^2), instead of 0.5 g x slope (item 6).
+Open question found on the way: the same MIN_Y clamp on ALL arenas, see "Edge rescue" below.
+
 ## Build now, in this order (one commit + one user test each; flat arenas must stay step-for-step identical)
 1. **Low-ground clamp (code).** beetle_collision MIN_Y = 0.5: any touching beetle under y 0.5 is set to 0.5 with vy = 0. Ground goes to
    -2 on crater, dunes, saddle: there every contact lifts the beetle ~1 voxel and kills its hit pop. Use the beetle's own floor.
@@ -38,3 +44,6 @@ Already right on slopes: height, grip/landing, lift height tax, shove direction,
 
 Slope area steeper than 17 / 27 / 45 deg: crater 43/35/0, koth 97/32/14, tilt 0/0/0, dunes 55/17/0, ridge 31/25/5, saddle 51/0/0,
 funnel 31/23/12, halfpipe 27/18/6. So step 4 shows on koth, funnel, halfpipe, ridge; NOT on saddle or tilt.
+
+11. **Edge rescue (code, to verify).** MIN_Y also applies to a beetle already dropping past the edge: touched while its y is under 0.5
+    and before is_falling is set, it is put back to y 0.5 with vy 0. Could save beetles that should fall. Edge feel is tuned: test first.
