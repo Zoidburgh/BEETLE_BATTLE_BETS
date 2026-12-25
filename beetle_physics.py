@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3749,7 +3749,7 @@ class Beetle:
             # height untouched. (AIR_SLOW_LIFT must stay > AIR_GRACE_LIFT or
             # the re-arm hysteresis collapses.)
             if self.air_gap >= physics_params.get("AIR_SLOW_LIFT", 1.5):
-                if not self.air_speed_cut_done:
+                if not self.air_speed_cut_done and not getattr(self, 'slope_gap', False):
                     keep = 1.0 - physics_params.get("AIR_POP_SLOW", 0.50)
                     self.vx *= keep
                     self.vz *= keep
@@ -3897,13 +3897,14 @@ class Beetle:
             _cap_mult = 1.0
             _ag = physics_params.get("AIR_GRACE_LIFT", 1.0)
             _ad = physics_params.get("AIR_DEAD_LIFT", 2.5)
-            if self.air_gap > _ag:
+            _sgap = getattr(self, 'slope_gap', False)   # the ground fell away, nobody threw it
+            if self.air_gap > _ag and not _sgap:
                 _cap_mult *= 1.0 - _cut * min((self.air_gap - _ag) / max(1e-6, _ad - _ag), 1.0)
             _tfrac = _knock_tilt_frac(self)
             _tstart = physics_params.get("TILT_DRIVE_START", 0.2)
             if _tfrac > _tstart:
                 _cap_mult *= 1.0 - _cut * min((_tfrac - _tstart) / max(1e-6, 1.0 - _tstart), 1.0)
-            forward_max = base_forward * self.silk_speed_mult * (1.0 + self.forward_bonus * bonus_scale) * ice_speed_mult * _cap_mult
+            forward_max = base_forward * self.silk_speed_mult * (1.0 + self.forward_bonus * bonus_scale) * ice_speed_mult * _cap_mult * (1.0 + getattr(self, 'slope_mom', 0.0))
             backward_max = base_backward * self.silk_speed_mult * (1.0 + self.backward_bonus * bonus_scale) * ice_speed_mult * _cap_mult
             # KNOCKBACK CARRY (air_feel_notes step B): for a short window
             # after a real hit the cap FLOOR rises, so the toss arcs
@@ -23012,6 +23013,33 @@ def _knock_tilt_frac(b):
                abs(b.roll - k * getattr(b, 'slope_roll', 0.0))) / (math.pi * 0.5)
 
 
+def _slope_momentum_step(b, forward, on_board, dt):
+    """SLOPE MOMENTUM (terrain arenas, slider, 0 = old), called once per step before the drive.
+    1. Running downhill raises the top speed, uphill lowers it: +-SLOPE_MOMENTUM x the
+       steepness along the run (sine). The speed limit used to swallow all of gravity (same
+       speed at the bottom with any Slope Gravity). It builds and fades over ~half a second,
+       so speed from a hill carries onto the flat and part way up the next one.
+    2. A gap that opens by itself (ground falling away) no longer wipes the charge, it only
+       pauses. Being thrown by a hit still wipes it.
+    Returns (keep the charge in this gap, drive multiplier)."""
+    k = physics_params.get("SLOPE_MOMENTUM", 0.5)
+    if k <= 0.0 or not TERRAIN_ON or b.horn_type == "ball":
+        b.slope_mom, b.slope_gap = 0.0, False
+        return False, 1.0
+    m = getattr(b, 'slope_mom', 0.0)
+    if on_board:
+        want = 0.0
+        if forward and getattr(b, '_ts_ok', False):
+            up = getattr(b, 'slope_gx', 0.0) * math.cos(b.rotation) + getattr(b, 'slope_gz', 0.0) * math.sin(b.rotation)
+            want = -k * up / math.sqrt(1.0 + up * up)
+        m += (want - m) * min(1.0, 2.0 * dt)
+    b.slope_mom = m
+    b.slope_gap = (not on_board and not getattr(b, 'no_floor_below', False)
+                   and not getattr(b, 'feet_off', False) and getattr(b, 'knockback_timer', 0.0) <= 0.0)
+    # uphill the legs keep their full push (Slope Gravity already pulls), only the limit drops
+    return b.slope_gap, 1.0 + max(0.0, m)
+
+
 def _leg_anim_speed(v):
     """Leg cycle speed for a running speed: the same up to 10, then it levels off
     toward LEG_SPEED_LIMIT (was 1:1: a full charge ran ~3.5 cycles/s, a blur).
@@ -27969,6 +27997,7 @@ physics_params = {
     "REAL_SHAPES": 2.0,  # Physics legs + horns measured from the drawn beetle. 0 = old, 1 = feet only, 2 = feet + horns
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
+    "SLOPE_MOMENTUM": 0.5,  # TERRAIN arenas: downhill raises / uphill lowers the top speed, small gaps keep the charge (see _slope_momentum_step). 0 = old
     "SLOPE_GRAVITY": 0.5,       # TERRAIN arenas: downhill pull on grounded beetles (x gravity x slope; 0 = old flat feel)
     "SLOPE_BALL_GRAVITY": 1.0,  # TERRAIN arenas: downhill pull on balls
     "AIR_FRICTION": 0.985,  # Horizontal friction while popped up (vs ground 0.88 — launches keep their momentum)
@@ -30529,8 +30558,11 @@ try:
                         beetle.turn_dir_held = _tr_dir
                     beetle.turn_hold_time = getattr(beetle, 'turn_hold_time', 0.0) + PHYSICS_TIMESTEP
 
+                _sm_keep, _sm_drive = _slope_momentum_step(beetle, bool(p_inputs & INPUT_FORWARD), on_board, PHYSICS_TIMESTEP)
                 if not on_board:
-                    beetle.forward_hold_time = 0.0
+                    # (a gap the ground opened by itself pauses the forward charge)
+                    if not (_sm_keep and p_inputs & INPUT_FORWARD):
+                        beetle.forward_hold_time = 0.0
                     beetle.backward_hold_time = 0.0
                 else:
                     if p_inputs & INPUT_FORWARD:
@@ -30573,7 +30605,7 @@ try:
                     drive_mult = 1.0 + (_air_floor - 1.0) * t
                 drive_mult *= _air_grip(beetle)   # knocked off the ground = no digging in
                 # While popped up, the speed cap also drops to base (update_physics)
-                beetle.air_no_traction = not on_board
+                beetle.air_no_traction = not on_board and not _sm_keep
 
                 # TILT DRIVE NERF (2026-07-16): drive force fades once the
                 # body tilts past TILT_DRIVE_START (fraction of 90 deg,
@@ -30599,7 +30631,7 @@ try:
                     # lumbering wind-up to the same top; high = darts off
                     # the line (friction-limited approach, so it shapes
                     # time-to-speed, not the speed itself)
-                    forward_force_mult = speed_mult[slot] * (1.0 + beetle.forward_bonus) * drive_mult * _idst["accel"] / _aml
+                    forward_force_mult = speed_mult[slot] * (1.0 + beetle.forward_bonus) * drive_mult * _sm_drive * _idst["accel"] / _aml
                     beetle.apply_force(move_x * MOVE_FORCE * forward_force_mult, move_z * MOVE_FORCE * forward_force_mult, PHYSICS_TIMESTEP)
                 if p_inputs & INPUT_BACKWARD:
                     # Move backward in facing direction
@@ -39886,6 +39918,7 @@ try:
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
+            physics_params["SLOPE_MOMENTUM"] = window.GUI.slider_float("Slope Momentum (0 old)", physics_params.get("SLOPE_MOMENTUM", 0.5), 0.0, 1.0)
             physics_params["SLOPE_BALL_GRAVITY"] = window.GUI.slider_float("Slope Ball Gravity", physics_params.get("SLOPE_BALL_GRAVITY", 1.0), 0.0, 2.0)
             physics_params["AIRBORNE_DAMPING"] = window.GUI.slider_float("Air Damping", physics_params["AIRBORNE_DAMPING"], 0.2, 0.99)
             physics_params["AIRBORNE_TILT_SPEED"] = window.GUI.slider_float("Air Tilt Speed", physics_params["AIRBORNE_TILT_SPEED"], 4.0, 200.0)

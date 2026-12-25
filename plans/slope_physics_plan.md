@@ -42,7 +42,8 @@ scorpion left claw moved the wrong way; hercules top horn turned around the wron
 rounded to whole voxels. Bodies fine. Left alone: spider fangs (2.4 off), bombardier antennae.
 Tools: shape_audit.py, shape_audit_legs.py, horn_hang.py, shape_fights.py (REAL=0/1/2).
 Fight comparison (shape_fights.py) was still running at this commit.
-NEXT, one at a time: (1) keep the charge when a small gap opens running downhill (shapes do NOT fix
+DONE 2026-12-25, untested in game: SLOPE_MOMENTUM 0.5 (slider, 0 = old) does both below + uphill lowers the top speed.
+Was: (1) keep the charge when a small gap opens running downhill (shapes do NOT fix
 it: still lost in most diagonal runs from the rim), (2) let downhill gravity raise the speed limit.
 
 ## CURRENT (2026-12-25, user's choice after testing round 1): everything is back EXCEPT the feet-past-edge fix. Game code = 3d7fc87
