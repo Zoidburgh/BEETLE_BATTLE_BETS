@@ -4,6 +4,8 @@ Order = suggested. One at a time, user tests each in game, slider or toggle with
 Details and numbers: plans/combat_audit_findings.md. Test scripts: plans/combat_audit_tools/.
 
 ## START HERE (2026-12-25 evening; older sections below stay as background)
+**2026-12-26: speed work PARKED (user: "move onto other tunings now").** Typical frame 20.6 -> ~14 ms. How to test and what is left:
+plans/perf_testing.md. Now: items 6, 7, 9 below (feel). One at a time, slider with the old feel.
 Done and user tested: cheaper webs, shots + webs on real ground, landing bursts + splash (WEAPON_SPLASH 0.25), Slope Momentum 1.0.
 Log 155555 (2 beetles, 350 shots + 500 webs in the pool): 22.5 ms per frame (~44 fps), particles 1.8 ms, no crash.
 1. Network stall: FIXED (asking Steam for the lobby members froze 9-21 ms every 5 s; gone in log 210346).
