@@ -25,6 +25,15 @@ no smoothing on top. Check: no tilt step from the crossing, no lift from a horn 
 Crater test otherwise: beetle clips normal (4.4% deep, 5.0% body); game ran 78% speed (WoW open).
 
 
+## HITS FEEL PREPLANNED (2026-12-25, user) - found offline, one step at a time
+Every hard hit threw the victim up at exactly 20 (glitch guard) = 1.6 voxels, ~1 deg tilt, flat slide back.
+1. DONE, untested in game: HIT_POP_LIMIT 45 (slider "Hit Pop Limit (20 old)"), height grows with the hit.
+2. NEXT if wanted: the body rocks with the hit (high = tips back, low = nose up).
+3. THEN: lose leg grip after a big hit, back as you slow down. Two beetles head-on re-hit every
+   0.1-0.3 s because the legs drive at full power while knocked back. Weakening the drive to 0.35 or
+   wiping only the charge did NOT help; a fixed 0.7 s cut made a 1 s beat. Tools: snap_cycle.py, head_snap.py
+Venom sinking beetles into a flat board: fixed e47f19c (venom_sink.py), flat boards only.
+
 ## SHAPE AUDIT (2026-12-25) - physics legs + horns now measured from the drawn beetle
 Slider "Real Shapes (0 old, 1 feet, 2 all)", default 2. NOT YET TESTED IN GAME.
 Found: back feet 5-7 voxels too far forward on every type but the spider's front pairs; scorpion /

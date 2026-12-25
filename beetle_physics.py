@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -23209,6 +23209,22 @@ def _add_lift_tilt(b, lev_x, lev_z, f, old_pitch, old_roll):
 # stays tiny.
 _pair_tip_blend = {}
 
+def _hit_throw_up(b, up):
+    """HIT POP's upward part. It stopped at MAX_VERTICAL_VELOCITY (20, a guard against
+    glitch launches), which every hard hit reached: all of them rose the same 1.6 voxels
+    while the backward throw kept growing (plans/combat_audit_tools/head_snap.py). A real
+    hit is no glitch: it goes up to HIT_POP_LIMIT, through the same allowance the geyser
+    uses, only until gravity has it back under the guard. 20 = old"""
+    b.vy = max(b.vy, getattr(b, 'ground_vy', 0.0)
+               + min(max(MAX_VERTICAL_VELOCITY, physics_params.get("HIT_POP_LIMIT", 45.0)), up))
+    _over = b.vy - MAX_VERTICAL_VELOCITY
+    if _over > 0.0:
+        _t = _over / max(1.0, physics_params["GRAVITY"]) + 0.05
+        _open = getattr(b, 'launch_vy_timer', 0.0) > 0.0   # never shorten a geyser's launch
+        b.launch_vy_cap = max(b.vy, getattr(b, 'launch_vy_cap', 0.0) if _open else 0.0)
+        b.launch_vy_timer = max(_t, getattr(b, 'launch_vy_timer', 0.0))
+
+
 def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pack=None, surface=None):
     """Handle collision with voxel-perfect detection, pushing, and horn leverage.
 
@@ -26231,8 +26247,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         if getattr(b1, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
                             b1.pending_lift += min(_imp_h * _b1_scale * _ram_pop, _ram_cap)
                         if _hpop > 0.0 and not b1.airborne_h:
-                            b1.vy = max(b1.vy, getattr(b1, 'ground_vy', 0.0) + min(MAX_VERTICAL_VELOCITY,
-                                                   _imp_h * _b1_scale * _brought2 * _hpop * (1.0 + _hup)))
+                            _hit_throw_up(b1, _imp_h * _b1_scale * _brought2 * _hpop * (1.0 + _hup))
                         b1.knockback_timer = _kb_grace
                         b1.knock_dir = (impulse_x / _imp_h, impulse_z / _imp_h)
                         b1.turn_hold_time = 0.0  # a real knock wipes the turn ramp
@@ -26243,8 +26258,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                         if getattr(b2, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
                             b2.pending_lift += min(_imp_h * _b2_scale * _ram_pop, _ram_cap)
                         if _hpop > 0.0 and not b2.airborne_h:
-                            b2.vy = max(b2.vy, getattr(b2, 'ground_vy', 0.0) + min(MAX_VERTICAL_VELOCITY,
-                                                   _imp_h * _b2_scale * _brought1 * _hpop * (1.0 - _hup)))
+                            _hit_throw_up(b2, _imp_h * _b2_scale * _brought1 * _hpop * (1.0 - _hup))
                         b2.knockback_timer = _kb_grace
                         b2.knock_dir = (-impulse_x / _imp_h, -impulse_z / _imp_h)
                         b2.turn_hold_time = 0.0  # a real knock wipes the turn ramp
@@ -27866,6 +27880,7 @@ physics_params = {
     "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
     "AIR_GRIP": 0.0,  # Drive a beetle keeps once knocked/lifted off the ground (fades out by 0.6 voxels up). 1 = old: full drive up to AIR_GRACE_LIFT
     "LAND_FULLY": 1.0,  # Flat arenas: popped beetles come all the way down. 0 = old (hung up to 1 voxel over the floor). No slider: bug fix
+    "HIT_POP_LIMIT": 45.0,  # Fastest a real hit may throw a beetle up. 20 = old: every hard hit rose the same 1.6 voxels
     "HIT_POP": 0.9,  # Real hits also throw the beetle UP: share of the sideways speed it got, more with the horn under it, less on top. 0 = old ram pop
     "HIT_POWER": 2.2,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
     "HIT_GLIDE": 0.6,  # PICTURE ONLY: share of an anti-clip pop still to glide after each step (0.6 = gone in ~4 steps), 0 = off
@@ -39969,6 +39984,7 @@ try:
         physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 2.2), 0.5, 3.0)
         # Real hits throw up as well as back, more with the horn under: 0 = old
         physics_params["HIT_POP"] = window.GUI.slider_float("Hit Pop (0 old)", physics_params.get("HIT_POP", 0.9), 0.0, 2.0)
+        physics_params["HIT_POP_LIMIT"] = window.GUI.slider_float("Hit Pop Limit (20 old)", physics_params.get("HIT_POP_LIMIT", 45.0), 20.0, 60.0)
         # Push power left when knocked off the ground: 0 = none, 1 = old
         physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
