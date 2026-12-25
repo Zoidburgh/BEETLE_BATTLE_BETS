@@ -232,7 +232,10 @@ with the final function names and only `math` + game helpers, so it can be moved
   - TO DO at the start of S2: the grid's own `surf()` tilts hercules' TOP horn, which never pitches (turn + scoop up to 40 u/s off). Use
     `_surface_speed` there and run the old-system baseline again for hercules, or its "wrong way" count is judged by a wrong direction.
     Rhino and stag differ by 0.05-2 on average, mostly the attacker's own up / down speed, which surf() ignores.
-  - For S4: hercules' lower horn DOES rise at ~10 u/s at the touch in walk + scoop, so today's 0.1 lift is lost in the old rule.
+  - Hercules' missing scoop: CAUSE FOUND (not riding, not the floor: he stays level, horn 2 voxels clear). The old lift code (~25569)
+    tells his horns apart by the touch's CURRENT height (under 5, or under 8 far out = lower horn). Raised, the lower horn's tip is
+    above 8, counts as the fixed top horn, speed 0, no lift. With only that check corrected in a scratch copy: walk + scoop 0.13 ->
+    3.16 up (rhino 2.88, stag 3.83), turn + scoop 3.53 -> 4.35. `_surface_speed` already gets it right, so the new rule is not affected.
 - **S2** Push + push-out (3.3, 3.5), grid without spin / tip / lift.
 - **S3** Spin and tip. **S4** Lift and throws. Match today's good throws (walk + scoop) for height first, then compare.
 - **S5** Footing and swing slowdown. Print the charge / spin table per type again.
