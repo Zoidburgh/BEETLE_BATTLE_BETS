@@ -1515,7 +1515,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "AIR_GRIP", "LAND_FULLY", "SLOPE_SPEED", "EDGE_FEET", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -8734,6 +8734,8 @@ floor_height_np = np.full((128, 128), -1000.0, dtype=np.float32)
 # only where floor meets void (terrain_sample / _ground_bilinear / the drawing)
 floor_height_ext_np = np.zeros((128, 128), dtype=np.float32)
 floor_height_ext = ti.field(ti.f32, shape=(128, 128))
+# ...and the same for feet past the edge (terrain_support): a steep edge keeps climbing
+terrain_feet_np = np.zeros((128, 128), dtype=np.float32)
 
 # TERRAIN (slope fundamentals, 2026-12-22): on a terrain arena floor_height_np
 # holds SMOOTH float heights and probes sample them bilinearly. Near any void
@@ -8787,6 +8789,19 @@ def _fit_feet_plane(pts):
     return mh - gx * mx - gz * mz, gx, gz
 
 
+def _ground_past_edge(x, z):
+    """Ground height for a foot past the board edge, as if the arena went on
+    (terrain_feet_np: unmasked, steep edges keep climbing), bilinear."""
+    fx, fz = x + 63.5, z + 63.5
+    i0 = max(0, min(126, int(math.floor(fx))))
+    k0 = max(0, min(126, int(math.floor(fz))))
+    tx = max(0.0, min(1.0, fx - i0))
+    tz = max(0.0, min(1.0, fz - k0))
+    g = terrain_feet_np
+    return float((g[i0, k0] * (1.0 - tx) + g[i0 + 1, k0] * tx) * (1.0 - tz)
+                 + (g[i0, k0 + 1] * (1.0 - tx) + g[i0 + 1, k0 + 1] * tx) * tz)
+
+
 def terrain_support(b):
     """TERRAIN: how the beetle stands, from its REAL FEET (2026-12-22). The
     feet are the type's actual stance (_leg_strut_capsules: 6 legs, the
@@ -8808,7 +8823,16 @@ def terrain_support(b):
     if not any(real):
         b._ts_ok = False
         return None
-    fit = _fit_feet_plane([(ox, oz, h) for (ox, oz), h, r in zip(offs, hs, real) if r])
+    if physics_params.get("EDGE_FEET", 1.0) >= 0.5:
+        # A FOOT PAST THE EDGE keeps reading the ground as if it went on (TILT only: it
+        # holds nothing up, see lift/contact below). Dropped from the fit, the slope the
+        # others read jumped 7-17 deg in one step and the body was pushed out of the
+        # ground: small pops running diagonally up the halfpipe (bombardier: feet 12
+        # out, only 4 of them -> body mid ramp)
+        fit = _fit_feet_plane([(ox, oz, h if r else _ground_past_edge(b.x + ox, b.z + oz))
+                               for (ox, oz), h, r in zip(offs, hs, real)])
+    else:
+        fit = _fit_feet_plane([(ox, oz, h) for (ox, oz), h, r in zip(offs, hs, real) if r])
     if fit is None:
         # too few feet on the floor to fit, or all in a line (edge): the slope at the center,
         # one-sided where a side is void
@@ -9207,7 +9231,7 @@ def _arena_watch_tick(state_name):
 
 def build_floor_height_cache():
     """Build/rebuild the floor height cache (call after arena init or ball mode toggle)"""
-    global floor_cache_ball, bomb_landing_spots, floor_height_np, floor_height_ext_np
+    global floor_cache_ball, bomb_landing_spots, floor_height_np, floor_height_ext_np, terrain_feet_np
     bomb_landing_spots = None  # Arena changed: bomb landing-spot list is stale
     global TERRAIN_ON
     build_floor_height_cache_kernel()
@@ -9227,6 +9251,7 @@ def build_floor_height_cache():
         # the ground continued past the floor's edge (rims: real heights, not averages)
         floor_height_ext_np = simulation.terrain_height_grid(simulation.CURRENT_ARENA, extended=True)
         floor_height_ext.from_numpy(floor_height_ext_np)
+        terrain_feet_np = simulation.terrain_height_grid(simulation.CURRENT_ARENA, extended='feet')
         renderer.terrain_h_ext.from_numpy(floor_height_ext_np)
         renderer.set_terrain_smooth(TERRAIN_SMOOTH_DRAW)
         scan_extra_rows[None] = int(math.ceil(max(0.0, float(_tg[_tg > -500.0].max()))))   # combat scans reach the summit
@@ -27652,6 +27677,7 @@ physics_params = {
     "AIR_SLOW_LIFT": 1.5,  # Lift (daylight under leg tips) that triggers the one-shot speed cut
     "AIR_POP_SLOW": 0.30,  # One-shot horizontal speed cut when crossing AIR_SLOW_LIFT (0.50→0.30 2026-07-17 — the ramping NERF_SPEED_CUT now covers gradual slowdown, the one-shot cliff can be gentler)
     "LEG_SPEED_LIMIT": 19.0,  # Drawing only: leg cycle speed levels off toward this when running fast (60 = old, no limit)
+    "EDGE_FEET": 1.0,  # TERRAIN arenas: a foot past the board edge still counts for the body's tilt, as if the ground went on. 0 = old (dropped at once = tilt jump)
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
@@ -39544,6 +39570,7 @@ try:
             physics_params["AIR_FRICTION"] = window.GUI.slider_float("Air Friction", physics_params["AIR_FRICTION"], 0.88, 1.0)
             physics_params["LEG_SPEED_LIMIT"] = window.GUI.slider_float("Leg Speed Limit (60 old)", physics_params.get("LEG_SPEED_LIMIT", 19.0), 12.0, 60.0)
             physics_params["SLOPE_SPEED"] = window.GUI.slider_float("Slope Speed / Hops (0 old)", physics_params.get("SLOPE_SPEED", 1.0), 0.0, 1.0)
+            physics_params["EDGE_FEET"] = float(window.GUI.slider_int("Feet Past Edge (1 on, 0 old)", int(physics_params.get("EDGE_FEET", 1.0)), 0, 1))
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)

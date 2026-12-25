@@ -41,6 +41,16 @@ rhino full charge, let go / reverse at z 31-36: 17-18 steps thrown -> 0 (old fee
 Still different from old: going over the TOP of the wall at full charge keeps the climb (vy 12 instead of -2), and full-charge
 turns on the wall are still partly counted as thrown (~3-20 steps). Ask the user before changing: a real halfpipe launches you.
 
+**Feet past the edge BUILT 2026-12-25 (user, bombardier: "when i run diagonal up steep half pipe i do some micro pop ups"), awaiting
+retest: switch EDGE_FEET (1 on, 0 old).** A foot over the edge was dropped from the tilt fit = tilt jump 7-18 deg in one step, body
+pushed out up to 1.2. The bombardier's feet reach 12 out and only 4 count, so it happened with the body mid ramp. Now that foot reads the
+ground as if it went on (terrain_feet_np; halfpipe wall keeps climbing, no shelf). TILT ONLY: it holds nothing up; center past the edge =
+old edge code, untouched. edge_feet_tilt.py: jumps > 4 deg 0 on all 8 arenas (old up to 418). climb_edge_feet.py halfpipe: hard pushes
+70 -> 4. Watch: at the moment the center leaves the board the tilt target now shifts 0-8 deg on average (p90 15; was ~0), the settle spring takes it.
+TEST PITFALL: the horn segments are cached per physics_frame - a sim must advance ns['physics_frame'] or the horn check uses a stale
+horn (tilted the nose DOWN). run_up*.py had this; the legs-on-slope fix was re-measured without it: no-grip steps 243 -> 10, holds.
+horn_handover.py still has it: re-measure before trusting its numbers again.
+
 ## Build now, in this order (one commit + one user test each; flat arenas must stay step-for-step identical)
 1. **Low-ground clamp (code).** beetle_collision MIN_Y = 0.5: any touching beetle under y 0.5 is set to 0.5 with vy = 0. Ground goes to
    -2 on crater, dunes, saddle: there every contact lifts the beetle ~1 voxel and kills its hit pop. Use the beetle's own floor.

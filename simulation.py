@@ -1207,7 +1207,8 @@ def _hex_edge_dist(X, Z, r):
 
 def terrain_height_grid(name=None, extended=False):
     """(128, 128) float32 world floor heights for a TERRAIN arena (-1000 = no
-    floor), or None for flat arenas. Cell (i, k) center = (i - 63.5, k - 63.5)."""
+    floor), or None for flat arenas. Cell (i, k) center = (i - 63.5, k - 63.5).
+    extended=True: unmasked; 'feet': unmasked and a steep edge keeps climbing."""
     import numpy as _np
     name = name or CURRENT_ARENA
     a = ARENAS.get(name, {})
@@ -1307,6 +1308,11 @@ def terrain_height_grid(name=None, extended=False):
         dip = 0.8 * (_smooth01(1.0 - _np.abs(Z - 14.0) / 10.0) + _smooth01(1.0 - _np.abs(Z + 14.0) / 10.0))
         h = spine * (1.0 - _np.clip(dip, 0.0, 0.8))
     h = _np.clip(h, TERRAIN_MIN_H, TERRAIN_MAX_H)
+    if extended == 'feet' and a['terrain'] == 'halfpipe':
+        # past the top edge the wall goes on at the angle it ends with (the plain map
+        # levels off = a shelf: feet past the edge leaned the beetle too flat)
+        over = _np.maximum(0.0, (_np.abs(Z) - 10.0) / (apo - 10.0) - 1.0)
+        h = h + _np.where(Z > 0.0, 18.0, 8.0) * 3.0 * over
     if extended:
         # UNMASKED: the arena's ground continued past the floor's edge. Used only
         # where floor meets void (rim heights = the real surface there instead of

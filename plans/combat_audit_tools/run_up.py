@@ -15,7 +15,7 @@ def clear(b,X):
     h=(E[i0,k0]*(1-tx)+E[i0+1,k0]*tx)*(1-tz)+(E[i0,k0+1]*(1-tx)+E[i0+1,k0+1]*tx)*tz; ok=M[i0,k0]>-500
     return float((b.y+y-h)[ok].min()) if ok.any() else 99.
 
-P['SLOPE_SPEED']=KK; ns['floor_height_np']=np.array(sn['terrain_height_grid'](AR),float); ns['floor_height_ext_np']=np.array(sn['terrain_height_grid'](AR,extended=True),float); ns['TERRAIN_ON']=True; ns['PHYSICS_TIMESTEP']=DT
+P['SLOPE_SPEED']=KK; ns['floor_height_np']=np.array(sn['terrain_height_grid'](AR),float); ns['floor_height_ext_np']=np.array(sn['terrain_height_grid'](AR,extended=True),float); ns['terrain_feet_np']=np.array(sn['terrain_height_grid'](AR,extended='feet'),float); ns['TERRAIN_ON']=True; ns['PHYSICS_TIMESTEP']=DT
 rng=np.random.default_rng(3); A=[];ty={'rhino':0,'stag':1,'hercules':2}
 for n in range(30):
     t=list(G)[n%3]; r=(1.571 if n%2 else -1.571)+rng.uniform(-.7,.7); ch=(0.,ns['BEETLE_TYPE_STATS'][ty[t]]['charge'])[n//3%2]; w=rng.uniform(-1.,1.)
@@ -25,7 +25,7 @@ for n in range(30):
         if s>60: b.rotation+=w*1.5*DT
         if s%50<38:
             f=ns['MOVE_FORCE']*acc*(1+ch)*(0. if b.airborne_h else 1.)*(ns['_air_grip'](b)); b.forward_bonus=ch; b.apply_force(math.cos(b.rotation)*f,math.sin(b.rotation)*f,DT)
-        b.update_physics(DT); ns.update(_tb=b,slot=0,floor_y_by_slot=[0.]*4); exec(BL,ns); fy=ns['floor_y_by_slot'][0]
+        ns['physics_frame']=ns.get('physics_frame',0)+1; b.update_physics(DT); ns.update(_tb=b,slot=0,floor_y_by_slot=[0.]*4); exec(BL,ns); fy=ns['floor_y_by_slot'][0]
         if fy<-100 or math.hypot(b.x,b.z)>36 or not b._ts_ok: break
         sf=b._slope_follow_prev; hit=math.hypot(b.pitch-sf[0],b.roll-sf[1]) if sf else 0.; body,horn=clear(b,G[t][0]),clear(b,G[t][1]); low=min(body,horn) if hit>CAP else body
         b._y_above_low=b.y-(fy+low); b.air_gap=max(0.,low-.5); gr=ns.get('_ground_rise'); b.ground_vy=gr(b) if b.air_gap<=1. else 0.; ns['_update_feet_off'](b,True)
