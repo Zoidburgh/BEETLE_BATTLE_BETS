@@ -2,7 +2,7 @@
 # Run from repo root: python plans/combat_audit_tools/hit_tip_check.py
 import sys; sys.argv=['x','rhino']
 exec(open('plans/combat_audit_tools/hit_grid.py').read().split("if __name__=='__main__'")[0])
-P['NEW_FOOTING']=0.; hit=ns['beetle_hit']; bad=0; leg=[0]*8+[1]
+P['NEW_FOOTING']=0.; ns['_move_apart']=lambda *a,**k:None; hit=ns['beetle_hit']; bad=0; leg=[0]*8+[1]
 print('ONE HIT, rhino at walking speed 12.5 into the middle of a standing rhino. lean = speed of its top along the push, rad/s')
 for h in(9,6,4,2,1):
     row=[]

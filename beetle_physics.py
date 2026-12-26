@@ -23952,6 +23952,150 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0):
             b.hit_rock = True            # rocks once and comes back level (recovery rules unchanged)
 
 
+_shell_cache = {}
+
+
+def _shell_parts(b):
+    """_drawn_parts without the voxels that have all six neighbours: they cannot be the first to touch."""
+    k = _drawn_shape_key(b)
+    out = _shell_cache.get(k)
+    if out is None:
+        out = []
+        for name, vox in _drawn_parts(b):
+            have = {tuple(v) for v in np.rint(vox).astype(int).tolist()}
+            keep = [any((x + i, y + j, z + n) not in have for i, j, n in
+                        ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)))
+                    for x, y, z in np.rint(vox).astype(int).tolist()]
+            out.append((name, np.unique(vox[np.array(keep)], axis=0)))
+        _shell_cache[k] = out
+    return out
+
+
+def _placed_voxels(b):
+    """The drawn outer voxels of beetle b where they are now (world): turned, put on whole voxels like the drawing does,
+    then moved to the beetle's exact place. Same joints as _surface_speed."""
+    m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
+    out = []
+    for name, vox in _shell_parts(b):
+        px, py, joints, dip = _part_joints(b, name)
+        rest = (px, py, 0.0)
+        lift = (0.0, dip * joints[0][1], 0.0) if dip else (0.0, 0.0, 0.0)
+        g = m @ _turns(*((axis, angle) for axis, angle, _r in joints))
+        out.append((vox - rest) @ g.T + m @ np.add(rest, lift))
+    return np.rint(np.vstack(out)) + (b.x, math.floor(b.y), b.z)
+
+
+def _turns(*joints):
+    """One matrix for a chain of turns given inside out (same turns as _turn_about)."""
+    g = np.eye(3)
+    for axis, angle in joints:
+        c, s = math.cos(angle), math.sin(angle)
+        g = np.array(((c, 0, -s), (0, 1, 0), (s, 0, c)) if axis == 'y' else
+                     ((c, -s, 0), (s, c, 0), (0, 0, 1)) if axis == 'z' else
+                     ((1, 0, 0), (0, c, -s), (0, s, c)), dtype=float) @ g
+    return g
+
+
+def _way_out(b1, b2, ang):
+    """The shortest way to move two beetles apart until no drawn voxels share space: (direction for b1, distance) or
+    None. ang = where to start looking (flat angle of the touched surface). Flat ways, and up / down at double cost: a
+    horn really under or on top of them must not be shoved out through the whole beetle."""
+    a, b = _placed_voxels(b1), _placed_voxels(b2)
+    lo, hi = np.maximum(a.min(0), b.min(0)) - 2.5, np.minimum(a.max(0), b.max(0)) + 2.5
+    a, b = a[((a >= lo) & (a <= hi)).all(1)], b[((b >= lo) & (b <= hi)).all(1)]
+    if len(a) == 0 or len(b) == 0:
+        return None
+    q = (a * a).sum(1)[:, None] + (b * b).sum(1)[None, :] - 2.0 * (a @ b.T)
+    if q.min() >= 0.81:                      # 0.9 apart = side by side
+        return None
+    t16 = ang + np.arange(16) * (math.pi / 8.0)
+    ways = np.vstack((np.stack((np.cos(t16), np.zeros(16), np.sin(t16)), 1), ((0.0, 1.0, 0.0), (0.0, -1.0, 0.0))))
+    for near, far in ((3.6, 1.0), (9.0, 1e9)):   # near voxels settle a way up to 1.0; deeper: look further (~2 voxels, the rest next step)
+        ia, ib = np.nonzero(q < near)
+        d = a[ia] - b[ib]
+        al = d @ ways.T
+        h = al * al - ((d * d).sum(1)[:, None] - 0.81)   # each voxel pair blocks a stretch of the way
+        root = np.sqrt(np.maximum(h, 0.0))
+        start = np.where(h > 0.0, -al - root, 1e9)
+        end = root - al
+        t = np.zeros(18)
+        for _ in range(12):                  # jump from end to end, all ways at once
+            block = (start < t + 1e-6) & (end > t + 1e-6)
+            if not block.any():
+                break
+            t = np.maximum(t, np.where(block, end, 0.0).max(0))
+        cost = np.where(t > 0.0, t, 1e9)
+        cost[16:] *= 2.0
+        k = int(np.argmin(np.round(cost, 6)))
+        if cost[k] <= far:
+            break
+    return None if cost[k] > 1e8 else (ways[k], float(t[k]))
+
+
+def _horn_crossed(b1, b2):
+    """Horns that went THROUGH each other between two steps (no touch was ever seen): a surface row for beetle_hit, or
+    None. The sign test of beetle_collision's HORN CROSSING DETECTOR; the answer is an ordinary hit."""
+    if (b1.horn_type not in _CROSSING_TYPES or b2.horn_type not in _CROSSING_TYPES
+            or (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 >= 2025.0):
+        return None
+    now1, now2 = _pair_horn_segments(b1), _pair_horn_segments(b2)
+    k1, k2 = _slot_of(b1), _slot_of(b2)
+    prev = horn_cross_prev_segs.get((k1, k2))
+    horn_cross_prev_segs[(k1, k2)] = (physics_frame, now1, now2)
+    found = None
+    for i, sa in enumerate(now1):
+        ax, ay, az = sa[3] - sa[0], sa[4] - sa[1], sa[5] - sa[2]
+        la = math.sqrt(ax * ax + ay * ay + az * az)
+        for j, sb in enumerate(now2):
+            bx, by, bz = sb[3] - sb[0], sb[4] - sb[1], sb[5] - sb[2]
+            lb = math.sqrt(bx * bx + by * by + bz * bz)
+            nx, ny, nz = ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
+            nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+            key = (k1, k2, i, j)
+            if nl < 0.15 * la * lb or la < 0.5 or lb < 0.5:
+                horn_cross_sign_prev.pop(key, None)
+                continue
+            now = ((sb[0] - sa[0]) * nx + (sb[1] - sa[1]) * ny + (sb[2] - sa[2]) * nz) / nl
+            was = horn_cross_sign_prev.get(key)
+            horn_cross_sign_prev[key] = (physics_frame, now)
+            if (was is None or was[0] != physics_frame - 1 or was[1] * now >= 0.0
+                    or abs(was[1]) + abs(now) < 1.2):
+                continue
+            res = closest_points_between_segments(*sa, *sb)
+            if res[8] > 4.0 or not (0.02 < res[6] < 0.98 and 0.02 < res[7] < 0.98):
+                continue
+            if found is None or abs(now) < found[0]:
+                sg = -1.0 if was[1] > 0.0 else 1.0     # out of b2, toward the side b1 came from
+                found = (abs(now), sg * nx / nl, sg * ny / nl, sg * nz / nl, res, i, j, was[1] / (was[1] - now))
+    if (found is None or prev is None or prev[0] != physics_frame - 1
+            or not _crossing_is_real(b1, b2, k1, k2, prev, now1, now2, *found[5:8])):
+        return None
+    res = found[4]
+    return (0.5 * (res[0] + res[3]), 0.5 * (res[1] + res[4]), 0.5 * (res[2] + res[5]), 1.0,
+            found[1], found[2], found[3], found[0] + 0.9)
+
+
+def _move_apart(b1, b2, way, f1, f2, params, ang=0.0):
+    """ANTI-CLIPPING ONLY: out of each other the shortest way, the lighter and the not braced one yields more. No speed,
+    spin or tip. Up / down only the upper one moves (the floor is under the other)."""
+    if way is None:
+        way = _way_out(b1, b2, ang)
+        if way is None:
+            return
+    (dx, dy, dz), depth = way
+    if dy > 0.5:
+        b1.y += depth
+    elif dy < -0.5:
+        b2.y += depth
+    else:
+        w1, w2 = (1.0 - f1) * _hit_weight(b2), (1.0 - f2) * _hit_weight(b1)
+        a1, a2 = depth * w1 / (w1 + w2), depth * w2 / (w1 + w2)
+        b1.x += float(dx) * a1
+        b1.z += float(dz) * a1
+        b2.x -= float(dx) * a2
+        b2.z -= float(dz) * a2
+
+
 def beetle_hit(b1, b2, params, pack=None, surface=None):
     """One physical hit between two beetles. Called every step for every close pair; pack / surface = None: no touch.
 
@@ -23959,11 +24103,16 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     How fast the two touching bits close in decides the hit, the weight behind them how hard it is. The hit is as big as
     it takes to stop them closing in, so it settles by itself: a long touch is a shove, a short one a smack.
     One hit, one place, one direction: push, spin, tip and lift all come out of it. Footing = S5."""
+    crossed = False
     if surface is None or surface[3] < 0.5:
-        return
+        surface = _horn_crossed(b1, b2)      # nothing touches NOW: did the horns jump through each other?
+        if surface is None:
+            return
+        crossed = True
     nx, ny, nz = float(surface[4]), float(surface[5]), float(surface[6])
     nl = math.sqrt(nx * nx + ny * ny + nz * nz)
     if not nl >= 0.05:                       # (also when it could not be measured) touching in two places that cancel out: no direction to push in
+        _move_apart(b1, b2, None, 0.0, 0.0, params)
         return
     nx, ny, nz = nx / nl, ny / nl, nz / nl
     cx, cy, cz = float(surface[0]), float(surface[1]), float(surface[2])
@@ -24042,15 +24191,13 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
                     b.horn_engagement = max(getattr(b, 'horn_engagement', 0.0), stop)
                     b.in_horn_collision = True
 
-    # ANTI-CLIPPING ONLY: apart by what really overlaps, the lighter one yields more. No speed, spin or tip
-    depth, nf = float(surface[7]), math.sqrt(nx * nx + nz * nz)
-    if depth > 0.0 and nf * nl > 0.05:
-        w1, w2 = (1.0 - f1) * m2, (1.0 - f2) * m1    # the lighter and the not braced one yields more
-        a1, a2 = depth * w1 / (w1 + w2) / nf, depth * w2 / (w1 + w2) / nf
-        b1.x += nx * a1
-        b1.z += nz * a1
-        b2.x -= nx * a2
-        b2.z -= nz * a2
+    if crossed:                              # back to the side it came from
+        nf = math.sqrt(nx * nx + nz * nz)
+        way = (((nx / nf, 0.0, nz / nf), float(surface[7]) / max(0.5, nf)) if nf > 0.2 else None)
+        if way is not None:
+            _move_apart(b1, b2, way, f1, f2, params)
+    else:
+        _move_apart(b1, b2, None, f1, f2, params, math.atan2(nz, nx))
 
 
 def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pack=None, surface=None):

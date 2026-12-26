@@ -321,7 +321,11 @@ with the final function names and only `math` + game helpers, so it can be moved
 - Tune first: Hit Strength, Throw Height, Lift Tip, Bracing. Leave alone unless something is wrong: Spin, Turn Slip (user likes turning), Tip, Swing Slowdown, Lift Hook.
 - After tuning: fix the values nobody needed to touch in the code and drop their sliders; try one Lift slider for Throw Height + Lift Tip if their ratio stays put.
 ### Still missing in the new rule (2026-12-26)
-1. Sticking together / overlap. 2. Fast horns passing through each other between two steps (old rule: crossing detector, not in the new one).
+1. + 2. DONE 2026-12-26. User: staying in contact is fine, CLIPPING was the issue. Cause: the grid cannot see voxels already inside the other beetle, so the
+overlap often read 0, and the push went along the averaged direction (2-10 voxels) instead of the shortest way (~0.6). Now `_way_out` places the drawn voxels of
+both and moves them apart the shortest way (up / down only when really under / on top). ~1.1 ms per touching pair: watch it with 4 beetles.
+`hit_clip_check.py`, touching steps clearly inside each other / with 5+ voxel pairs: old game 51 / 2.9%, before 55 / 3.6%, now 43 / 1.3% (before each step's push).
+Crossed horns: `_horn_crossed`, the old detector's test, answered by an ordinary hit.
 3. Back landing. 4. Swing slowdown for scorpion tail, spider and bombardier aim (they read horn_burial, the new rule does not set it).
 5. All 8 types, slopes, edges, 3-4 beetles, ball matches. 6. Weak butt / side lifts. 7. Online switch. 8. Remove the old rules and sliders (G4).
 
