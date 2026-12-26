@@ -6446,16 +6446,18 @@ def tick_blast_waves(dt):
 # A blast on the new hit rule, right at the bomb: push away and up (speed of a rhino), and how much of a plain push's tipping / turning
 BLAST_HIT = (78.0, 32.0, 1.0, 0.5)      # (as far and as much tilt as the old blast, plans/combat_audit_tools/blast_check.py)
 BLAST_BALL = (60.0, 50.0)      # the same for a ball of weight 0.3
+BOMB_POWER, MINE_POWER = 1.3, 2.0       # times all of that, on everything (user 2026-12-27: bomb +30%, mines +100%)
 
 
 def _blast_hit(b, bx, by, bz, f, vert, size, params):
     """The wave pushes the side of b that faces the blast, away from it and up: one hit like any other (_hit_apply), so weight, turning,
     tipping and sliding come out of it. f = strength here 0..1, vert = b above (+1) / below (-1) the blast, size = 1 for the bomb."""
+    power = BOMB_POWER if size >= 1.0 else MINE_POWER
     lift = 1.0 + (0.8 if vert > 0.0 else 1.6) * vert           # above it: thrown higher, right below: pressed down
     if b.horn_type == "ball":
         dx, dz = b.x - bx, b.z - bz
         d = max(0.5, math.hypot(dx, dz))
-        k = f * math.sqrt(size) * 0.3 / _ball_facts(b, params)[0]      # (root: a mine is meant to send a ball or the bomb flying)
+        k = power * f * math.sqrt(size) * 0.3 / _ball_facts(b, params)[0]      # (root: a mine is meant to send a ball or the bomb flying)
         b.vx, b.vz, b.vy = b.vx + dx / d * BLAST_BALL[0] * k, b.vz + dz / d * BLAST_BALL[0] * k, b.vy + BLAST_BALL[1] * lift * k
         b.on_ground = False
         _ball_squash(b, (dx / d, 0.0, dz / d), BLAST_BALL[0] * k)
@@ -6470,7 +6472,7 @@ def _blast_hit(b, bx, by, bz, f, vert, size, params):
         dx, dz = b.x - bx + 1e-3 * math.cos(b.rotation), b.z - bz + 1e-3 * math.sin(b.rotation)
         d = math.hypot(dx, dz)
     push, up, tip, spin = BLAST_HIT
-    push, up, m = push * f * size, up * f * size * lift, _ground_frame(b)
+    push, up, m = push * f * size * power, up * f * size * power * lift, _ground_frame(b)
     q = _hit_side(b, _hit_weight(b), x, y, z, 0.0, m)
     _hit_apply(None, q, *(-p for p in _into(m, dx / d * push, up, dz / d * push)), spin, tip, params, boost=(0.0, 0.0))
 
