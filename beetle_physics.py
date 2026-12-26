@@ -3031,7 +3031,10 @@ DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
 SPAWN_WIND = (40.0, 8.0)          # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
-SPAWN_WIND_LEAD = 0.5             # ... it blows this long before the drop starts: the drop itself (0.53 s) is too short to clear the spot
+SPAWN_WIND_LEAD = 1.3             # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
+SPAWN_WIND_START = 0.2            # strength at the start (1 = just before the gust)
+SPAWN_WIND_GUST = 2.2             # the gust that ends it, right before the beetle is let go: the biggest push. No wind during the fall
+SPAWN_WIND_GUST_TIME = 0.25
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
 DOWNWASH_DUST_INTERVAL = 0.033    # ~30Hz spawn rate for continuous stream
 DOWNWASH_DUST_COUNT = 27          # Particles per burst (overlapping = continuous look)
@@ -24591,6 +24594,19 @@ def _wind_starts(slot, x, z):
     downwash_dust_timer[slot] = downwash_fade_timer[slot] = 0.0
 
 
+def _spawn_wind_step(slot, dt):
+    """New hit system: how strong the wind blows this step that clears the landing spot of slot. Builds up while the beetle still hangs up
+    there, ends in one gust, and is over when it is let go. The push and the dust both use this one number."""
+    if not (assembling[slot] or hovering[slot]):
+        downwash_active[slot] = False
+        return 0.0
+    left = respawn_timers[slot] if assembling[slot] else HOVER_DURATION - hover_timer[slot]
+    if left <= SPAWN_WIND_GUST_TIME:
+        return SPAWN_WIND_GUST
+    p = 1.0 - (left - SPAWN_WIND_GUST_TIME) / (SPAWN_WIND_LEAD - SPAWN_WIND_GUST_TIME)
+    return SPAWN_WIND_START + (1.0 - SPAWN_WIND_START) * min(1.0, max(0.0, p)) ** 2
+
+
 def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0), others=()):
     """Give both beetles their half of the hit (jx, jy, jz) (that way for the first, against it for the second; None = no
     beetle there: a ball, see ball_hit). boost: how much of Throw Height / Lift Tip each one gets, see _lift_boost."""
@@ -35129,6 +35145,21 @@ try:
         for slot in range(active_player_count):
             if not downwash_active[slot]:
                 continue
+            if _new_hits_on():
+                _wind_now = _spawn_wind_step(slot, PHYSICS_TIMESTEP)
+                if _wind_now <= 0.0:
+                    continue
+                if _wind_now > 1.0 and downwash_strength[slot] <= 1.0:
+                    spawn_downwash_landing_burst(downwash_x[slot], downwash_z[slot])     # the gust starts
+                downwash_strength[slot] = _wind_now
+                downwash_dust_timer[slot] += PHYSICS_TIMESTEP
+                if downwash_dust_timer[slot] >= DOWNWASH_DUST_INTERVAL:
+                    downwash_dust_timer[slot] -= DOWNWASH_DUST_INTERVAL
+                    # wider and faster with the strength (1 = as wide as the wind reaches), above that denser
+                    for _ in range(1 + int(_wind_now + 0.35)):
+                        spawn_downwash_dust(downwash_x[slot], downwash_z[slot], min(1.0, _wind_now))
+                _downwash_push_others(slot, _wind_now)
+                continue
             if downwash_fade_timer[slot] > 0:
                 # Post-landing fade: ramp down push strength then deactivate
                 downwash_fade_timer[slot] -= PHYSICS_TIMESTEP
@@ -35136,13 +35167,6 @@ try:
                     downwash_active[slot] = False
                 else:
                     _downwash_push_others(slot, downwash_fade_timer[slot] / DOWNWASH_FADE_TIME)
-            elif not beetles[slot].active and assembling[slot]:
-                # Not there yet: the wind already clears its spot (_wind_starts)
-                downwash_dust_timer[slot] += PHYSICS_TIMESTEP
-                if downwash_dust_timer[slot] >= DOWNWASH_DUST_INTERVAL:
-                    downwash_dust_timer[slot] -= DOWNWASH_DUST_INTERVAL
-                    spawn_downwash_dust(downwash_x[slot], downwash_z[slot], 0.3)
-                _downwash_push_others(slot, 1.0)
             elif beetles[slot].active and not beetles[slot].on_ground:
                 # Beetle still airborne - stream dust and apply push. The gust
                 # stays on the SPAWN SPOT (anchored) — shoving the dropper can't

@@ -37,8 +37,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] EXPLOSIONS (bomb + mines) on the new hit rule (2026-12-27), confirm in play: one push on the side that faces the blast (`_blast_hit`, BLAST_HIT / BLAST_BALL), so it turns you and ball weight
       counts; no separate shove afterwards. Matched to the old distances, then bomb +30%, mines +100% (user, `BOMB_POWER` / `MINE_POWER`); user 2026-12-27: "things are good". A blast on the floor no longer presses you down. `blast_check.py`, `blast_ball_check.py`. Other hazards: section 2.
 - [ ] COMING BACK after dying (user 2026-12-27), confirm in play: once assembled it just falls with gravity, full control like any beetle in the air, no pin; landing on somebody is fine and
-      uses the normal back landing (user: that was fine, leave it). The wind is moving air on the new rule (`_wind_push`, `SPAWN_WIND`), blows along the ground below it, starts 0.5 s before
-      the drop. TRIED AND REJECTED: nothing may lift it / who is in the way moves aside = slammed to the floor. Left in the simulator: landing half on someone it can still come up 1-5
+      uses the normal back landing (user: that was fine, leave it). The wind is moving air on the new rule (`_wind_push`, `SPAWN_WIND`):
+      starts 1.3 s before the drop, builds up, ends in one gust right before it is let go, none during the fall; the dust follows the same number (`_spawn_wind_step`). TRIED AND REJECTED: nothing may lift it / who is in the way moves aside = slammed to the floor. Left in the simulator: landing half on someone it can still come up 1-5
       voxels: it tips, its low side reaches the floor, nothing stops the tipping there and it levers itself up. A floor that holds that side brought it to ~1, but changes ALL back
       landings (stays up there longer), so not in; only if the user still sees it. `spawn_drop_check.py`. Seen on the way: TRI-PAD's ghost forms at the landing spot, but the beetle
       then flies in from the middle (`_hover_arena` lacks it).
