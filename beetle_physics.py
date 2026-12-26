@@ -24016,9 +24016,8 @@ def _placed_voxels(b, exact=False):
         lift = (0.0, dip * joints[0][1], 0.0) if dip else (0.0, 0.0, 0.0)
         g = m @ _turns(*((axis, angle) for axis, angle, _r in joints))
         out.append((vox - rest) @ g.T + m @ np.add(rest, lift))
-    if exact:
-        return np.vstack(out) + (b.x, b.y, b.z)
-    return np.rint(np.vstack(out)) + (b.x, math.floor(b.y), b.z)
+    v = np.vstack(out)
+    return (v if exact else np.rint(v)) + (b.x, b.y, b.z)   # (exact height too: that is where it is drawn)
 
 
 def _turns(*joints):
@@ -24042,12 +24041,23 @@ def _touch_direction(b1, b2):
     a, b = a[((a >= lo) & (a <= hi)).all(1)], b[((b >= lo) & (b <= hi)).all(1)]
     if len(a) == 0 or len(b) == 0:
         return None
-    q = (a * a).sum(1)[:, None] + (b * b).sum(1)[None, :] - 2.0 * (a @ b.T)
-    ia, ib = np.nonzero(q < 9.0)
-    if len(ia) == 0:
+    near = []
+    ca, cb = ((v - lo) // 3.0 for v in (a, b))    # only bits with the other one within a block of 3: lying on it is a big area
+    n = ((hi - lo) // 3.0).astype(int) + 3
+    for v, own, other in ((a, ca, cb), (b, cb, ca)):
+        full = np.zeros(n, dtype=bool)
+        full[tuple(other.astype(int).T + 1)] = True
+        for ax in range(3):
+            f = np.moveaxis(full, ax, 0)
+            f[1:-1] |= f[:-2].copy() | f[2:].copy()
+        near.append(v[full[tuple(own.astype(int).T + 1)]])
+    na, nb = near
+    q = (na * na).sum(1)[:, None] + (nb * nb).sum(1)[None, :] - 2.0 * (na @ nb.T)
+    w = np.maximum(0.0, 9.0 - q) ** 3
+    total = float(w.sum())
+    if not total > 0.0:
         return None
-    w = (9.0 - q[ia, ib]) ** 3
-    c = (w[:, None] * (a[ia] + b[ib])).sum(0) / (2.0 * w.sum())
+    c = (w.sum(1) @ na + w.sum(0) @ nb) / (2.0 * total)
     wa = np.maximum(0.0, 25.0 - ((a - c) ** 2).sum(1)) ** 2
     wb = np.maximum(0.0, 25.0 - ((b - c) ** 2).sum(1)) ** 2
     n = (wa[:, None] * a).sum(0) / max(1e-9, wa.sum()) - (wb[:, None] * b).sum(0) / max(1e-9, wb.sum())
@@ -24091,28 +24101,50 @@ def _on_a_back(b):
 
 def _way_out(b1, b2, ang, on=0):
     """The shortest way to move two beetles apart until no drawn voxels share space: (direction for b1, distance) or
-    None. ang = where to start looking (flat angle of the touched surface). Flat ways, and up / down at double cost: a
+    None. Voxels are full cubes: 1 apart along some axis. (All beetles are drawn into one grid. With round ones, 0.9 apart, two
+    voxels often fell into the same cell and one beetle wiped bits off the other.) ang = where to start looking (flat angle of the touched surface). Flat ways, and up / down at double cost: a
     horn really under or on top of them must not be shoved out through the whole beetle. One that lies ON the other goes
     up first: legs sit in the bumps of a shell, and sideways out of a bump is back to where it came from."""
     pa, pb = _placed_voxels(b1), _placed_voxels(b2)
     lo, hi = np.maximum(pa.min(0), pb.min(0)), np.minimum(pa.max(0), pb.max(0))
+    if (lo > hi + 1.0).any():
+        return None
     t16 = ang + np.arange(16) * (math.pi / 8.0)
     ways = np.vstack((np.stack((np.cos(t16), np.zeros(16), np.sin(t16)), 1), ((0.0, 1.0, 0.0), (0.0, -1.0, 0.0))))
+    # Drawn voxels sit on whole places, so all that counts is WHICH offsets between a voxel of b1 and one of b2 exist: look
+    # those up. (Going through all voxel pairs took 20 - 30 ms when they were deep in each other: the frame drops)
+    off = np.array((b1.x - b2.x, b1.y - b2.y, b1.z - b2.z))
+    ka = np.rint(pa - (b1.x, b1.y, b1.z)).astype(np.int64)
+    kb = np.rint(pb - (b2.x, b2.y, b2.z)).astype(np.int64)
+    low = ka.min(0) - 10
+    size = ka.max(0) + 11 - low
+    there = np.zeros(int(size[0] * size[1] * size[2]), dtype=bool)
+    step = np.array((size[1] * size[2], size[2], 1))
+    there[(ka - low) @ step] = True
+    c = np.rint(-off).astype(np.int64)       # about this offset puts them on the same spot
+    kb += c - low
+    kb_in = ((kb >= 9) & (kb < size - 9)).all(1)   # (the edge of the table is empty: 10 wide, looked up at most 8 away)
     for reach in (1.0, 2.0, 7.0):            # a way this long is only blocked by voxels this near: most are short, look further only then
-        a = pa[((pa >= lo - reach - 1.0) & (pa <= hi + reach + 1.0)).all(1)]
-        b = pb[((pb >= lo - reach - 1.0) & (pb <= hi + reach + 1.0)).all(1)]
-        if len(a) == 0 or len(b) == 0:
+        b = kb[kb_in & ((pb >= lo - reach - 1.0) & (pb <= hi + reach + 1.0)).all(1)]
+        far = int(reach + 1.9)
+        n = np.arange(-far, far + 1)
+        kx, ky, kz = (q.ravel() for q in np.meshgrid(n, (-1, 0, 1), n))
+        k = np.concatenate((np.stack((kx, ky, kz), 1),                          # flat ways: voxels at about the same height
+                            np.array([(x, y, z) for x in (-1, 0, 1) for z in (-1, 0, 1) for y in n if abs(y) > 1])))
+        d = k + (c + off)
+        near = (abs(d) < (reach + 1.0, 1.0, reach + 1.0)).all(1) | (abs(d) < (1.0, reach + 1.0, 1.0)).all(1)
+        k, d = k[near], d[near]
+        d = d[there[(b @ step)[:, None] + (k @ step)[None, :]].any(0)]
+        if not (abs(d) < 1.0 - 1e-6).all(1).any():
             return None
-        q = (a * a).sum(1)[:, None] + (b * b).sum(1)[None, :] - 2.0 * (a @ b.T)
-        if q.min() >= 0.81:                  # 0.9 apart = side by side
-            return None
-        ia, ib = np.nonzero(q < (reach + 0.9) ** 2)
-        d = a[ia] - b[ib]
-        al = d @ ways.T
-        h = al * al - ((d * d).sum(1)[:, None] - 0.81)   # each voxel pair blocks a stretch of the way
-        root = np.sqrt(np.maximum(h, 0.0))
-        start = np.where(h > 0.0, -al - root, 1e9)
-        end = root - al
+        # each offset blocks a stretch of a way: where it is less than 1 along all three axes at once
+        with np.errstate(divide='ignore', invalid='ignore'):
+            e1, e2 = (-1.0 - d[:, None, :]) / ways[None], (1.0 - d[:, None, :]) / ways[None]
+        flat = abs(ways)[None] < 1e-9
+        free = abs(d)[:, None, :] < 1.0 - 1e-6
+        start = np.where(flat, np.where(free, -1e9, 1e9), np.minimum(e1, e2)).max(2)
+        end = np.where(flat, np.where(free, 1e9, -1e9), np.maximum(e1, e2)).min(2)
+        start = np.where(end > start, start, 1e9)
         t = np.zeros(18)
         for _ in range(24):                  # jump from end to end, all ways at once
             block = (start < t + 1e-6) & (end > t + 1e-6)

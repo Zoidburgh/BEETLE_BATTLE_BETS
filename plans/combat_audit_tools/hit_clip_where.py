@@ -8,7 +8,7 @@ PV=ns['_placed_voxels']; NAMES=['rhino','stag','hercules','scorpion','atlas','bo
 TID.clear(); TID.update({'rhino':0,'stag':1,'hercules':2,'scorpion':3,'atlas':4,'bombardier':5,'spider':6,'giraffe':7})
 class _F(float): __getitem__=lambda s,i:float(s)
 ns['generate_beetle_geometry'](horn_type='giraffe'); _pv=ns['generate_beetle_geometry']._giraffe_pivot; ns['beetle_geo']=[dict(giraffe_pivot_x=_F(_pv[0]),giraffe_pivot_y=_F(_pv[1]))]*4
-def vox(b): return np.floor(PV(b)+.5)            # floorstep of the simulator only knows three types: use the game's voxels
+def vox(b): return np.floor(PV(b)+1e-6)            # floorstep of the simulator only knows three types: use the game's voxels
 def mk(t,x,z,r,c): b=ns['Beetle'](x,z,r,c); b.horn_type=t; b.horn_type_id=TID[t]; b.y=1.; b.on_ground=True; b.save_previous_state(); return b
 _dr=drive
 def drive(b,o,m,rng,s,touch,old):
@@ -18,7 +18,7 @@ def drive(b,o,m,rng,s,touch,old):
         if b.horn_type==t_: q=max(lo,min(0. if t_=='spider' else 1.,ns[arr][sl]+m['up']*sp*d*DT)); setattr(b,at,(q-ns[arr][sl])*mx/DT); ns[arr][sl]=q
 def labels(b): return np.concatenate([[n]*len(q) for n,q in ns['_shell_parts'](b)])
 def con(a,v):       # like the grid: voxels in the same cell are invisible, side by side touch
-    A,V=PV(a),PV(v); CA,CV=np.floor(A+.5),np.floor(V+.5); sv={tuple(q) for q in CV}; k=np.array([tuple(q) not in sv for q in CA]); ov=int((~k).sum()); A2=A[k]
+    A,V=PV(a),PV(v); CA,CV=np.floor(A+1e-6),np.floor(V+1e-6); sv={tuple(q) for q in CV}; k=np.array([tuple(q) not in sv for q in CA]); ov=int((~k).sum()); A2=A[k]
     d2=((A2[:,None]-V[None])**2).sum(2); i,j=np.where(d2<=1.44)
     if not len(i): return (None,None,ov)
     cp=((A2[i]+V[j])/2).mean(0); m=[Q[((Q-cp)**2).sum(1)<16].mean(0) for Q in(A2,V)]; n=m[0]-m[1]; p=np.zeros(9,np.float32); p[8]=1.
