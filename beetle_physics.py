@@ -5705,7 +5705,7 @@ def _tip_away(b, dir_x, dir_z, tip, k):
 
 
 # One drop that hits, new hit rule: speed it gives a rhino (along the shot, up), then how much more it tips / turns than a plain push there
-VENOM_DROP = (1.2, 1.5, 8.0, 13.0)
+VENOM_DROP = (1.8, 2.25, 8.0, 13.0)   # (+50% user 2026-12-27)
 SPRAY_DROP = (2.4, 3.8, 0.1, 2.0)
 
 
@@ -6002,7 +6002,7 @@ SPLASH_RADIUS = 4.0       # voxels from the landing spot to the body
 SPLASH_FULL_SHARE = 0.4   # this share of a burst landing right at the feet = the full splash
 # push / up / tip speed of a full splash at slider 1, venom and bombardier. Measured so that
 # 0.25 tilts / moves a rhino about a quarter of a direct burst (plans/combat_audit_tools/splash.py)
-SPLASH_DIRECT = ((10.0, 8.0, 40.0), (40.0, 30.0, 12.0))
+SPLASH_DIRECT = ((15.0, 12.0, 60.0), (40.0, 30.0, 12.0))   # (venom +50% user 2026-12-27)
 SPLASH_TURN = (75.0, 190.0)   # turning of a full splash per voxel it lands off the middle (about what a direct burst gives)
 _splash_used = {}         # (shooter, victim, kind) -> [share of the full splash given, frame]
 
@@ -23372,7 +23372,7 @@ def check_spray_hits_all(slot_mask: ti.i32, n_slots: ti.i32, spray_pack: ti.type
         life = simulation.spray_lifetime[idx]
         act = simulation.spray_active[idx]
         mask = 0
-        if act != 0 and life <= 1.7:  # same grace-period rule as the old kernel
+        if act != 0:   # (no "too fresh to hit" rule: a third of the venom flew through thin parts point blank. The shooter is skipped by owner)
             owner = simulation.spray_owner[idx]
             grid_x = int(sp[0] + n_grid / 2.0)
             grid_y = int(sp[1])  # Already includes RENDER_Y_OFFSET
