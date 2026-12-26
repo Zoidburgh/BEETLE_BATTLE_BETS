@@ -1517,7 +1517,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_SYSTEM", "NEW_THROW_HEIGHT", "NEW_HIT_STRENGTH", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_SYSTEM", "NEW_THROW_HEIGHT", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -23872,7 +23872,18 @@ def _feet(b):
     return s
 
 
-def _hit_side(b, m, cx, cy, cz):
+def _hit_brace(b, own, total, params):
+    """Share of a hit's kickback the ground takes for b. own = how much of the closing speed (total) is b's own doing:
+    whoever drives into the other one has its legs behind it, whoever just stands there has not. No attacker label: two
+    chargers get half each. Nothing in the air, after being knocked (feet slip), and less when tipped (like walking)."""
+    if own <= 0.0 or total <= 1e-6 or b.airborne_h or b.air_gap > 1.0 or getattr(b, 'knockback_timer', 0.0) > 0.0:
+        return 0.0
+    start = params.get("TILT_DRIVE_START", 0.2)
+    grip = 1.0 - min(1.0, max(0.0, (_knock_tilt_frac(b) - start) / max(1e-6, 1.0 - start)))
+    return min(0.95, max(0.0, params.get("NEW_FOOTING", 0.7))) * grip * min(1.0, own / total)
+
+
+def _hit_side(b, m, cx, cy, cz, brace=0.0):
     """What a hit at (cx, cy, cz) needs to know about beetle b: levers from its center (what the drawing turns about) and
     from its middle (what a push turns it about), and how hard it is to turn, tip over its nose, tip over its side."""
     fwd, up, flat, nose, side = _body_spread(b)
@@ -23880,13 +23891,13 @@ def _hit_side(b, m, cx, cy, cz):
     dx, dy, dz = cx - b.x, cy - b.y, cz - b.z
     f, k = dx * c + dz * s, dz * c - dx * s
     planted = not b.airborne_h and b.air_gap <= 1.0
-    return b, m, c, s, f, dy, k, f - fwd, dy - up, m * flat, m * nose, m * side, planted, fwd, _feet(b) if planted else ()
+    return b, m, c, s, f, dy, k, f - fwd, dy - up, m * flat, m * nose, m * side, planted, fwd, _feet(b) if planted else (), 1.0 - brace
 
 
 def _hit_answer(q, dx, dy, dz, spin, tip):
     """What a hit (dx, dy, dz) does to one beetle: speed of its center (world), turn, nose up, side tilt, then the speed
     the struck point itself gets. Pushed down while standing: the floor takes it."""
-    b, m, c, s, f, h, k, qf, qh, flat, nose, side, planted, fwd, feet = q
+    b, m, c, s, f, h, k, qf, qh, flat, nose, side, planted, fwd, feet, k_ = q
     if planted and dy < 0.0:
         dy = 0.0
     jf, jk = dx * c + dz * s, dz * c - dx * s
@@ -23909,7 +23920,8 @@ def _hit_answer(q, dx, dy, dz, spin, tip):
             if most <= 1e-9 * (abs(dx) + abs(dy) + abs(dz)):
                 break
     pf, pk = jf / m - k * w - h * n, jk / m + f * w + h * r
-    return dx / m, up, dz / m, w, n, r, pf * c - pk * s, up + f * n - k * r, pf * s + pk * c
+    return (k_ * dx / m, k_ * up, k_ * dz / m, k_ * w, k_ * n, k_ * r,
+            k_ * (pf * c - pk * s), k_ * (up + f * n - k * r), k_ * (pf * s + pk * c))
 
 
 def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params):
@@ -23955,13 +23967,16 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     m1, m2 = _hit_weight(b1), _hit_weight(b2)
 
     spin, tip = params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0)
-    s1, s2 = _hit_side(b1, m1, cx, cy, cz), _hit_side(b2, m2, cx, cy, cz)
+    u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
+    own1 = max(0.0, -(u1[0] * nx + u1[1] * ny + u1[2] * nz))
+    own2 = max(0.0, u2[0] * nx + u2[1] * ny + u2[2] * nz)
+    f1, f2 = _hit_brace(b1, own1, own1 + own2, params), _hit_brace(b2, own2, own1 + own2, params)
+    s1, s2 = _hit_side(b1, m1, cx, cy, cz, f1), _hit_side(b2, m2, cx, cy, cz, f2)
 
     def give(dx, dy, dz):                    # how fast the two touching bits part, per unit of hit along (dx, dy, dz)
         a, b = _hit_answer(s1, dx, dy, dz, spin, tip), _hit_answer(s2, -dx, -dy, -dz, spin, tip)
         return max(1e-3, (a[6] - b[6]) * dx + (a[7] - b[7]) * dy + (a[8] - b[8]) * dz)
 
-    u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
     # CARRY: whoever has the other one UNDER it rests there, so it goes up as fast as that bit does (and is taken along
     # sideways as far as the shells grip). Beside is not under: nothing happens. No button is asked, only the motion
     if abs(ny) > params.get("NEW_UNDER", 0.3):
@@ -23993,11 +24008,26 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
             g = min(params.get("HIT_GRIP", 0.5) * j, slide / give(tx, ty, tz))
             jx, jy, jz = jx + tx * g, jy + ty * g, jz + tz * g
         _hit_apply(s1, s2, jx, jy, jz, spin, tip, params)
+        # SWING SLOWDOWN: a horn or turn that drives into something is held back by the share the other one does not
+        # yield, instead of running on through it (same brakes as before: horn damping, turn lock; they fade by themselves)
+        hold = params.get("NEW_SWING_SLOW", 1.0)
+        if hold > 0.0:
+            a1, a2 = _hit_answer(s1, nx, ny, nz, spin, tip), _hit_answer(s2, -nx, -ny, -nz, spin, tip)
+            g1 = max(0.0, a1[6] * nx + a1[7] * ny + a1[8] * nz)
+            g2 = max(0.0, -(a2[6] * nx + a2[7] * ny + a2[8] * nz))
+            for b, own, ga in ((b1, own1, g1), (b2, own2, g2)):
+                if own > 1e-6:
+                    stop = min(1.0, hold * min(1.0, closing / own) * ga / max(1e-6, g1 + g2))
+                    b.horn_pitch_damping = max(b.horn_pitch_damping, stop)
+                    b.horn_yaw_damping = max(b.horn_yaw_damping, stop)
+                    b.horn_engagement = max(getattr(b, 'horn_engagement', 0.0), stop)
+                    b.in_horn_collision = True
 
     # ANTI-CLIPPING ONLY: apart by what really overlaps, the lighter one yields more. No speed, spin or tip
     depth, nf = float(surface[7]), math.sqrt(nx * nx + nz * nz)
     if depth > 0.0 and nf * nl > 0.05:
-        a1, a2 = depth * m2 / (m1 + m2) / nf, depth * m1 / (m1 + m2) / nf
+        w1, w2 = (1.0 - f1) * m2, (1.0 - f2) * m1    # the lighter and the not braced one yields more
+        a1, a2 = depth * w1 / (w1 + w2) / nf, depth * w2 / (w1 + w2) / nf
         b1.x += nx * a1
         b1.z += nz * a1
         b2.x -= nx * a2
@@ -28696,6 +28726,8 @@ physics_params = {
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "HIT_SYSTEM": 0,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
     "NEW_HIT_STRENGTH": 1.0,  # new rule: size of the whole hit, 1 = pure physics
+    "NEW_FOOTING": 0.7,       # new rule: share of your own hit's kickback the ground takes while you stand (0 = none)
+    "NEW_SWING_SLOW": 1.0,    # new rule: how much hitting something slows your horn and turn (0 = not at all)
     "NEW_HIT_SPIN": 1.0,      # new rule: how much off-center hits turn
     "NEW_TURN_SLIP": 0.99,    # new rule: spin kept per step after a real hit / in the air (0.65 = normal foot grip, 0.99 = like KNOCK_SLIDE)
     "NEW_HIT_TIP": 1.0,       # new rule: how much hits tip
@@ -35892,6 +35924,10 @@ try:
         # Beetle collision (voxel-perfect) - only if both beetles are active, not falling, and not hovering
         # Skip first 30 frames to let geometry fully initialize (prevents startup skipping)
         _glide_before = [None] * 4
+        if _new_hits:
+            for _hb in beetles[:active_player_count]:   # turn lock: set again by this step's hits. No ghost push here
+                _hb.in_horn_collision = False
+                _hb.predictive_push_x = _hb.predictive_push_z = 0.0
         # Pairwise beetle-beetle collision (n*(n-1)/2 pairs; 1 pair for 2P)
         if physics_frame > 30:
             # Gather active pairs, then run ALL voxel-overlap checks in ONE
@@ -35998,9 +36034,6 @@ try:
                                            _ab.pitch_velocity, _ab.roll_velocity))
                         _snap = _snaps
                     if _new_hits:
-                        for _hb in (beetles[_bi], beetles[_bj]):   # old rule's leftovers: horn lock, ghost push
-                            _hb.in_horn_collision = False
-                            _hb.predictive_push_x = _hb.predictive_push_z = 0.0
                         _hit_now = bool(_pair_results[_pi])
                         beetle_hit(beetles[_bi], beetles[_bj], physics_params,
                                    _cluster_np[_pi] if _cluster_np is not None and _hit_now else None,
@@ -40722,6 +40755,8 @@ try:
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 4.0)
         physics_params["NEW_HIT_STRENGTH"] = window.GUI.slider_float("New: Hit Strength (1 real)", physics_params.get("NEW_HIT_STRENGTH", 1.0), 0.0, 3.0)
+        physics_params["NEW_FOOTING"] = window.GUI.slider_float("New: Bracing (0 none)", physics_params.get("NEW_FOOTING", 0.7), 0.0, 0.95)
+        physics_params["NEW_SWING_SLOW"] = window.GUI.slider_float("New: Swing Slowdown (0 none)", physics_params.get("NEW_SWING_SLOW", 1.0), 0.0, 3.0)
         physics_params["NEW_HIT_SPIN"] = window.GUI.slider_float("New: Spin (1 real)", physics_params.get("NEW_HIT_SPIN", 1.0), 0.0, 3.0)
         physics_params["NEW_TURN_SLIP"] = window.GUI.slider_float("New: Turn Slip (0.65 = none)", physics_params.get("NEW_TURN_SLIP", 0.99), 0.65, 0.99)
         physics_params["NEW_HIT_TIP"] = window.GUI.slider_float("New: Tip (1 real)", physics_params.get("NEW_HIT_TIP", 1.0), 0.0, 3.0)

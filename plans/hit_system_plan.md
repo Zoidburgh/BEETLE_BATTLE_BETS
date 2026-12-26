@@ -296,6 +296,11 @@ with the final function names and only `math` + game helpers, so it can be moved
     TUNING, default 0 = old. The rule now lives ONLY in beetle_physics.py (hit_rule.py is gone, the test tools use the game's copy).
     Off online (`_new_hits_on`). beetle_collision itself is unchanged. Not in the new rule yet: back landing, swing slowdown in contact, footing.
 - **S5** Footing and swing slowdown. Print the charge / spin table per type again.
+  - IN THE GAME 2026-12-26 (sliders Bracing 0.7, Swing Slowdown 1, Turn Slip 0.99). User: "im reacting to my own hits way more than i should".
+    Bracing = share of the closing speed that is your OWN motion x feet on the ground; no attacker label. Rhino on rhino, unsteered turn you / them
+    (`hit_recoil_check.py brace`): turning 56 / 20 -> 9 / 40 deg, walk + turn 29 / 9 -> 5 / 26, charge 16 / 45 -> 3 / 75. Speed given now ~1 : 3 (old rule too).
+  - Mock fights (9, Throw Height 2): touching 42% (before 45%), overlap usual 10, most 17: STICKING IS NOT FIXED by the slowdown. Throws lower: feet 2 / 5.
+  - The push check's energy test only holds with NEW_FOOTING 0 (legs add energy): set it to 0 there.
 - **S6** (Atlas: the old code gives a touch > 1.5 off his center line no lift; with the horn swung sideways that is probably his moving horn,
   same mistake as hercules, not measured yet.) Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
   airborne, big / small custom shapes, 2-3 hits in a row, then random fights (`random_fights.py`, `horn_push_fights.py`

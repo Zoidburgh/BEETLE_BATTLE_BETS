@@ -10,7 +10,7 @@ def drive(b,o,m,rng,s,touch,old):
     e=(math.atan2(o.z-b.z,o.x-b.x)+m['aim']-b.rotation+PI)%(2*PI)-PI; t=0 if abs(e)<.08 else (1 if e>0 else -1)
     go_=not m['back'] and abs(e)<1.2; m['hold']=m['hold']+DT if go_ and ok else 0.
     b.forward_bonus=min(st['charge'],m['hold']/max(.1,P.get('SPEED_RAMP_TIME',2.)*st['ramp_time'])*st['charge']); b.air_no_traction=not ok
-    w=t*RS*st['turn']*(1. if go_ else 1.3); b.rotation+=w*DT; b.turn_input_rate=w
+    w=t*RS*st['turn']*(1. if go_ else 1.3)*(1. if not b.in_horn_collision else P.get('HORN_LOCK_TURN_FACTOR',.35)+(1-P.get('HORN_LOCK_TURN_FACTOR',.35))*(1-min(1.,getattr(b,'horn_engagement',0.)))); b.horn_engagement=getattr(b,'horn_engagement',0.)*.85; b.rotation+=w*DT; b.turn_input_rate=w
     f=1. if ok else max(0.,1-(b.air_gap-1)/1.5); f*=1-min(1,max(0,(k-.2)/.8))
     f*=MF*(1+b.forward_bonus)*st['accel']/st['weight']*(1 if go_ else -.8 if m['back'] else 0); b.apply_force(f*math.cos(b.rotation),f*math.sin(b.rotation),DT)
     b.horn_pitch_velocity=b.horn_yaw_velocity=0.
@@ -22,7 +22,7 @@ def fight(ta,tv,seed,new):
     for k in('horn_cross_sign_prev','_pair_tip_blend','horn_cross_fire_frame'):
         if k in ns: ns[k].clear()
     rng=random.Random(seed); B=[mk(ta,-30,0,rng.uniform(-1,1),5),mk(tv,30,0,PI+rng.uniform(-1,1),6)]; M=[dict(next=0,hold=0.) for _ in B]; ns['beetles']=B; ns['active_player_count']=2
-    touch=False; run=[0,0]; r=dict(feet=0.,weak=0,longest=0,touch=0,stick=0,spd=0.,ov=0,big=0,tilt=0.,flat=0); st_=0
+    P['HIT_SYSTEM']=new; ns.setdefault('network_manager',None); touch=False; run=[0,0]; r=dict(feet=0.,weak=0,longest=0,touch=0,stick=0,spd=0.,ov=0,big=0,tilt=0.,flat=0); st_=0
     for s in range(int(SEC/DT)):
         ns['physics_frame']+=1
         for b in B: b.save_previous_state(); b.moment_of_inertia=b.pitch_inertia=b.roll_inertia=P['MOMENT_OF_INERTIA_FACTOR']*16*ST[b.horn_type_id]['weight']; b.horn_engagement=getattr(b,'horn_engagement',0.)*.85; b.horn_burial=getattr(b,'horn_burial',0.)*.85

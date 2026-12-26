@@ -2,7 +2,7 @@
 # (tipping off here: it has its own check, hit_tip_check.py) Run from repo root: python plans/combat_audit_tools/hit_push_check.py
 import sys; sys.argv=['x','rhino']
 exec(open('plans/combat_audit_tools/hit_grid.py').read().split("if __name__=='__main__'")[0])
-hit=ns['beetle_hit']; w1=lambda t:ST[TID[t]]['weight']; pk=[0,0,0,5,0,0,0,0,1]
+P['NEW_FOOTING']=0.; hit=ns['beetle_hit']; w1=lambda t:ST[TID[t]]['weight']; pk=[0,0,0,5,0,0,0,0,1]
 def two(ta,rot=0.):
     a=mk(ta,0,0,rot,5); v=mk('rhino',0,0,0.,6); a.turn_input_rate=v.turn_input_rate=0.; return a,v
 def place(a,v,lx,lz,nx,nz,rot,face=0.):    # touch at attacker-local (lx,lz), victim's middle straight behind it along the push
