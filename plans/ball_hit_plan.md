@@ -4,6 +4,18 @@ User: "the ball feels good, but we need the same physics consistency and collisi
 of course i can tune bounciness and lift applied on the ball". Same way of working as `hit_system_plan.md`: one switch old / new,
 numbers before changes, replace and don't stack, no per-type exceptions, as few sliders as possible.
 
+## Where this is going (user, 2026-12-26)
+Balls are not one fixed thing: every arena can have its OWN ball - size, weight, bounce and a color / look that tells you what it is (heavy looks
+heavy, bouncy looks bouncy). Coming arenas, e.g.: a basketball-like one with a hump in the middle, one with a moat. Today's ball is the baseline to
+design from; what it lacks is physics that match what you see, like beetle against beetle. So for the build:
+- A ball = one small set of numbers (radius, weight, bounce, grip, drag, look) named in the arena (`ARENAS[...]`), today's ball = the default set.
+  Nothing in the hit rule may assume one size or weight: no constants tuned to today's radius.
+- Every check (B1-B4) runs with at least 3 balls: small + light + bouncy, today's, big + heavy. Also: fast small ball vs thin horn (path test), and a big ball
+  against several parts of a beetle at once.
+- Lift / bounce sliders are the baseline; an arena's ball multiplies them, not a second set of rules.
+- To look at: ball gravity x1.8 and the speed caps (up 50, sideways 40) are fixed today, a light floaty ball needs its own; goals / holes must fit the ball;
+  online sends the arena, so the ball's numbers come with it.
+
 ## What is there today (read in the code 2026-12-26)
 Beetle vs ball runs through the OLD `beetle_collision` (call in the per-ball loop, `ball_responses`). Per touch, on top of each other:
 - shape: hand-made capsules (`_ball_surface_contact`, special cases per type), NOT the drawn beetle; the old grid says if it touches
@@ -59,6 +71,7 @@ Ball Weight, Ball Bounce, Ball Lift, (Ball Grip only if needed). About a dozen o
 - B2 Hit + bounce + grip/spin. Checks: weights share the hit right, no energy from a beetle standing still, same result in any direction and on a slope.
 - B3 Several touches together + floor: pinch and carry lie still.
 - B4 Lift. Match today's scoop and volley heights with ONE value for all types.
+- B4b The ball's numbers from the arena (size, weight, bounce, color); the old ball arena and the bowl keep today's.
 - B5 Into the game behind a BALL SYSTEM switch (0 old, 1 new). User plays, tunes Weight / Bounce / Lift. Speed: must cost less than now.
 - B6 Bomb, edges, slopes, bots with 4 beetles. Then with the rest: online, delete the old ball rules.
 
