@@ -6111,7 +6111,7 @@ def _spray_landings(pack, slot_mask, fx_out):
 
 
 # A drop on a ball: weight times what it is against a beetle, and how fast it bursts upward (takes the ball along, as it lifts a beetle)
-VENOM_ON_BALL = (1.0, 60.0)      # (pops it up so a horn gets under it, user 2026-12-27)
+VENOM_ON_BALL = (1.5, 60.0)      # (pops it up so a horn gets under it; 1.0 -> 1.5 = 50% stronger, user 2026-12-27)
 SPRAY_ON_BALL = (1.5, 0.0)       # (1.0 was a bit weak, user 2026-12-27)
 
 
