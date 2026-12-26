@@ -301,6 +301,10 @@ with the final function names and only `math` + game helpers, so it can be moved
     (`hit_recoil_check.py brace`): turning 56 / 20 -> 9 / 40 deg, walk + turn 29 / 9 -> 5 / 26, charge 16 / 45 -> 3 / 75. Speed given now ~1 : 3 (old rule too).
   - Mock fights (9, Throw Height 2): touching 42% (before 45%), overlap usual 10, most 17: STICKING IS NOT FIXED by the slowdown. Throws lower: feet 2 / 5.
   - The push check's energy test only holds with NEW_FOOTING 0 (legs add energy): set it to 0 there.
+  - LIFT HOOK (user OK 2026-12-26, slider Lift Hook 1): shells reach the floor, so "only from under" could lift from the front ONLY. Now a rising horn
+    pressed into a butt / side / front (lifter's body pushes, or overlap) takes that end along; a top edge still catches, lying on top does not.
+    `hit_hook_check.py` (feet / center up): butt stag 2 / 2.7, hercules angled 2 / 2.3, rhino 0 / 0.8 (its horn only gets down to the butt's top edge
+    and slips off); side: stag and hercules 0, rhino 0 / 0.8. Mock fights: feet 3 / 7, longest weak walking 1.1 s, overlap most 29 (before 17): look at it.
 - **S6** (Atlas: the old code gives a touch > 1.5 off his center line no lift; with the horn swung sideways that is probably his moving horn,
   same mistake as hercules, not measured yet.) Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
   airborne, big / small custom shapes, 2-3 hits in a row, then random fights (`random_fights.py`, `horn_push_fights.py`
