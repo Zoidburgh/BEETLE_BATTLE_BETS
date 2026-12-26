@@ -270,7 +270,8 @@ with the final function names and only `math` + game helpers, so it can be moved
   - The measured direction is NOT at fault (`hit_direction_truth.py`: 6 deg off at first touches, 13 deg in scoops). Do not replace it.
   - `hit_scoop_low.py` (horn down, walk in, raise): horn then is 0.2-0.5 "under"; old throws 7-14 in the face-to-face cases, new 0-1. The hit only
     gives a part of the horn's speed upward, gravity (1.9 u/s per step) eats it, and the push shoves the victim off the horn.
-  - OPEN, user's choice: what counts as a scoop (horn beside them too, or only under / hooked).
+  - DECIDED (user, 2026-12-26): the horn has to get UNDER them; beside them it only shoves / tips. "part of the whole point of doing this is
+    that it makes sense". A rising horn under them should carry them up. Lift without raising the horn (charge, turn) = only what the shapes give.
 - **S5** Footing and swing slowdown. Print the charge / spin table per type again.
 - **S6** (Atlas: the old code gives a touch > 1.5 off his center line no lift; with the horn swung sideways that is probably his moving horn,
   same mistake as hercules, not measured yet.) Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
