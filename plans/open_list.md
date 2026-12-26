@@ -3,7 +3,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 
 ## 0. ROUGH ORDER (agreed with user 2026-12-26; a guide, can change any time)
 1. **Finish beetle physics:** butt / side lifts weak (start here), jitter when walking + turning into someone, small jumps on another's back,
-   giraffe neck pinching the ball, horn rear-up on steep slopes. (Details in 1, 2, 4.)
+   giraffe neck pinching the ball (seen only in the simulator), horn rear-up on steep slopes. (Details in 1, 2, 4.)
 2. **Skipped checks** (section 3): simulator first, user plays only where feel matters. Bomb onto the new ball physics (B6).
 3. **User's tuning pass** (section 5), mostly 1v1 so low fps doesn't blur the feel. Claude gives a short list of the few sliders that matter.
 4. **Remove the old hit rules** once the user is sure.
@@ -66,8 +66,10 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       cubes 1.0 apart, so walking square into a butt / side was often no hit at all, only slid along. Now what is drawn decides, same hit math.
       Simulator (Strength 2, Throw 4.2, Lift Tip 8), feet up / tilt: rhino butt 0 / 0 -> 1.0 / 23, side 0 / 0 -> 1.6 / 32. Stag + hercules butt 0 in that test, but the user CAN lift with them in play (angle, timing): fine, leave it.
       Also: stutter when turning into someone 21 -> 1-3% of steps; hits at Throw Height 3 throw higher than before (most 11 -> 19 voxels), watch for too strong.
-- [ ] On another beetle's back: now and then a single 2-4 voxel jump (~2% of steps).
-- [ ] Some jitter when walking + turning into someone.
+- [ ] On another beetle's back: small hops, about one voxel straight up (2-3% of steps). Cause: a tilting body's voxels click over to the next height. Easing it out (2026-12-27) made
+      fewer hops but looked jerkier on screen (it sinks in and comes up again), so not in. Next idea: a steady rest height instead of a push each step.
+- [ ] Jitter when walking + turning into someone: FIXED 2026-12-27 in the simulator (`LEG_BEND` in `_move_apart`; user's idea: it is the legs), confirm in play. One leg voxel clicking over to the
+      next grid place shoved both beetles; legs now give and ease apart, body and horn stay solid. Stutter 16 -> 5% (them), 11 -> 1.5% (you). `leg_bend_check.py`.
 
 ## 5. TUNING, the user's big pass (still lots to do)
 Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short instructions, which slider does what, in which order, only the few that matter.

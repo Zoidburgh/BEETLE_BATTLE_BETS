@@ -24885,6 +24885,23 @@ def _shift_drops(b, dx, dz):
     return _cog_floor_height(x, z, immune) > -100.0 and _cog_floor_height(x + dx, z + dz, immune) <= -100.0
 
 
+LEG_BEND = 1.0            # voxels a leg can be in the way before it pushes like the rest of the body
+LEG_EASE = 0.25           # share of that it straightens again per step
+
+
+def _only_legs_touch(b1, b2):
+    """Is a leg part of every spot where drawn voxels of these two share space?"""
+    (_e, a, lo1, hi1), (_e, b, lo2, hi2) = _posed_voxels(b1), _posed_voxels(b2)
+    p1, p2 = np.array((b1.x, b1.y, b1.z)), np.array((b2.x, b2.y, b2.z))
+    lo, hi = np.maximum(lo1 + p1, lo2 + p2) - 1.0, np.minimum(hi1 + p1, hi2 + p2) + 1.0
+    a, b = a + p1, b + p2
+    a, b = a[((a >= lo) & (a <= hi)).all(1)], b[((b >= lo) & (b <= hi)).all(1)]
+    if len(a) == 0 or len(b) == 0:
+        return False
+    i, k = np.nonzero((abs(a[:, None, :] - b[None, :, :]) < 1.0 - 1e-6).all(2))
+    return len(i) > 0 and bool((_is_leg(b1, a[i]) | _is_leg(b2, b[k])).all())
+
+
 def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0, m=None):
     """ANTI-CLIPPING ONLY: out of each other the shortest way, the lighter and the not braced one yields more. No speed,
     spin or tip. Up / down only the upper one moves (the floor is under the other)."""
@@ -24895,6 +24912,10 @@ def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0, m=None):
     (dx, dy, dz), depth = way
     dx, dy, dz = float(dx), float(dy), float(dz)
     off = _into(m, dx, dy, dz)[1]
+    # LEGS BEND (user 2026-12-27): when one turns, a single leg voxel clicks over to the next whole place, suddenly 0.6 inside the
+    # other one's leg, and both whole beetles were shoved apart in one step (nearly all of the jitter when turning into someone)
+    if not on and abs(off) <= 0.5 and depth <= 2.0 * LEG_BEND and _only_legs_touch(b1, b2):
+        depth = max(depth - LEG_BEND, depth * LEG_EASE)
     if abs(off) > 0.5:                       # off the ground (straight up when it is level)
         b, sgn = (b1, 1.0) if off > 0.0 else (b2, -1.0)
         b.x, b.y, b.z = b.x + sgn * dx * depth, b.y + sgn * dy * depth, b.z + sgn * dz * depth
@@ -25065,7 +25086,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
         nf = math.sqrt(nx * nx + nz * nz)
         way = ((_out_of(m, nx / nf, 0.0, nz / nf), float(surface[7]) / max(0.5, nf)) if nf > 0.2 else None)
     if way is not None:
-        _move_apart(b1, b2, way, f1, f2, params, m=m)
+        _move_apart(b1, b2, way, f1, f2, params, on=on, m=m)
 
 
 # ================= THE BALL ON THE SAME RULE (plans/ball_hit_plan.md) =================
