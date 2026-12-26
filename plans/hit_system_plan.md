@@ -339,7 +339,10 @@ overlap often read 0, and the push went along the averaged direction (2-10 voxel
 both and moves them apart the shortest way (up / down only when really under / on top). ~1.1 ms per touching pair: watch it with 4 beetles.
 `hit_clip_check.py`, touching steps clearly inside each other / with 5+ voxel pairs: old game 51 / 2.9%, before 55 / 3.6%, now 43 / 1.3% (before each step's push).
 Crossed horns: `_horn_crossed`, the old detector's test, answered by an ordinary hit.
-3. Back landing. 4. Swing slowdown for scorpion tail, spider and bombardier aim (they read horn_burial, the new rule does not set it).
+3. + 4. DONE 2026-12-26. BACKS: user wants natural stacking, NO landing system (no slide kick, no bounce). In the new rule: shells do not grip whoever lies on them, clipping goes up first,
+a pinned respawn drop is let go once it lies on a back (it was never released before), and legs work up there (`_on_a_back`). `back_land_check.py`: nobody moves = they stay stacked;
+lower one walks = off after 0.8 s usual, 1.6 worst (before: 6 of 9 carried along); upper one can walk off. WEAPONS: tail / abdomen / spray aim count as horns (user), own brake `aim_damping`,
+tail checked against its real motion (hangs down from above: strike = forward + down). `hit_weapon_check.py`: brake 0.10-0.28, rhino horn 0.26. Like horns, a clean lift is not braked.
 5. All 8 types, slopes, edges, 3-4 beetles, ball matches. 6. Weak butt / side lifts. 7. Online switch. 8. Remove the old rules and sliders (G4).
 
 ### Must be true before S7

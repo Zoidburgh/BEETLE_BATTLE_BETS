@@ -3431,6 +3431,7 @@ class Beetle:
         self.horn_yaw_velocity = 0.0  # Rate of change of horn yaw (radians/sec)
         self.horn_pitch_damping = 0.0  # Horn pitch resistance during collision (0.0-1.0)
         self.horn_yaw_damping = 0.0    # Horn yaw resistance during collision (0.0-1.0)
+        self.aim_damping = 0.0         # Same for tail / abdomen / spray aim (new hit rule only)
 
         # OPTIMIZATION: Cached horn tip positions to avoid recalculating every frame
         self.cached_horn_pitch = HORN_DEFAULT_PITCH  # Last pitch used for calculation
@@ -3636,6 +3637,9 @@ class Beetle:
             self.horn_pitch_damping = max(0.0, self.horn_pitch_damping - HORN_DAMPING_DECAY_RATE * dt)
         if self.horn_yaw_damping > 0.0:
             self.horn_yaw_damping = max(0.0, self.horn_yaw_damping - HORN_DAMPING_DECAY_RATE * dt)
+
+        if self.aim_damping > 0.0:
+            self.aim_damping = max(0.0, self.aim_damping - HORN_DAMPING_DECAY_RATE * dt)
 
         # Clear horn collision flag (will be reset each frame if still colliding)
         self.in_horn_collision = False
@@ -12358,6 +12362,7 @@ def _rebuild_beetle_impl(slot, shaft_len, prong_len, front_body_height=4, back_b
         beetles[slot].horn_yaw_velocity = 0.0
         beetles[slot].horn_pitch_damping = 0.0
         beetles[slot].horn_yaw_damping = 0.0
+        beetles[slot].aim_damping = 0.0
 
         # Reset type-specific aim states (spider butt, bombardier body, scorpion tail)
         spider_aim[slot] = 0.0
@@ -24020,10 +24025,25 @@ def _turns(*joints):
     return g
 
 
-def _way_out(b1, b2, ang):
+def _lies_on(b1, b2):
+    """+1: b1 is in the air on top of the standing b2, -1: the other way round, 0: neither."""
+    if b1.airborne_h and not b2.airborne_h and b1.y > b2.y + BACK_LAND_ABOVE:
+        return 1
+    if b2.airborne_h and not b1.airborne_h and b2.y > b1.y + BACK_LAND_ABOVE:
+        return -1
+    return 0
+
+
+def _on_a_back(b):
+    """Stands on another beetle (new hit rule only; it bobs a little, so a few steps count)."""
+    return physics_frame - getattr(b, 'on_back_frame', -100000) <= 6 and _new_hits_on()
+
+
+def _way_out(b1, b2, ang, on=0):
     """The shortest way to move two beetles apart until no drawn voxels share space: (direction for b1, distance) or
     None. ang = where to start looking (flat angle of the touched surface). Flat ways, and up / down at double cost: a
-    horn really under or on top of them must not be shoved out through the whole beetle."""
+    horn really under or on top of them must not be shoved out through the whole beetle. One that lies ON the other goes
+    up first: legs sit in the bumps of a shell, and sideways out of a bump is back to where it came from."""
     a, b = _placed_voxels(b1), _placed_voxels(b2)
     lo, hi = np.maximum(a.min(0), b.min(0)) - 2.5, np.minimum(a.max(0), b.max(0)) + 2.5
     a, b = a[((a >= lo) & (a <= hi)).all(1)], b[((b >= lo) & (b <= hi)).all(1)]
@@ -24050,6 +24070,8 @@ def _way_out(b1, b2, ang):
             t = np.maximum(t, np.where(block, end, 0.0).max(0))
         cost = np.where(t > 0.0, t, 1e9)
         cost[16:] *= 2.0
+        if on:
+            cost[16 if on > 0 else 17] *= 0.25
         k = int(np.argmin(np.round(cost, 6)))
         if cost[k] <= far:
             break
@@ -24099,11 +24121,11 @@ def _horn_crossed(b1, b2):
             found[1], found[2], found[3], found[0] + 0.9)
 
 
-def _move_apart(b1, b2, way, f1, f2, params, ang=0.0):
+def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0):
     """ANTI-CLIPPING ONLY: out of each other the shortest way, the lighter and the not braced one yields more. No speed,
     spin or tip. Up / down only the upper one moves (the floor is under the other)."""
     if way is None:
-        way = _way_out(b1, b2, ang)
+        way = _way_out(b1, b2, ang, on)
         if way is None:
             return
     (dx, dy, dz), depth = way
@@ -24144,6 +24166,17 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
 
     spin, tip = params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0)
     u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
+    # ON A BACK (user, 2026-12-26: no landing system, let them stack): shells are smooth, so it does not get carried along
+    # when the lower one walks away, and its own legs work up there (_on_a_back). Horn, tail and claw still grip and lift
+    on, grip = _lies_on(b1, b2), params.get("HIT_GRIP", 0.5)
+    if on and (u2 if on > 0 else u1)[3] in ('body', 'aim', 'abdomen'):
+        grip, top = 0.0, b1 if on > 0 else b2
+        top.on_back_frame = physics_frame
+        for i in range(active_player_count):     # a respawn drop is pinned to its spot until it lands: this is landing
+            if beetles[i] is top:
+                drop_anchor[i] = None
+    else:
+        on = 0
     own1 = max(0.0, -(u1[0] * nx + u1[1] * ny + u1[2] * nz))
     own2 = max(0.0, u2[0] * nx + u2[1] * ny + u2[2] * nz)
     f1, f2 = _hit_brace(b1, own1, own1 + own2, params), _hit_brace(b2, own2, own1 + own2, params)
@@ -24180,7 +24213,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
             g = 0.0
             if slide > 1e-3:
                 tx, tz = tx / slide, tz / slide
-                g = min(params.get("HIT_GRIP", 0.5) * abs(jy), slide / give(tx, 0.0, tz))
+                g = min(grip * abs(jy), slide / give(tx, 0.0, tz))
             _hit_apply(s1, s2, tx * g, jy, tz * g, spin, tip, params, params.get("NEW_LIFT_TIP", 1.0),
                        (_lift_boost(b2, rise2, rise, params), _lift_boost(b1, rise1, rise, params)))
             if rise * hold > 6.0:            # picked up: its legs cannot hold it level (same mark as a real hit)
@@ -24197,7 +24230,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
         slide = math.sqrt(tx * tx + ty * ty + tz * tz)
         if slide > 1e-3:
             tx, ty, tz = -tx / slide, -ty / slide, -tz / slide
-            g = min(params.get("HIT_GRIP", 0.5) * j, slide / give(tx, ty, tz))
+            g = min(grip * j, slide / give(tx, ty, tz))
             jx, jy, jz = jx + tx * g, jy + ty * g, jz + tz * g
         _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, 1.0,
                    (_lift_boost(b2, u2[0] * nx + u2[4] * ny + u2[2] * nz, closing, params),
@@ -24209,11 +24242,14 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
             a1, a2 = _hit_answer(s1, nx, ny, nz, spin, tip), _hit_answer(s2, -nx, -ny, -nz, spin, tip)
             g1 = max(0.0, a1[6] * nx + a1[7] * ny + a1[8] * nz)
             g2 = max(0.0, -(a2[6] * nx + a2[7] * ny + a2[8] * nz))
-            for b, own, ga in ((b1, own1, g1), (b2, own2, g2)):
+            for b, own, ga, part in ((b1, own1, g1, u1[3]), (b2, own2, g2, u2[3])):
                 if own > 1e-6:
                     stop = min(1.0, hold * min(1.0, closing / own) * ga / max(1e-6, g1 + g2))
-                    b.horn_pitch_damping = max(b.horn_pitch_damping, stop)
-                    b.horn_yaw_damping = max(b.horn_yaw_damping, stop)
+                    if part in ('tail', 'abdomen', 'aim') or part.startswith('butt'):   # like a horn, on its own joint
+                        b.aim_damping = max(b.aim_damping, stop)
+                    else:
+                        b.horn_pitch_damping = max(b.horn_pitch_damping, stop)
+                        b.horn_yaw_damping = max(b.horn_yaw_damping, stop)
                     b.horn_engagement = max(getattr(b, 'horn_engagement', 0.0), stop)
                     b.in_horn_collision = True
 
@@ -24223,7 +24259,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
         if way is not None:
             _move_apart(b1, b2, way, f1, f2, params)
     else:
-        _move_apart(b1, b2, None, f1, f2, params, math.atan2(nz, nx))
+        _move_apart(b1, b2, None, f1, f2, params, math.atan2(nz, nx), on)
 
 
 def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pack=None, surface=None):
@@ -31486,6 +31522,8 @@ try:
                     t = (beetle.air_gap - _grace_lift) / max(1e-6, _dead_lift - _grace_lift)
                     drive_mult = 1.0 + (_air_floor - 1.0) * t
                 drive_mult *= _air_grip(beetle)   # knocked off the ground = no digging in
+                if _on_a_back(beetle):
+                    drive_mult = 1.0              # its feet stand on the other one: it can walk off
                 # While popped up, the speed cap also drops to base (update_physics)
                 beetle.air_no_traction = not on_board and not _sm_keep
 
@@ -31572,6 +31610,7 @@ try:
                     _aim_bury = getattr(beetle, 'horn_burial', 0.0)
                     if _aim_bury > 1.5:
                         aim_adjust_speed *= max(0.0, 1.0 - (_aim_bury - 1.5) / 4.0)
+                    aim_adjust_speed *= 1.0 - min(beetle.aim_damping, _damp_cap)
                     _aim_before = spray_aim[slot]
                     if p_inputs & INPUT_HORN_LEFT:
                         spray_aim[slot] = min(1.0, spray_aim[slot] + aim_adjust_speed)
@@ -31589,6 +31628,7 @@ try:
                     # Spider abdomen aim - V tilts butt UP, B returns to level
                     # Negative values = UP, clamp to -1 to 0 (only upward from spawn)
                     aim_adjust_speed = SPIDER_AIM_SPEED * PHYSICS_TIMESTEP  # per physics step (was frame_dt)
+                    aim_adjust_speed *= 1.0 - min(beetle.aim_damping, _damp_cap)
                     _sp_aim_before = spider_aim[slot]
                     if p_inputs & INPUT_HORN_LEFT:
                         spider_aim[slot] = max(-1.0, spider_aim[slot] - aim_adjust_speed)
@@ -31663,6 +31703,7 @@ try:
                     _tail_bury = getattr(beetle, 'horn_burial', 0.0)
                     if _tail_bury > 1.5:
                         _tail_mult = max(0.0, 1.0 - (_tail_bury - 1.5) / 4.0)
+                    _tail_mult *= 1.0 - min(beetle.aim_damping, _damp_cap)
                     if p_inputs & INPUT_HORN_LEFT:
                         # V = Push tail down (for striking)
                         beetle.tail_rotation_angle -= TAIL_ROTATION_SPEED * _tail_mult * PHYSICS_TIMESTEP
@@ -36249,6 +36290,8 @@ try:
                         _other = beetles[_bj] if (_anc_i and not _anc_j) else (
                             beetles[_bi] if (_anc_j and not _anc_i) else None)
                         for (_ab, _sx, _sz, _svx, _svz, _srot, _sav, _sp, _sr, _spv, _srv) in _snap:
+                            if _new_hits and drop_anchor[_bi if _ab is beetles[_bi] else _bj] is None:
+                                continue     # it landed on a back just now: no longer pinned
                             if _other is not None:
                                 _other.x -= _ab.x - _sx
                                 _other.z -= _ab.z - _sz
