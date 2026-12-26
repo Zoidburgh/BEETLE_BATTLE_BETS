@@ -19,7 +19,7 @@ def go(b,n=600):
     top=0.; far=0.; lip=0; sunk=0.; jump=0.
     for i in range(n):
         p=(b.x,b.y,b.z); sp=math.sqrt(b.vx**2+b.vy**2+b.vz**2); lip+=step(b); far=max(far,math.hypot(b.x,b.z)); top=max(top,b.y)
-        if b.y<-3: return dict(end='GOAL' if abs(b.z)<12 and abs(b.x)>30 else 'LOST',t=i*dt,top=top,far=far,lip=lip,sunk=sunk,jump=jump,b=b)
+        if b.y<-3: return dict(end='GOAL' if ns['_in_goal_lane'](b.x,b.z) else 'LOST',t=i*dt,top=top,far=far,lip=lip,sunk=sunk,jump=jump,b=b)
         d=math.sqrt(((C-(b.x,b.y,b.z))**2).sum(1).min()); sunk=max(sunk,4.-d) ; jump=max(jump,math.dist(p,(b.x,b.y,b.z))-max(sp,math.sqrt(b.vx**2+b.vy**2+b.vz**2),4.)*dt)
     return dict(end='in',t=n*dt,top=top,far=far,lip=lip,sunk=sunk,jump=jump,b=b)
 def show(t,r): print(f"{t:34} {r['end']:5} {r['t']:4.1f}s  top {r['top']:5.1f}  out to {r['far']:4.1f}  lip hits {r['lip']:2}  sunk {r['sunk']:.2f}  jump {r['jump']:.2f}  ends at ({r['b'].x:.0f},{r['b'].z:.0f}) speed {math.hypot(r['b'].vx,r['b'].vz):.1f}")

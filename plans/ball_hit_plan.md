@@ -38,7 +38,7 @@ The bomb uses the same code path: it moves along with its own weight and gets it
 
 ## BALL BOWL arena (built 2026-12-26, user wanted it FIRST as the test spot for the new ball; not play-tested yet)
 Own arena `ballbowl` (star family byte 17, protocol v19, ball always on); the old BALL arena is unchanged. Flat middle r 24, ground curves up to
-+12..15 at r 54. Goals are POCKETS: a hole in a flat lane with the rim going on behind it as a real wall, in the team's color. None of the old slide /
++15 at r 57. Goal holes 22.5 long x 36 wide (user: first ones, 15 x 24, were too small). Goals are POCKETS: a hole in a flat lane with the rim going on behind it as a real wall, in the team's color. None of the old slide /
 conveyor / rim bounce / goal lane rules run there. Ball vs ground = `_ball_on_bowl` (nearest spot of the drawn ground, hole edges included).
 Only unseen thing left: `_bowl_lip`, straight above the top edge (0 of 300 random shots reached it; it also keeps beetles from walking over the top).
 Rolling drag there = BOWL_BALL_ROLL 0.98 (slider Bowl Ball Roll). The old flat floor brakes a rolling ball ~11% per step because its bounce grip

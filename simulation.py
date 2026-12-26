@@ -1173,11 +1173,12 @@ ARENAS = {
     # BALL BOWL (2026-12-26): beetle ball in a real bowl. Flat middle (radius flat),
     # the ground curves up all the way around (curve * distance^2); the goals are
     # POCKETS: holes x goal_x0..goal_x1, |z| < goal_z in a flat lane (lane_z, back on the
-    # curve at lane_out), with a steep back wall (back_slope) behind each hole
-    'ballbowl': dict(kind=9, r=54.0, terrain='ballbowl', flat=24.0, curve=0.0165,
-                     goal_x0=33.0, goal_x1=48.0, goal_z=12.0, goal_corner=4.0, lane_z=13.0, lane_out=24.0,
-                     back_slope=2.45,
-                     spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-18.0, 0.0), (18.0, 0.0))),
+    # curve at lane_out), with a steep back wall (from back_r, back_slope) behind each hole
+    'ballbowl': dict(kind=9, r=57.0, terrain='ballbowl', flat=24.0, curve=0.0137,
+                     # (user 2026-12-26: holes 50% bigger, 15 x 24 -> 22.5 x 36; bowl r 54 -> 57 to keep the wall behind them)
+                     goal_x0=27.5, goal_x1=50.0, goal_z=18.0, goal_corner=6.0, lane_z=19.0, lane_out=30.0,
+                     back_r=50.5, back_slope=2.4,
+                     spawn=((-14.0, 0.0), (14.0, 0.0)), respawn=((-12.0, 0.0), (12.0, 0.0))),
 }
 
 TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe', 'ballbowl')
@@ -1308,7 +1309,7 @@ def terrain_height_grid(name=None, extended=False):
     elif a['terrain'] == 'ballbowl':
         rim = a['curve'] * _np.maximum(0.0, _np.hypot(X, Z) - a['flat']) ** 2
         side = _smooth01((_np.abs(Z) - a['lane_z']) / (a['lane_out'] - a['lane_z']))   # 0 in the goal lane
-        back = _np.maximum(0.0, _np.hypot(X, Z) - a['goal_x1']) * a['back_slope']   # (round, like the rim: its top edge stays level)
+        back = _np.maximum(0.0, _np.hypot(X, Z) - a['back_r']) * a['back_slope']   # (round, like the rim: its top edge stays level)
         h = _np.maximum(rim * side, _np.minimum(rim, back))
     elif a['terrain'] == 'ridge':
         # THE RIDGE: +5 spine along z (x = 0), sides 1.0/voxel (base half-width 6),

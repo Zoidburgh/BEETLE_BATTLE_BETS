@@ -13070,6 +13070,9 @@ def _in_goal_lane(x, z):
     the ice-ring slope bounce and the ball's MIN_Y exemption — the lanes
     have no ice and the pits have no floor, so every rim/floor rule must
     stand aside there."""
+    if _on_ball_bowl():
+        a = simulation.ARENAS['ballbowl']
+        return abs(z) < a['goal_z'] and abs(x) > a['goal_x0']
     return abs(z) < 12.0 and (x <= -30.0 or x >= 30.0)
 
 # ---- BALL BOWL (2026-12-26): beetle ball in a real bowl. No slide, no conveyor, no goal rules: the
@@ -32450,8 +32453,8 @@ try:
             # detection block never runs again (goal silently missed)
             if is_host_or_local_ball and _mb_ball.y < -3 and not getattr(_mb_ball, 'is_bomb', False):  # Below floor = only the pits are down here; the bomb never scores
                 if not _mb_ball.scored_this_fall:  # Only score once per fall
-                    if abs(_mb_ball.z) < goal_pit_half_width:  # In goal lane (z is centered at 0 in physics space)
-                        if _mb_ball.x < -30:  # Blue goal pit (west, incl. mouth corners) - RED scores
+                    if abs(_mb_ball.z) < goal_pit_half_width or _on_ball_bowl():  # In goal lane (z is centered at 0 in physics space; BALL BOWL: only the goals have no floor)
+                        if _mb_ball.x < (0 if _on_ball_bowl() else -30):  # Blue goal pit (west, incl. mouth corners) - RED scores
                             _mb_ball.scored_this_fall = True
                             g['goal_scored_by'] = "RED"
                             g['goal_celebration_timer'] = 0.0
@@ -32463,7 +32466,7 @@ try:
                                 network_manager.send_score(1, score_type=1, killer=_gf)  # Red scores (ball goal)
                             print(f"RED SCORES!")
                             simulation.trigger_stadium_excitement()
-                        elif _mb_ball.x > 30:  # Red goal pit (east, incl. mouth corners) - BLUE scores
+                        elif _mb_ball.x > (0 if _on_ball_bowl() else 30):  # Red goal pit (east, incl. mouth corners) - BLUE scores
                             _mb_ball.scored_this_fall = True
                             g['goal_scored_by'] = "BLUE"
                             g['goal_celebration_timer'] = 0.0

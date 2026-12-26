@@ -2,7 +2,7 @@
 One place so nothing gets lost. Tick off or delete when done. Details: `hit_system_plan.md`, `ball_hit_plan.md`, `terrain_arenas_plan.md`.
 
 ## 1. User is testing now
-- [ ] BALL BOWL: look, goals, camera (3rd person not checked), beetles at the goal holes (fall in, or stand across them?), beetles near the top edge,
+- [ ] BALL BOWL: look, goals, camera (3rd person not checked), goal holes (beetles fall in: yes, user; made 50% bigger 2026-12-26), beetles near the top edge,
       Bowl Ball Roll. Never run in the real game by Claude, only simulator + offline pictures.
 
 ## 2. Next builds
