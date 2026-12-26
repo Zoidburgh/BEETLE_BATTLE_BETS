@@ -316,6 +316,13 @@ with the final function names and only `math` + game helpers, so it can be moved
   style: clips, spin jumps, jitter) old against new.
 - **S7** Report to the user, simple table, their OK to put it in the game.
 
+### Lift feedback loop (user 2026-12-26: "both start to lift", but the initial lift power feels good) - FIXED
+- Cause: Throw Height / Lift Tip multiplied EVERY upward push, also the thrown beetle's body kicking the lifter up, which kicked it up again.
+- Now `_lift_boost`: only the share made by the lifter's own horn, walk and turn, feet on the ground, is multiplied. Traced lifts: every first kick still gets the full boost.
+- 9 mock fights at 2 / 3: both in the air 9.4% -> 0.4% of the time, lower one's feet at most 10 -> 1 voxels. The loop also made much of the old height: usual best throw 8 -> 2,
+  tilt 61 -> 21 deg, weak walking 27 -> 10%. Throw Height 3: 3 usual / 10 most, both in the air 0.8%, weak 12%. So the earlier Throw Height numbers above no longer hold.
+- Left: a victim flying up can still bump the lifter up (not multiplied). Tool: `hit_loop_check.py`.
+
 ### For the tuning instructions later (user, 2026-12-26: wants as FEW sliders as possible)
 - Lift Tip exists because Tip alone trades lift for tipping (the touched spot gives way more). Explain that when giving tuning steps.
 - Tune first: Hit Strength, Throw Height, Lift Tip, Bracing. Leave alone unless something is wrong: Spin, Turn Slip (user likes turning), Tip, Swing Slowdown, Lift Hook.
