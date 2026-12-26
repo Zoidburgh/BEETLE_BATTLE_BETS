@@ -1178,6 +1178,7 @@ ARENAS = {
     'ballbowl': dict(kind=9, r=58.0, terrain='ballbowl', flat=28.0, curve=0.0175,
                      goal_x0=33.5, goal_x1=53.0, goal_z=18.0, goal_corner=6.0,
                      wall_r=53.0, wall_slope=1.35, wall_z0=20.0, wall_z1=32.0,
+                     end_r=52.0, end_curve=0.11,   # the last 6 voxels all around bend up steep (user: looks like you can't get out)
                      spawn=((-18.0, 0.0), (18.0, 0.0)), respawn=((-15.0, 0.0), (15.0, 0.0))),
 }
 
@@ -1310,7 +1311,8 @@ def terrain_height_grid(name=None, extended=False):
         rr = _np.hypot(X, Z)
         near_goal = 1.0 - _smooth01((_np.abs(Z) - a['wall_z0']) / (a['wall_z1'] - a['wall_z0']))
         h = a['curve'] * _np.maximum(0.0, rr - a['flat']) ** 2 \
-            + a['wall_slope'] * _np.maximum(0.0, rr - a['wall_r']) * near_goal
+            + _np.maximum(a['wall_slope'] * _np.maximum(0.0, rr - a['wall_r']) * near_goal,
+                          a['end_curve'] * _np.maximum(0.0, rr - a['end_r']) ** 2)
     elif a['terrain'] == 'ridge':
         # THE RIDGE: +5 spine along z (x = 0), sides 1.0/voxel (base half-width 6),
         # two saddles at z = +-14 dipping to +1 - fights at the passes

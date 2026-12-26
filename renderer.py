@@ -503,6 +503,7 @@ def load_sdf_params():
 goal_tint_on = ti.field(ti.i32, shape=())
 GOAL_TINT_BAND = 2.0      # width of the colored edge around the hole (voxels)
 GOAL_TINT = 0.8           # how much of the team color covers the stone
+BOWL_SKIRT_DEPTH = 7.0    # height of the bowl's outside border
 GOAL_CHUTE_Y = 27.0       # the goals' side walls go down to here (floor level = 33), dark at the bottom
 
 
@@ -2325,6 +2326,9 @@ def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
                                 low_a = py[q] - SKIRT_DEPTH
                                 low_b = py[qn] - SKIRT_DEPTH
                                 low_dark = 1.0
+                                if goal_tint_on[None] == 1:       # the bowl's steep rim: a deeper outside, else you see under it
+                                    low_a = py[q] - BOWL_SKIRT_DEPTH
+                                    low_b = py[qn] - BOWL_SKIRT_DEPTH
                                 if goal_tint_on[None] == 1 and simulation.goal_hole_sdf(
                                         px[q], pz[q], sdf_params[14, 2], sdf_params[14, 3], sdf_params[14, 4], sdf_params[14, 5]) < 0.5:
                                     low_a = GOAL_CHUTE_Y

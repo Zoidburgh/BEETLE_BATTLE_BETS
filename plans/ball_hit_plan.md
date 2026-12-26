@@ -37,8 +37,8 @@ Rolling, air drag, ball gravity, floor / rim / goal bounces, ball vs ball, silk,
 The bomb uses the same code path: it moves along with its own weight and gets its own check.
 
 ## BALL BOWL arena (built 2026-12-26, user wanted it FIRST as the test spot for the new ball; not play-tested yet)
-Own arena `ballbowl` (star family byte 17, protocol v19, ball always on); the old BALL arena is unchanged. Flat middle r 28, ground curves up to
-+16 at r 58. Goals (user: "same size hole, but pushed back and up into the wall", higher wall around them) are holes IN that curve: ~22 long x 36 wide,
+Own arena `ballbowl` (star family byte 17, protocol v19, ball always on); the old BALL arena is unchanged. Flat middle r 28, ground curves up,
+the last 6 voxels bend up steep (r 58: ~+19, was +16; user: a little taller, steeper at the very top, must fit on camera). Goals (user: "same size hole, but pushed back and up into the wall", higher wall around them) are holes IN that curve: ~22 long x 36 wide,
 front edge +0.5, back edge +11, wall above them up to +22, team color, a chute with solid drawn side walls under them. None of the old slide /
 conveyor / rim bounce / goal lane rules run there. Ball vs ground = `_ball_on_bowl` (nearest spot of the drawn ground, hole edges, chute walls).
 Only unseen thing left: `_bowl_lip`, straight above the top edge (0 of 450 test shots reached it; it also keeps beetles from walking over the top).
