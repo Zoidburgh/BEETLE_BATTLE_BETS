@@ -5704,6 +5704,36 @@ def _tip_away(b, dir_x, dir_z, tip, k):
     b.pitch_velocity += (-dir_x * sn + dir_z * c) * tip / max(b.pitch_inertia, 0.1)
 
 
+# One drop that hits, new hit rule: speed it gives a rhino (along the shot, up), then how much more it tips / turns than a plain push there
+VENOM_DROP = (1.2, 1.5, 8.0, 13.0)
+SPRAY_DROP = (2.4, 3.8, 0.1, 2.0)
+
+
+def _drop_hit(b, x, y, z, dir_x, dir_z, venom, params):
+    """A venom / bombardier drop as a small REAL push on the spot it hits, same math as a horn hit: the far feet are the
+    pivot, weight counts, and it is the burst that adds up. Before, the first drop alone threw the victim to its top
+    tilting (15 deg a step) or sliding speed at once and the rest did nothing: jerky (user 2026-12-27)."""
+    push, up, tip, spin = VENOM_DROP if venom else SPRAY_DROP
+    m = _ground_frame(b)
+    q = _hit_side(b, _hit_weight(b), x, y, z, 0.0, m)
+    px, py, pz, w, n, r = _hit_answer(q, *_into(m, dir_x * push, up, dir_z * push), 1.0, 1.0)[:6]
+    before, before_up = math.hypot(b.vx, b.vz), b.vy
+    ex, ey, ez = _out_of(m, px, py, pz)
+    b.vx, b.vz, b.vy = b.vx + ex, b.vz + ez, b.vy + ey
+    cap = VENOM_KNOCKBACK_CAP if venom else SPRAY_KNOCKBACK_CAP      # a burst never adds up past this (see STACK CAP)
+    now, most = math.hypot(b.vx, b.vz), max(before, cap)
+    if now > most:
+        b.vx, b.vz = b.vx * most / now, b.vz * most / now
+    b.vy = min(b.vy, max(before_up, MAX_VERTICAL_VELOCITY))
+    k = tip * params.get("VENOM_TIP", 1.0)
+    _add_tilt(b, m, w * spin, (n * q[2] + r * q[3]) * k, (r * q[2] - n * q[3]) * k)
+    b.hit_rock = True                    # rocks back level like after a horn hit
+    # (no venom_stagger_timer: it raises the tilting speed limit, which brought the jerk back)
+    live = getattr(b, 'knockback_timer', 0.0)
+    b.knockback_cap_hit = max(cap, getattr(b, 'knockback_cap_hit', 0.0) if live > 0.0 else 0.0)
+    b.knockback_timer = max(live, VENOM_STAGGER_TIME if venom else params.get("KNOCKBACK_GRACE", 0.7))
+
+
 def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, spray_vy, spray_vz, color_r, color_g, color_b,
                        fx_out=None):
     """Push beetle back and spawn explosion when spray hits. Uses hit position for torque/flip physics.
@@ -5765,7 +5795,9 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         if target_beetle.vy > _vlim:
             target_beetle.vy = _vlim
 
-    if is_venom:
+    if _new_hits_on():
+        _drop_hit(target_beetle, hit_x, hit_y - RENDER_Y_OFFSET, hit_z, push_dir_x, push_dir_z, is_venom, physics_params)
+    elif is_venom:
         # === VENOM: Low push, high topple AWAY FROM THE SHOT ===
         # Minimal horizontal push (venom destabilizes, doesn't push)
         push_force = SPRAY_PUSH_FORCE * 0.15 * leverage_mult * VENOM_HIT_MULT

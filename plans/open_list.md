@@ -24,6 +24,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] Venom / bombardier (user 2026-12-27: some venom hits knock way further), confirm in play: the long slide (KNOCK_SLIDE) and spin (Turn Slip) now belong to real hits only
       (`slip_timer`). Weapons and hazards opened the same window without a direction, so they slid along the victim's LAST hit, 2-3 x too far. Venom spin +50% (user), bombardier spin
       about the same, shots landing beside the head / butt now turn them a little. `splash_turn_check.py`. Bombs, geysers, comets: same slide fix, not measured.
+- [ ] Venom / bombardier smooth (user 2026-12-27: jerky on hit), confirm in play: with HIT SYSTEM on each drop is a small real push (`_drop_hit`, numbers VENOM_DROP / SPRAY_DROP), so the
+      burst builds up. Weight counts now: a hercules tips far less from venom than a rhino (it was equal). Drops landing on the ground still use the old splash push (already smooth).
+      `spray_feel_check.py`. The real bomb is not on it yet.
 - [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).
