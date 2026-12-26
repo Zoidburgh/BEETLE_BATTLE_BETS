@@ -8987,7 +8987,15 @@ def terrain_support(b):
     if not any(real):
         b._ts_ok = False
         return None
-    fit = _fit_feet_plane([(ox, oz, h) for (ox, oz), h, r in zip(offs, hs, real) if r])
+    if _on_ball_bowl():
+        # riding past a goal: it leans as if the wall's surface went on over the hole. From the feet still on the ground
+        # alone, each leg going over it snapped the lean (up to 12 deg), and the legs hung lower than the ledge and
+        # caught on it coming back = the body hopped 1-2 voxels. (Only the LEAN: the hole holds nothing up, and its
+        # weight decides if it falls in)
+        fit = _fit_feet_plane([(ox, oz, h if r else _bowl_ground(b.x + ox, b.z + oz)[0] - 0.5)
+                               for (ox, oz), h, r in zip(offs, hs, real)])
+    else:
+        fit = _fit_feet_plane([(ox, oz, h) for (ox, oz), h, r in zip(offs, hs, real) if r])
     if fit is None:
         # too few feet on the floor to fit, or all in a line (edge): the slope at the center,
         # one-sided where a side is void
