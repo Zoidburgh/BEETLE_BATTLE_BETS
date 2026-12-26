@@ -24806,7 +24806,7 @@ def _ball_turn(ball, dt):
 def _ball_facts(ball, params):
     """The ONE place the new rule reads what kind of ball it is: (weight, bounce, grip, lift). Weight as with beetles: rhino = 1.
     Bounce and grip are the BALL's: the same on the floor, on beetles and on another ball."""
-    return (max(0.02, params.get("BALL_WEIGHT", 0.3)), params.get("BALL_HIT_BOUNCE", 0.75),
+    return (max(0.02, params.get("BALL_WEIGHT", 0.3)), params.get("BALL_HIT_BOUNCE", 0.824),
             params.get("BALL_HIT_GRIP", 0.25), params.get("BALL_HIT_LIFT", 1.5))
 
 
@@ -24845,7 +24845,7 @@ def _roll_drag(ball, v, w, n, push, params):
     good in the end. Spinning on the spot stops too: it stands on a small patch, not on a point."""
     level = v - n * float(v @ n)
     speed = math.sqrt(float(level @ level))
-    lose = params.get("BALL_ROLL_DRAG", 0.05) * push + getattr(ball, 'floor_drag', 0.0) * speed     # (silk: sticks more the faster it is)
+    lose = params.get("BALL_ROLL_DRAG", 0.19) * push + getattr(ball, 'floor_drag', 0.0) * speed     # (silk: sticks more the faster it is)
     keep = 0.0 if speed <= lose else 1.0 - lose / speed
     upright = float(w @ n)
     flat = w - n * upright
@@ -29815,8 +29815,8 @@ physics_params = {
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "BALL_SYSTEM": 1,  # Beetle vs ball: 0 = old rules, 1 = NEW physical rule (plans/ball_hit_plan.md). Local play only
     "BALL_WEIGHT": 0.3,  # new ball rule: weight, rhino = 1
-    "BALL_HIT_BOUNCE": 0.75,  # new ball rule: how much of a hard hit bounces back, off anything (slow touches never do), 0..1
-    "BALL_ROLL_DRAG": 0.05,  # new ball rule: rolling slows it by this share of gravity, 0 = never stops
+    "BALL_HIT_BOUNCE": 0.824,  # new ball rule: how much of a hard hit bounces back, off anything (slow touches never do), 0..1
+    "BALL_ROLL_DRAG": 0.19,  # new ball rule: rolling slows it by this share of gravity, 0 = never stops
     "BALL_HIT_LIFT": 1.5,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
     "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
@@ -41902,9 +41902,9 @@ try:
         if beetle_ball.active:
             _resize_ball(float(window.GUI.slider_int("Ball: Radius", int(beetle_ball.radius), 3, 10)))
         physics_params["BALL_WEIGHT"] = window.GUI.slider_float("Ball: Weight (rhino = 1)", physics_params.get("BALL_WEIGHT", 0.3), 0.05, 2.0)
-        physics_params["BALL_HIT_BOUNCE"] = window.GUI.slider_float("Ball: Bounce", physics_params.get("BALL_HIT_BOUNCE", 0.75), 0.0, 0.95)
+        physics_params["BALL_HIT_BOUNCE"] = window.GUI.slider_float("Ball: Bounce", physics_params.get("BALL_HIT_BOUNCE", 0.824), 0.0, 0.95)
         physics_params["BALL_HIT_LIFT"] = window.GUI.slider_float("Ball: Lift (1 real)", physics_params.get("BALL_HIT_LIFT", 1.0), 0.0, 5.0)
-        physics_params["BALL_ROLL_DRAG"] = window.GUI.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.05), 0.0, 0.3)
+        physics_params["BALL_ROLL_DRAG"] = window.GUI.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.19), 0.0, 0.3)
         window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)
