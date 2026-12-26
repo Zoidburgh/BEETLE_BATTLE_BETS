@@ -343,6 +343,12 @@ with the final function names and only `math` + game helpers, so it can be moved
   voxels; now `_touch_direction` from the exact shapes. (3) glide: contact up to 0.4 voxel drawn as it is, the rest glides.
 - `hit_jitter_check.py`, back and forth / stutter of THEM: turn into 2.4 / 11.1% -> 0.3 / 8.0%; walk + turn 3.6 / 17% -> 1.4 / 14%; walk into 0.3 / 5.6% -> 1.0 / 3.4%;
   slide past and both push slightly up (1.2 -> 3.6, 2.9 -> 3.6% stutter). Old system 0-4% stutter. NOT all gone: walk + turn is the worst left.
+### Frame drops, wiped voxels, pops on a back (2026-12-26, `578acbb`; user: collision feels flawless in a small test)
+- Frame drops to ~30 fps: `_way_out` went through all voxel pairs when deep in each other (20 - 30 ms). Now looks up which offsets exist.
+- "Clipping" at the rhino's base: all beetles are drawn into ONE grid; 0.9 apart, two voxels could share a cell and one beetle wiped the other's. Voxels are now full cubes (1 apart along an axis): wiped in 30 - 50% of touching steps -> 0%.
+- Pops on a back: the push-apart rounded the height down to whole voxels; now the exact height, as drawn.
+- Left: single jumps of 2 - 4 voxels on a back (about 2% of steps over 1 voxel); walk + turn jitter as before.
+- Solo bot matches (--bots, no human guest) DO use the new system (`connected` stays False). `hit_crowd_check.py` = 3 - 4 beetles.
 ### Slopes and board edges, to do
 - Slopes: hits treat the beetle as level (push should go along the ground, tilt from the slope); floor push on the feet assumes flat ground; push-apart is purely flat.
 - Edges: only feet with floor under them may be held up by the floor in a hit; push-apart must not nudge anyone over the edge; edge fights old against new. Edge tipping itself stays as it is.
