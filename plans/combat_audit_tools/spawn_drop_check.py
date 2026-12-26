@@ -8,14 +8,14 @@ for l in re.findall(r"^(?:DOWNWASH_|SPAWN_WIND|DROP_ASIDE)\w* = [\d.(), ]+",S,re
 ns['physics_params']=P; exec(f,ns); ns['downwash_x']=[0.]*4; ns['downwash_z']=[0.]*4; N=ns
 i=S.index("                    _anc_i = drop_anchor[_bi] is not None"); PAIR=textwrap.dedent(S[i:S.index("                    _pair_hist = collision_stats",i)])
 PAIR=compile(PAIR,'pair','exec')
-def drop(tt,tv,d,ang,face,walk=0.,secs=2.2,show=False):
+def drop(tt,tv,d,ang,face,walk=0.,secs=1.6,show=False):
     for k in('horn_cross_sign_prev','horn_cross_prev_segs','_pair_tip_blend','horn_cross_fire_frame'):
         if k in N: N[k].clear()
     a=mk(tt,0.,0.,0.,5); v=mk(tv,d*math.cos(ang),d*math.sin(ang),face,6); a.y=16.5; a.on_ground=False; a.airborne_h=True; a.air_gap=99.
-    N['beetles']=[a,v]; N['active_player_count']=2; N['drop_anchor']=[None]*4; N['hovering']=[False]*4; LEAD=N.get('SPAWN_WIND_LEAD',0.); fade=0.; act=True; r=dict(up=0.,ups=0,land=None,vhi=0.,vtilt=0.,vmove=0.,touch=0,why='',side=0.); low=a.y; x0,z0=v.x,v.z; first=None; tr=[]
+    N['downwash_x'][0]=N['downwash_z'][0]=0.; N['beetles']=[a,v]; N['active_player_count']=2; N['drop_anchor']=[None]*4; N['hovering']=[False]*4; LEAD=N.get('SPAWN_WIND_LEAD',0.); fade=0.; act=True; r=dict(tilt=0.,up=0.,ups=0,land=None,vhi=0.,vtilt=0.,vmove=0.,touch=0,why='',side=0.); low=a.y; x0,z0=v.x,v.z; first=None; tr=[]
     for s in range(-int(round(LEAD/DT)),int(secs/DT)):
         N['physics_frame']+=1
-        if s==0: a.x=a.z=a.vx=a.vz=a.vy=0.; a.y=16.5; a.on_ground=False; a.airborne_h=True; a.air_gap=99.; N['drop_anchor'][0]=(0.,0.); r['clear']=float(np.hypot(*(N['_placed_voxels'](v)[:,[0,2]].T)).min())
+        if s==0: a.x=a.z=a.vx=a.vz=a.vy=0.; a.y=16.5; a.on_ground=False; a.airborne_h=True; a.air_gap=99.; N['drop_anchor'][0]=(0.,0.) if 'BP_SRC' in os.environ else None; r['clear']=float(np.hypot(*(N['_placed_voxels'](v)[:,[0,2]].T)).min())
         if s<0: a.y=900.; a.x=500.; a.vy=0.
         for q in(a,v): q.save_previous_state(); q.moment_of_inertia=q.pitch_inertia=q.roll_inertia=P['MOMENT_OF_INERTIA_FACTOR']*16*ST[q.horn_type_id]['weight']; q.turn_input_rate=0.
         if walk and not v.airborne_h: w=walk*120*ST[v.horn_type_id]['accel']/ST[v.horn_type_id]['weight']; v.apply_force(w*math.cos(v.rotation),w*math.sin(v.rotation),DT)
@@ -23,22 +23,24 @@ def drop(tt,tv,d,ang,face,walk=0.,secs=2.2,show=False):
         if s<0: N['_downwash_push_others'](0,1.); r['vtilt']=max(r['vtilt'],math.degrees(math.hypot(v.pitch,v.roll))); r['vsp']=max(r.get('vsp',0.),math.hypot(v.vx,v.vz)); continue
         an=N['drop_anchor']
         if an[0] is not None:
-            if (N['_drop_done'](a) if '_drop_done' in N else a.on_ground): an[0]=None
+            if a.on_ground: an[0]=None
             else: a.x,a.z=an[0]; a.vx=a.vz=0.
         if act:
             if fade>0:
                 fade-=DT; act=fade>0
                 if act: N['_downwash_push_others'](0,fade/N['DOWNWASH_FADE_TIME'])
             elif not a.on_ground:
+                N['downwash_x'][0],N['downwash_z'][0]=a.x,a.z
                 st=max(N['DOWNWASH_MIN_STRENGTH'],min(1.,1-(a.y-.5)/14.5))
                 if a.y<2.: fade=N['DOWNWASH_FADE_TIME']
                 N['_downwash_push_others'](0,st)
             else: fade=N['DOWNWASH_FADE_TIME']
         y1=a.y; pk,sf,o=con(a,v); g=dict(N); vy0=a.vy
         N.update(_bi=0,_bj=1,_pi=0,_new_hits=True,_pair_results=[1 if pk is not None and len(pk) else 0],_cluster_np=[pk] if pk is not None and len(pk) else None,_surface_np=[sf] if sf is not None and len(sf) else None)
-        exec(PAIR,N); r['touch']+=a.vy!=vy0 or a.y!=y1
+        exec(PAIR,N)
+        r['touch']+=a.vy!=vy0 or a.y!=y1
         if first is None and (a.vy!=vy0 or a.y!=y1): first=s; r['why']='speed %.0f -> %.0f, lifted %.1f, pinned %s'%(vy0,a.vy,a.y-y1,N['drop_anchor'][0] is not None)
-        low=min(low,a.y); r['up']=max(r['up'],a.y-low); r['vhi']=max(r['vhi'],v.air_gap-.5); r['vtilt']=max(r['vtilt'],math.degrees(math.hypot(v.pitch,v.roll))); r['side']=max(r['side'],math.hypot(a.x,a.z))
+        r['tilt']=max(r['tilt'],math.degrees(math.hypot(a.pitch,a.roll))); low=min(low,a.y); r['up']=max(r['up'],a.y-low); r['vhi']=max(r['vhi'],v.air_gap-.5); r['vtilt']=max(r['vtilt'],math.degrees(math.hypot(v.pitch,v.roll))); r['side']=max(r['side'],math.hypot(a.x,a.z))
         if r['land'] is None and a.on_ground and a.air_gap<=1.: r['land']=s*DT
         tr.append((s,round(a.y,1),round(a.vy),round(math.hypot(v.x,v.z),1)))
     r['vmove']=math.hypot(v.x-x0,v.z-z0); r['turn']=abs(math.degrees(v.rotation-face))
@@ -48,7 +50,7 @@ if __name__=='__main__':
     if ARGS: N['SPAWN_WIND']=tuple(float(q) for q in ARGS[0].split(',')); print('SPAWN_WIND',N['SPAWN_WIND'])
     q0=drop('rhino','rhino',40.,0.,0.); print('nobody near: lands after %.2f s, goes up again %.1f'%(q0['land'] or 9,q0['up']))
     for d in(0.,6.,12.):
-        q=[drop(t,v,d,an,fc) for t,v in(('rhino','rhino'),('hercules','stag'),('stag','hercules')) for an in((0.,2.) if d else(0.,)) for fc in(.3,1.9)]
+        q=[drop(t,v,d,an,fc) for t,v in(('rhino','rhino'),('stag','hercules')) for an in((0.,2.) if d else(0.,)) for fc in(.3,1.9)]
         g=lambda k:np.array([x[k] if x[k] is not None else 9. for x in q],float)
-        print('gap at drop start %.0f |'%np.median(g('clear')),'standing %2.0f away, %2d drops: touches %2d | goes UP again: %2d times, usual %.1f most %.1f | lands after usual %.2f worst %.2f s, slides %.0f | other: pushed %.0f, up %.1f, tilt %.0f, turned %.0f, speed %.0f'%(d,len(q),(g('touch')>0).sum(),(g('up')>1).sum(),np.median(g('up')),g('up').max(),np.median(g('land')),g('land').max(),np.median(g('side')),np.median(g('vmove')),g('vhi').max(),g('vtilt').max(),np.median(g('turn')),np.median(g('vsp'))))
+        print('gap at drop start %.0f |'%np.median(g('clear')),'standing %2.0f away, %2d drops: touches %2d | goes UP again: %2d times, usual %.1f most %.1f | lands after usual %.2f worst %.2f s, slides %.0f, tips %.0f | other: pushed %.0f, up %.1f, tilt %.0f, turned %.0f, speed %.0f'%(d,len(q),(g('touch')>0).sum(),(g('up')>1).sum(),np.median(g('up')),g('up').max(),np.median(g('land')),g('land').max(),np.median(g('side')),g('tilt').max(),np.median(g('vmove')),g('vhi').max(),g('vtilt').max(),np.median(g('turn')),np.median(g('vsp'))))
         for x in sorted(q,key=lambda x:-x['up'])[:2]: print('      first touch:',x['why'],'| up %.1f'%x['up'])

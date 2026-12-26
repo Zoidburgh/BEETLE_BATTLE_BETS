@@ -36,10 +36,12 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       Not checked: BALL BOWL with the bomb, sloped arenas (it rests as on flat ground there, as before), a mine or geyser throwing it, old BALL arena (bomb is 4 there, one shared shape).
 - [ ] EXPLOSIONS (bomb + mines) on the new hit rule (2026-12-27), confirm in play: one push on the side that faces the blast (`_blast_hit`, BLAST_HIT / BLAST_BALL), so it turns you and ball weight
       counts; no separate shove afterwards. Matched to the old distances, then bomb +30%, mines +100% (user, `BOMB_POWER` / `MINE_POWER`); user 2026-12-27: "things are good". A blast on the floor no longer presses you down. `blast_check.py`, `blast_ball_check.py`. Other hazards: section 2.
-- [ ] COMING BACK after dying (user 2026-12-27: drops, goes up, drops again), confirm in play: (1) the wind is moving air now: pushes the side that faces the spot, only what is slower than it
-      (`SPAWN_WIND`), and starts 0.5 s before the drop. (2) The dropping one was pinned sideways only, any touch kicked it up: now nothing lifts it, who is in the way glides aside
-      (`_keeps_falling`, `_drop_done`), so it no longer lands on backs. User: someone who muscles in may get a bit under it. `spawn_drop_check.py`. Not checked: slopes, 3-4 beetles, someone
-      stuck between it and another one, near the edge. Seen on the way: TRI-PAD's ghost forms at the landing spot, but the beetle then flies in from the middle (`_hover_arena` lacks it).
+- [ ] COMING BACK after dying (user 2026-12-27), confirm in play: once assembled it just falls with gravity, full control like any beetle in the air, no pin; landing on somebody is fine and
+      uses the normal back landing (user: that was fine, leave it). The wind is moving air on the new rule (`_wind_push`, `SPAWN_WIND`), blows along the ground below it, starts 0.5 s before
+      the drop. TRIED AND REJECTED: nothing may lift it / who is in the way moves aside = slammed to the floor. Left in the simulator: landing half on someone it can still come up 1-5
+      voxels: it tips, its low side reaches the floor, nothing stops the tipping there and it levers itself up. A floor that holds that side brought it to ~1, but changes ALL back
+      landings (stays up there longer), so not in; only if the user still sees it. `spawn_drop_check.py`. Seen on the way: TRI-PAD's ghost forms at the landing spot, but the beetle
+      then flies in from the middle (`_hover_arena` lacks it).
 - [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).
