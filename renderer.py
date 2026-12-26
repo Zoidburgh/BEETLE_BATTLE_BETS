@@ -2624,32 +2624,16 @@ def _emit_nonfloor_voxel(vtype: ti.i32, world_x: ti.f32, world_y: ti.f32,
                 p = ti.math.vec3(p[0], p[1] * cr - p[2] * sr,
                                  p[1] * sr + p[2] * cr)
                 pos = p + pv
-            # Squash & stretch: scale around the contact point in
-            # a YAW-ROTATED frame (2026-07-18): sq[0] compresses
-            # along the impact axis given by owner_squash_yaw
-            # (0 = world-aligned, identical to the old vertical
-            # bounce math), sq[1] vertical about squash_pivot_y,
-            # sq[2] tangential. Deformation stays impact-aligned
-            # while the ball's spin rotates through it — which is
-            # what a real compressed ball does
+            # Squash & stretch: sq[0] along the direction of the hit
+            # (any direction), sq[1] across it, about the ball's middle,
+            # then moved so the touching side stays where it is. The
+            # ball's spin turns through it, as in a real squeezed ball
             sq = owner_squash[frac_owner]
-            if sq[0] != 1.0 or sq[1] != 1.0 or sq[2] != 1.0:
+            if sq[0] != 1.0 or sq[1] != 1.0:
                 pv2 = owner_rot_pivot[frac_owner]
-                spy = owner_squash_pivot_y[frac_owner]
-                syaw = owner_squash_yaw[frac_owner]
-                cqy = ti.cos(syaw)
-                sqy = ti.sin(syaw)
-                qx = pos[0] - pv2[0]
-                qy = pos[1] - spy
-                qz = pos[2] - pv2[2]
-                rqx = qx * cqy + qz * sqy
-                rqz = -qx * sqy + qz * cqy
-                rqx *= sq[0]
-                qy *= sq[1]
-                rqz *= sq[2]
-                pos = ti.math.vec3(pv2[0] + rqx * cqy - rqz * sqy,
-                                   spy + qy,
-                                   pv2[2] + rqx * sqy + rqz * cqy)
+                way = owner_squash_axis[frac_owner]
+                q2 = pos - pv2
+                pos = pv2 + owner_squash_shift[frac_owner] + q2 * sq[1] + way * (q2.dot(way) * (sq[0] - sq[1]))
         voxel_positions[idx] = pos + off
         voxel_colors[idx] = color
         if vtype == 23 or vtype == 24:  # SCORE_DIGIT_BLUE or SCORE_DIGIT_RED
@@ -3247,13 +3231,12 @@ def upload_owner_frac(frac: ti.types.ndarray()):
 def flush_owner_transforms():
     _upload_owner_transforms(owner_frac_np, owner_rot_residual_np, owner_rot_pivot_np, owner_stamp_yaw_np)
 
-# Squash & stretch (ball bounce): applied in the FLOAT extract stage around
-# the owner's contact point, so the deformation is sub-voxel smooth — the
-# stamped grid stays a perfect sphere. [sx, sy, sz] scale, 1 = none
+# Squash & stretch (ball bounce): applied in the FLOAT extract stage, so the
+# deformation is sub-voxel smooth — the stamped grid stays a perfect sphere.
+# [along the hit, across it, unused] scale, 1 = none
 owner_squash = ti.Vector.field(3, dtype=ti.f32, shape=10)
-owner_squash_pivot_y = ti.field(dtype=ti.f32, shape=10)
-# Impact-axis yaw for the squash frame (0 = world-aligned/vertical bounce)
-owner_squash_yaw = ti.field(dtype=ti.f32, shape=10)
+owner_squash_axis = ti.Vector.field(3, dtype=ti.f32, shape=10)    # direction of the hit, length 1
+owner_squash_shift = ti.Vector.field(3, dtype=ti.f32, shape=10)   # how far the middle moves (the touching side stays)
 for _sq_i in range(10):
     owner_squash[_sq_i] = [1.0, 1.0, 1.0]
 
@@ -3271,17 +3254,16 @@ assembly_pt_color = ti.Vector.field(3, dtype=ti.f32, shape=MAX_ASSEMBLY_PARTICLE
 _owner_squash_sent = {}
 
 
-def set_owner_squash(slot, sx, sy, sz, yaw, pivot_y=None):
+def set_owner_squash(slot, along, across, axis=(0.0, 1.0, 0.0), shift=(0.0, 0.0, 0.0)):
     """Bounce squash of a ball-like owner, written only when it changes (three field writes
-    per ball per frame, almost always 1, 1, 1). pivot_y None = leave it (unsquashed)."""
-    v = (sx, sy, sz, yaw, pivot_y)
+    per ball per frame, almost always 1, 1)."""
+    v = (along, across, axis, shift)
     if _owner_squash_sent.get(slot) == v:
         return
     _owner_squash_sent[slot] = v
-    owner_squash[slot] = [sx, sy, sz]
-    owner_squash_yaw[slot] = yaw
-    if pivot_y is not None:
-        owner_squash_pivot_y[slot] = pivot_y
+    owner_squash[slot] = [along, across, 1.0]
+    owner_squash_axis[slot] = axis
+    owner_squash_shift[slot] = shift
 
 
 @ti.kernel

@@ -3514,6 +3514,7 @@ class Beetle:
         self.prev_x = self.x
         self.prev_y = self.y
         self.prev_z = self.z
+        self.turn_step = None     # (ball: how it turned in this step, see _ball_turn)
         self.prev_rotation = self.rotation
         self.prev_pitch = self.pitch
         self.prev_roll = self.roll
@@ -4797,6 +4798,7 @@ def reset_ball_to_spawn(ball):
     ball.z = getattr(ball, 'spawn_z', 0.0)
     ball.vx = ball.vy = ball.vz = 0.0
     ball.rotation = ball.pitch = ball.roll = 0.0
+    ball.turn, ball.turn_step = (1.0, 0.0, 0.0, 0.0), None
     ball.angular_velocity = ball.pitch_velocity = ball.roll_velocity = 0.0
     ball.has_exploded = False
     ball.explosion_delay = 0.0
@@ -13378,6 +13380,7 @@ def apply_bowl_slide(entity, params):
                         beetle_ball.squash_timer = BALL_SQUASH_DURATION
                         beetle_ball.squash_yaw = math.atan2(entity.z, entity.x)
                         beetle_ball.squash_horiz = True
+                        beetle_ball.squash_axis = (dir_x, 0.0, dir_z)
                 else:
                     # Dampen outward velocity (stronger dampening further out).
                     # RAMP MOMENTUM: the ball keeps most of its speed on the
@@ -15280,7 +15283,7 @@ def restamp_ball(a: ti.types.ndarray()):
     ball_last_rendered[b] = 1
 
 
-def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, roll):
+def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, roll, pose=None):
     """Clear a ball's old stamp and render at the new position using the shared
     cache. PER-BALL (MB2): ids from ball.color (stripe = +1), last-grid by
     ball.index, renderer owner fields by ball.owner_slot (4/6/7)."""
@@ -15298,6 +15301,14 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
         ball_x + simulation.n_grid / 2.0 - grid_x,
         ball_y + RENDER_Y_OFFSET - grid_y,
         ball_z + simulation.n_grid / 2.0 - grid_z)
+
+    if pose is not None:
+        # NEW BALL: always stamped lying the same way, the renderer turns the whole ball, voxels and all, as far as it has rolled.
+        # Repainting the stripe on voxels that stand still made it hop from voxel to voxel (~11 deg each)
+        renderer.owner_rot_residual_np[_slot] = pose
+        renderer.owner_rot_pivot_np[_slot] = (float(grid_x) - 64.0, float(grid_y), float(grid_z) - 64.0)
+        restamp_ball(np.array([_bi, grid_x, grid_y, grid_z, ball.color, 0.0, 0.0, 0.0], dtype=np.float32))
+        return
 
     # Rotation-residual smoothing: stamp the ball at quantized spin angles
     # (~2.9 deg steps) and glide the remainder in the extract — kills the
@@ -19084,11 +19095,14 @@ def spawn_ball_bounce_dust(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
 
 @ti.kernel
 def spawn_ball_roll_dust(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
-                         speed: ti.f32, ball_radius: ti.f32):
-    """Spawn dust trail behind rolling ball"""
-    # Spawn 2-3 particles per call for visible trail
-    num = 2 + ti.cast(ti.random() * 2.0, ti.i32)  # 2 or 3
-    for i in range(3):
+                         go_x: ti.f32, go_z: ti.f32, ball_radius: ti.f32):
+    """Dust trail of a rolling ball going (go_x, go_z). The faster, the farther it is thrown back, out to both sides and up,
+    and a little more of it: slow 1-2 bits a step, from speed 45 on 3-4."""
+    speed = ti.sqrt(go_x * go_x + go_z * go_z) + 1e-6
+    fast = ti.min(1.0, speed / 45.0)
+    back_x, back_z = -go_x / speed, -go_z / speed
+    num = 1 + ti.cast(fast * 2.0 + ti.random() * 2.0, ti.i32)
+    for i in range(4):
         if i < num:
             idx = ti.atomic_add(simulation.num_debris[None], 1)
             if idx < simulation.MAX_DEBRIS:
@@ -19103,10 +19117,12 @@ def spawn_ball_roll_dust(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
 
                 simulation.debris_pos[idx] = ti.math.vec3(spawn_x, pos_y + 0.3, spawn_z)
 
-                # Upward drift with horizontal scatter
-                vx = (ti.random() - 0.5) * 2.0
-                vz = (ti.random() - 0.5) * 2.0
-                vy = 1.0 + ti.random() * 2.0
+                # Upward drift with scatter, plus the spray that grows with speed
+                back = fast * (3.0 + ti.random() * 9.0)
+                side = fast * (ti.random() - 0.5) * 14.0
+                vx = (ti.random() - 0.5) * 2.0 + back_x * back - back_z * side
+                vz = (ti.random() - 0.5) * 2.0 + back_z * back + back_x * side
+                vy = 1.0 + ti.random() * (2.0 + 7.0 * fast)
 
                 simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
 
@@ -19392,6 +19408,7 @@ def set_network_ball_mode(active):
         beetle_ball.vy = 0.0
         beetle_ball.vz = 0.0
         beetle_ball.rotation = 0.0
+        beetle_ball.turn, beetle_ball.turn_step = (1.0, 0.0, 0.0, 0.0), None
         beetle_ball.angular_velocity = 0.0
         beetle_ball.pitch = 0.0
         beetle_ball.pitch_velocity = 0.0
@@ -24778,20 +24795,64 @@ def _set_ball_spin(ball, spin):
     ball.roll_velocity, ball.angular_velocity, ball.pitch_velocity = -float(spin[0]), float(spin[1]), float(spin[2])
 
 
-def _ball_turn(ball, dt):
-    """Turn the drawn ball by its spin. All that shows is the stripe, a ring around one axis, so that axis is turned and
-    written back as the two angles the drawing reads. (Adding up the three speeds as angles drew it rolling backwards
-    going east / west and not turning at all going south.)"""
-    cy, sy, cp, sp = math.cos(ball.rotation), math.sin(ball.rotation), math.cos(ball.pitch), math.sin(ball.pitch)
-    x, y, z = cy * cp, -sp, -sy * cp
-    a, b, c = _ball_spin(ball)
-    rate = math.sqrt(a * a + b * b + c * c)
-    if rate < 1e-6:
+def _turned(q, a, b, c):
+    """Quaternion q turned further about (a, b, c) by that many radians."""
+    angle = math.sqrt(a * a + b * b + c * c)
+    s = math.sin(angle * 0.5) / angle if angle > 1e-9 else 0.5
+    w, a, b, c = math.cos(angle * 0.5), a * s, b * s, c * s
+    e, i, j, k = q
+    r = (w * e - a * i - b * j - c * k, w * i + a * e + b * k - c * j, w * j - a * k + b * e + c * i, w * k + a * j - b * i + c * e)
+    n = math.sqrt(sum(p * p for p in r))
+    return tuple(p / n for p in r)
+
+
+def _ball_pose(ball, alpha):
+    """How the ball lies on screen between two steps, as the three angles the renderer turns a drawn thing by (yaw, then
+    pitch, then roll)."""
+    q = getattr(ball, 'turn', (1.0, 0.0, 0.0, 0.0))
+    step = getattr(ball, 'turn_step', None)
+    if step is not None:
+        q = _turned(q, *(p * (alpha - 1.0) for p in step))
+    w, i, j, k = q
+    return (math.atan2(-2.0 * (i * k + w * j), 1.0 - 2.0 * (j * j + k * k)),
+            math.asin(max(-1.0, min(1.0, -2.0 * (i * j - w * k)))),
+            math.atan2(2.0 * (j * k + w * i), 1.0 - 2.0 * (i * i + k * k)))
+
+
+def _ball_squash(ball, n, hit):
+    """Squeezed flat along n (the way it is pushed) by a hit of this speed: one look for ground, beetles and other balls. Nothing
+    for a drop of less than half a voxel. A weaker hit does not replace a stronger one that still shows."""
+    if hit < 10.0:
         return
-    a, b, c, co, si = a / rate, b / rate, c / rate, math.cos(rate * dt), math.sin(rate * dt)
-    along = (a * x + b * y + c * z) * (1.0 - co)
-    x, y, z = (x * co + (b * z - c * y) * si + a * along, y * co + (c * x - a * z) * si + b * along,
-               z * co + (a * y - b * x) * si + c * along)
+    flat = min(0.44, 0.05 + (hit - 10.0) / 40.0 * 0.39)
+    if flat > ball.squash_amount * max(0.0, ball.squash_timer) / BALL_SQUASH_DURATION:
+        ball.squash_amount, ball.squash_timer = flat, BALL_SQUASH_DURATION
+        ball.squash_axis = tuple(float(p) for p in n)
+
+
+def _squash_place(ball, along, across):
+    """Where the squeezed ball's middle goes: the side that was hit stays put, and lying on the ground it does not bulge into it."""
+    n, r = ball.squash_axis, ball.radius
+    move = [-p * r * (1.0 - along) for p in n]
+    if ball.on_ground:
+        f = getattr(ball, 'floor_n', (0.0, 1.0, 0.0))
+        c = sum(p * q for p, q in zip(n, f))
+        low = r * math.sqrt(across * across * max(0.0, 1.0 - c * c) + along * along * c * c)     # how far it reaches down
+        up = max(0.0, low - r - sum(p * q for p, q in zip(move, f)))
+        move = [p + q * up for p, q in zip(move, f)]
+    return tuple(move)
+
+
+def _ball_turn(ball, dt):
+    """Turn the ball by its spin: ball.turn is how it lies (a quaternion), ball.turn_step what this step added (_ball_pose
+    draws in between). The stripe's axis is also written back as the two angles that silk stuck to it reads."""
+    a, b, c = (q * dt for q in _ball_spin(ball))
+    if a * a + b * b + c * c < 1e-12:
+        ball.turn_step = None
+        return
+    ball.turn_step = a, b, c
+    ball.turn = w, i, j, k = _turned(getattr(ball, 'turn', (1.0, 0.0, 0.0, 0.0)), a, b, c)
+    x, y, z = 1.0 - 2.0 * (j * j + k * k), 2.0 * (i * j + w * k), 2.0 * (i * k - w * j)
     best = None
     for sg in (1.0, -1.0):                   # both ends of the axis look the same, and each has two pairs of angles: take the
         yaw, pitch = math.atan2(-sg * z, sg * x), math.asin(max(-1.0, min(1.0, -sg * y)))      # nearest to the last
@@ -24859,9 +24920,11 @@ def _ball_on_ground(ball, nx, ny, nz, params):
     that stops the touching spot from sliding. That grip IS the rolling: it spins a sliding ball up, slows a spinning one,
     and makes it speed up downhill at 5/7 of what a sliding block does. Returns the speed it hit with."""
     n, v, w, r = np.array((nx, ny, nz)), np.array((ball.vx, ball.vy, ball.vz)), np.array(_ball_spin(ball)), ball.radius
+    ball.floor_n = (nx, ny, nz)
     closing = -float(v @ n)
     if closing <= 0.0:
         return 0.0
+    _ball_squash(ball, ball.floor_n, closing)
     _weight, bounce, grip, _lift = _ball_facts(ball, params)
     grip *= getattr(ball, 'floor_grip', 1.0)
     back = _bounce_back(closing, bounce, params)
@@ -24890,6 +24953,8 @@ def _balls_touch(a, b, params):
     wa, wb = np.array(_ball_spin(a)), np.array(_ball_spin(b))
     closing = float((va - vb) @ n)
     if closing > 0.0:
+        _ball_squash(a, -n, closing)
+        _ball_squash(b, n, closing)
         _weight, bounce, grip, _lift = _ball_facts(a, params)
         j = (closing + _bounce_back(closing, bounce, params)) * 0.5
         slide = va + _cross(wa, n) * a.radius - vb + _cross(wb, n) * b.radius
@@ -25093,14 +25158,14 @@ def ball_hit(b, ball, params):
         v, w = _roll_drag(ball, v, w, floor, held / weight, params)
     ball.vx, ball.vy, ball.vz = (float(q) for q in v)
     _set_ball_spin(ball, w)
-    # what you see of it: a hard hit squeezes the ball flat along the way it is knocked and puffs dust near the floor
+    # what you see of it: a hard hit squeezes the ball flat along the way it is pushed and puffs dust near the floor
+    shove = sum(q[0] * q[5] for q in row) / weight
+    hard = math.sqrt(float(shove @ shove))
+    if hard > 1e-6:
+        _ball_squash(ball, shove / hard, hard / (1.0 + bounce))      # (as if it had hit something that does not move)
     kx, kz = ball.vx - was[0], ball.vz - was[1]
     knock = math.hypot(kx, kz)
     if knock > 10.0:
-        flat = min(0.44, 0.08 + (knock - 10.0) / 30.0 * 0.36)
-        if ball.squash_timer <= 0.0 or flat > ball.squash_amount:
-            ball.squash_amount, ball.squash_timer = flat, BALL_SQUASH_DURATION
-            ball.squash_yaw, ball.squash_horiz = math.atan2(kz, kx), True
         if ball.on_ground and globals().get('ball_dust_cooldown', 0.0) <= 0.0:
             spawn_ball_bounce_dust(ball.x, RENDER_Y_OFFSET + ball.y - r, ball.z, knock, r, 10.0)
             globals()['ball_dust_cooldown'] = 0.15
@@ -30280,7 +30345,7 @@ boot_mark("warmup P1: LUT + collision")
 spawn_death_explosion_batch(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0, 1, 1)
 spawn_ball_explosion_batch(0.0, -100.0, 0.0, 0, 1, 1)
 spawn_ball_bounce_dust(0.0, -100.0, 0.0, 10.0, 4.0, 7.0)
-spawn_ball_roll_dust(0.0, -100.0, 0.0, 10.0, 4.0)
+spawn_ball_roll_dust(0.0, -100.0, 0.0, 10.0, 0.0, 4.0)
 # Warm the ball stamp/clear kernels with ZERO voxels (combat mode never runs
 # them until the first bomb launch — they JIT-compiled mid-match = lag spike)
 render_ball_fast(64, 2, 64, 0.0, 0.0, 0.0, 0, simulation.BALL)
@@ -30368,8 +30433,8 @@ for _wi in range(4):
     ball_last_grid_z[_wi] = ball_last_grid_z[_wi]
 for _wo in (4, 6, 7, 8):  # ball owner slots + bomb
     renderer.owner_squash[_wo] = renderer.owner_squash[_wo]
-    renderer.owner_squash_yaw[_wo] = renderer.owner_squash_yaw[_wo]
-    renderer.owner_squash_pivot_y[_wo] = renderer.owner_squash_pivot_y[_wo]
+    renderer.owner_squash_axis[_wo] = renderer.owner_squash_axis[_wo]
+    renderer.owner_squash_shift[_wo] = renderer.owner_squash_shift[_wo]
 simulation.bomb_pulse[None] = simulation.bomb_pulse[None]
 simulation.mine_pulse[None] = simulation.mine_pulse[None]
 mine_hit_flag[None] = mine_hit_flag[None]
@@ -32860,6 +32925,8 @@ try:
                 _mb_ball.y += _mb_ball.vy * PHYSICS_TIMESTEP
                 _mb_ball.x += _mb_ball.vx * PHYSICS_TIMESTEP
                 _mb_ball.z += _mb_ball.vz * PHYSICS_TIMESTEP
+                if _new_ball:
+                    _ball_turn(_mb_ball, PHYSICS_TIMESTEP)
             elif _new_ball and _mb_ball is not bomb_ball:
                 _ball_fly(_mb_ball, PHYSICS_TIMESTEP, physics_params)
                 # what it rolls on: an ice circle hardly grips, silk brakes (as much a step as before)
@@ -32868,8 +32935,11 @@ try:
                 if silk_might_exist and silk_counts is not None:
                     _mb_ball.floor_drag = min(0.60, 0.04 * silk_counts[8] + 0.02 * silk_counts[9])
                 if _mb_ball.on_ground and math.hypot(_mb_ball.vx, _mb_ball.vz) > 4.0:
-                    spawn_ball_roll_dust(_mb_ball.x, RENDER_Y_OFFSET + 0.2, _mb_ball.z,
-                                         math.hypot(_mb_ball.vx, _mb_ball.vz), _mb_ball.radius)
+                    _rdn = getattr(_mb_ball, 'floor_n', (0.0, 1.0, 0.0))     # from where it touches the ground, on slopes too
+                    spawn_ball_roll_dust(float(_mb_ball.x - _rdn[0] * _mb_ball.radius),
+                                         float(RENDER_Y_OFFSET + _mb_ball.y - _rdn[1] * _mb_ball.radius),
+                                         float(_mb_ball.z - _rdn[2] * _mb_ball.radius),
+                                         float(_mb_ball.vx), float(_mb_ball.vz), float(_mb_ball.radius))
                 apply_bowl_slide(_mb_ball, physics_params)   # (old BALL arena: its rim; BALL BOWL: chutes + last stop)
             else:
                 _mb_ball.update_physics(PHYSICS_TIMESTEP)
@@ -32950,7 +33020,7 @@ try:
                     if ball_ground_speed > 4.0:
                         spawn_ball_roll_dust(
                             _mb_ball.x, RENDER_Y_OFFSET + 0.2, _mb_ball.z,
-                            ball_ground_speed, _mb_ball.radius)
+                            _mb_ball.vx, _mb_ball.vz, _mb_ball.radius)
 
                 # Apply bowl slide to ball (slippery perimeter pushes toward center).
                 # BOMB EXEMPT: it follows plain geometry — players may knock it
@@ -33137,13 +33207,8 @@ try:
                     if _d2 >= _rsum * _rsum or _d2 < 1e-9:
                         continue
                     if _new_ball and _bb is not bomb_ball:
-                        _bbh = _balls_touch(_ba, _bb, physics_params)
+                        _balls_touch(_ba, _bb, physics_params)
                         collision_stats['ball_ball_hits'] = collision_stats.get('ball_ball_hits', 0) + 1
-                        if _bbh > 8.0:
-                            for _sb in (_ba, _bb):
-                                _sb.squash_amount, _sb.squash_timer = min(0.44, 0.08 + (_bbh - 8.0) / 32.0 * 0.36), BALL_SQUASH_DURATION
-                                _sb.squash_horiz = _ddx * _ddx + _ddz * _ddz > _ddy * _ddy
-                                _sb.squash_yaw = math.atan2(_ddz, _ddx)
                         continue
                     _dist = math.sqrt(_d2)
                     _nx = _ddx / _dist
@@ -36588,9 +36653,10 @@ try:
                         spawn_ball_bounce_dust(_mb_ball.x, RENDER_Y_OFFSET + _bowl_ground(_mb_ball.x, _mb_ball.z)[0], _mb_ball.z,
                                                _bw_hit, _mb_ball.radius, _bw_min)
                         g['ball_dust_cooldown'] = 0.1
-                    _mb_ball.squash_amount = min(0.44, 0.05 + (_bw_hit - _bw_min) / 35.0 * 0.39)
-                    _mb_ball.squash_horiz = False
-                    _mb_ball.squash_timer = BALL_SQUASH_DURATION
+                    if not _new_ball:        # (the new one does its own, see _ball_squash)
+                        _mb_ball.squash_amount = min(0.44, 0.05 + (_bw_hit - _bw_min) / 35.0 * 0.39)
+                        _mb_ball.squash_horiz = False
+                        _mb_ball.squash_timer = BALL_SQUASH_DURATION
                 continue
             # Check if ball is in goal pit area (no floor there) — with rounded corners
             goal_pit_half_width = 12
@@ -36926,7 +36992,9 @@ try:
                                 # Squash & stretch: same 2-voxel gate as the
                                 # dust (computed above), SUBTLE at the gate and
                                 # ramping hard with fall height
-                                if impact_speed >= _sq_min_impact:
+                                if _new_ball and _mb_ball is not bomb_ball:
+                                    _ball_squash(_mb_ball, (0.0, 1.0, 0.0), impact_speed)   # (ice ring; the floor did its own)
+                                elif impact_speed >= _sq_min_impact:
                                     _sq_over = (impact_speed - _sq_min_impact) / 35.0  # 0 at gate -> ~1 at huge slams
                                     _mb_ball.squash_amount = min(0.44, 0.05 + _sq_over * 0.39)
                                     _mb_ball.squash_horiz = False
@@ -38281,6 +38349,7 @@ try:
                 _mb_ball.net_vis_offset[_k] *= NET_VIS_DECAY
                 if abs(_mb_ball.net_vis_offset[_k]) < 0.001:
                     _mb_ball.net_vis_offset[_k] = 0.0
+        _new_drawn = _mb_ball is not bomb_ball and _new_ball_on()
         ball_render_rotation = lerp_angle(_mb_ball.prev_rotation, _mb_ball.rotation, alpha)
         ball_render_pitch = lerp_angle(_mb_ball.prev_pitch, _mb_ball.pitch, alpha)
         ball_render_roll = lerp_angle(_mb_ball.prev_roll, _mb_ball.roll, alpha)
@@ -38301,17 +38370,18 @@ try:
                 _sq_k = _sq_k * _sq_k * (3.0 - 2.0 * _sq_k)
                 _sq_y = (1.0 + _sq_a * 0.35) * (1.0 - _sq_k) + _sq_k  # -> round
             _sq_xz = 1.0 / math.sqrt(max(_sq_y, 0.4))  # volume-preserving bulge
-            if _mb_ball.squash_horiz:
-                # Side hit: compress along the impact axis (sq[0] in the
-                # yaw-rotated squash frame), bulge vertical + tangential;
-                # pivot at ball CENTER (no floor to press against)
-                renderer.set_owner_squash(_mb_ball.owner_slot, _sq_y, _sq_xz, _sq_xz, _mb_ball.squash_yaw,
-                                          ball_render_y + RENDER_Y_OFFSET)
+            if _new_drawn and getattr(_mb_ball, 'squash_axis', None) is not None:
+                renderer.set_owner_squash(_mb_ball.owner_slot, _sq_y, _sq_xz, _mb_ball.squash_axis,
+                                          _squash_place(_mb_ball, _sq_y, _sq_xz))
+            elif _mb_ball.squash_horiz:
+                # Side hit: about the ball's middle (no floor to press against)
+                renderer.set_owner_squash(_mb_ball.owner_slot, _sq_y, _sq_xz,
+                                          (math.cos(_mb_ball.squash_yaw), 0.0, math.sin(_mb_ball.squash_yaw)))
             else:
-                renderer.set_owner_squash(_mb_ball.owner_slot, _sq_xz, _sq_y, _sq_xz, 0.0,
-                                          ball_render_y + RENDER_Y_OFFSET - _mb_ball.radius)
+                renderer.set_owner_squash(_mb_ball.owner_slot, _sq_y, _sq_xz, (0.0, 1.0, 0.0),
+                                          (0.0, -_mb_ball.radius * (1.0 - _sq_y), 0.0))
         else:
-            renderer.set_owner_squash(_mb_ball.owner_slot, 1.0, 1.0, 1.0, 0.0)
+            renderer.set_owner_squash(_mb_ball.owner_slot, 1.0, 1.0)
 
         # Only render ball if it hasn't exploded - OPTIMIZED (clear+render in one call)
         # CPU OPTIMIZATION: Skip re-render if ball hasn't moved significantly
@@ -38329,6 +38399,8 @@ try:
                             and _mb_ball.roll_velocity == 0.0)
             if _ball_parked and last_x is not None:
                 should_render_ball = False
+            elif _new_drawn and getattr(_mb_ball, 'turn_step', None) is not None:
+                pass                         # turning about the stripe's own axis: those angles stay the same
             elif last_x is not None:
                 dx = ball_render_x - last_x
                 dy = ball_render_y - last_y
@@ -38344,7 +38416,8 @@ try:
                         should_render_ball = False  # Ball is stationary, skip render
 
             if should_render_ball:
-                clear_and_render_ball_fast(_mb_ball, ball_render_x, ball_render_y, ball_render_z, ball_render_rotation, ball_render_pitch, ball_render_roll)
+                clear_and_render_ball_fast(_mb_ball, ball_render_x, ball_render_y, ball_render_z, ball_render_rotation, ball_render_pitch, ball_render_roll,
+                                           _ball_pose(_mb_ball, alpha) if _new_drawn else None)
                 _mb_ball.last_render = (ball_render_x, ball_render_y, ball_render_z, ball_render_rotation, ball_render_pitch, ball_render_roll)
 
             # Add shadow under ball when airborne (ball center must be high enough that bottom clears ground)
@@ -38944,6 +39017,7 @@ try:
                                 ball_cache_initialized = True
                             beetle_ball.x = 0.0; beetle_ball.y = 22.5; beetle_ball.z = 0.0
                             beetle_ball.vx = 0.0; beetle_ball.vy = 0.0; beetle_ball.vz = 0.0
+                            beetle_ball.turn, beetle_ball.turn_step = (1.0, 0.0, 0.0, 0.0), None
                             beetle_ball.rotation = 0.0; beetle_ball.angular_velocity = 0.0
                             beetle_ball.pitch = 0.0; beetle_ball.pitch_velocity = 0.0
                             beetle_ball.roll = 0.0; beetle_ball.roll_velocity = 0.0
@@ -39979,6 +40053,7 @@ try:
                     beetle_ball.vy = 0.0
                     beetle_ball.vz = 0.0
                     beetle_ball.rotation = 0.0
+                    beetle_ball.turn, beetle_ball.turn_step = (1.0, 0.0, 0.0, 0.0), None
                     beetle_ball.angular_velocity = 0.0
                     beetle_ball.pitch = 0.0
                     beetle_ball.pitch_velocity = 0.0

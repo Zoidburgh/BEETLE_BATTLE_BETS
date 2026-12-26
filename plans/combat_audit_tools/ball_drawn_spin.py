@@ -1,23 +1,29 @@
-# What the screen shows of a turning ball, frame by frame (in-between angles + the renderer's leftover turn) against the true turn. Run from repo root.
-import sys; sys.argv=['x','rule=new']; exec(open('plans/combat_audit_tools/ball_grid.py').read().split("if __name__=='__main__'")[0])
-def Ry(a): c,s=math.cos(a),math.sin(a); return np.array(((c,0,-s),(0,1,0),(s,0,c)))
-def Rz(a): c,s=math.cos(a),math.sin(a); return np.array(((c,-s,0),(s,c,0),(0,0,1)))
-def ax(y,p): return np.array((math.cos(y)*math.cos(p),-math.sin(p),-math.sin(y)*math.cos(p)))
-def shown(y,p,mode):
-    qy,qp=round(y/.05)*.05,round(p/.05)*.05; n=ax(qy,qp); ry,rp=y-qy,p-qp
-    if mode=='now': return Rz(rp)@Ry(ry)@n
-    if mode=='flipped': return Rz(-rp)@Ry(-ry)@n
-    if mode=='exact':   # stamp -> true: smallest turn between the two axes
-        t=ax(y,p); return t
-rng=np.random.default_rng(2)
-for nm,w in (('rolls east',(0,0,-8)),('rolls south',(8,0,0)),('diagonal',(5,0,-6)),('diagonal + upright',(4,4,-5)),('slow',(0.7,0,-1))):
-    for mode in('flipped',):
-        b=ball(0,5,0); b.rotation,b.pitch=.6,.3; ns['_set_ball_spin'](b,w); prev=None; D=[]; E=[]
-        for f in range(400):
-            y0,p0=b.rotation,b.pitch; ns['_ball_turn'](b,DT); al=rng.uniform(0,1) if False else .5
-            L=lambda a,c:a+((c-a+PI)%(2*PI)-PI)*al
-            y,p=L(y0,b.rotation),L(p0,b.pitch); n=shown(y,p,mode); true=ax(y0,p0)+ax(b.rotation,b.pitch)*(1 if ax(y0,p0)@ax(b.rotation,b.pitch)>0 else -1); true/=np.linalg.norm(true)
-            E.append(math.degrees(math.acos(min(1,abs(n@true)))))
-            if prev is not None: D.append(math.degrees(math.acos(min(1,abs(n@prev)))))
-            prev=n
-        print(f'{nm:20}{mode:8} turn per frame seen: usual {np.median(D):.1f} most {max(D):.1f} least {min(D):.1f} deg | off from the truth usual {np.median(E):.2f} most {max(E):.1f}')
+# What the screen shows of the ball: turns smoothly and as far as it really turns, and squeezes along the hit. Uses the game's own pose /
+# squash functions and the renderer's own drawing kernel (offline, no window). Run from repo root.
+import sys; sys.argv=['x','rule=new','radius=5']; exec(open('plans/combat_audit_tools/ball_grid.py').read().split("if __name__=='__main__'")[0])
+import taichi as ti
+sys.path.insert(0,'.'); ti.init(arch=ti.cpu,log_level=ti.ERROR); import renderer, simulation
+R=5; cells=np.array([(x,y,z) for x in range(-R,R+1) for y in range(-R,R+1) for z in range(-R,R+1) if x*x+y*y+z*z<=R*R])
+simulation.voxel_type.fill(0); f=simulation.voxel_type.to_numpy(); f[tuple((cells+(64,40,64)).T)]=16; simulation.voxel_type.from_numpy(f)
+def drawn(b,al,sq=None):
+    """middle-based positions of every ball voxel as the renderer draws them, in the order of cells"""
+    renderer.owner_rot_residual_np[4]=ns['_ball_pose'](b,al); renderer.owner_rot_pivot_np[4]=(0,40,0); renderer.owner_frac_np[4]=(0,0,0); renderer.flush_owner_transforms()
+    if sq: renderer.set_owner_squash(4,*sq)
+    else: renderer.set_owner_squash(4,1.,1.)
+    renderer.num_voxels[None]=0; renderer.extract_voxels(simulation.voxel_type,128,0,0); n=renderer.num_voxels[None]
+    return renderer.voxel_positions.to_numpy()[:n]-(0,40,0)
+def rot(v,t):   # true turn about v by |v|*t (right-handed)
+    a=np.linalg.norm(v); k=np.array(v)/a; K=np.array(((0,-k[2],k[1]),(k[2],0,-k[0]),(-k[1],k[0],0))); return np.eye(3)+math.sin(a*t)*K+(1-math.cos(a*t))*K@K
+def near(A,B): return max(np.linalg.norm(B-a,axis=1).min() for a in A)
+for nm,w in (('rolls east',(0,0,-6)),('rolls south',(6,0,0)),('diagonal',(3,0,-4)),('spins upright',(0,5,0)),('all at once',(2,3,-4))):
+    b=ball(0,5.5,0); ns['_set_ball_spin'](b,w); bad=0.
+    for s in range(1,91):
+        b.save_previous_state(); ns['_ball_turn'](b,DT)
+        if s%15==0:
+            for al in(0.,.4,1.): bad=max(bad,near(drawn(b,al),cells@rot(w,(s-1+al)*DT).T))
+    print(f'{nm:14} voxels farthest from where they belong: {bad:.4f}')
+b=ball(0,5.5,0); b.turn=(1.,0.,0.,0.)
+for nm,n,g in (('flat floor',(0,1,0),False),('slope 31 deg',(-.52,.854,0),False),('from the side, on the floor',(1,0,0),True),('from below at 45 deg',(.707,.707,0),False)):
+    b.squash_timer=b.squash_amount=0.; b.squash_axis=None; b.on_ground=g; b.floor_n=(0.,1.,0.); ns['_ball_squash'](b,n,40.); a=1-b.squash_amount; c=1/math.sqrt(a)
+    p=drawn(b,1.,(a,c,b.squash_axis,ns['_squash_place'](b,a,c))); h=p@np.array(n)
+    print(f'squeezed {nm:28}: {a:.2f} | thickness along the hit {np.ptp(h):.1f} of 10 | side that was hit at {h.min():+.1f} (round: -5) | lowest point {p[:,1].min():+.1f}')

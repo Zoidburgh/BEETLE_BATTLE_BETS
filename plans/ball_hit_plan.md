@@ -58,6 +58,13 @@ Replaces "rolling, air drag, ball gravity, floor bounce, ball vs ball stay as th
 - User tuned 2026-12-26: Bounce 0.824, Roll Drag 0.19 (defaults; the numbers below were measured at 0.75 / 0.05).
 - Sliders left: Radius, Weight, Bounce, Lift, Roll Drag. In the bowl: 138 of 150 aimed shots score (112 before), 0 of 850 reach the unseen stop, up to speed 80.
 
+## What you see of it (2026-12-26, user: bounce animation on slopes / angled hits, choppy roll, trail by speed)
+- Roll: the ball is stamped lying one way and the renderer turns all its voxels (`ball.turn` quaternion, `_ball_pose`). Before, the stripe was repainted on voxels standing still.
+- Squash: `_ball_squash`, one look for ground / beetles / balls: along the real push direction, size from the impact speed (10 = none .. 50 = full 0.44).
+  `_squash_place`: the hit side stays put, no bulge into the ground.
+- Roll dust: thrown back / sideways / up by speed (was the same at any speed), starts where the ball touches the slope (was at flat floor height, buried on the curve).
+- Check: `ball_drawn_spin.py` (runs the renderer's own kernel offline).
+
 ## Stays as it is
 Old BALL arena's rim / ice ring / goal pits, goal scoring, last touch credit.
 The bomb uses the same code path: it moves along with its own weight and gets its own check.
