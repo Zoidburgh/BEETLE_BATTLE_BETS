@@ -26,7 +26,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       about the same, shots landing beside the head / butt now turn them a little. `splash_turn_check.py`. Bombs, geysers, comets: same slide fix, not measured.
 - [ ] Venom / bombardier smooth (user 2026-12-27: jerky on hit), confirm in play: with HIT SYSTEM on each drop is a small real push (`_drop_hit`, numbers VENOM_DROP / SPRAY_DROP), so the
       burst builds up. Weight counts now: a hercules tips far less from venom than a rhino (it was equal). Drops landing on the ground still use the old splash push (already smooth).
-      `spray_feel_check.py`. The real bomb is not on it yet.
+      `spray_feel_check.py`.
 - [ ] Venom +50% (user 2026-12-27) and no more "too fresh to hit" rule for shots on beetles (19% of venom flew through a thin part point blank, now 0): confirm in play. `shot_hits_check.py`.
 - [ ] Shots on a BALL are on the ball's new hit math (2026-12-27), confirm in play: a drop has a little weight and its own speed and splats on the round surface (`_drop_on_ball`,
       weight from VENOM_DROP / SPRAY_DROP; splash = the same drops, weaker). Before: one venom drop = +39 speed, any weight, any spot, from 2 voxels away. `shot_ball_check.py`.
@@ -35,7 +35,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       drag 0.4), radius 5 (`BOMB_RADIUS`) and a bigger portal. Same throw as before but a bit slower (normal gravity). Balls of different weight share a hit by weight. `bomb_ball_check.py`.
       Not checked: BALL BOWL with the bomb, sloped arenas (it rests as on flat ground there, as before), a mine or geyser throwing it, old BALL arena (bomb is 4 there, one shared shape).
 - [ ] EXPLOSIONS (bomb + mines) on the new hit rule (2026-12-27), confirm in play: one push on the side that faces the blast (`_blast_hit`, BLAST_HIT / BLAST_BALL), so it turns you and ball weight
-      counts; no separate shove afterwards. Beetles go as far as before. A blast on the floor no longer presses you down. `blast_check.py`, `blast_ball_check.py`. Comet, UFO, geyser: still old.
+      counts; no separate shove afterwards. Matched to the old distances, then bomb +30%, mines +100% (user, `BOMB_POWER` / `MINE_POWER`); user 2026-12-27: "things are good". A blast on the floor no longer presses you down. `blast_check.py`, `blast_ball_check.py`. Other hazards: section 2.
 - [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).
@@ -55,6 +55,10 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       Rebuild of everything happens when a Taichi field is added / removed / changes shape, or the cache is lost: warn the user before such a change.
 - [ ] Giraffe: ball pinched under its neck; the beetles' own balance rule holds the neck down, so the ball is squeezed out by position (beetle side, not the ball's).
 - [ ] B4b ball's numbers from the arena (size, weight, bounce, look), (B6 bomb: done, see 1).
+- [ ] OTHER HAZARDS onto the new physics (user 2026-12-27: later, but they should all match its philosophy in the end). Still old: comet, UFO (laser + beam), geyser, tornado, sandstorm,
+      respawn wind. Same rules as bomb / mines / venom: a push lands on the SPOT it reaches, and sliding, hopping, tipping and turning all come out of that one push; weight counts, the
+      ball's and bomb's too; no separate made-up tip / lift / shove amounts. Two kinds: BANGS (comet, UFO laser, geyser) = one push, reuse `_blast_hit` / `_drop_hit`; WINDS (tornado,
+      sandstorm, UFO beam, respawn wind) = a steady push over time on the side that faces it. Measure each one first and keep about today's strength, then the user tunes.
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
 ## 3. Checks we skipped (new hit system)
@@ -92,6 +96,13 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] Remove the temporary clip trace (CLIP_TRACE) once terrain is confirmed done.
 - [ ] Old BALL arena: keep it next to BALL BOWL, or drop it? User decides.
 
-## 7. Parked
+## 7. Ideas (not decided, not started)
+- [ ] LOOSE OBJECTS to hit around (user 2026-12-27: "hilarious to just spawn bananas", maybe an exploding banana). Fits the plan: the hit rule only needs a touched spot, a speed and a weight.
+      What is there: ball and bomb already share one physics with their own numbers (`BOMB_KIND`), and the explosion can be reused. What is missing: that physics only knows ROUND things
+      of one shared size. A banana needs its own voxel shape, its touch taken from those voxels, and real tumbling (long way / short way turn differently). So build it once as "any voxel
+      object", then banana, exploding banana and later ones are just a shape + numbers. Also needs: how many at once (fps, so after the optimize step), online sync, and probably new Taichi
+      fields = one slow full rebuild.
+
+## 8. Parked
 - [ ] Terrain: hazards and bots on slopes (see terrain notes).
 - [ ] Speed work: `perf_testing.md`.
