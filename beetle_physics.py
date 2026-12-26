@@ -23424,19 +23424,22 @@ def _hit_glide_step(b, slot, before):
     gp[0] -= b.prev_x - px
     gp[1] -= b.prev_y - py
     gp[2] -= b.prev_z - pz
+    # New hit rule: it is pushed out exactly as far as needed, so whatever glides is drawn INSIDE the other one. Contact
+    # (pushes up to a voxel) is drawn as it is, only the rest of a rare bigger jump glides
+    drawn_now = 1.0 if _new_hits_on() else 0.0
     push = math.sqrt((b.x - x0) ** 2 + (b.z - z0) ** 2)
     if push > 1e-4:
         dx, dz = b.x - px, b.z - pz
         d = math.sqrt(dx * dx + dz * dz)
         own = max(math.sqrt(vx * vx + vz * vz), math.sqrt(b.vx ** 2 + b.vz ** 2)) * PHYSICS_TIMESTEP
-        pop = min(push, d - own)
+        pop = min(push, d - own) - drawn_now
         if pop > 0.0:
             g[0] -= dx / d * pop
             g[2] -= dz / d * pop
     push = abs(b.y - y0)
     if push > 1e-4:
         dy = b.y - py
-        pop = min(push, abs(dy) - max(abs(vy), abs(b.vy)) * PHYSICS_TIMESTEP)
+        pop = min(push, abs(dy) - max(abs(vy), abs(b.vy)) * PHYSICS_TIMESTEP) - drawn_now
         if pop > 0.0:
             g[1] -= math.copysign(pop, dy)
     m = math.sqrt(g[0] ** 2 + g[1] ** 2 + g[2] ** 2)
@@ -24044,18 +24047,19 @@ def _way_out(b1, b2, ang, on=0):
     None. ang = where to start looking (flat angle of the touched surface). Flat ways, and up / down at double cost: a
     horn really under or on top of them must not be shoved out through the whole beetle. One that lies ON the other goes
     up first: legs sit in the bumps of a shell, and sideways out of a bump is back to where it came from."""
-    a, b = _placed_voxels(b1), _placed_voxels(b2)
-    lo, hi = np.maximum(a.min(0), b.min(0)) - 2.5, np.minimum(a.max(0), b.max(0)) + 2.5
-    a, b = a[((a >= lo) & (a <= hi)).all(1)], b[((b >= lo) & (b <= hi)).all(1)]
-    if len(a) == 0 or len(b) == 0:
-        return None
-    q = (a * a).sum(1)[:, None] + (b * b).sum(1)[None, :] - 2.0 * (a @ b.T)
-    if q.min() >= 0.81:                      # 0.9 apart = side by side
-        return None
+    pa, pb = _placed_voxels(b1), _placed_voxels(b2)
+    lo, hi = np.maximum(pa.min(0), pb.min(0)), np.minimum(pa.max(0), pb.max(0))
     t16 = ang + np.arange(16) * (math.pi / 8.0)
     ways = np.vstack((np.stack((np.cos(t16), np.zeros(16), np.sin(t16)), 1), ((0.0, 1.0, 0.0), (0.0, -1.0, 0.0))))
-    for near, far in ((3.6, 1.0), (9.0, 1e9)):   # near voxels settle a way up to 1.0; deeper: look further (~2 voxels, the rest next step)
-        ia, ib = np.nonzero(q < near)
+    for reach in (1.0, 2.0, 7.0):            # a way this long is only blocked by voxels this near: most are short, look further only then
+        a = pa[((pa >= lo - reach - 1.0) & (pa <= hi + reach + 1.0)).all(1)]
+        b = pb[((pb >= lo - reach - 1.0) & (pb <= hi + reach + 1.0)).all(1)]
+        if len(a) == 0 or len(b) == 0:
+            return None
+        q = (a * a).sum(1)[:, None] + (b * b).sum(1)[None, :] - 2.0 * (a @ b.T)
+        if q.min() >= 0.81:                  # 0.9 apart = side by side
+            return None
+        ia, ib = np.nonzero(q < (reach + 0.9) ** 2)
         d = a[ia] - b[ib]
         al = d @ ways.T
         h = al * al - ((d * d).sum(1)[:, None] - 0.81)   # each voxel pair blocks a stretch of the way
@@ -24063,7 +24067,7 @@ def _way_out(b1, b2, ang, on=0):
         start = np.where(h > 0.0, -al - root, 1e9)
         end = root - al
         t = np.zeros(18)
-        for _ in range(12):                  # jump from end to end, all ways at once
+        for _ in range(24):                  # jump from end to end, all ways at once
             block = (start < t + 1e-6) & (end > t + 1e-6)
             if not block.any():
                 break
@@ -24073,7 +24077,7 @@ def _way_out(b1, b2, ang, on=0):
         if on:
             cost[16 if on > 0 else 17] *= 0.25
         k = int(np.argmin(np.round(cost, 6)))
-        if cost[k] <= far:
+        if t[k] <= reach and cost[k] <= reach:
             break
     return None if cost[k] > 1e8 else (ways[k], float(t[k]))
 
@@ -24153,6 +24157,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     if surface is None or surface[3] < 0.5:
         surface = _horn_crossed(b1, b2)      # nothing touches NOW: did the horns jump through each other?
         if surface is None:
+            _move_apart(b1, b2, None, 0.0, 0.0, params)   # (the grid cannot see a bit that is all the way inside)
             return
         crossed = True
     nx, ny, nz = float(surface[4]), float(surface[5]), float(surface[6])

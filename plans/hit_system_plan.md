@@ -329,6 +329,16 @@ with the final function names and only `math` + game helpers, so it can be moved
   Target = one old full charge hit (pushed 9 usual / 17 most, tilt 0 / 7). Wind before: tilt 57 usual / 93 most, 1.6 s off balance, pushed 6. Now: tilt 0, pushed 7 usual / 13 most.
   Tool: `spawn_wind_check.py`. Old system: wind unchanged. Other hazards still use the old made-up tipping.
 
+### Clipping, whole system (user 2026-12-26: saw it with hercules' low horn; no band-aid for single spots)
+- Not a hercules thing. Physics after the push: 1-2% of touching steps still inside, but the PICTURE 9-16% (all types alike). Three shared causes, fixed for the new system:
+  1. HIT GLIDE drew every push-apart ~4 steps late, so inside the other one. Now contact is drawn as it is, only the part of a jump over 1 voxel glides.
+  2. No touch seen by the grid when a part is all the way inside: no push. Now the voxels are checked anyway.
+  3. `_way_out` looked ~2 voxels far. Now up to 7 in one look (only when needed), so the shortest way is really the shortest.
+- `hit_clip_where.py [seconds] [types | all]`, all 8 types: physics 0%, picture 2-7% (rest = the moment drawn between two steps, mostly 1-4 voxels). Rare big pushes stay (most 4.4 voxels, ~1 in 300 touching steps over 1.5).
+### Slopes and board edges, to do
+- Slopes: hits treat the beetle as level (push should go along the ground, tilt from the slope); floor push on the feet assumes flat ground; push-apart is purely flat.
+- Edges: only feet with floor under them may be held up by the floor in a hit; push-apart must not nudge anyone over the edge; edge fights old against new. Edge tipping itself stays as it is.
+
 ### For the tuning instructions later (user, 2026-12-26: wants as FEW sliders as possible)
 - Lift Tip exists because Tip alone trades lift for tipping (the touched spot gives way more). Explain that when giving tuning steps.
 - Tune first: Hit Strength, Throw Height, Lift Tip, Bracing. Leave alone unless something is wrong: Spin, Turn Slip (user likes turning), Tip, Swing Slowdown, Lift Hook.
