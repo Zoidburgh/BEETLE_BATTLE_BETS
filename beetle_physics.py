@@ -3031,11 +3031,12 @@ DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
 SPAWN_WIND = (80.0, 8.0)          # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
+SPAWN_WIND_REACH = 16.0           # how far out it blows, the dust rings stop there too (26 was too far out, user 2026-12-27)
 SPAWN_WIND_LEAD = 1.3             # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
-SPAWN_WIND_START = 0.2            # strength at the start (1 = just before the gust)
-SPAWN_WIND_GUST = 1.2             # (over 1 = feet slip, so it carries much farther) the gust that ends it, right before the beetle is let go: the biggest push. No wind during the fall
-SPAWN_WIND_GUST_TIME = 0.15
-SPAWN_WIND_SLIP = 0.2            # seconds the feet slip after the gust, same rule as after a hard hit (0.7 there)
+SPAWN_WIND_START = 0.6            # strength at the start (1 = just before the gust)
+SPAWN_WIND_GUST = 1.1             # (over 1 = feet slip, so it carries much farther) the gust that ends it, right before the beetle is let go: the biggest push. No wind during the fall
+SPAWN_WIND_GUST_TIME = 0.12
+SPAWN_WIND_SLIP = 0.1            # seconds the feet slip after the gust, same rule as after a hard hit (0.7 there)
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
 DOWNWASH_DUST_INTERVAL = 0.033    # ~30Hz spawn rate for continuous stream
 DOWNWASH_DUST_COUNT = 27          # Particles per burst (overlapping = continuous look)
@@ -18819,6 +18820,27 @@ def spawn_downwash_dust(pos_x: ti.f32, pos_z: ti.f32, strength: ti.f32):
             simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.3
 
 @ti.kernel
+def spawn_wind_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32, count: ti.i32, reach: ti.f32, speed: ti.f32, size: ti.f32, turn: ti.f32):
+    """One ring of dust that runs outward along the floor and is gone at reach (landing wind, new hit system)."""
+    for i in range(count):
+        idx = ti.atomic_add(simulation.num_debris[None], 1)
+        if idx < simulation.MAX_DEBRIS:
+            simulation.debris_active[idx] = 1
+            ti.atomic_add(simulation.debris_active_count[None], 1)
+            a = turn + (ti.cast(i, ti.f32) + (ti.random() - 0.5) * 0.5) * 6.2831853 / ti.cast(count, ti.f32)
+            c, s = ti.cos(a), ti.sin(a)
+            v = speed * (0.94 + ti.random() * 0.12)
+            simulation.debris_pos[idx] = ti.math.vec3(cx + c * 3.0, cy, cz + s * 3.0)
+            simulation.debris_vel[idx] = ti.math.vec3(c * v, 1.0, s * v)
+            shade = 0.9 + ti.random() * 0.2
+            simulation.debris_material[idx] = ti.math.vec3(0.62, 0.55, 0.47) * shade
+            simulation.debris_glow[idx] = 1          # (keeps its color: such short-lived dust would be faded to white from the start)
+            simulation.debris_vortex[idx] = 0
+            simulation.debris_radius[idx] = size
+            simulation.debris_lifetime[idx] = (reach - 3.0) / speed
+
+
+@ti.kernel
 def spawn_downwash_landing_burst(pos_x: ti.f32, pos_z: ti.f32):
     """Satisfying dust burst on beetle landing impact."""
     color_r = 0.50
@@ -24567,7 +24589,7 @@ def _wind_push(b, x0, z0, strength, dt, params):
             dx, dz = math.cos(b.rotation), math.sin(b.rotation)
     l = math.hypot(dx, dz)
     dx, dz = dx / l, dz / l
-    air = SPAWN_WIND[0] * strength * max(0.0, 1.0 - near / DOWNWASH_RADIUS)
+    air = SPAWN_WIND[0] * strength * max(0.0, 1.0 - near / SPAWN_WIND_REACH)
     push = SPAWN_WIND[1] * dt * (air - (b.vx * dx + b.vz * dz))
     if air <= 0.0 or push <= 0.0:
         return
@@ -24613,7 +24635,7 @@ def _spawn_wind_step(slot, dt):
     if left <= SPAWN_WIND_GUST_TIME:
         return SPAWN_WIND_GUST
     p = 1.0 - (left - SPAWN_WIND_GUST_TIME) / (SPAWN_WIND_LEAD - SPAWN_WIND_GUST_TIME)
-    return SPAWN_WIND_START + (1.0 - SPAWN_WIND_START) * min(1.0, max(0.0, p)) ** 2
+    return SPAWN_WIND_START + (1.0 - SPAWN_WIND_START) * min(1.0, max(0.0, p))
 
 
 def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0), others=()):
@@ -30930,6 +30952,7 @@ for _gs in range(4):
 boot_mark("  P2g geometry upload kernels x4")
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
+spawn_wind_ring(0.0, -100.0, 0.0, 1, 16.0, 45.0, 0.26, 0.0)
 spawn_tornado_dust(0.0, -100.0, 0.0)
 spawn_tornado_ground_dust(0.0, -100.0, 0.0, -1.0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 0, 0.62, 0.2, 1.0, 0.0, 0.0)
@@ -35158,15 +35181,18 @@ try:
                 _wind_now = _spawn_wind_step(slot, PHYSICS_TIMESTEP)
                 if _wind_now <= 0.0:
                     continue
-                if _wind_now > 1.0 and downwash_strength[slot] <= 1.0:
-                    spawn_downwash_landing_burst(downwash_x[slot], downwash_z[slot])     # the gust starts
+                # Rings of dust along the floor, out to where the wind ends: faster and closer together as it builds up, thick ones
+                # for the gust
+                _gust = _wind_now > 1.0
+                if _gust and downwash_strength[slot] <= 1.0:
+                    downwash_dust_timer[slot] = 1.0                 # (the first one right when it starts)
                 downwash_strength[slot] = _wind_now
                 downwash_dust_timer[slot] += PHYSICS_TIMESTEP
-                if downwash_dust_timer[slot] >= DOWNWASH_DUST_INTERVAL:
-                    downwash_dust_timer[slot] -= DOWNWASH_DUST_INTERVAL
-                    # wider and faster with the strength (1 = as wide as the wind reaches), above that denser
-                    for _ in range(6 if _wind_now > 1.0 else 2 * (1 + int(_wind_now + 0.35))):
-                        spawn_downwash_dust(downwash_x[slot], downwash_z[slot], min(1.0, _wind_now))
+                if downwash_dust_timer[slot] >= (0.05 if _gust else 0.2 - 0.1 * _wind_now):
+                    downwash_dust_timer[slot] = 0.0
+                    spawn_wind_ring(downwash_x[slot], RENDER_Y_OFFSET + 0.9 + _spawn_ground(downwash_x[slot], downwash_z[slot]), downwash_z[slot],
+                                    72 if _gust else 32, SPAWN_WIND_REACH, 80.0 if _gust else 45.0 * _wind_now,
+                                    0.6 if _gust else 0.32, random.random() * TWO_PI)
                 _downwash_push_others(slot, _wind_now)
                 continue
             if downwash_fade_timer[slot] > 0:
