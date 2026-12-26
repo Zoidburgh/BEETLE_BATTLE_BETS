@@ -316,6 +316,15 @@ with the final function names and only `math` + game helpers, so it can be moved
   style: clips, spin jumps, jitter) old against new.
 - **S7** Report to the user, simple table, their OK to put it in the game.
 
+### For the tuning instructions later (user, 2026-12-26: wants as FEW sliders as possible)
+- Lift Tip exists because Tip alone trades lift for tipping (the touched spot gives way more). Explain that when giving tuning steps.
+- Tune first: Hit Strength, Throw Height, Lift Tip, Bracing. Leave alone unless something is wrong: Spin, Turn Slip (user likes turning), Tip, Swing Slowdown, Lift Hook.
+- After tuning: fix the values nobody needed to touch in the code and drop their sliders; try one Lift slider for Throw Height + Lift Tip if their ratio stays put.
+### Still missing in the new rule (2026-12-26)
+1. Sticking together / overlap. 2. Fast horns passing through each other between two steps (old rule: crossing detector, not in the new one).
+3. Back landing. 4. Swing slowdown for scorpion tail, spider and bombardier aim (they read horn_burial, the new rule does not set it).
+5. All 8 types, slopes, edges, 3-4 beetles, ball matches. 6. Weak butt / side lifts. 7. Online switch. 8. Remove the old rules and sliders (G4).
+
 ### Must be true before S7
 1. The part's motion decides: pushed the wrong way or hardly moved: turn and turn + scoop cases from most to < 10%
    (glancing touches aside, list them); walk stays at 0.
