@@ -3030,7 +3030,9 @@ DOWNWASH_PUSH_FORCE = 135.0       # Outward nudge on enemy
 DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
-SPAWN_WIND_PUSH = 300.0           # New hit system: a plain sideways push instead (no flip). ~8 voxels up close = one old full charge hit
+SPAWN_WIND = (40.0, 8.0)          # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
+DROP_ASIDE = 0.8                  # one that is still in the way of a drop glides aside, at most this far a step
+SPAWN_WIND_LEAD = 0.5             # ... it blows this long before the drop starts: the drop itself (0.53 s) is too short to clear the spot
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
 DOWNWASH_DUST_INTERVAL = 0.033    # ~30Hz spawn rate for continuous stream
 DOWNWASH_DUST_COUNT = 27          # Particles per burst (overlapping = continuous look)
@@ -4329,7 +4331,7 @@ def reset_match():
     downwash_z[0] = 0.0
     downwash_dust_timer[0] = 0.0
     downwash_fade_timer[0] = 0.0
-    downwash_active[1] = False
+    downwash_active[1] = downwash_active[2] = downwash_active[3] = False
     downwash_strength[1] = 0.0
     downwash_x[1] = 0.0
     downwash_z[1] = 0.0
@@ -24540,18 +24542,77 @@ def _hit_answer(q, dx, dy, dz, spin, tip, others=()):
             k_ * (pf * c - pk * s), k_ * (up + f * n - k * r), k_ * (pf * s + pk * c))
 
 
-def _wind_push(b, dx, dz, push, params):
-    """A step of wind on b toward (dx, dz) (length 1), answered like a hit: heavy ones move less,
-    it presses on the middle of the body (no flip), and the feet on the floor hold against it."""
+def _wind_push(b, x0, z0, strength, dt, params):
+    """One step of the air that blows outward from the landing spot (x0, z0), on the new hit rule. It presses on the side of b that
+    faces the spot, so off its middle it turns b; all over that side, so no flip. Air only pushes what is slower than itself:
+    it clears the spot without throwing anyone, and holds back whoever walks in. Heavy ones move less, the feet hold against it."""
+    v = _placed_voxels(b, True)
+    d = np.hypot(v[:, 0] - x0, v[:, 2] - z0)
+    w = np.exp((d.min() - d) / 3.0)
+    x, z = float((w * v[:, 0]).sum() / w.sum()), float((w * v[:, 2]).sum() / w.sum())
+    near = float(d.min())
+    dx, dz = x - x0, z - z0
+    if math.hypot(dx, dz) < 3.0:             # the spot is under it: away from there, through its middle
+        x, z = b.x, b.z
+        dx, dz = x - x0, z - z0
+        if math.hypot(dx, dz) < 0.5:         # right on the spot: forward, the way its horn points (user 2026-12-21)
+            dx, dz = math.cos(b.rotation), math.sin(b.rotation)
+    l = math.hypot(dx, dz)
+    dx, dz = dx / l, dz / l
+    air = SPAWN_WIND[0] * strength * max(0.0, 1.0 - near / DOWNWASH_RADIUS)
+    push = SPAWN_WIND[1] * dt * (air - (b.vx * dx + b.vz * dz))
+    if air <= 0.0 or push <= 0.0:
+        return
     m = _ground_frame(b)
-    ux, uy, uz = _out_of(m, 0.0, _body_spread(b)[1], 0.0)
-    q = _hit_side(b, _hit_weight(b), b.x + ux, b.y + uy, b.z + uz, 0.0, m)
-    px, py, pz, _w, n, r = _hit_answer(q, *_into(m, dx * push, 0.0, dz * push), 0.0, params.get("NEW_HIT_TIP", 1.0))[:6]
+    uy = _out_of(m, 0.0, _body_spread(b)[1], 0.0)[1]
+    q = _hit_side(b, _hit_weight(b), x, b.y + uy, z, 0.0, m)
+    px, py, pz, turn, n, r = _hit_answer(q, *_into(m, dx * push, 0.0, dz * push), params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0))[:6]
     px, py, pz = _out_of(m, px, py, pz)
     b.vx += px
     b.vy += py
     b.vz += pz
-    _add_tilt(b, m, 0.0, n * q[2] + r * q[3], r * q[2] - n * q[3])
+    _add_tilt(b, m, turn, n * q[2] + r * q[3], r * q[2] - n * q[3])
+
+
+def _keeps_falling(b, other, y, vy, ox, oz):
+    """b drops in after dying and is pinned to its spot: nothing kicks it up again either (it went up and down once more, user
+    2026-12-27). What would have lifted it moves the one in its way aside instead, away from the spot.
+    ox, oz = where the other one was: it makes all the room, but gliding, not up to 8 voxels in one step."""
+    lift = b.y - y
+    b.y, b.vy = min(b.y, y), min(b.vy, vy)
+    if lift > 0.0:
+        dx, dz = other.x - b.x, other.z - b.z
+        d = math.hypot(dx, dz)
+        dx, dz = (dx / d, dz / d) if d > 0.5 else (math.cos(other.rotation), math.sin(other.rotation))
+        other.x, other.z = other.x + dx * lift, other.z + dz * lift
+    d = math.hypot(other.x - ox, other.z - oz)
+    if lift > 0.05 or d > DROP_ASIDE:
+        b.drop_on_frame = physics_frame          # still in each other, see _drop_done
+    if d > DROP_ASIDE:
+        other.x, other.z = ox + (other.x - ox) * DROP_ASIDE / d, oz + (other.z - oz) * DROP_ASIDE / d
+
+
+def _drop_done(b):
+    """On the floor and nobody is under it any more (at most 0.4 s): the pin lets go. Letting go at the first touch of the floor
+    moved the two apart in one jump."""
+    if not b.on_ground:
+        b.drop_floor_frame = physics_frame
+        return False
+    return (not _new_hits_on() or physics_frame - getattr(b, 'drop_on_frame', -100) > 1
+            or physics_frame - getattr(b, 'drop_floor_frame', -100) > 24)
+
+
+def _hover_spawns():
+    """Arenas where one that comes back flies in from the middle first."""
+    return (donut_mode or barbell_mode or figure8_mode or yinyang_mode or hourglass_mode or square_bridge_mode
+            or square_mode or squiggle_mode or cut_square_mode or tripad_mode)
+
+
+def _wind_starts(slot, x, z):
+    downwash_active[slot] = True
+    downwash_strength[slot] = DOWNWASH_MIN_STRENGTH
+    downwash_x[slot], downwash_z[slot] = x, z
+    downwash_dust_timer[slot] = downwash_fade_timer[slot] = 0.0
 
 
 def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0), others=()):
@@ -25028,12 +25089,11 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     # when the lower one walks away, and its own legs work up there (_on_a_back). Horn, tail and claw still grip and lift
     on, grip = _lies_on(b1, b2), params.get("HIT_GRIP", 0.5)
     top = b1 if on > 0 else b2
+    if on and any(drop_anchor[i] is not None and beetles[i] is top for i in range(active_player_count)):
+        on = 0                               # dropping in after dying: straight down to the floor, who is in the way moves aside (_keeps_falling)
     if on and (_on_a_back(top) or (u2 if on > 0 else u1)[3] in ('body', 'aim', 'abdomen')):   # (once it lies there, all of it does)
         grip = 0.0
         top.on_back_frame = physics_frame
-        for i in range(active_player_count):     # a respawn drop is pinned to its spot until it lands: this is landing
-            if beetles[i] is top:
-                drop_anchor[i] = None
     else:
         on = 0
     own1 = max(0.0, -(u1[0] * nx + u1[1] * ny + u1[2] * nz))
@@ -34856,6 +34916,9 @@ try:
                 # Update assembly timer
                 if assembling[slot]:
                     assembly_timers[slot] += PHYSICS_TIMESTEP
+                    if (0.0 < respawn_timers[slot] <= SPAWN_WIND_LEAD and _new_hits_on() and not downwash_active[slot]
+                            and assembly_spawn[slot] is not None and not _hover_spawns()):
+                        _wind_starts(slot, assembly_spawn[slot][0], assembly_spawn[slot][1])   # (flying in from the middle: see below)
                 # Complete respawn when timer hits 0 - start hover phase in donut mode
                 if respawn_timers[slot] <= 0 and not hovering[slot]:
                     respawn_timers[slot] = 0
@@ -34982,13 +35045,9 @@ try:
                 beetles[slot].roll = math.cos(hover_timer[slot] * 8.0 + hover_wobble_phase * 1.33) * 0.1 * spin_factor
 
                 # Start downwash push 0.3s before hover ends (anti-camp)
-                if hover_timer[slot] >= HOVER_DURATION - 0.3 and not downwash_active[slot]:
-                    downwash_active[slot] = True
-                    downwash_strength[slot] = DOWNWASH_MIN_STRENGTH
-                    downwash_x[slot] = hover_target_x[slot]
-                    downwash_z[slot] = hover_target_z[slot]
-                    downwash_dust_timer[slot] = 0.0
-                    downwash_fade_timer[slot] = 0.0
+                if (hover_timer[slot] >= HOVER_DURATION - (SPAWN_WIND_LEAD if _new_hits_on() else 0.3)
+                        and not downwash_active[slot]):
+                    _wind_starts(slot, hover_target_x[slot], hover_target_z[slot])
 
                 # Complete hover when done
                 if progress >= 1.0:
@@ -35051,6 +35110,10 @@ try:
                 dx_o = ob.x - downwash_x[slot]
                 dz_o = ob.z - downwash_z[slot]
                 dist_o = math.sqrt(dx_o * dx_o + dz_o * dz_o)
+                if _new_hits_on():
+                    if ob.active and not ob.is_falling and not hovering[other] and drop_anchor[other] is None:
+                        _wind_push(ob, downwash_x[slot], downwash_z[slot], strength, PHYSICS_TIMESTEP, physics_params)
+                    continue
                 if ob.active and not ob.is_falling and dist_o < DOWNWASH_RADIUS:
                     if dist_o <= 0.1:
                         # DEAD CENTER (standing exactly on the spawn spot, e.g. an idle
@@ -35063,10 +35126,6 @@ try:
                         falloff = 1.0
                     else:
                         falloff = 1.0 - dist_o / DOWNWASH_RADIUS
-                    if _new_hits_on():       # a shove like a hit, not a flip
-                        _wind_push(ob, dx_o / dist_o, dz_o / dist_o,
-                                   SPAWN_WIND_PUSH * strength * falloff * PHYSICS_TIMESTEP, physics_params)
-                        continue
                     push_mag = DOWNWASH_PUSH_FORCE * strength * falloff * PHYSICS_TIMESTEP
                     ob.vx += (dx_o / dist_o) * push_mag
                     ob.vz += (dz_o / dist_o) * push_mag
@@ -35086,7 +35145,7 @@ try:
             if _anc is None:
                 continue
             _ab = beetles[slot]
-            if not _ab.active or _ab.is_falling or _ab.on_ground or hovering[slot]:
+            if not _ab.active or _ab.is_falling or hovering[slot] or _drop_done(_ab):
                 drop_anchor[slot] = None   # landed (or died): normal physics again
                 continue
             _ab.x, _ab.z = _anc[0], _anc[1]
@@ -35103,6 +35162,13 @@ try:
                     downwash_active[slot] = False
                 else:
                     _downwash_push_others(slot, downwash_fade_timer[slot] / DOWNWASH_FADE_TIME)
+            elif not beetles[slot].active and assembling[slot]:
+                # Not there yet: the wind already clears its spot (_wind_starts)
+                downwash_dust_timer[slot] += PHYSICS_TIMESTEP
+                if downwash_dust_timer[slot] >= DOWNWASH_DUST_INTERVAL:
+                    downwash_dust_timer[slot] -= DOWNWASH_DUST_INTERVAL
+                    spawn_downwash_dust(downwash_x[slot], downwash_z[slot], 0.3)
+                _downwash_push_others(slot, 1.0)
             elif beetles[slot].active and not beetles[slot].on_ground:
                 # Beetle still airborne - stream dust and apply push. The gust
                 # stays on the SPAWN SPOT (anchored) — shoving the dropper can't
@@ -37677,6 +37743,8 @@ try:
                                            _ab.angular_velocity, _ab.pitch, _ab.roll,
                                            _ab.pitch_velocity, _ab.roll_velocity))
                         _snap = _snaps
+                        _o_was = beetles[_bj] if _anc_i else beetles[_bi]
+                        _fall_was = (_snaps[0][0].y, _snaps[0][0].vy, _o_was.x, _o_was.z)
                     if _new_hits:
                         _hit_now = bool(_pair_results[_pi])
                         beetle_hit(beetles[_bi], beetles[_bj], physics_params,
@@ -37695,13 +37763,13 @@ try:
                         _other = beetles[_bj] if (_anc_i and not _anc_j) else (
                             beetles[_bi] if (_anc_j and not _anc_i) else None)
                         for (_ab, _sx, _sz, _svx, _svz, _srot, _sav, _sp, _sr, _spv, _srv) in _snap:
-                            if _new_hits and drop_anchor[_bi if _ab is beetles[_bi] else _bj] is None:
-                                continue     # it landed on a back just now: no longer pinned
                             if _other is not None:
                                 _other.x -= _ab.x - _sx
                                 _other.z -= _ab.z - _sz
                                 _other.vx -= _ab.vx - _svx
                                 _other.vz -= _ab.vz - _svz
+                                if _new_hits:
+                                    _keeps_falling(_ab, _other, *_fall_was)
                             _ab.x, _ab.z, _ab.vx, _ab.vz = _sx, _sz, _svx, _svz
                             _ab.rotation, _ab.angular_velocity = _srot, _sav
                             _ab.pitch, _ab.roll = _sp, _sr

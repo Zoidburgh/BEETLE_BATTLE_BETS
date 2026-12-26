@@ -36,6 +36,10 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       Not checked: BALL BOWL with the bomb, sloped arenas (it rests as on flat ground there, as before), a mine or geyser throwing it, old BALL arena (bomb is 4 there, one shared shape).
 - [ ] EXPLOSIONS (bomb + mines) on the new hit rule (2026-12-27), confirm in play: one push on the side that faces the blast (`_blast_hit`, BLAST_HIT / BLAST_BALL), so it turns you and ball weight
       counts; no separate shove afterwards. Matched to the old distances, then bomb +30%, mines +100% (user, `BOMB_POWER` / `MINE_POWER`); user 2026-12-27: "things are good". A blast on the floor no longer presses you down. `blast_check.py`, `blast_ball_check.py`. Other hazards: section 2.
+- [ ] COMING BACK after dying (user 2026-12-27: drops, goes up, drops again), confirm in play: (1) the wind is moving air now: pushes the side that faces the spot, only what is slower than it
+      (`SPAWN_WIND`), and starts 0.5 s before the drop. (2) The dropping one was pinned sideways only, any touch kicked it up: now nothing lifts it, who is in the way glides aside
+      (`_keeps_falling`, `_drop_done`), so it no longer lands on backs. User: someone who muscles in may get a bit under it. `spawn_drop_check.py`. Not checked: slopes, 3-4 beetles, someone
+      stuck between it and another one, near the edge. Seen on the way: TRI-PAD's ghost forms at the landing spot, but the beetle then flies in from the middle (`_hover_arena` lacks it).
 - [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).
@@ -55,10 +59,10 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       Rebuild of everything happens when a Taichi field is added / removed / changes shape, or the cache is lost: warn the user before such a change.
 - [ ] Giraffe: ball pinched under its neck; the beetles' own balance rule holds the neck down, so the ball is squeezed out by position (beetle side, not the ball's).
 - [ ] B4b ball's numbers from the arena (size, weight, bounce, look), (B6 bomb: done, see 1).
-- [ ] OTHER HAZARDS onto the new physics (user 2026-12-27: later, but they should all match its philosophy in the end). Still old: comet, UFO (laser + beam), geyser, tornado, sandstorm,
-      respawn wind. Same rules as bomb / mines / venom: a push lands on the SPOT it reaches, and sliding, hopping, tipping and turning all come out of that one push; weight counts, the
+- [ ] OTHER HAZARDS onto the new physics (user 2026-12-27: later, but they should all match its philosophy in the end). Still old: comet, UFO (laser + beam), geyser, tornado, sandstorm.
+      (Respawn wind: done 2026-12-27, `_wind_push`, reuse it for the winds.) Same rules as bomb / mines / venom: a push lands on the SPOT it reaches, and sliding, hopping, tipping and turning all come out of that one push; weight counts, the
       ball's and bomb's too; no separate made-up tip / lift / shove amounts. Two kinds: BANGS (comet, UFO laser, geyser) = one push, reuse `_blast_hit` / `_drop_hit`; WINDS (tornado,
-      sandstorm, UFO beam, respawn wind) = a steady push over time on the side that faces it. Measure each one first and keep about today's strength, then the user tunes.
+      sandstorm, UFO beam) = a steady push over time on the side that faces it. Measure each one first and keep about today's strength, then the user tunes.
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
 ## 3. Checks we skipped (new hit system)
