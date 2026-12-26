@@ -1,0 +1,42 @@
+# OPEN LIST: everything skipped, postponed or promised (started 2026-12-26)
+One place so nothing gets lost. Tick off or delete when done. Details: `hit_system_plan.md`, `ball_hit_plan.md`, `terrain_arenas_plan.md`.
+
+## 1. User is testing now
+- [ ] BALL BOWL: look, goals, camera (3rd person not checked), beetles at the goal holes (fall in, or stand across them?), beetles near the top edge,
+      Bowl Ball Roll. Never run in the real game by Claude, only simulator + offline pictures.
+
+## 2. Next builds
+- [ ] Ball onto the new hit system, B0-B6 in `ball_hit_plan.md` (waits for the user's go). Includes the bomb: same code path.
+
+## 3. Checks we skipped (new hit system)
+- [ ] ALL 8 TYPES against each other, in real play: rhino, stag, hercules, scorpion, atlas, giraffe, spider, bombardier. Smoke test runs all 8 without
+      errors, but most tuning fights used only a few. Look at: scorpion tail (counts as a horn, upside down), spider and bombardier bodies, stag claws.
+- [ ] 3-4 beetles at once: piles, and speed.
+- [ ] Moving fights on the real sloped arenas (only single hits on slopes were simulated; user: "feels pretty good").
+- [ ] Hazards + new hits: geysers, bomb, tornado, shrinking edge, broken board, moving hole.
+- [ ] FPS on the slower mini PC, with the new hits.
+
+## 4. Known weak spots (fix as part of the whole system, no band-aids)
+- [ ] Butt and side lifts are weak.
+- [ ] On another beetle's back: now and then a single 2-4 voxel jump (~2% of steps).
+- [ ] Some jitter when walking + turning into someone.
+
+## 5. TUNING, the user's big pass (still lots to do)
+Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short instructions, which slider does what, in which order, only the few that matter.
+- [ ] Main ones: Hit Strength (1.2), Throw Height (4.2), Lift Tip (7: how much a lift tips instead of throws), Bracing.
+      User likes turning from hits: leave Turn Slip 0.99 / Bracing 0.7 / Spin unless they ask.
+- [ ] Per beetle type (weight, speed, horns): user does it, saved in `beetle_tuning.json`. Never overwrite it.
+- [ ] Ball after its rework: Ball Weight, Ball Bounce, Ball Lift.
+- [ ] Afterwards: fix the rest in code and drop the sliders nobody needs.
+
+## 6. Before release
+- [ ] Undo the temporary defaults: BEETLE TUNING window open on load. HIT SYSTEM default on: decide with the online switch.
+- [ ] New hits ONLINE: today they turn off when a real human is connected (bots are fine). Needs syncing + a protocol bump + a test with 2 PCs.
+- [ ] BALL BOWL online: needs both sides on protocol 19, never tested.
+- [ ] Remove the old hit rules and their sliders once the user is sure (beetles AND ball, then `beetle_collision` can go).
+- [ ] Remove the temporary clip trace (CLIP_TRACE) once terrain is confirmed done.
+- [ ] Old BALL arena: keep it next to BALL BOWL, or drop it? User decides.
+
+## 7. Parked
+- [ ] Terrain: hazards and bots on slopes (see terrain notes).
+- [ ] Speed work: `perf_testing.md`.
