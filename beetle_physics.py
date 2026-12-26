@@ -3033,8 +3033,9 @@ DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the 
 SPAWN_WIND = (80.0, 8.0)          # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
 SPAWN_WIND_LEAD = 1.3             # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
 SPAWN_WIND_START = 0.2            # strength at the start (1 = just before the gust)
-SPAWN_WIND_GUST = 2.2             # the gust that ends it, right before the beetle is let go: the biggest push. No wind during the fall
-SPAWN_WIND_GUST_TIME = 0.25
+SPAWN_WIND_GUST = 1.2             # (over 1 = feet slip, so it carries much farther) the gust that ends it, right before the beetle is let go: the biggest push. No wind during the fall
+SPAWN_WIND_GUST_TIME = 0.15
+SPAWN_WIND_SLIP = 0.2            # seconds the feet slip after the gust, same rule as after a hard hit (0.7 there)
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
 DOWNWASH_DUST_INTERVAL = 0.033    # ~30Hz spawn rate for continuous stream
 DOWNWASH_DUST_COUNT = 27          # Particles per burst (overlapping = continuous look)
@@ -24579,6 +24580,14 @@ def _wind_push(b, x0, z0, strength, dt, params):
     b.vy += py
     b.vz += pz
     _add_tilt(b, m, turn, n * q[2] + r * q[3], r * q[2] - n * q[3])
+    got = b.vx * dx + b.vz * dz
+    if strength > 1.0 and got > 6.0:         # the gust: blown off its feet, slides like after a hard hit (user 2026-12-27)
+        live = getattr(b, 'knockback_timer', 0.0) > 0.0
+        b.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), got, getattr(b, 'knockback_cap_hit', 0.0) if live else 0.0)
+        b.knockback_timer = max(getattr(b, 'knockback_timer', 0.0), SPAWN_WIND_SLIP)
+        b.slip_timer = max(getattr(b, 'slip_timer', 0.0), SPAWN_WIND_SLIP)
+        b.knock_dir = (dx, dz)
+        b.turn_hold_time = 0.0
 
 
 def _hover_spawns():
@@ -35156,7 +35165,7 @@ try:
                 if downwash_dust_timer[slot] >= DOWNWASH_DUST_INTERVAL:
                     downwash_dust_timer[slot] -= DOWNWASH_DUST_INTERVAL
                     # wider and faster with the strength (1 = as wide as the wind reaches), above that denser
-                    for _ in range(2 * (1 + int(_wind_now + 0.35))):
+                    for _ in range(6 if _wind_now > 1.0 else 2 * (1 + int(_wind_now + 0.35))):
                         spawn_downwash_dust(downwash_x[slot], downwash_z[slot], min(1.0, _wind_now))
                 _downwash_push_others(slot, _wind_now)
                 continue
