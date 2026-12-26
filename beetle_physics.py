@@ -38614,10 +38614,10 @@ try:
     if bomb_ball.active and bomb_fuse_pts is not None:
         _n_fuse = max(1, min(8, int(math.ceil(bomb_fuse_timer / 0.5))))
         bomb_fuse_field.from_numpy(bomb_fuse_pts)
-        # Cubic urgency: barely grows for the first half, then ramps hard —
-        # the tip visibly ERUPTS in the last second before detonation
-        _furg = (1.0 - max(0.0, bomb_fuse_timer) / BOMB_FUSE_TIME) ** 3
-        append_fuse_to_assembly(_n_fuse, 2 + int(_furg * 4.0), _furg)
+        # Strong from the start, grows all the way and ERUPTS at the end: twice
+        # the sparks it used to end with, flying a bit farther (user 2026-12-27)
+        _fgrow = (1.0 - max(0.0, bomb_fuse_timer) / BOMB_FUSE_TIME) ** 2
+        append_fuse_to_assembly(_n_fuse, 4 + int(_fgrow * 7.0 + 0.5), 0.2 + _fgrow)
 
     perf_monitor.stop('br_assembly')
     perf_monitor.start('br_ladybug')
