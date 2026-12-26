@@ -9,6 +9,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] Beetles climbing the bowl's rim with leg tips over the edge (`_over_the_lip`): fights and big hits up there, look from the near side.
 - [ ] Pulsing at the bowl's rim (logs 2026-12-26 17:41): fixed in the simulator (`_foot_ground`, `rim_holds_r2`, `_over_the_lip`; check `bowl_pulse_check.py`), confirm in play. Left: small pulses for stag / spider charging at a slant.
 - [ ] Horn rear-up math ignores that a slope falls away as the body tips back (asks ~2x too much at 45 deg). Tried 2026-12-26: calmer in the bowl, slightly WORSE on the halfpipe, so not in. Check: `horn_slope_check.py`.
+- [ ] Ridge behind the bowl's goals (2026-12-26, `bowl_ridge_check.py`): confirm in play. To tune: `ridge_slope` (0.7; higher = you slide in sooner), `ridge_up`. Goals moved 2 in for it: more shots score than before (aimed test 66 -> 111 of 150).
 
 ## 2. Next builds
 - [ ] Ball onto the new hit system, B0-B6 in `ball_hit_plan.md` (waits for the user's go). Includes the bomb: same code path.

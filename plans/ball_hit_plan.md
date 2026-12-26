@@ -43,7 +43,9 @@ front edge +0.5, back edge +11, wall above them up to +22, team color, a chute w
 conveyor / rim bounce / goal lane rules run there. Ball vs ground = `_ball_on_bowl` (nearest spot of the drawn ground, hole edges, chute walls).
 Only unseen thing left: `_bowl_lip`, straight above the top edge (0 of 450 test shots reached it; it also keeps beetles from walking over the top: they climb until their outermost
 feet are 1.5 over the edge or their weight 0.5 over it; the rim then always holds them).
-Rolling drag = BOWL_BALL_ROLL 0.99 (slider Bowl Ball Roll); at 0.98 full-speed rolls died before the hole. Of 150 shots aimed at a goal 66 score.
+RIDGE behind each goal (2026-12-26, replaced the higher goal wall; goals 2 further in, x 31.5..51): raised, slope 0.7, rim same height as
+everywhere. With speed a beetle runs along it from one back corner to the other; stopping slides it into the goal (`bowl_ridge_check.py`).
+Rolling drag = BOWL_BALL_ROLL 0.99 (slider Bowl Ball Roll); at 0.98 full-speed rolls died before the hole. Of 150 shots aimed at a goal 111 score (66 before the ridge).
 The old flat floor brakes a rolling ball ~11% per step because its bounce grip also runs while rolling: speed 30 stops after 4.5 voxels.
 Checks: plans/combat_audit_tools/bowl_ball_check.py, bowl_chute_check.py.
 

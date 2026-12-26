@@ -1173,11 +1173,12 @@ ARENAS = {
     # BALL BOWL (2026-12-26): beetle ball in a real bowl. Flat middle (radius flat),
     # the ground curves up all the way around (curve * distance^2). The goals are holes IN
     # that curve (x goal_x0..goal_x1, |z| < goal_z: ~22 along the slope x 36, front edge at +0.5,
-    # back edge at +11; user: 'pushed back and up into the wall') with a chute under them;
-    # around them the wall goes up higher (from wall_r, wall_slope more; fades out |z| wall_z0..wall_z1)
+    # back edge at +12; user: 'pushed back and up into the wall') with a chute under them;
+    # behind them a RIDGE, raised and flatter than the wall: with speed a beetle runs along it from one back
+    # corner to the other, stopping slides it into the goal (ridge_*; fades out |z| ridge_z0..ridge_z1)
     'ballbowl': dict(kind=9, r=58.0, terrain='ballbowl', flat=28.0, curve=0.0175,
-                     goal_x0=33.5, goal_x1=53.0, goal_z=18.0, goal_corner=6.0,
-                     wall_r=53.0, wall_slope=1.35, wall_z0=20.0, wall_z1=32.0,
+                     goal_x0=31.5, goal_x1=51.0, goal_z=18.0, goal_corner=6.0,
+                     ridge_r=50.0, ridge_in=8.0, ridge_up=2.5, ridge_slope=0.7, ridge_lip=56.0, ridge_z0=20.0, ridge_z1=32.0,
                      end_r=52.0, end_curve=0.11,   # the last 6 voxels all around bend up steep (user: looks like you can't get out)
                      spawn=((-18.0, 0.0), (18.0, 0.0)), respawn=((-15.0, 0.0), (15.0, 0.0))),
 }
@@ -1309,10 +1310,14 @@ def terrain_height_grid(name=None, extended=False):
         h = _np.where(Z > 0.0, 18.0, 8.0) * t * t * t
     elif a['terrain'] == 'ballbowl':
         rr = _np.hypot(X, Z)
-        near_goal = 1.0 - _smooth01((_np.abs(Z) - a['wall_z0']) / (a['wall_z1'] - a['wall_z0']))
-        h = a['curve'] * _np.maximum(0.0, rr - a['flat']) ** 2 \
-            + _np.maximum(a['wall_slope'] * _np.maximum(0.0, rr - a['wall_r']) * near_goal,
-                          a['end_curve'] * _np.maximum(0.0, rr - a['end_r']) ** 2)
+        near_goal = 1.0 - _smooth01((_np.abs(Z) - a['ridge_z0']) / (a['ridge_z1'] - a['ridge_z0']))
+        h = a['curve'] * _np.maximum(0.0, rr - a['flat']) ** 2
+        # the ridge behind a goal: raised, and flatter than the wall it is cut into, steep at the very end
+        ridge = a['curve'] * _np.maximum(0.0, _np.minimum(rr, a['ridge_r']) - a['flat']) ** 2 \
+            + a['ridge_up'] * _smooth01(1.0 - (a['ridge_r'] - rr) / a['ridge_in']) \
+            + a['ridge_slope'] * _np.maximum(0.0, rr - a['ridge_r']) + 1.6 * _np.maximum(0.0, rr - a['ridge_lip'])
+        h = h + a['end_curve'] * _np.maximum(0.0, rr - a['end_r']) ** 2
+        h = h + (ridge - h) * near_goal
     elif a['terrain'] == 'ridge':
         # THE RIDGE: +5 spine along z (x = 0), sides 1.0/voxel (base half-width 6),
         # two saddles at z = +-14 dipping to +1 - fights at the passes
