@@ -1517,7 +1517,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_SYSTEM", "NEW_THROW_HEIGHT", "NEW_HIT_STRENGTH", "NEW_HIT_SPIN", "NEW_HIT_TIP", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_SYSTEM", "NEW_THROW_HEIGHT", "NEW_HIT_STRENGTH", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3765,6 +3765,10 @@ class Beetle:
         if self.horn_type == "ball":
             ball_angular_friction = physics_params.get("BALL_ANGULAR_FRICTION", 0.98)
             self.angular_velocity *= ball_angular_friction
+        elif _new_hits_on() and (self.airborne_h or getattr(self, 'knockback_timer', 0.0) > 0.0):
+            # new hit rule: feet that slip after a real hit (KNOCK SLIDE) or hang in the air cannot
+            # stop the spin either; the normal grip ate 35% of it per step
+            self.angular_velocity *= physics_params.get("NEW_TURN_SLIP", 0.99)
         else:
             self.angular_velocity *= ANGULAR_FRICTION
 
@@ -28693,6 +28697,7 @@ physics_params = {
     "HIT_SYSTEM": 0,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
     "NEW_HIT_STRENGTH": 1.0,  # new rule: size of the whole hit, 1 = pure physics
     "NEW_HIT_SPIN": 1.0,      # new rule: how much off-center hits turn
+    "NEW_TURN_SLIP": 0.99,    # new rule: spin kept per step after a real hit / in the air (0.65 = normal foot grip, 0.99 = like KNOCK_SLIDE)
     "NEW_HIT_TIP": 1.0,       # new rule: how much hits tip
     "NEW_THROW_HEIGHT": 2.0,  # new rule: times the UP speed a hit gives, 1 = pure physics (a small hop)
     "NEW_UNDER": 0.3,         # new rule: how much of the touch direction must be up to count as under (0.3 = 17 deg)
@@ -40718,6 +40723,7 @@ try:
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 4.0)
         physics_params["NEW_HIT_STRENGTH"] = window.GUI.slider_float("New: Hit Strength (1 real)", physics_params.get("NEW_HIT_STRENGTH", 1.0), 0.0, 3.0)
         physics_params["NEW_HIT_SPIN"] = window.GUI.slider_float("New: Spin (1 real)", physics_params.get("NEW_HIT_SPIN", 1.0), 0.0, 3.0)
+        physics_params["NEW_TURN_SLIP"] = window.GUI.slider_float("New: Turn Slip (0.65 = none)", physics_params.get("NEW_TURN_SLIP", 0.99), 0.65, 0.99)
         physics_params["NEW_HIT_TIP"] = window.GUI.slider_float("New: Tip (1 real)", physics_params.get("NEW_HIT_TIP", 1.0), 0.0, 3.0)
         window.GUI.text("(most sliders below only change the OLD hits)")
         window.GUI.text("--- COMBAT FEEL (global, live) ---")
