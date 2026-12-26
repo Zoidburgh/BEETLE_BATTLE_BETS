@@ -46,8 +46,19 @@ So the same swing is judged by other rules than against a beetle, and by a shape
 9. Out of each other: by the exact overlap along the direction, never into the floor or through a wall. Fast ones: test the path of the step, not only
    its end (replaces the crossing detector).
 
+## Everything the ball touches, same rule (2026-12-26, user: too many sliders, "conform to physics properly")
+Replaces "rolling, air drag, ball gravity, floor bounce, ball vs ball stay as they are". New ball only (old switch and bomb unchanged).
+- `_ball_fly`: gravity as for everything else (was x1.8), no air drag, no speed caps except a safety stop at 80.
+- `_ball_on_ground`, `_balls_touch`, `ball_hit`: ONE bounce (`_bounce_back`) and ONE grip for floor, beetles, other balls. The grip is the rolling: checked against the
+  exact numbers: downhill 5/7 of a sliding block, slid in without spin ends at 5/7 speed, spun on the spot rolls off at 2/7.
+- Roll drag = share of gravity (0.05), so it really stops. Floor grips the ball during a beetle hit too.
+- A bounce never gives back more energy than went in (`settle` in ball_hit): a ball wedged between beetle and floor threw the beetle up from nowhere.
+- Several touches on a standing beetle: pushes down and up cancel first, the floor takes only the rest (`_hit_answer`): claws squeezing the ball launched the scorpion.
+- Lift counts only what is left of all touches together. Grip 0.25 (hard ball on hard shell); at 0.5 the ball stuck under the giraffe's neck.
+- Sliders left: Radius, Weight, Bounce, Lift, Roll Drag. In the bowl: 138 of 150 aimed shots score (112 before), 0 of 850 reach the unseen stop, up to speed 80.
+
 ## Stays as it is
-Rolling, air drag, ball gravity, floor / rim / goal bounces, ball vs ball, silk, ice, goal scoring, last touch credit.
+Old BALL arena's rim / ice ring / goal pits, goal scoring, last touch credit.
 The bomb uses the same code path: it moves along with its own weight and gets its own check.
 
 ## BALL BOWL arena (built 2026-12-26, user wanted it FIRST as the test spot for the new ball; not play-tested yet)
@@ -64,7 +75,7 @@ The old flat floor brakes a rolling ball ~11% per step because its bounce grip a
 Checks: plans/combat_audit_tools/bowl_ball_check.py, bowl_chute_check.py.
 
 ## Sliders after it
-Ball Weight, Ball Bounce, Ball Lift, (Ball Grip only if needed). About a dozen old ones go once the user is sure.
+Ball Weight, Ball Bounce, Ball Lift, Roll Drag. About a dozen old ones go once the user is sure.
 
 ## Steps (each saved, each checkable)
 - B0 Record how it plays NOW, all 8 types: dribble, turn-carry, scoop height, volley, charge, ball bouncing on a back, pinch in the claws, goal-lane shot:

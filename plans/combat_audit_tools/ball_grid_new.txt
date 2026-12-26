@@ -1,113 +1,113 @@
-rule new, ball radius 4.0
+rule new, ball radius 5.0
 == rhino (weight 1.0)
-   walk into it              ball speed 13.0 (before the limit  13) up  0.0 | touching 100% deepest inside 0.2 biggest shove 0.1 | beetle 12 loses 0.8 tips 0
-   charge into it            ball speed 33.1 (before the limit  32) up  0.0 | touching  62% deepest inside 0.2 biggest shove 0.1 | beetle 31 loses 2.8 tips 0
-   charge, 2.5 off center    ball speed 33.4 (before the limit  33) up  0.0 | touching  48% deepest inside 0.2 biggest shove 0.2 | beetle 31 loses 3.0 tips 0
-   turn: horn side           ball speed 49.6 (before the limit  46) up  0.0 | touching  14% deepest inside 0.7 biggest shove 0.4 | beetle 0 loses 0.0 tips 0
-   turn: butt side           ball speed 37.2 (before the limit  37) up  0.0 | touching   6% deepest inside 0.3 biggest shove 0.5 | beetle 0 loses 0.0 tips 1
-   horn sweep, standing      ball speed  2.8 (before the limit   3) up  0.0 | touching  16% deepest inside 0.6 biggest shove 0.4 | beetle 0 loses 0.0 tips 0
+   walk into it              ball speed 12.7 (before the limit  12) up  0.0 | touching 100% deepest inside -0.0 biggest shove 0.1 | beetle 12 loses 0.9 tips 0
+   charge into it            ball speed 35.6 (before the limit  33) up  0.0 | touching  60% deepest inside -0.0 biggest shove 0.2 | beetle 31 loses 3.4 tips 0
+   charge, 2.5 off center    ball speed 35.7 (before the limit  31) up  0.0 | touching  58% deepest inside 0.1 biggest shove 0.2 | beetle 31 loses 3.3 tips 1
+   turn: horn side           ball speed 56.7 (before the limit  53) up  0.2 | touching   8% deepest inside 0.4 biggest shove 0.6 | beetle 0 loses 0.0 tips 0
+   turn: butt side           ball speed 49.0 (before the limit  49) up  0.0 | touching   1% deepest inside 0.3 biggest shove 0.7 | beetle 0 loses -1.4 tips 1
+   horn sweep, standing      ball speed  6.2 (before the limit   4) up  0.0 | touching  11% deepest inside 0.4 biggest shove 0.1 | beetle 0 loses 0.0 tips 0
    walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.0  0.0  0.0  0.0  0.0  0.0  0.0 | best 0.0 deepest inside -0.3
-   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  3.7  0.0  0.0  0.0  0.0  0.0  0.0 | best 3.7 deepest inside 0.4
-   falls on the horn, still  ball speed 19.4 (before the limit  19) up  0.0 | touching   1% deepest inside 0.3 biggest shove 0.9 | beetle 0 loses -1.4 tips 0 | energy won -1232
-   falls on the horn + scoop ball speed 15.8 (before the limit   0) up  7.2 | touching   2% deepest inside 0.2 biggest shove 1.7 | beetle 0 loses 0.0 tips 0
-   falls on the back         ball speed  0.0 (before the limit   0) up  5.3 | touching  40% deepest inside 0.0 biggest shove 0.9 | beetle 0 loses 0.0 tips 0 | energy won -1747
-   ball at 30 into its face  comes back at  0.0 | beetle pushed 0.8 | energy won -427 | ball speed  4.7 (before the limit   7) up  0.0 | touching  56% deepest inside 0.2 biggest shove 0.2 | beetle 0 loses -2.0 tips 0
-   ball at 30 into its side  comes back at  6.6 | beetle pushed 0.5 | energy won -167 | ball speed 21.5 (before the limit  22) up  0.8 | touching  40% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -0.6 tips 0
+   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  5.0  0.0  0.0  0.0  0.0  0.0  0.0 | best 5.0 deepest inside 0.4
+   falls on the horn, still  ball speed 19.7 (before the limit  20) up  2.0 | touching   2% deepest inside 0.3 biggest shove 0.8 | beetle 0 loses 0.0 tips 0 | energy won -37
+   falls on the horn + scoop ball speed  0.0 (before the limit   0) up 10.5 | touching   2% deepest inside 0.0 biggest shove 0.6 | beetle 0 loses 0.0 tips 0
+   falls on the back         ball speed  0.0 (before the limit   0) up  7.5 | touching   3% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses 0.0 tips 0 | energy won -686
+   ball at 30 into its face  comes back at  0.0 | beetle pushed 0.7 | energy won -413 | ball speed  2.6 (before the limit   9) up  0.0 | touching  22% deepest inside -0.1 biggest shove 0.3 | beetle 0 loses -1.7 tips 0
+   ball at 30 into its side  comes back at  0.0 | beetle pushed 0.3 | energy won -266 | ball speed 17.1 (before the limit  17) up  1.2 | touching  71% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -0.4 tips 0
 == stag (weight 1.195)
-   walk into it              ball speed 11.7 (before the limit  11) up  0.0 | touching 100% deepest inside 0.1 biggest shove 0.1 | beetle 11 loses 0.9 tips 0
-   charge into it            ball speed 30.9 (before the limit  31) up  0.1 | touching  21% deepest inside 0.1 biggest shove 0.1 | beetle 26 loses 2.4 tips 0
-   charge, 2.5 off center    ball speed 30.5 (before the limit  31) up  0.0 | touching  27% deepest inside 0.1 biggest shove 0.2 | beetle 26 loses 2.2 tips 0
-   turn: horn side           ball speed  6.2 (before the limit   6) up  0.0 | touching   3% deepest inside 0.2 biggest shove 0.1 | beetle 0 loses -0.1 tips 0
-   turn: butt side           ball speed  7.3 (before the limit   7) up  0.0 | touching   5% deepest inside 0.2 biggest shove 0.0 | beetle 0 loses 0.0 tips 0
-   horn sweep, standing      ball speed  0.0 (before the limit   0) up  0.0 | touching   2% deepest inside 0.0 biggest shove 0.0 | beetle 0 loses 0.0 tips 0
-   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  2.9  5.3  6.9  7.4  3.2  3.6  3.6 | best 7.4 deepest inside 0.4
-   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  2.6  5.4  6.5  7.3  4.2  3.6  3.6 | best 7.3 deepest inside 0.4
-   falls on the horn, still  ball speed 17.3 (before the limit  18) up  0.0 | touching  88% deepest inside 0.4 biggest shove 0.4 | beetle 0 loses -0.2 tips 0 | energy won -2166
-   falls on the horn + scoop ball speed 25.2 (before the limit  25) up  5.6 | touching  69% deepest inside 0.5 biggest shove 0.4 | beetle 0 loses -0.5 tips 0
-   falls on the back         ball speed  0.0 (before the limit   0) up  5.3 | touching  40% deepest inside 0.0 biggest shove 0.9 | beetle 0 loses 0.0 tips 0 | energy won -1747
-   ball at 30 into its face  comes back at  0.0 | beetle pushed 0.7 | energy won -124 | ball speed  4.6 (before the limit  26) up  0.2 | touching  76% deepest inside 0.1 biggest shove 0.4 | beetle 0 loses 0.0 tips 0
-   ball at 30 into its side  comes back at  6.5 | beetle pushed 0.4 | energy won -168 | ball speed 21.5 (before the limit  22) up  0.8 | touching  40% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -0.5 tips 0
+   walk into it              ball speed 12.0 (before the limit  11) up  0.0 | touching 100% deepest inside 0.2 biggest shove 0.1 | beetle 11 loses 0.9 tips 0
+   charge into it            ball speed 34.2 (before the limit  34) up  0.5 | touching  11% deepest inside 0.2 biggest shove 0.1 | beetle 26 loses 2.7 tips 0
+   charge, 2.5 off center    ball speed 37.3 (before the limit  37) up  0.4 | touching   3% deepest inside 0.3 biggest shove 0.3 | beetle 26 loses 2.8 tips 0
+   turn: horn side           ball speed  0.3 (before the limit   0) up  0.0 | touching  10% deepest inside 0.3 biggest shove 0.0 | beetle 0 loses 0.0 tips 0
+   turn: butt side           ball speed 14.5 (before the limit  15) up  0.0 | touching   3% deepest inside 0.6 biggest shove 0.1 | beetle 0 loses -0.3 tips 0
+   horn sweep, standing      no touch
+   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  3.9  3.9  5.8  6.8  4.2  0.0  0.0 | best 6.8 deepest inside 0.3
+   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  4.4  3.4  3.2  0.0  0.0  0.0  0.0 | best 4.4 deepest inside 0.3
+   falls on the horn, still  ball speed 22.7 (before the limit  23) up  4.0 | touching   2% deepest inside 0.1 biggest shove 0.6 | beetle 0 loses -1.4 tips 0 | energy won -788
+   falls on the horn + scoop ball speed  0.0 (before the limit   0) up  3.7 | touching   1% deepest inside 0.3 biggest shove 0.9 | beetle 0 loses 0.0 tips 0
+   falls on the back         ball speed  0.0 (before the limit   0) up  7.5 | touching   3% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses 0.0 tips 0 | energy won -686
+   ball at 30 into its face  comes back at  0.0 | beetle pushed 0.6 | energy won -240 | ball speed 18.4 (before the limit  20) up  0.3 | touching 100% deepest inside 0.2 biggest shove 0.1 | beetle 0 loses 0.0 tips 0
+   ball at 30 into its side  comes back at  0.0 | beetle pushed 0.3 | energy won -266 | ball speed 17.0 (before the limit  17) up  1.2 | touching  70% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -0.4 tips 0
 == hercules (weight 1.769)
-   walk into it              ball speed 10.2 (before the limit  10) up  0.0 | touching 100% deepest inside -0.2 biggest shove 0.1 | beetle 10 loses 0.4 tips 0
-   charge into it            ball speed 20.3 (before the limit  20) up  0.0 | touching  57% deepest inside -0.2 biggest shove 0.1 | beetle 20 loses 0.9 tips 0
-   charge, 2.5 off center    ball speed 13.1 (before the limit  13) up  0.0 | touching  23% deepest inside 0.4 biggest shove 0.0 | beetle 20 loses 0.5 tips 0
-   turn: horn side           ball speed 54.9 (before the limit  53) up  1.6 | touching  21% deepest inside 0.4 biggest shove 0.3 | beetle 0 loses 0.0 tips 0
-   turn: butt side           ball speed 50.0 (before the limit  71) up  0.0 | touching   8% deepest inside 0.6 biggest shove 0.6 | beetle 0 loses -1.3 tips 0
-   horn sweep, standing      ball speed  6.6 (before the limit   7) up  0.0 | touching  18% deepest inside 0.3 biggest shove 0.0 | beetle 0 loses -0.1 tips 0
-   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.0  0.0  0.0  0.0  0.0  0.0  0.0 | best 0.0 deepest inside 0.1
-   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  6.6  0.0  0.0  0.0  0.0  0.0  0.0 | best 6.6 deepest inside 0.3
-   falls on the horn, still  ball speed 15.3 (before the limit  15) up  0.0 | touching   2% deepest inside 0.0 biggest shove 1.3 | beetle 0 loses -0.6 tips 0 | energy won -226
-   falls on the horn + scoop ball speed 15.3 (before the limit  15) up  0.0 | touching   2% deepest inside 0.0 biggest shove 1.3 | beetle 0 loses -0.6 tips 0
-   falls on the back         ball speed  0.0 (before the limit   0) up  5.3 | touching  40% deepest inside 0.0 biggest shove 0.9 | beetle 0 loses 0.0 tips 0 | energy won -1747
-   ball at 30 into its face  comes back at  0.0 | beetle pushed 0.5 | energy won -444 | ball speed  3.3 (before the limit   3) up  0.0 | touching  98% deepest inside -0.2 biggest shove 0.0 | beetle 0 loses -1.1 tips 0
-   ball at 30 into its side  comes back at  6.6 | beetle pushed 0.3 | energy won -170 | ball speed 21.3 (before the limit  21) up  0.8 | touching  42% deepest inside 0.0 biggest shove 0.2 | beetle 0 loses -0.4 tips 0
+   walk into it              ball speed 10.2 (before the limit  10) up  0.0 | touching 100% deepest inside -0.2 biggest shove 0.1 | beetle 10 loses 0.6 tips 0
+   charge into it            ball speed 26.0 (before the limit  26) up  0.0 | touching  29% deepest inside -0.3 biggest shove 0.3 | beetle 20 loses 1.6 tips 0
+   charge, 2.5 off center    ball speed 19.9 (before the limit  20) up  0.0 | touching   1% deepest inside -0.1 biggest shove 0.3 | beetle 20 loses 1.1 tips 0
+   turn: horn side           ball speed 64.6 (before the limit  65) up  3.3 | touching   4% deepest inside 0.4 biggest shove 0.4 | beetle 0 loses 0.0 tips 0
+   turn: butt side           ball speed 79.9 (before the limit  80) up  0.0 | touching   1% deepest inside 0.4 biggest shove 0.6 | beetle 0 loses -1.0 tips 0
+   horn sweep, standing      ball speed  8.7 (before the limit   9) up  0.0 | touching  22% deepest inside 0.5 biggest shove 0.1 | beetle 0 loses -0.2 tips 0
+   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.0  0.0  0.0  0.0  0.0  0.0  0.0 | best 0.0 deepest inside 0.2
+   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  5.6  7.0  0.0  0.0  0.0  0.0  0.0 | best 7.0 deepest inside 0.3
+   falls on the horn, still  ball speed 11.5 (before the limit  11) up  0.0 | touching   9% deepest inside 0.0 biggest shove 0.4 | beetle 0 loses -0.6 tips 0 | energy won -118
+   falls on the horn + scoop ball speed 11.5 (before the limit  11) up  0.0 | touching   9% deepest inside 0.0 biggest shove 0.4 | beetle 0 loses -0.6 tips 0
+   falls on the back         ball speed  0.0 (before the limit   0) up  7.5 | touching   3% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses 0.0 tips 0 | energy won -686
+   ball at 30 into its face  comes back at  5.4 | beetle pushed 0.6 | energy won -436 | ball speed  5.4 (before the limit   5) up  0.0 | touching   1% deepest inside -0.3 biggest shove 0.1 | beetle 0 loses -1.3 tips 0
+   ball at 30 into its side  comes back at  0.0 | beetle pushed 0.2 | energy won -267 | ball speed 17.0 (before the limit  17) up  1.2 | touching  61% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -0.2 tips 0
 == scorpion (weight 1.687)
-   walk into it              ball speed  8.6 (before the limit   8) up  0.0 | touching  99% deepest inside -0.1 biggest shove 0.1 | beetle 8 loses 0.4 tips 0
-   charge into it            ball speed 16.4 (before the limit  16) up  0.0 | touching  52% deepest inside -0.1 biggest shove 0.1 | beetle 16 loses 0.8 tips 0
-   charge, 2.5 off center    ball speed 16.3 (before the limit  16) up  0.0 | touching  50% deepest inside -0.1 biggest shove 0.2 | beetle 16 loses 0.9 tips 0
+   walk into it              ball speed  8.4 (before the limit   8) up  0.0 | touching 100% deepest inside -0.2 biggest shove 0.1 | beetle 8 loses 0.5 tips 0
+   charge into it            ball speed 19.3 (before the limit  19) up  0.0 | touching  41% deepest inside -0.2 biggest shove 0.1 | beetle 16 loses 1.1 tips 0
+   charge, 2.5 off center    ball speed 20.9 (before the limit  21) up  0.0 | touching  34% deepest inside -0.2 biggest shove 0.1 | beetle 16 loses 1.2 tips 0
    turn: horn side           no touch
    turn: butt side           no touch
    horn sweep, standing      no touch
-   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  3.9  2.7  2.9  2.6  2.0  2.7  0.0 | best 3.9 deepest inside 0.6
-   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  3.5  2.6  3.8  2.8  3.0  0.0  0.0 | best 3.8 deepest inside 0.6
-   falls on the horn, still  ball speed 33.5 (before the limit  33) up  1.7 | touching  68% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses -1.5 tips 0 | energy won -1755
-   falls on the horn + scoop ball speed 32.7 (before the limit  33) up  1.6 | touching   4% deepest inside 0.2 biggest shove 0.8 | beetle 0 loses -1.4 tips 0
-   falls on the back         ball speed 22.5 (before the limit  28) up  3.3 | touching  38% deepest inside 0.6 biggest shove 0.7 | beetle 0 loses -0.1 tips 0 | energy won -1145
-   ball at 30 into its face  comes back at  0.0 | beetle pushed 0.5 | energy won -450 | ball speed  0.0 (before the limit   0) up  0.0 | touching   1% deepest inside -0.1 biggest shove 0.1 | beetle 0 loses -1.1 tips 0
-   ball at 30 into its side  comes back at  8.1 | beetle pushed 0.3 | energy won -170 | ball speed 21.4 (before the limit  21) up  0.8 | touching  38% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -0.4 tips 0
+   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  3.2  3.4  3.4  3.1  2.7  2.8  2.0 | best 3.4 deepest inside 0.4
+   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  2.7  2.8  2.5  2.6  1.7  2.1  0.1 | best 2.8 deepest inside 0.4
+   falls on the horn, still  ball speed 33.0 (before the limit  33) up  1.6 | touching   1% deepest inside -0.1 biggest shove 0.3 | beetle 0 loses -1.4 tips 0 | energy won -741
+   falls on the horn + scoop ball speed 31.0 (before the limit  31) up  0.2 | touching   1% deepest inside 0.1 biggest shove 0.2 | beetle 0 loses -1.3 tips 0
+   falls on the back         ball speed  7.7 (before the limit  25) up  4.8 | touching  11% deepest inside 0.3 biggest shove 0.4 | beetle 0 loses -0.1 tips 0 | energy won -436
+   ball at 30 into its face  comes back at  6.8 | beetle pushed 0.6 | energy won -427 | ball speed  6.8 (before the limit   7) up  0.0 | touching   1% deepest inside -0.2 biggest shove 0.1 | beetle 0 loses -1.3 tips 0
+   ball at 30 into its side  comes back at  0.0 | beetle pushed 0.2 | energy won -267 | ball speed 17.0 (before the limit  17) up  1.1 | touching  72% deepest inside 0.5 biggest shove 0.1 | beetle 0 loses -0.3 tips 0
 == atlas (weight 1.345)
-   walk into it              ball speed 11.7 (before the limit  12) up  0.0 | touching 100% deepest inside 0.2 biggest shove 0.1 | beetle 12 loses 0.7 tips 0
-   charge into it            ball speed 40.3 (before the limit  58) up  0.0 | touching  63% deepest inside 0.2 biggest shove 0.1 | beetle 40 loses 3.9 tips 0
-   charge, 2.5 off center    ball speed 40.0 (before the limit  40) up  0.0 | touching   2% deepest inside 0.1 biggest shove 0.5 | beetle 40 loses 2.4 tips 0
-   turn: horn side           ball speed 48.3 (before the limit  53) up  0.1 | touching  20% deepest inside 0.4 biggest shove 0.1 | beetle 0 loses -1.5 tips 0
-   turn: butt side           ball speed 48.9 (before the limit  60) up  0.0 | touching  10% deepest inside 0.6 biggest shove 0.8 | beetle 0 loses 0.0 tips 0
-   horn sweep, standing      ball speed  0.0 (before the limit   0) up  0.0 | touching   2% deepest inside 0.3 biggest shove 3.3 | beetle 0 loses 0.0 tips 0
-   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.0  0.0  0.0  0.0  0.0  0.0  0.0 | best 0.0 deepest inside 0.2
-   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  2.8  4.1  6.6  0.1  0.1  0.1  0.1 | best 6.6 deepest inside 0.2
-   falls on the horn, still  ball speed 40.0 (before the limit  43) up  1.1 | touching   1% deepest inside 0.2 biggest shove 0.5 | beetle 0 loses -8.5 tips 0 | energy won -1759
-   falls on the horn + scoop ball speed  0.0 (before the limit   0) up  6.9 | touching   1% deepest inside -0.1 biggest shove 0.9 | beetle 0 loses 0.0 tips 0
-   falls on the back         ball speed  0.0 (before the limit   0) up  5.3 | touching  40% deepest inside 0.0 biggest shove 0.9 | beetle 0 loses 0.0 tips 0 | energy won -1747
-   ball at 30 into its face  comes back at  3.8 | beetle pushed 1.9 | energy won -103 | ball speed  9.8 (before the limit  26) up  0.0 | touching   2% deepest inside 0.2 biggest shove 0.3 | beetle 0 loses 0.0 tips 0
-   ball at 30 into its side  comes back at  6.5 | beetle pushed 0.4 | energy won -169 | ball speed 21.4 (before the limit  22) up  0.8 | touching  40% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -0.5 tips 0
+   walk into it              ball speed 13.1 (before the limit  13) up  0.0 | touching 100% deepest inside 0.2 biggest shove 0.1 | beetle 12 loses 0.9 tips 0
+   charge into it            ball speed 65.9 (before the limit  66) up  0.0 | touching   2% deepest inside 0.2 biggest shove 0.6 | beetle 40 loses 4.4 tips 0
+   charge, 2.5 off center    ball speed 56.1 (before the limit  56) up  0.0 | touching   1% deepest inside 0.1 biggest shove 0.0 | beetle 40 loses 3.5 tips 0
+   turn: horn side           ball speed 64.7 (before the limit  65) up  0.6 | touching   1% deepest inside 0.5 biggest shove 0.1 | beetle 0 loses -1.1 tips 0
+   turn: butt side           ball speed 66.7 (before the limit  67) up  0.0 | touching   1% deepest inside 0.4 biggest shove 0.8 | beetle 0 loses -1.1 tips 0
+   horn sweep, standing      ball speed  0.0 (before the limit   0) up  0.0 | touching   1% deepest inside -0.3 biggest shove 4.1 | beetle 0 loses 0.0 tips 0
+   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.0  0.0 10.5 10.9  0.0  0.2  0.2 | best 10.9 deepest inside 0.4
+   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  3.9  5.8  7.6 12.0  1.9  1.9  1.9 | best 12.0 deepest inside 0.3
+   falls on the horn, still  ball speed 33.0 (before the limit  33) up  2.3 | touching   1% deepest inside 0.2 biggest shove 0.3 | beetle 0 loses -6.6 tips 0 | energy won -819
+   falls on the horn + scoop ball speed  0.0 (before the limit   0) up 10.8 | touching   2% deepest inside 0.0 biggest shove 0.7 | beetle 0 loses 0.0 tips 0
+   falls on the back         ball speed  0.0 (before the limit   0) up  7.5 | touching   3% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses 0.0 tips 0 | energy won -686
+   ball at 30 into its face  comes back at  9.1 | beetle pushed 2.1 | energy won -402 | ball speed  9.1 (before the limit   9) up  0.0 | touching   1% deepest inside 0.2 biggest shove 0.1 | beetle 0 loses -6.2 tips 0
+   ball at 30 into its side  comes back at  3.7 | beetle pushed 0.3 | energy won -267 | ball speed 17.0 (before the limit  17) up  0.6 | touching  99% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -0.3 tips 0
 == bombardier (weight 0.812)
-   walk into it              ball speed 15.6 (before the limit  15) up  0.0 | touching 100% deepest inside 0.0 biggest shove 0.1 | beetle 15 loses 1.5 tips 0
-   charge into it            ball speed 40.0 (before the limit  45) up  0.0 | touching  21% deepest inside 0.1 biggest shove 0.3 | beetle 35 loses 4.9 tips 0
-   charge, 2.5 off center    ball speed 40.0 (before the limit  44) up  0.0 | touching   1% deepest inside 0.0 biggest shove 0.1 | beetle 35 loses 4.7 tips 0
-   turn: horn side           ball speed 16.5 (before the limit  17) up  0.0 | touching   1% deepest inside 0.3 biggest shove 0.0 | beetle 0 loses -0.4 tips 0
+   walk into it              ball speed 17.3 (before the limit  17) up  0.0 | touching  92% deepest inside 0.0 biggest shove 0.2 | beetle 15 loses 2.0 tips 0
+   charge into it            ball speed 52.6 (before the limit  53) up  0.0 | touching   1% deepest inside 0.0 biggest shove 0.4 | beetle 35 loses 5.8 tips 0
+   charge, 2.5 off center    ball speed 52.0 (before the limit  52) up  0.0 | touching   1% deepest inside 0.0 biggest shove 0.3 | beetle 35 loses 5.7 tips 0
+   turn: horn side           ball speed 11.1 (before the limit  11) up  3.4 | touching   1% deepest inside 0.1 biggest shove 0.3 | beetle 0 loses -0.4 tips 0
    turn: butt side           no touch
    horn sweep, standing      no touch
    walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.0  0.0  0.0  0.0  0.0  0.0  0.0 | best 0.0 deepest inside 0.0
-   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.0  0.0  0.0  0.0  0.0  0.0  0.0 | best 0.0 deepest inside 0.1
-   falls on the horn, still  ball speed 36.4 (before the limit  36) up  1.4 | touching   1% deepest inside 0.0 biggest shove 0.6 | beetle 0 loses -11.5 tips 0 | energy won -1957
-   falls on the horn + scoop ball speed 36.4 (before the limit  36) up  1.4 | touching   1% deepest inside 0.0 biggest shove 0.6 | beetle 0 loses -11.5 tips 0
-   falls on the back         ball speed 28.9 (before the limit  24) up  3.3 | touching   2% deepest inside 0.0 biggest shove 0.8 | beetle 0 loses -5.5 tips 0 | energy won -1429
-   ball at 30 into its face  comes back at  0.0 | beetle pushed 2.7 | energy won -445 | ball speed  3.3 (before the limit   3) up  0.0 | touching   1% deepest inside 0.0 biggest shove 0.3 | beetle 0 loses -8.1 tips 0
-   ball at 30 into its side  comes back at  0.0 | beetle pushed 0.7 | energy won -272 | ball speed 12.5 (before the limit  12) up  0.5 | touching  97% deepest inside 0.2 biggest shove 0.1 | beetle 0 loses -2.3 tips 0
+   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.0  0.0  0.0  0.0  0.0  0.0  0.0 | best 0.0 deepest inside 0.0
+   falls on the horn, still  ball speed 29.6 (before the limit  30) up  2.7 | touching   1% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses -9.8 tips 0 | energy won -860
+   falls on the horn + scoop ball speed 29.6 (before the limit  30) up  2.7 | touching   1% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses -9.8 tips 0
+   falls on the back         ball speed 30.8 (before the limit  31) up  5.3 | touching   2% deepest inside 0.0 biggest shove 0.7 | beetle 0 loses -1.2 tips 0 | energy won -538
+   ball at 30 into its face  comes back at  4.5 | beetle pushed 3.0 | energy won -433 | ball speed  5.2 (before the limit   5) up  0.0 | touching   1% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -9.0 tips 0
+   ball at 30 into its side  comes back at  1.4 | beetle pushed 0.6 | energy won -303 | ball speed 11.4 (before the limit  11) up  0.8 | touching  69% deepest inside 0.1 biggest shove 0.2 | beetle 0 loses -1.5 tips 0
 == spider (weight 0.784)
-   walk into it              ball speed 18.2 (before the limit  17) up  0.3 | touching  97% deepest inside 0.0 biggest shove 0.0 | beetle 17 loses 1.9 tips 0
-   charge into it            ball speed 38.8 (before the limit  37) up  1.6 | touching  13% deepest inside 0.0 biggest shove 0.2 | beetle 29 loses 3.0 tips 0
-   charge, 2.5 off center    ball speed 37.8 (before the limit  38) up  2.1 | touching   4% deepest inside 0.0 biggest shove 0.3 | beetle 29 loses 3.3 tips 0
-   turn: horn side           ball speed 18.3 (before the limit  18) up  0.3 | touching   3% deepest inside 0.1 biggest shove 0.2 | beetle 0 loses 0.0 tips 0
-   turn: butt side           ball speed 21.1 (before the limit  21) up  0.6 | touching   2% deepest inside 0.1 biggest shove 0.4 | beetle 0 loses 0.0 tips 0
+   walk into it              ball speed 18.5 (before the limit  18) up  0.5 | touching  96% deepest inside 0.0 biggest shove 0.0 | beetle 17 loses 1.9 tips 0
+   charge into it            ball speed 38.6 (before the limit  39) up  2.5 | touching   2% deepest inside 0.0 biggest shove 0.2 | beetle 29 loses 3.7 tips 0
+   charge, 2.5 off center    ball speed 34.9 (before the limit  35) up  3.2 | touching   2% deepest inside 0.0 biggest shove 0.3 | beetle 29 loses 3.2 tips 0
+   turn: horn side           ball speed 47.4 (before the limit  47) up  6.9 | touching   4% deepest inside 0.4 biggest shove 0.4 | beetle 0 loses -0.2 tips 0
+   turn: butt side           ball speed 17.0 (before the limit  17) up  0.8 | touching   2% deepest inside 0.0 biggest shove 0.2 | beetle 0 loses 0.0 tips 0
    horn sweep, standing      no touch
-   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.3  0.3  0.3  0.3  0.3  0.3  0.3 | best 0.3 deepest inside 0.0
-   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  1.8  1.8  1.8  1.8  1.8  1.8  1.8 | best 1.8 deepest inside 0.0
-   falls on the horn, still  ball speed 37.0 (before the limit  37) up  0.8 | touching   1% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses -12.2 tips 0 | energy won -2046
-   falls on the horn + scoop ball speed 37.0 (before the limit  37) up  0.8 | touching   1% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses -12.2 tips 0
-   falls on the back         ball speed  0.0 (before the limit   0) up  5.3 | touching  40% deepest inside 0.0 biggest shove 0.9 | beetle 0 loses 0.0 tips 0 | energy won -1747
-   ball at 30 into its face  comes back at  5.0 | beetle pushed 1.0 | energy won -238 | ball speed 14.4 (before the limit  14) up  0.9 | touching  21% deepest inside 0.0 biggest shove 0.2 | beetle 0 loses -3.5 tips 0
-   ball at 30 into its side  comes back at  0.0 | beetle pushed 2.6 | energy won -390 | ball speed  4.1 (before the limit   4) up  0.0 | touching  24% deepest inside 0.2 biggest shove 0.4 | beetle 0 loses -7.8 tips 0
+   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.5  0.5  0.5  0.5  0.5  0.5  0.5 | best 0.5 deepest inside 0.0
+   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  2.6  2.6  2.6  2.6  2.6  2.6  2.6 | best 2.6 deepest inside 0.0
+   falls on the horn, still  ball speed 31.4 (before the limit  31) up  2.0 | touching   1% deepest inside 0.0 biggest shove 0.4 | beetle 0 loses -10.8 tips 0 | energy won -935
+   falls on the horn + scoop ball speed 31.4 (before the limit  31) up  2.0 | touching   1% deepest inside 0.0 biggest shove 0.4 | beetle 0 loses -10.8 tips 0
+   falls on the back         ball speed  0.0 (before the limit   0) up  7.5 | touching   3% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses 0.0 tips 0 | energy won -686
+   ball at 30 into its face  comes back at  2.5 | beetle pushed 0.8 | energy won -336 | ball speed  8.6 (before the limit   9) up  0.8 | touching  39% deepest inside 0.0 biggest shove 0.2 | beetle 0 loses -2.5 tips 0
+   ball at 30 into its side  comes back at  0.0 | beetle pushed 2.4 | energy won -387 | ball speed  3.0 (before the limit   3) up  0.4 | touching   1% deepest inside -0.0 biggest shove 0.0 | beetle 0 loses -7.1 tips 0
 == giraffe (weight 0.962)
-   walk into it              ball speed  9.8 (before the limit  10) up  0.0 | touching 100% deepest inside 0.0 biggest shove 0.0 | beetle 10 loses 0.8 tips 0
-   charge into it            ball speed 40.0 (before the limit  44) up  0.0 | touching   1% deepest inside 0.0 biggest shove 0.3 | beetle 30 loses 4.1 tips 0
-   charge, 2.5 off center    ball speed 39.4 (before the limit  39) up  0.0 | touching   1% deepest inside 0.0 biggest shove 0.5 | beetle 30 loses 3.5 tips 0
-   turn: horn side           ball speed 24.0 (before the limit  23) up  1.0 | touching   8% deepest inside 0.4 biggest shove 0.3 | beetle 0 loses 0.0 tips 0
-   turn: butt side           no touch
+   walk into it              ball speed 10.4 (before the limit   9) up  0.0 | touching 100% deepest inside 0.1 biggest shove 0.1 | beetle 10 loses 0.6 tips 0
+   charge into it            ball speed 35.8 (before the limit  29) up  0.0 | touching  58% deepest inside 0.2 biggest shove 0.5 | beetle 30 loses 2.4 tips 0
+   charge, 2.5 off center    ball speed 25.1 (before the limit  18) up  0.0 | touching  24% deepest inside 0.3 biggest shove 0.2 | beetle 30 loses 2.2 tips 0
+   turn: horn side           ball speed 16.8 (before the limit  17) up  1.2 | touching   4% deepest inside 0.3 biggest shove 0.2 | beetle 0 loses 0.0 tips 0
+   turn: butt side           ball speed 14.3 (before the limit  14) up  0.0 | touching   7% deepest inside 0.2 biggest shove 0.3 | beetle 0 loses -0.4 tips 0
    horn sweep, standing      no touch
-   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.0  0.0  0.0  0.0  0.0  0.0  0.0 | best 0.0 deepest inside 0.5
-   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.0  0.0  0.0  0.0  0.0  0.0  0.0 | best 0.0 deepest inside 0.6
-   falls on the horn, still  ball speed 33.2 (before the limit  22) up  0.0 | touching  73% deepest inside 0.0 biggest shove 0.8 | beetle 0 loses -0.0 tips 0 | energy won 102
-   falls on the horn + scoop ball speed 13.7 (before the limit  16) up  1.2 | touching  63% deepest inside 0.6 biggest shove 0.6 | beetle 0 loses 0.0 tips 0
-   falls on the back         ball speed  0.0 (before the limit   0) up  4.8 | touching  42% deepest inside 0.0 biggest shove 0.6 | beetle 0 loses 0.0 tips 0 | energy won -1637
-   ball at 30 into its face  comes back at  0.0 | beetle pushed 0.5 | energy won -447 | ball speed  1.3 (before the limit   1) up  0.0 | touching  53% deepest inside 0.0 biggest shove 0.2 | beetle 0 loses -1.1 tips 0
-   ball at 30 into its side  comes back at  3.7 | beetle pushed 0.7 | energy won -167 | ball speed 21.5 (before the limit  22) up  0.8 | touching  38% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -0.9 tips 0
+   walk + scoop              up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  7.7  6.3  4.3  0.4  0.6  1.7  1.6 | best 7.7 deepest inside 0.6
+   charge + scoop            up, scoop started 6 3 1 steps before touch / 1 5 15 30 after:  0.5  0.2  0.5  1.1  0.0  5.1  0.0 | best 5.1 deepest inside 0.4
+   falls on the horn, still  ball speed 19.6 (before the limit  18) up  0.0 | touching  26% deepest inside 0.0 biggest shove 2.5 | beetle 0 loses -0.0 tips 0 | energy won 227
+   falls on the horn + scoop ball speed 14.0 (before the limit  15) up  2.4 | touching  61% deepest inside 0.6 biggest shove 0.4 | beetle 0 loses 0.0 tips 0
+   falls on the back         ball speed  0.0 (before the limit   0) up  7.0 | touching   3% deepest inside 0.0 biggest shove 0.5 | beetle 0 loses 0.0 tips 0 | energy won -632
+   ball at 30 into its face  comes back at  0.5 | beetle pushed 0.6 | energy won -377 | ball speed  6.7 (before the limit  12) up  0.0 | touching  27% deepest inside 0.1 biggest shove 0.3 | beetle 0 loses -1.8 tips 0
+   ball at 30 into its side  comes back at  3.4 | beetle pushed 0.5 | energy won -266 | ball speed 17.1 (before the limit  17) up  0.8 | touching  46% deepest inside 0.0 biggest shove 0.1 | beetle 0 loses -0.6 tips 0

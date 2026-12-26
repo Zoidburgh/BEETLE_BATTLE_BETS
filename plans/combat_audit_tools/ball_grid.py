@@ -9,7 +9,7 @@ st_=ast.parse(open('simulation.py',encoding='utf-8').read()); sn_={}
 for n in st_.body:
     if isinstance(n,ast.Assign) and getattr(n.targets[0],'id','')=='ARENAS': exec(compile(ast.Module([n],[]),'s','exec'),sn_)
 SIM=ns['simulation']; SIM.ARENAS={**sn_['ARENAS'],'ballbowl':{**sn_['ARENAS']['ballbowl'],'goal_x0':900.,'goal_x1':950.}}; SIM.CURRENT_ARENA='flat'; SIM.BALL=9
-P.update({k:float(v) for k,v in KV.items() if k in('BALL_WEIGHT','BALL_HIT_BOUNCE','BALL_HIT_GRIP','BALL_HIT_LIFT')})
+P.update({k:float(v) for k,v in KV.items() if k in('BALL_WEIGHT','BALL_HIT_BOUNCE','BALL_HIT_GRIP','BALL_ROLL_DRAG','BALL_HIT_LIFT')})
 Z=np.zeros((128,128),np.float32); ns.update(floor_height_np=Z,floor_height_ext_np=Z.copy(),TERRAIN_ON=False,physics_frame=1000)
 for k in('ball_cross_sign_prev','ball_cross_fire_frame'): ns.setdefault(k,{})
 for k in('spawn_ball_bounce_dust','spawn_ball_roll_dust','spawn_collision_debris','spawn_impact_sparks'): ns.setdefault(k,lambda *a,**k:None)
@@ -29,11 +29,13 @@ def floor(b,place=False):
 def ball(x,y,z,vx=0.,vy=0.,vz=0.):
     b=ns['Beetle'](x,z,0.,9); b.horn_type='ball'; b.radius=RAD; b.index=0; b.y=y; b.vx,b.vy,b.vz=vx,vy,vz; b.on_ground=y<=RAD+.51; b.active=True; b.has_exploded=False; b.is_bomb=False; b.scored_this_fall=False; b.squash_amount=b.squash_timer=b.squash_yaw=0.; b.squash_horiz=False; return b
 def ballstep(b):
+    if RULE!='old': b.save_previous_state(); ns['_ball_fly'](b,DT,P); return
     b.save_previous_state(); b.update_physics(DT); b.vy-=P['GRAVITY']*(P['BALL_GRAVITY_MULTIPLIER']-1)*DT
     if b.on_ground:
         f=P['BALL_ROLLING_FRICTION']; b.vx*=f; b.vz*=f; b.pitch_velocity+=(-b.vx/b.radius-b.pitch_velocity)*.15; b.roll_velocity+=(-b.vz/b.radius-b.roll_velocity)*.15
     else: b.vx*=P.get('BALL_AIR_DRAG',.99); b.vz*=P.get('BALL_AIR_DRAG',.99)
     b.pitch+=b.pitch_velocity*DT; b.roll+=b.roll_velocity*DT; b.rotation+=b.angular_velocity*DT
+P['BALL_SYSTEM']=0 if RULE=='old' else 1
 def ballfloor(b): ns['_ball_on_bowl'](b,P)
 def depth(a,b):       # how far the drawn beetle sticks into the round ball (voxel = small ball of half a voxel), nearest part
     v=PV(a); d=np.sqrt(((v-(b.x,b.y,b.z))**2).sum(1)); i=int(d.argmin()); return b.radius+.5-float(d[i]),v[i]
@@ -42,7 +44,7 @@ def hit(a,b,dep):
         x,y,z=b.x,b.y,b.z; ns['beetle_collision'](a,b,P,precomputed_collision=1 if dep>0. else 0); d=math.dist((x,y,z),(b.x,b.y,b.z))
         if d>1.5: k=1.5/d; b.x,b.y,b.z=x+(b.x-x)*k,y+(b.y-y)*k,z+(b.z-z)*k
     else: return ns['ball_hit'](a,b,P)
-def energy(b): return .5*(b.vx**2+b.vy**2+b.vz**2)+P['GRAVITY']*P['BALL_GRAVITY_MULTIPLIER']*(b.y-RAD-.5)
+def energy(b): return .5*(b.vx**2+b.vy**2+b.vz**2)+ns['_ball_gravity'](b,P)*(b.y-RAD-.5)
 def run(t,b,walk=0,charge=0,turn=0,scoop=0,sweep=0,n=120,a=None,rot=0.,after=60,v0=None,sc0=None):
     """walk: drive forward. charge: at full charge speed. turn: +-1. scoop / sweep: horn up / sideways once the ball is within reach."""
     for k in('ball_cross_sign_prev','ball_cross_fire_frame','horn_cross_sign_prev'):

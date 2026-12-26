@@ -13210,6 +13210,8 @@ def _ball_on_bowl(ball, params):
     vn = ball.vx * nx + ball.vy * ny + ball.vz * nz
     if vn >= 0.0:
         return 0.0
+    if _new_ball_on():
+        return _ball_on_ground(ball, nx, ny, nz, params)
     v0 = math.sqrt(2.0 * params["GRAVITY"] * params["BALL_GRAVITY_MULTIPLIER"] * max(0.001, params.get("BALL_FLOOR_MIN_DROP", 2.0)))
     lively = max(0.0, min(1.0, (-vn - v0) / v0))       # same as the flat floor: small drops settle, real ones bounce
     back = params["BALL_GROUND_BOUNCE"] * lively
@@ -24253,15 +24255,19 @@ def _hit_answer(q, dx, dy, dz, spin, tip, others=()):
     the struck point itself gets. Pushed down while standing: the floor takes it. others: more hits on the same beetle at the same
     moment, [(their _hit_side, dx, dy, dz)]: all at once, or what cancels out would still press its feet into the floor."""
     b, m, c, s, f, h, k, qf, qh, flat, nose, side, planted, fwd, feet, k_, _frame = q
-    if planted and dy < 0.0:
-        dy = 0.0
+    down = 1.0                           # (share of the downward pushes the beetle itself feels)
+    if planted:                          # the floor takes what is left once they are weighed against the upward ones: a claw that
+        ys = [dy] + [y * o[15] / k_ for o, _x, y, _z in others]       # presses down and one that presses up on the same ball
+        ups, downs = sum(y for y in ys if y > 0.0), -sum(y for y in ys if y < 0.0)     # cancel, they do not throw the beetle up
+        down = min(1.0, ups / downs) if downs > 0.0 else 1.0
+        dy = dy * down if dy < 0.0 else dy
     jf, jk = dx * c + dz * s, dz * c - dx * s
     w = spin * (qf * jk - k * jf) / flat
     n = tip * (qf * dy - qh * jf) / nose
     r = tip * (qh * jk - k * dy) / side
     for o, x, y, z in others:
         s2 = o[15] / k_                  # (each with its own bracing)
-        x, y, z = x * s2, 0.0 if planted and y < 0.0 else y * s2, z * s2
+        x, y, z = x * s2, y * s2 * (down if y < 0.0 else 1.0), z * s2
         of, ok = x * c + z * s, z * c - x * s
         w += spin * (o[7] * ok - o[6] * of) / flat
         n += tip * (o[7] * y - o[8] * of) / nose
@@ -24798,9 +24804,111 @@ def _ball_turn(ball, dt):
 
 
 def _ball_facts(ball, params):
-    """The ONE place the new rule reads what kind of ball it is: (weight, bounce, grip, lift). Weight as with beetles: rhino = 1."""
-    return (max(0.02, params.get("BALL_WEIGHT", 0.3)), params.get("BALL_HIT_BOUNCE", 0.6),
-            params.get("BALL_HIT_GRIP", 0.5), params.get("BALL_HIT_LIFT", 1.0))
+    """The ONE place the new rule reads what kind of ball it is: (weight, bounce, grip, lift). Weight as with beetles: rhino = 1.
+    Bounce and grip are the BALL's: the same on the floor, on beetles and on another ball."""
+    return (max(0.02, params.get("BALL_WEIGHT", 0.3)), params.get("BALL_HIT_BOUNCE", 0.75),
+            params.get("BALL_HIT_GRIP", 0.25), params.get("BALL_HIT_LIFT", 1.5))
+
+
+BALL_TOP_SPEED = 80.0     # new ball rule: safety stop only (1.3 voxels a step), any direction
+
+
+def _ball_gravity(ball, params):
+    """New ball rule: a ball falls like everything else. The old one (and the bomb) falls 1.8 times as fast."""
+    if _new_ball_on() and not getattr(ball, 'is_bomb', False):
+        return params["GRAVITY"]
+    return params["GRAVITY"] * params["BALL_GRAVITY_MULTIPLIER"]
+
+
+def _bounce_back(closing, bounce, params):
+    """Speed a ball comes back with after hitting something at this speed: nothing up to the speed of a small drop (a quarter
+    voxel: it lies, rolls, is carried), the full bounce from three times that."""
+    soft = math.sqrt(2.0 * params["GRAVITY"] * 0.25)
+    return bounce * min(1.0, max(0.0, (closing - soft) / (2.0 * soft))) * max(0.0, closing)
+
+
+def _ball_fly(ball, dt, params):
+    """New ball rule, one step of moving: gravity and its own speed and spin, nothing else. All braking comes from touching."""
+    ball.vy -= params["GRAVITY"] * dt
+    speed = math.sqrt(ball.vx ** 2 + ball.vy ** 2 + ball.vz ** 2)
+    if speed > BALL_TOP_SPEED:
+        k = BALL_TOP_SPEED / speed
+        ball.vx, ball.vy, ball.vz = ball.vx * k, ball.vy * k, ball.vz * k
+    ball.x += ball.vx * dt
+    ball.y += ball.vy * dt
+    ball.z += ball.vz * dt
+    _ball_turn(ball, dt)
+
+
+def _roll_drag(ball, v, w, n, push, params):
+    """Rolling costs a little speed, the more the harder it is pressed on (push = that hit / weight = a speed), and stops it for
+    good in the end. Spinning on the spot stops too: it stands on a small patch, not on a point."""
+    level = v - n * float(v @ n)
+    speed = math.sqrt(float(level @ level))
+    lose = params.get("BALL_ROLL_DRAG", 0.05) * push + getattr(ball, 'floor_drag', 0.0) * speed     # (silk: sticks more the faster it is)
+    keep = 0.0 if speed <= lose else 1.0 - lose / speed
+    upright = float(w @ n)
+    flat = w - n * upright
+    lose = 2.5 * params.get("BALL_HIT_GRIP", 0.25) * 0.5 * push / (ball.radius * ball.radius)     # a patch half a voxel wide
+    upright = 0.0 if abs(upright) <= lose else upright - math.copysign(lose, upright)
+    return v - level * (1.0 - keep), flat * keep + n * upright
+
+
+def _ball_on_ground(ball, nx, ny, nz, params):
+    """New ball rule: the ball touches the ground, which pushes it along (nx, ny, nz). One hit like any other: bounce, and grip
+    that stops the touching spot from sliding. That grip IS the rolling: it spins a sliding ball up, slows a spinning one,
+    and makes it speed up downhill at 5/7 of what a sliding block does. Returns the speed it hit with."""
+    n, v, w, r = np.array((nx, ny, nz)), np.array((ball.vx, ball.vy, ball.vz)), np.array(_ball_spin(ball)), ball.radius
+    closing = -float(v @ n)
+    if closing <= 0.0:
+        return 0.0
+    _weight, bounce, grip, _lift = _ball_facts(ball, params)
+    grip *= getattr(ball, 'floor_grip', 1.0)
+    back = _bounce_back(closing, bounce, params)
+    push = closing + back
+    v = v + n * push
+    slide = v - n * back - _cross(w, n) * r
+    size = math.sqrt(float(slide @ slide))
+    if size > 1e-9:
+        t = slide * (-min(grip * push, size / 3.5) / size)
+        v = v + t
+        w = w - _cross(n, t) * (2.5 / r)
+    v, w = _roll_drag(ball, v, w, n, push, params)
+    ball.vx, ball.vy, ball.vz = (float(q) for q in v)
+    _set_ball_spin(ball, w)
+    if back > 0.0:
+        ball.on_ground = False
+    return closing
+
+
+def _balls_touch(a, b, params):
+    """New ball rule: two balls, same rule again. All balls of a match are the same kind, so they share evenly."""
+    d = np.array((b.x - a.x, b.y - a.y, b.z - a.z))
+    dist = math.sqrt(float(d @ d))
+    n, deep = d / dist, a.radius + b.radius - dist
+    va, vb = np.array((a.vx, a.vy, a.vz)), np.array((b.vx, b.vy, b.vz))
+    wa, wb = np.array(_ball_spin(a)), np.array(_ball_spin(b))
+    closing = float((va - vb) @ n)
+    if closing > 0.0:
+        _weight, bounce, grip, _lift = _ball_facts(a, params)
+        j = (closing + _bounce_back(closing, bounce, params)) * 0.5
+        slide = va + _cross(wa, n) * a.radius - vb + _cross(wb, n) * b.radius
+        slide = slide - n * float(slide @ n)
+        size = math.sqrt(float(slide @ slide))
+        t = slide * (-min(grip * j, size / 7.0) / size) if size > 1e-9 else slide * 0.0
+        va, vb = va - n * j + t, vb + n * j - t
+        wa, wb = wa + _cross(n, t) * (2.5 / a.radius), wb + _cross(n, t) * (2.5 / b.radius)
+        for q, v, w in ((a, va, wa), (b, vb, wb)):
+            q.vx, q.vy, q.vz = (float(p) for p in v)
+            _set_ball_spin(q, w)
+    da, db = -n * (deep * 0.5), n * (deep * 0.5)
+    if a.on_ground and da[1] < 0.0:          # not into the floor: the other one makes the room
+        da, db = da * 0.0, db * 2.0
+    elif b.on_ground and db[1] < 0.0:
+        da, db = da * 2.0, db * 0.0
+    for q, m in ((a, da), (b, db)):
+        q.x, q.y, q.z = q.x + float(m[0]), q.y + float(m[1]), q.z + float(m[2])
+    return max(0.0, closing)
 
 
 def _ball_touches(near, ball, reach):
@@ -24855,8 +24963,6 @@ def ball_hit(b, ball, params):
     if ball.on_ground:
         gx, gz = terrain_grad(ball.x, ball.z) if TERRAIN_ON else (0.0, 0.0)
         floor = np.array((-gx, 1.0, -gz)) / math.sqrt(1.0 + gx * gx + gz * gz)
-    # no bounce up to the speed of a small drop, all of it from three times that
-    soft = math.sqrt(2.0 * params["GRAVITY"] * params["BALL_GRAVITY_MULTIPLIER"] * 0.25)
     row = []
     middle, sky = np.array((ball.x, ball.y, ball.z)), np.array(_out_of(frame, 0.0, 1.0, 0.0))
     for n, deep in touches:
@@ -24884,7 +24990,7 @@ def ball_hit(b, ball, params):
         yields = max(0.0, -float(np.array(_out_of(frame, *_hit_answer(side, *_into(frame, *(-n)), spin, tip)[6:9])) @ n))  # per unit of hit
         # ... and sideways: never more than in all three directions together (guessing too low here blew up with a heavy ball)
         loose = sum(_hit_answer(side, *d, spin, tip)[k] for d, k in (((1.0, 0.0, 0.0), 6), ((0.0, 1.0, 0.0), 7), ((0.0, 0.0, 1.0), 8)))
-        back = bounce * min(1.0, max(0.0, (closing - soft) / (2.0 * soft))) * max(0.0, closing)
+        back = _bounce_back(closing, bounce, params)
         fi = _into(frame, *n)
         row.append([n, u, yields, back, side, 0.0, np.zeros(3), closing, own, s[3],
                     _lift_boost(b, s[0] * fi[0] + s[4] * fi[1] + s[2] * fi[2], closing, params), u, max(0.0, loose - yields)])
@@ -24892,51 +24998,86 @@ def ball_hit(b, ball, params):
     def load():                              # everything the ball does to the beetle right now
         return [(q[4], *_into(frame, *(float(p) for p in -(q[0] * q[5] + q[6])))) for q in row]
 
-    held = 0.0
-    for _ in range(12):                      # rough answer (below), then what the beetle really does with it, until nothing changes
-        changed = 0.0
-        for step in range(12):
-            most = 0.0
-            for q in row:
-                n, u, soft_b, back = q[:4]
-                more = max(-q[5], (back - float((v - u) @ n)) / (1.0 / weight + soft_b))
-                q[5] += more
-                v = v + n * (more / weight)
-                u = u - n * (more * soft_b)
-                # GRIP: the two surfaces stop sliding, as far as the push holds them together. Turns the ball (a solid one: 2/5 of weight x radius^2)
-                t = v - _cross(w, n) * r - u
-                t = t - n * float(t @ n)
-                pull = q[6] - t / (3.5 / weight + q[12])
-                size, limit = math.sqrt(float(pull @ pull)), grip * q[5]
-                if size > limit:
-                    pull = pull * (limit / size)
-                t, q[6] = pull - q[6], pull
-                v = v + t / weight
-                w = w - _cross(n, t) * (2.5 / (weight * r))
-                q[1] = u - t * q[12]
-                most = max(most, abs(more), float(abs(t).max()))
-            if floor is not None:            # lies on the floor: that pushes back too, but never pulls
-                more = max(-held, -float(v @ floor) * weight)
-                held += more
-                v = v + floor * (more / weight)
-                most = max(most, abs(more))
-            changed = max(changed, most)
-            enough = 0.002 * max(0.1 * weight, max(q[5] for q in row))
-            if most < enough:
+    floor_grip = grip * getattr(ball, 'floor_grip', 1.0)
+    v0, w0 = v, w
+
+    def settle(share):
+        """The hit with this share of the bounce: (ball speed, spin, floor's push, floor's grip, energy the touches gave)."""
+        v, w, held, rub = v0, w0, 0.0, np.zeros(3)
+        for q in row:
+            q[1], q[5], q[6] = q[11], 0.0, np.zeros(3)
+        for _ in range(12):                      # rough answer (below), then what the beetle really does with it, until nothing changes
+            changed = 0.0
+            for step in range(12):
+                most = 0.0
+                for q in row:
+                    n, u, soft_b, back = q[0], q[1], q[2], q[3] * share
+                    more = max(-q[5], (back - float((v - u) @ n)) / (1.0 / weight + soft_b))
+                    q[5] += more
+                    v = v + n * (more / weight)
+                    u = u - n * (more * soft_b)
+                    # GRIP: the two surfaces stop sliding, as far as the push holds them together. Turns the ball (a solid one: 2/5 of weight x radius^2)
+                    t = v - _cross(w, n) * r - u
+                    t = t - n * float(t @ n)
+                    pull = q[6] - t / (3.5 / weight + q[12])
+                    size, limit = math.sqrt(float(pull @ pull)), grip * q[5]
+                    if size > limit:
+                        pull = pull * (limit / size)
+                    t, q[6] = pull - q[6], pull
+                    v = v + t / weight
+                    w = w - _cross(n, t) * (2.5 / (weight * r))
+                    q[1] = u - t * q[12]
+                    most = max(most, abs(more), float(abs(t).max()))
+                if floor is not None:            # lies on the floor: that pushes back too, but never pulls
+                    more = max(-held, -float(v @ floor) * weight)
+                    held += more
+                    v = v + floor * (more / weight)
+                    t = v - _cross(w, floor) * r                 # ... and grips: a ball pushed along rolls
+                    t = t - floor * float(t @ floor)
+                    pull = rub - t * (weight / 3.5)
+                    size, limit = math.sqrt(float(pull @ pull)), floor_grip * held
+                    if size > limit:
+                        pull = pull * (limit / size)
+                    t, rub = pull - rub, pull
+                    v = v + t / weight
+                    w = w - _cross(floor, t) * (2.5 / (weight * r))
+                    most = max(most, abs(more), float(abs(t).max()))
+                changed = max(changed, most)
+                enough = 0.002 * max(0.1 * weight, max(q[5] for q in row))
+                if most < enough:
+                    break
+            if changed < enough:
                 break
-        if changed < enough:
-            break
-        all_ = load()                        # how fast its touched bits go after ALL of it: two claws that press from both sides hold each other
-        answer = _hit_answer(*all_[0], spin, tip, all_[1:])
-        for o in row:
-            o[1] = o[11] + _out_of(frame, *_yields_at(o[4], answer))
+            all_ = load()                        # how fast its touched bits go after ALL of it: two claws that press from both sides hold each other
+            answer = _hit_answer(*all_[0], spin, tip, all_[1:])
+            for o in row:
+                o[1] = o[11] + _out_of(frame, *_yields_at(o[4], answer))
+        # each push times how fast the two sides moved apart along it (halfway between before and after) = energy it gave
+        won = sum(float((n * push + pull) @ (v0 - _cross(w0, n) * r - u0 + v - _cross(w, n) * r - u)) * 0.5
+                  for n, u, _s, _b, _q, push, pull, _c, _o, _p, _l, u0, _y in row)
+        if floor is not None:
+            won += float((floor * held + rub) @ (v0 - _cross(w0, floor) * r + v - _cross(w, floor) * r)) * 0.5
+        return v, w, held, rub, won
+
+    got = settle(1.0)
+    if got[4] > 1e-6 and any(q[3] > 0.0 for q in row):
+        # A BOUNCE ONLY GIVES BACK WHAT WENT IN. A fixed bounce speed does not know that: a ball wedged between beetle and
+        # floor is held by the grip of both, and bouncing that open threw the beetle up with energy from nowhere
+        low, high = 0.0, 1.0
+        for _ in range(5):
+            mid = (low + high) * 0.5
+            low, high = (low, mid) if settle(mid)[4] > 1e-6 else (mid, high)
+        got = settle(low)
+    v, w, held, rub, _won = got
     all_ = load()
     _hit_apply(None, all_[0][0], *(-q for q in all_[0][1:]), spin, tip, params, boost=(0.0, 0.0), others=all_[1:])
     hold = params.get("NEW_SWING_SLOW", 1.0)
-    for n, _u, soft_b, _back, side, push, pull, closing, own, part, boost, _u0, _loose in row:
-        j = n * push + pull
-        if j[1] > 0.0:                       # LIFT multiplies only what the beetle's own horn / legs did, like Throw Height
-            v[1] += (lift - 1.0) * boost * float(j[1]) / weight
+    ups = [float(q[0][1] * q[5] + q[6][1]) for q in row]
+    thrown, up = sum(ups), sum(p for p in ups if p > 0.0)
+    if thrown > 0.0:                         # LIFT multiplies only what the beetle's own horn / legs did, like Throw Height: what is
+        own_up = sum(p * q[10] for p, q in zip(ups, row) if p > 0.0) / up      # left over of all touches together (squeezing is no lift)
+        v[1] += (lift - 1.0) * own_up * thrown / weight
+    for n, _u, soft_b, _back, side, push, _pull, closing, own, part, _boost, _u0, _loose in row:
         if push <= 0.0:
             continue
         if own > 1e-6 and hold > 0.0:        # the swing is slowed by the share the ball does not yield (see beetle_hit)
@@ -24948,6 +25089,8 @@ def ball_hit(b, ball, params):
                 b.horn_yaw_damping = max(b.horn_yaw_damping, stop)
             b.horn_engagement = max(getattr(b, 'horn_engagement', 0.0), stop)
             b.in_horn_collision = True
+    if held > 0.0:
+        v, w = _roll_drag(ball, v, w, floor, held / weight, params)
     ball.vx, ball.vy, ball.vz = (float(q) for q in v)
     _set_ball_spin(ball, w)
     # what you see of it: a hard hit squeezes the ball flat along the way it is knocked and puffs dust near the floor
@@ -29672,9 +29815,10 @@ physics_params = {
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "BALL_SYSTEM": 1,  # Beetle vs ball: 0 = old rules, 1 = NEW physical rule (plans/ball_hit_plan.md). Local play only
     "BALL_WEIGHT": 0.3,  # new ball rule: weight, rhino = 1
-    "BALL_HIT_BOUNCE": 0.6,  # new ball rule: how much of a hard hit bounces off a beetle (slow touches never do), 0..1
-    "BALL_HIT_LIFT": 2.0,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
-    "BALL_HIT_GRIP": 0.5,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
+    "BALL_HIT_BOUNCE": 0.75,  # new ball rule: how much of a hard hit bounces back, off anything (slow touches never do), 0..1
+    "BALL_ROLL_DRAG": 0.05,  # new ball rule: rolling slows it by this share of gravity, 0 = never stops
+    "BALL_HIT_LIFT": 1.5,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
+    "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
     "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
     "NEW_HIT_STRENGTH": 1.2,  # new rule: size of the whole hit, 1 = pure physics
     "NEW_FOOTING": 0.7,       # new rule: share of your own hit's kickback the ground takes while you stand (0 = none)
@@ -32716,6 +32860,17 @@ try:
                 _mb_ball.y += _mb_ball.vy * PHYSICS_TIMESTEP
                 _mb_ball.x += _mb_ball.vx * PHYSICS_TIMESTEP
                 _mb_ball.z += _mb_ball.vz * PHYSICS_TIMESTEP
+            elif _new_ball and _mb_ball is not bomb_ball:
+                _ball_fly(_mb_ball, PHYSICS_TIMESTEP, physics_params)
+                # what it rolls on: an ice circle hardly grips, silk brakes (as much a step as before)
+                _mb_ball.floor_grip = 0.05 if id(_mb_ball) in balls_on_ice else 1.0
+                _mb_ball.floor_drag = 0.0
+                if silk_might_exist and silk_counts is not None:
+                    _mb_ball.floor_drag = min(0.60, 0.04 * silk_counts[8] + 0.02 * silk_counts[9])
+                if _mb_ball.on_ground and math.hypot(_mb_ball.vx, _mb_ball.vz) > 4.0:
+                    spawn_ball_roll_dust(_mb_ball.x, RENDER_Y_OFFSET + 0.2, _mb_ball.z,
+                                         math.hypot(_mb_ball.vx, _mb_ball.vz), _mb_ball.radius)
+                apply_bowl_slide(_mb_ball, physics_params)   # (old BALL arena: its rim; BALL BOWL: chutes + last stop)
             else:
                 _mb_ball.update_physics(PHYSICS_TIMESTEP)
 
@@ -32980,6 +33135,15 @@ try:
                     _rsum = _ba.radius + _bb.radius
                     _d2 = _ddx * _ddx + _ddy * _ddy + _ddz * _ddz
                     if _d2 >= _rsum * _rsum or _d2 < 1e-9:
+                        continue
+                    if _new_ball and _bb is not bomb_ball:
+                        _bbh = _balls_touch(_ba, _bb, physics_params)
+                        collision_stats['ball_ball_hits'] = collision_stats.get('ball_ball_hits', 0) + 1
+                        if _bbh > 8.0:
+                            for _sb in (_ba, _bb):
+                                _sb.squash_amount, _sb.squash_timer = min(0.44, 0.08 + (_bbh - 8.0) / 32.0 * 0.36), BALL_SQUASH_DURATION
+                                _sb.squash_horiz = _ddx * _ddx + _ddz * _ddz > _ddy * _ddy
+                                _sb.squash_yaw = math.atan2(_ddz, _ddx)
                         continue
                     _dist = math.sqrt(_d2)
                     _nx = _ddx / _dist
@@ -36418,7 +36582,7 @@ try:
                 continue
             if _on_ball_bowl() and not getattr(_mb_ball, 'is_bomb', False):
                 _bw_hit = _ball_on_bowl(_mb_ball, physics_params)
-                _bw_min = math.sqrt(4.0 * physics_params["GRAVITY"] * physics_params["BALL_GRAVITY_MULTIPLIER"])   # a 2-voxel drop
+                _bw_min = math.sqrt(4.0 * _ball_gravity(_mb_ball, physics_params))   # a 2-voxel drop
                 if _bw_hit >= _bw_min:   # same dust + squash as on the flat floor
                     if g['ball_dust_cooldown'] <= 0.0:
                         spawn_ball_bounce_dust(_mb_ball.x, RENDER_Y_OFFSET + _bowl_ground(_mb_ball.x, _mb_ball.z)[0], _mb_ball.z,
@@ -36592,8 +36756,8 @@ try:
                     if TERRAIN_ON and lowest_point_ball < floor_surface + 0.5:
                         # ROLLS DOWNHILL (slider SLOPE_BALL_GRAVITY)
                         _bgx, _bgz = terrain_grad(_mb_ball.x, _mb_ball.z)
-                        _bsg = (physics_params.get("SLOPE_BALL_GRAVITY", 1.0) * physics_params["GRAVITY"]
-                                * physics_params.get("BALL_GRAVITY_MULTIPLIER", 1.0) * PHYSICS_TIMESTEP)
+                        _bsg = (physics_params.get("SLOPE_BALL_GRAVITY", 1.0) * _ball_gravity(_mb_ball, physics_params)
+                                * PHYSICS_TIMESTEP)
                         _mb_ball.vx -= _bgx * _bsg
                         _mb_ball.vz -= _bgz * _bsg
 
@@ -36615,7 +36779,7 @@ try:
                             # Shared bounce gate: the impact speed of a 2-voxel
                             # drop at live gravity — dust and squash both key
                             # off it so they always fire (and scale) together
-                            _sq_g = physics_params["GRAVITY"] * physics_params["BALL_GRAVITY_MULTIPLIER"]
+                            _sq_g = _ball_gravity(_mb_ball, physics_params)
                             _sq_min_impact = math.sqrt(2.0 * _sq_g * 2.0)
 
                             # MICRO-BOUNCE CONTROL (2026-07-18): flat
@@ -36739,6 +36903,8 @@ try:
                                         # moving along/off the slope already —
                                         # no reflection, just settle handling
                                         _mb_ball.vy = abs(_mb_ball.vy) * physics_params.get("BALL_ICE_BOUNCE", 0.4) * _micro_ring
+                                elif _new_ball and _mb_ball is not bomb_ball:
+                                    _ball_on_ground(_mb_ball, 0.0, 1.0, 0.0, physics_params)
                                 else:
                                     _bounce_rest = physics_params["BALL_GROUND_BOUNCE"]
                                     _grip_eff = _grip
@@ -41363,7 +41529,7 @@ try:
                     # v7: guests mirror the live count (options carry it)
                     if network_manager and network_manager.is_host and game_state == GAME_STATE_ONLINE_PLAY:
                         network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
-                window.GUI.text("(radius, weight, bounce, lift, roll, gravity: BEETLE TUNING window)")
+                window.GUI.text("(new ball: BEETLE TUNING window. All below: OLD ball / old arena rim only)")
                 window.GUI.text(f"Ball Position: ({beetle_ball.x:.1f}, {beetle_ball.y:.1f}, {beetle_ball.z:.1f})")
                 window.GUI.text(f"Ball Velocity: ({beetle_ball.vx:.1f}, {beetle_ball.vy:.1f}, {beetle_ball.vz:.1f})")
 
@@ -41381,6 +41547,8 @@ try:
                 new_friction = window.GUI.slider_float("Rolling Friction", physics_params["BALL_ROLLING_FRICTION"], 0.80, 0.99)
                 if new_friction != physics_params["BALL_ROLLING_FRICTION"]:
                     physics_params["BALL_ROLLING_FRICTION"] = new_friction
+                physics_params["BALL_GROUND_BOUNCE"] = window.GUI.slider_float("Ground Bounce", physics_params["BALL_GROUND_BOUNCE"], 0.0, 0.95)
+                physics_params["BALL_GRAVITY_MULTIPLIER"] = window.GUI.slider_float("Gravity Multiplier", physics_params["BALL_GRAVITY_MULTIPLIER"], 1.0, 5.0)
                 # Horizontal slow-down: per-tick air drag + per-bounce grip scrub
                 physics_params["BALL_AIR_DRAG"] = window.GUI.slider_float("Air Drag", physics_params.get("BALL_AIR_DRAG", 0.99), 0.97, 1.0)
                 physics_params["BALL_BOUNCE_GRIP"] = window.GUI.slider_float("Bounce Grip", physics_params.get("BALL_BOUNCE_GRIP", 0.899), 0.5, 1.0)
@@ -41734,12 +41902,9 @@ try:
         if beetle_ball.active:
             _resize_ball(float(window.GUI.slider_int("Ball: Radius", int(beetle_ball.radius), 3, 10)))
         physics_params["BALL_WEIGHT"] = window.GUI.slider_float("Ball: Weight (rhino = 1)", physics_params.get("BALL_WEIGHT", 0.3), 0.05, 2.0)
-        physics_params["BALL_HIT_BOUNCE"] = window.GUI.slider_float("Ball: Bounce off beetles", physics_params.get("BALL_HIT_BOUNCE", 0.6), 0.0, 1.0)
+        physics_params["BALL_HIT_BOUNCE"] = window.GUI.slider_float("Ball: Bounce", physics_params.get("BALL_HIT_BOUNCE", 0.75), 0.0, 0.95)
         physics_params["BALL_HIT_LIFT"] = window.GUI.slider_float("Ball: Lift (1 real)", physics_params.get("BALL_HIT_LIFT", 1.0), 0.0, 5.0)
-        physics_params["BALL_HIT_GRIP"] = window.GUI.slider_float("Ball: Grip on beetles", physics_params.get("BALL_HIT_GRIP", 0.5), 0.0, 1.0)
-        physics_params["BALL_GROUND_BOUNCE"] = window.GUI.slider_float("Ball: Bounce off floor", physics_params["BALL_GROUND_BOUNCE"], 0.0, 0.95)
-        physics_params["BOWL_BALL_ROLL"] = window.GUI.slider_float("Ball: Roll in bowl (1 forever)", physics_params.get("BOWL_BALL_ROLL", 0.99), 0.95, 1.0)
-        physics_params["BALL_GRAVITY_MULTIPLIER"] = window.GUI.slider_float("Ball: Gravity", physics_params["BALL_GRAVITY_MULTIPLIER"], 1.0, 5.0)
+        physics_params["BALL_ROLL_DRAG"] = window.GUI.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.05), 0.0, 0.3)
         window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)

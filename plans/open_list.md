@@ -15,7 +15,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 ## 2. Next builds
 - [ ] Ball on the new hit system: B0-B5 built 2026-12-26 (BALL SYSTEM slider, default on for now), NOT play-tested. To try: every type, 3-4 beetles on one ball, claws, ball on a back, 3 balls.
 - [ ] Ball size: BALL BOWL has radius 5 (`ball_r`, user tried 6), old BALL arena still 4.
-- [ ] Ball rolling on slopes is not calibrated: it speeds up like a sliding block; a real solid ball has 5/7 of that (part goes into spin). Ask the user before changing.
+- [x] Ball rolling, floor, slopes, ball against ball on real physics (2026-12-26, user: "conform to physics properly"). NOT play-tested. Watch: floatier (gravity now as for beetles, was x1.8),
+      flat BALL arena rim / ice ring and bomb still use the old rules, silk and ice circles under the ball never tried.
+- [ ] Giraffe: ball pinched under its neck; the beetles' own balance rule holds the neck down, so the ball is squeezed out by position (beetle side, not the ball's).
 - [ ] B4b ball's numbers from the arena (size, weight, bounce, look), B6 bomb onto the new ball rule.
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
