@@ -13134,7 +13134,7 @@ def _ball_on_bowl(ball, params):
     edge = _goal_edge(qx, qz)
     if edge is not None:                               # the ground under it is missing: only the hole's edge can touch it
         ex, ez = edge
-        dx, dy, dz = ball.x - ex, ball.y - _bowl_ground(ex, ez)[0], ball.z - ez
+        dx, dy, dz = ball.x - ex, max(0.0, ball.y - _bowl_ground(ex, ez)[0]), ball.z - ez   # (below the edge: the chute's side wall)
         d = math.sqrt(dx * dx + dy * dy + dz * dz)
         if d >= r or d < 1e-6:
             return 0.0
@@ -13155,7 +13155,7 @@ def _ball_on_bowl(ball, params):
     lively = max(0.0, min(1.0, (-vn - v0) / v0))       # same as the flat floor: small drops settle, real ones bounce
     back = params["BALL_GROUND_BOUNCE"] * lively
     # rolling drag every step, bounce grip only on a real bounce
-    keep = params.get("BOWL_BALL_ROLL", 0.98) / max(0.01, params["BALL_ROLLING_FRICTION"]) if edge is None else 1.0
+    keep = params.get("BOWL_BALL_ROLL", 0.99) / max(0.01, params["BALL_ROLLING_FRICTION"]) if edge is None else 1.0
     keep = min(1.0, keep) * (1.0 - (1.0 - params.get("BALL_BOUNCE_GRIP", 0.899)) * lively)
     ball.vx = (ball.vx - vn * nx) * keep - vn * back * nx
     ball.vy = (ball.vy - vn * ny) * keep - vn * back * ny
@@ -13166,9 +13166,20 @@ def _ball_on_bowl(ball, params):
 
 
 def _bowl_lip(entity, params):
-    """The only thing in the bowl you can't see: the last stop straight above its top edge."""
+    """Goal chutes, and the only thing in the bowl you can't see: the last stop straight above its top edge."""
     ball = entity.horn_type == "ball"
     d = math.hypot(entity.x, entity.z)
+    was = _goal_edge(entity.prev_x, entity.prev_z)
+    if was is not None and _goal_edge(entity.x, entity.z) is None and entity.y < _bowl_ground(*was)[0] - 2.0:
+        # going down a goal: the chute's side walls (drawn) keep it from drifting under the floor
+        entity.x, entity.z = entity.prev_x, entity.prev_z
+        ox, oz = was[0] - entity.x, was[1] - entity.z
+        o = math.hypot(ox, oz)
+        out = (entity.vx * ox + entity.vz * oz) / o if o > 1e-6 else 0.0
+        if out > 0.0:
+            entity.vx -= ox / o * out
+            entity.vz -= oz / o * out
+        return
     top = simulation.ARENAS['ballbowl']['r'] - (BOWL_LIP_BALL if ball else BOWL_LIP_BEETLE)
     if d <= top or entity.y < 0.0 or getattr(entity, 'is_falling', False):
         return
@@ -41053,7 +41064,7 @@ try:
                 # Arena rim (bowl band) feel: restitution for fast shots
                 # into the band (0 = old soft ooze), and how much speed the
                 # ball keeps on the ice (higher = rides the ramp farther)
-                physics_params["BOWL_BALL_ROLL"] = window.GUI.slider_float("Bowl Ball Roll", physics_params.get("BOWL_BALL_ROLL", 0.98), 0.85, 0.99)
+                physics_params["BOWL_BALL_ROLL"] = window.GUI.slider_float("Bowl Ball Roll", physics_params.get("BOWL_BALL_ROLL", 0.99), 0.85, 0.99)
                 physics_params["BALL_RIM_BOUNCE"] = window.GUI.slider_float("Rim Bounce", physics_params.get("BALL_RIM_BOUNCE", 0.21), 0.0, 0.9)
                 # Dead-corner fixes 2026-07-18 (0 = old dead-stop behavior)
                 physics_params["GOAL_EDGE_BOUNCE"] = window.GUI.slider_float("Goal Edge Bounce", physics_params.get("GOAL_EDGE_BOUNCE", 0.3), 0.0, 0.8)

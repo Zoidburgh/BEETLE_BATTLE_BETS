@@ -1171,14 +1171,14 @@ ARENAS = {
     'halfpipe': dict(kind=6, r=46.0, terrain='halfpipe',
                      spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-20.0, 0.0), (20.0, 0.0))),
     # BALL BOWL (2026-12-26): beetle ball in a real bowl. Flat middle (radius flat),
-    # the ground curves up all the way around (curve * distance^2); the goals are
-    # POCKETS: holes x goal_x0..goal_x1, |z| < goal_z in a flat lane (lane_z, back on the
-    # curve at lane_out), with a steep back wall (from back_r, back_slope) behind each hole
-    'ballbowl': dict(kind=9, r=57.0, terrain='ballbowl', flat=24.0, curve=0.0137,
-                     # (user 2026-12-26: holes 50% bigger, 15 x 24 -> 22.5 x 36; bowl r 54 -> 57 to keep the wall behind them)
-                     goal_x0=27.5, goal_x1=50.0, goal_z=18.0, goal_corner=6.0, lane_z=19.0, lane_out=30.0,
-                     back_r=50.5, back_slope=2.4,
-                     spawn=((-14.0, 0.0), (14.0, 0.0)), respawn=((-12.0, 0.0), (12.0, 0.0))),
+    # the ground curves up all the way around (curve * distance^2). The goals are holes IN
+    # that curve (x goal_x0..goal_x1, |z| < goal_z: ~22 along the slope x 36, front edge at +0.5,
+    # back edge at +11; user: 'pushed back and up into the wall') with a chute under them;
+    # around them the wall goes up higher (from wall_r, wall_slope more; fades out |z| wall_z0..wall_z1)
+    'ballbowl': dict(kind=9, r=58.0, terrain='ballbowl', flat=28.0, curve=0.0175,
+                     goal_x0=33.5, goal_x1=53.0, goal_z=18.0, goal_corner=6.0,
+                     wall_r=53.0, wall_slope=1.35, wall_z0=20.0, wall_z1=32.0,
+                     spawn=((-18.0, 0.0), (18.0, 0.0)), respawn=((-15.0, 0.0), (15.0, 0.0))),
 }
 
 TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe', 'ballbowl')
@@ -1307,10 +1307,10 @@ def terrain_height_grid(name=None, extended=False):
         t = _np.clip((_np.abs(Z) - 10.0) / (apo - 10.0), 0.0, 1.0)
         h = _np.where(Z > 0.0, 18.0, 8.0) * t * t * t
     elif a['terrain'] == 'ballbowl':
-        rim = a['curve'] * _np.maximum(0.0, _np.hypot(X, Z) - a['flat']) ** 2
-        side = _smooth01((_np.abs(Z) - a['lane_z']) / (a['lane_out'] - a['lane_z']))   # 0 in the goal lane
-        back = _np.maximum(0.0, _np.hypot(X, Z) - a['back_r']) * a['back_slope']   # (round, like the rim: its top edge stays level)
-        h = _np.maximum(rim * side, _np.minimum(rim, back))
+        rr = _np.hypot(X, Z)
+        near_goal = 1.0 - _smooth01((_np.abs(Z) - a['wall_z0']) / (a['wall_z1'] - a['wall_z0']))
+        h = a['curve'] * _np.maximum(0.0, rr - a['flat']) ** 2 \
+            + a['wall_slope'] * _np.maximum(0.0, rr - a['wall_r']) * near_goal
     elif a['terrain'] == 'ridge':
         # THE RIDGE: +5 spine along z (x = 0), sides 1.0/voxel (base half-width 6),
         # two saddles at z = +-14 dipping to +1 - fights at the passes

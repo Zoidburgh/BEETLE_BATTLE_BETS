@@ -503,6 +503,7 @@ def load_sdf_params():
 goal_tint_on = ti.field(ti.i32, shape=())
 GOAL_TINT_BAND = 2.0      # width of the colored edge around the hole (voxels)
 GOAL_TINT = 0.8           # how much of the team color covers the stone
+GOAL_CHUTE_Y = 27.0       # the goals' side walls go down to here (floor level = 33), dark at the bottom
 
 
 @ti.func
@@ -530,7 +531,7 @@ def tint_goal_floor():
                 team = simulation.red_body_color[None]
             c = floor_colors[v]
             light = (c[0] + c[1] + c[2]) / 3.0      # keeps the stone's own light and slope shade
-            floor_colors[v] = c * (1.0 - GOAL_TINT) + team * GOAL_TINT * (0.45 + 1.1 * light)
+            floor_colors[v] = c * (1.0 - GOAL_TINT) + team * GOAL_TINT * ti.min(1.0, 0.1 + 3.5 * light)
 
 
 def set_arena_snap(mode):
@@ -2321,8 +2322,16 @@ def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
                             si = ti.atomic_add(num_floor_quads[None], 1)
                             if si < MAX_FLOOR_QUADS:
                                 sb = si * 4
-                                floor_vertices[sb + 0] = ti.math.vec3(px[q], py[q] - SKIRT_DEPTH, pz[q])
-                                floor_vertices[sb + 1] = ti.math.vec3(px[qn], py[qn] - SKIRT_DEPTH, pz[qn])
+                                low_a = py[q] - SKIRT_DEPTH
+                                low_b = py[qn] - SKIRT_DEPTH
+                                low_dark = 1.0
+                                if goal_tint_on[None] == 1 and simulation.goal_hole_sdf(
+                                        px[q], pz[q], sdf_params[14, 2], sdf_params[14, 3], sdf_params[14, 4], sdf_params[14, 5]) < 0.5:
+                                    low_a = GOAL_CHUTE_Y
+                                    low_b = GOAL_CHUTE_Y
+                                    low_dark = 0.25
+                                floor_vertices[sb + 0] = ti.math.vec3(px[q], low_a, pz[q])
+                                floor_vertices[sb + 1] = ti.math.vec3(px[qn], low_b, pz[qn])
                                 floor_vertices[sb + 2] = ti.math.vec3(px[qn], py[qn], pz[qn])
                                 floor_vertices[sb + 3] = ti.math.vec3(px[q], py[q], pz[q])
                                 # colored PER END (blends along the piece): one flat color per
@@ -2330,8 +2339,8 @@ def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
                                 # differed = vertical stripes in the skirt band
                                 dk_a = ti.math.vec3(pr[q], pg[q], pb[q]) * SKIRT_SHADE
                                 dk_b = ti.math.vec3(pr[qn], pg[qn], pb[qn]) * SKIRT_SHADE
-                                floor_colors[sb + 0] = dk_a
-                                floor_colors[sb + 1] = dk_b
+                                floor_colors[sb + 0] = dk_a * low_dark
+                                floor_colors[sb + 1] = dk_b * low_dark
                                 floor_colors[sb + 2] = dk_b
                                 floor_colors[sb + 3] = dk_a
                                 for v4 in ti.static(range(4)):

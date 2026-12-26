@@ -34,3 +34,5 @@ if __name__=='__main__':
         a,s=random.uniform(0,2*PI) if 'PI' in globals() else random.uniform(0,6.283),random.uniform(5,40); x,z=random.uniform(-20,20),random.uniform(-20,20)
         R.append(go(ball(x,4.5+random.uniform(0,10),z,s*math.cos(a),random.uniform(0,45),s*math.sin(a)),420))
     print('300 random shots:',collections.Counter(r['end'] for r in R),'| touched the lip stop',sum(r['lip']>0 for r in R),'| deepest sunk',round(max(r['sunk'] for r in R),2),'| biggest jump',round(max(r['jump'] for r in R),2))
+    R=[go(ball(random.uniform(-5,20),random.uniform(4.5,14),random.uniform(-14,14),random.uniform(25,40),random.uniform(0,35),random.uniform(-12,12)),420) for _ in range(150)]
+    print('150 shots at a goal:',collections.Counter(r['end'] for r in R),'| lip stop',sum(r['lip']>0 for r in R),'| sunk',round(max(r['sunk'] for r in R),2),'| biggest jump',round(max(r['jump'] for r in R),2))

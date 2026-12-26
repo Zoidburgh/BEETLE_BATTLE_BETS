@@ -37,12 +37,14 @@ Rolling, air drag, ball gravity, floor / rim / goal bounces, ball vs ball, silk,
 The bomb uses the same code path: it moves along with its own weight and gets its own check.
 
 ## BALL BOWL arena (built 2026-12-26, user wanted it FIRST as the test spot for the new ball; not play-tested yet)
-Own arena `ballbowl` (star family byte 17, protocol v19, ball always on); the old BALL arena is unchanged. Flat middle r 24, ground curves up to
-+15 at r 57. Goal holes 22.5 long x 36 wide (user: first ones, 15 x 24, were too small). Goals are POCKETS: a hole in a flat lane with the rim going on behind it as a real wall, in the team's color. None of the old slide /
-conveyor / rim bounce / goal lane rules run there. Ball vs ground = `_ball_on_bowl` (nearest spot of the drawn ground, hole edges included).
-Only unseen thing left: `_bowl_lip`, straight above the top edge (0 of 300 random shots reached it; it also keeps beetles from walking over the top).
-Rolling drag there = BOWL_BALL_ROLL 0.98 (slider Bowl Ball Roll). The old flat floor brakes a rolling ball ~11% per step because its bounce grip
-also runs while rolling: speed 30 stops after 4.5 voxels. Check: plans/combat_audit_tools/bowl_ball_check.py. Watch in play: beetles at the goal holes.
+Own arena `ballbowl` (star family byte 17, protocol v19, ball always on); the old BALL arena is unchanged. Flat middle r 28, ground curves up to
++16 at r 58. Goals (user: "same size hole, but pushed back and up into the wall", higher wall around them) are holes IN that curve: ~22 long x 36 wide,
+front edge +0.5, back edge +11, wall above them up to +22, team color, a chute with solid drawn side walls under them. None of the old slide /
+conveyor / rim bounce / goal lane rules run there. Ball vs ground = `_ball_on_bowl` (nearest spot of the drawn ground, hole edges, chute walls).
+Only unseen thing left: `_bowl_lip`, straight above the top edge (0 of 450 test shots reached it; it also keeps beetles from walking over the top).
+Rolling drag = BOWL_BALL_ROLL 0.99 (slider Bowl Ball Roll); at 0.98 full-speed rolls died before the hole. Of 150 shots aimed at a goal 66 score.
+The old flat floor brakes a rolling ball ~11% per step because its bounce grip also runs while rolling: speed 30 stops after 4.5 voxels.
+Checks: plans/combat_audit_tools/bowl_ball_check.py, bowl_chute_check.py.
 
 ## Sliders after it
 Ball Weight, Ball Bounce, Ball Lift, (Ball Grip only if needed). About a dozen old ones go once the user is sure.
