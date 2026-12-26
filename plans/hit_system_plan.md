@@ -272,6 +272,16 @@ with the final function names and only `math` + game helpers, so it can be moved
     gives a part of the horn's speed upward, gravity (1.9 u/s per step) eats it, and the push shoves the victim off the horn.
   - DECIDED (user, 2026-12-26): the horn has to get UNDER them; beside them it only shoves / tips. "part of the whole point of doing this is
     that it makes sense". A rising horn under them should carry them up. Lift without raising the horn (charge, turn) = only what the shapes give.
+  - CARRY added (2026-12-26): with the other one under it, a beetle goes up as fast as that bit rises. Alone it gave 1-2.4 "up" that was NOT
+    lift: the floor pushed the center up because the beetle tipped. Judge height by the lowest foot (`hit_scoop_air.py`), not by the center.
+  - FLOOR PUSH added: feet pressed down by a hit get pushed back, so lifting one end swings the whole beetle up around its feet at the other end
+    (rhino's center then leaves at ~12.6 u/s, before ~5). Push / tip checks pass. ~0.1-0.35 ms per touching pair in Python: watch it.
+  - WHAT LIMITS IT NOW: rhino's horn tip swings back while it rises and slips out after ~4 steps; 12.6 u/s against this gravity is a ~0.7 hop.
+  - THE OLD THROWS ARE FLIPS: center up 7-14, but feet only ~1 voxel off the floor, tilted 41-96 deg, 1.6-2.3 s without control.
+    New: center up 1-2, feet ~1, tilt 5-8 deg, 0.6-0.8 s. Throw Height 3: rhino feet 4, stag 2, Hercules 4 (uneven, one case 9, one 0).
+  - Full grid with carry but WITHOUT floor push: 90/381 wrong (S3: 82), extra ones mostly rhino / Hercules scoops. NOT run yet with floor push.
+  - Full charges with floor push: stag face to face 7.5 (was 2.5), others 5-11; victims do not tip at all (old up to 14 deg).
+  - OPEN, user's choice: should a good scoop flip them, or send them flying?
 - **S5** Footing and swing slowdown. Print the charge / spin table per type again.
 - **S6** (Atlas: the old code gives a touch > 1.5 off his center line no lift; with the horn swung sideways that is probably his moving horn,
   same mistake as hercules, not measured yet.) Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
