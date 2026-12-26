@@ -28,7 +28,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       burst builds up. Weight counts now: a hercules tips far less from venom than a rhino (it was equal). Drops landing on the ground still use the old splash push (already smooth).
       `spray_feel_check.py`. The real bomb is not on it yet.
 - [ ] Venom +50% (user 2026-12-27) and no more "too fresh to hit" rule for shots on beetles (19% of venom flew through a thin part point blank, now 0): confirm in play. `shot_hits_check.py`.
-- [ ] Shots on a BALL still use the old push (sphere distance + 2, no weight, same shove wherever it hits): move onto the ball's new hit math, offered to the user.
+- [ ] Shots on a BALL are on the ball's new hit math (2026-12-27), confirm in play: a drop has a little weight and its own speed and splats on the round surface (`_drop_on_ball`,
+      weight from VENOM_DROP / SPRAY_DROP; splash = the same drops, weaker). Before: one venom drop = +39 speed, any weight, any spot, from 2 voxels away. `shot_ball_check.py`.
+      The bomb still takes shots the old way (B6).
 - [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).

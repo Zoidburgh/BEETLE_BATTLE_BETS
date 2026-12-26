@@ -6059,6 +6059,15 @@ def _spray_landings(pack, slot_mask, fx_out):
         w[owner == _s] = 0.0   # never your own
         if not (w > 0.0).any():
             continue
+        if is_ball and _new_ball_on() and not getattr(b, 'is_bomb', False):
+            # drops bursting beside it: the same drops, weaker, flying from the spot at the ball
+            for _j in np.nonzero(w > 0.0)[0].tolist():
+                n = np.array((b.x - px[_j], b.y - py[_j], b.z - pz[_j]), dtype=float)
+                n = n / max(1e-6, math.sqrt(float(n @ n)))
+                _drop_on_ball(b, n, n * (SPRAY_SPEED if kind[_j] else VENOM_SPEED), k * float(w[_j]), not kind[_j], physics_params)
+                if owner[_j] >= 0:
+                    b.last_touch = (int(owner[_j]), physics_frame)
+            continue
         d = np.maximum(np.sqrt(dx * dx + dz * dz), 0.5)
         ux, uz, turn = dx / d, dz / d, np.zeros(len(px))
         if not is_ball:
@@ -6101,6 +6110,46 @@ def _spray_landings(pack, slot_mask, fx_out):
                 b.knockback_timer = max(getattr(b, 'knockback_timer', 0.0), 0.3)
 
 
+def _drop_on_ball(ball, n, vel, part, venom, params):
+    """New ball rule: a drop with a little weight splats on the ball (n = from the spot it hits to the ball's middle). It does not
+    bounce: straight in it gives all the speed it has more than the ball, sideways as far as the shell grips, which spins the ball.
+    Its weight is what makes it push a beetle as hard as VENOM_DROP / SPRAY_DROP say. part = share of a drop (splash)."""
+    drop = part * (VENOM_DROP[0] / VENOM_SPEED if venom else SPRAY_DROP[0] / SPRAY_SPEED)
+    weight, _bounce, grip, _lift = _ball_facts(ball, params)
+    r, both = ball.radius, 1.0 / drop + 1.0 / weight
+    v, w = np.array((ball.vx, ball.vy, ball.vz)), np.array(_ball_spin(ball))
+    gain = np.array(vel) - (v - _cross(w, n) * r)
+    closing = float(gain @ n)
+    if closing <= 0.0:
+        return
+    push = closing / both
+    side = gain - n * closing
+    size = math.sqrt(float(side @ side))
+    rub = side * (min(grip * push, size / (both + 2.5 / weight)) / size) if size > 1e-9 else side * 0.0
+    v = v + (n * push + rub) / weight
+    w = w - _cross(n, rub) * (2.5 / (weight * r))
+    ball.vx, ball.vy, ball.vz = (float(q) for q in v)
+    _set_ball_spin(ball, w)
+    _ball_squash(ball, tuple(float(q) for q in n), push / weight)
+
+
+def _drop_meets_ball(ball, pos, vel):
+    """Direction from the spot where a drop touched the ball during this step to the ball's middle, None = no touch.
+    Tests the whole way of the step, seen from the ball."""
+    mid = np.array((ball.x, ball.y + RENDER_Y_OFFSET, ball.z))
+    way = (np.array(vel) - (ball.vx, ball.vy, ball.vz)) * PHYSICS_TIMESTEP
+    a = np.array(pos) - mid - way                        # where it was one step ago
+    reach = ball.radius + 0.5                            # (a drop is half a voxel thick)
+    aa, ab, bb = float(a @ a) - reach * reach, float(a @ way), float(way @ way)
+    if aa > 0.0:
+        root = ab * ab - bb * aa
+        if ab >= 0.0 or root < 0.0 or -ab - math.sqrt(root) > bb:
+            return None
+        a = a + way * ((-ab - math.sqrt(root)) / bb)
+    size = math.sqrt(float(a @ a))
+    return -a / size if size > 1e-6 else np.array((0.0, 1.0, 0.0))
+
+
 def _spray_ball_and_mines_batched(pack, fx_out):
     """Ball + mine half of the batched spray pass (logic of
     check_spray_ball_collision, vectorized over the shared pack)."""
@@ -6121,6 +6170,27 @@ def _spray_ball_and_mines_batched(pack, fx_out):
         _md2 = _mdx * _mdx + _mdy * _mdy + _mdz * _mdz
         if (((act > 0) & (_md2 < 3.24)) | ((act == 2) & (_md2 < _mine_r2))).any():  # within 1.8 (a landing burst: its reach)
             _m['chain'] = 0.0  # Detonates this substep via the chain path
+    if _new_ball_on():
+        _real = [_b for _b in active_balls if not getattr(_b, 'is_bomb', False)]
+        active_balls = [_b for _b in active_balls if getattr(_b, 'is_bomb', False)]     # (the bomb is still on the old rule)
+        _gone = {int(_f[7]) for _f in fx_out}                # hit a beetle this step
+        for _ball in _real:
+            _near = np.abs(pos - np.array((_ball.x, _ball.y + RENDER_Y_OFFSET, _ball.z), dtype=np.float32)).max(axis=1) < _ball.radius + 4.0
+            for _idx in np.nonzero((act > 0) & _near)[0].tolist():
+                if _idx in _gone:
+                    continue
+                _r = pack[_idx].tolist()
+                _n = _drop_meets_ball(_ball, _r[1:4], _r[4:7])
+                if _n is None:
+                    continue
+                _gone.add(_idx)
+                _sown = (int(_r[0]) >> 8) - 1
+                if _sown >= 0:
+                    _ball.last_touch = (_sown, physics_frame)
+                _drop_on_ball(_ball, _n, _r[4:7], 1.0, _r[7] > _r[8], physics_params)
+                _spot = np.array((_ball.x, _ball.y + RENDER_Y_OFFSET, _ball.z)) - _n * _ball.radius
+                fx_out.append((float(_spot[0]), float(_spot[1]), float(_spot[2]), _r[7], _r[8], _r[9],
+                               1.5 if _r[8] > _r[7] else 1.0, float(_idx)))
     if not active_balls:
         return
     # Eligible = live and past the grace period. (The old path read lifetime
