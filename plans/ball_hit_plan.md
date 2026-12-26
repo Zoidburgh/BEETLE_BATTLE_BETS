@@ -1,4 +1,4 @@
-# Ball on the new hit system: plan (2026-12-26, NOT built yet, waiting for the user's go)
+# Ball on the new hit system: plan (2026-12-26, user said go 2026-12-26, B0 running)
 
 User: "the ball feels good, but we need the same physics consistency and collisions as beetle to beetle ... crisp ...
 of course i can tune bounciness and lift applied on the ball". Same way of working as `hit_system_plan.md`: one switch old / new,
@@ -27,6 +27,8 @@ Beetle vs ball runs through the OLD `beetle_collision` (call in the per-ball loo
 So the same swing is judged by other rules than against a beetle, and by a shape you don't see.
 
 ## First principles
+0. PHYSICS WINS OVER TODAY'S FEEL (user, 2026-12-26: "maybe something feels ok now, doesnt mean we keep it if physics doesnt make sense"). B0 numbers are for comparing
+   and for telling the user what changes, not a target. No extra rule to bring an old number back.
 1. The ball is one round body: middle, radius, weight, spin. A solid ball resists spinning by 2/5 x weight x radius^2.
 2. Touch = nearest DRAWN voxel of the beetle to the ball's middle (`_placed_voxels`). Direction = from there to the middle. Exact, no
    averages, no special shapes per type: easier than beetle vs beetle.
@@ -66,16 +68,24 @@ Ball Weight, Ball Bounce, Ball Lift, (Ball Grip only if needed). About a dozen o
 
 ## Steps (each saved, each checkable)
 - B0 Record how it plays NOW, all 8 types: dribble, turn-carry, scoop height, volley, charge, ball bouncing on a back, pinch in the claws, goal-lane shot:
-  ball speed, height, contact time, beetle recoil, ball inside the drawn beetle. The numbers the new rule has to match or beat.
+  ball speed, height, contact time, beetle recoil, ball inside the drawn beetle. Numbers to compare with (see principle 0), each marked: makes physical sense / does not.
+  DONE 2026-12-26 (`ball_grid.py`, results `ball_grid_old.txt`; flat floor, simulator, not in the game). What does NOT make physical sense today:
+  - A walk (12) or charge (31) sends the rhino's ball off at 48 / 140, cut to the speed limit 40: 6 of 8 types hit the limit on a charge, so a harder charge is no harder shot.
+    Cause: BALL_PUSH_MULTIPLIER 3.9 on top of the hit.
+  - Ball rolling at 30 into a beetle standing still comes back at 36-40 for 7 of 8 types (spider 9): speed from nowhere.
+  - It is pushed away by position up to 1.5 voxels a step (= 90/s) without having that speed.
+  - Scoop height depends on the type more than on the swing: rhino, bombardier 0, scorpion 11-13, giraffe 21-23 with the ball 4.3 inside the drawn neck.
+  - Falling on the scorpion's back: stays 1.6 inside and gains energy. Falling on the giraffe's horn: 1.2 inside.
+  - A beetle never tips from the ball.
 - B1 Touch + push-apart in the simulator (ball never inside what is drawn, no jumps).
 - B2 Hit + bounce + grip/spin. Checks: weights share the hit right, no energy from a beetle standing still, same result in any direction and on a slope.
 - B3 Several touches together + floor: pinch and carry lie still.
-- B4 Lift. Match today's scoop and volley heights with ONE value for all types.
+- B4 Lift. ONE value for all types; near today's heights where those make sense.
 - B4b The ball's numbers from the arena (size, weight, bounce, color); the old ball arena and the bowl keep today's.
 - B5 Into the game behind a BALL SYSTEM switch (0 old, 1 new). User plays, tunes Weight / Bounce / Lift. Speed: must cost less than now.
 - B6 Bomb, edges, slopes, bots with 4 beetles. Then with the rest: online, delete the old ball rules.
 
 ## Risks
-- Today's feel is partly made BY the extra rules (scoop that always works, carry). If B0 numbers can't be met by weight / bounce / grip / lift, show the user
-  before adding anything.
+- Today's feel is partly made BY the extra rules (scoop that always works, carry). Where the new ball plays differently, tell the user what and why;
+  don't add a rule to get it back.
 - Real recoil: with a heavy ball a light beetle gets pushed back by it. Decided by Ball Weight.
