@@ -20,7 +20,7 @@ def labels(b): return np.concatenate([[n]*len(q) for n,q in ns['_shell_parts'](b
 def con(a,v):       # like the grid: voxels in the same cell are invisible, side by side touch
     A,V=PV(a),PV(v); CA,CV=np.floor(A+1e-6),np.floor(V+1e-6); sv={tuple(q) for q in CV}; k=np.array([tuple(q) not in sv for q in CA]); ov=int((~k).sum()); A2=A[k]
     d2=((A2[:,None]-V[None])**2).sum(2); i,j=np.where(d2<=1.44)
-    if not len(i): return (None,None,ov)
+    if not len(i) or d2.min()>.8954**2: return (None,None,ov)   # (the game's real touch distance)
     cp=((A2[i]+V[j])/2).mean(0); m=[Q[((Q-cp)**2).sum(1)<16].mean(0) for Q in(A2,V)]; n=m[0]-m[1]; p=np.zeros(9,np.float32); p[8]=1.
     return p,np.array([*cp,len(i),*n,max(0.,1-math.sqrt(d2.min()))],np.float32),ov
 LOG=[]; bh=ns['beetle_hit']; cur=['',0]

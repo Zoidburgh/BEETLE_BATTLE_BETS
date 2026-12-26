@@ -22,7 +22,7 @@ def frac(b): return np.array([b.x%1,0,b.z%1])
 def contact(a,v):
     A,V=vox(a),vox(v); A=A[A[:,1]>-5]; 
     d2=((A[:,None,:]+frac(a)-V[None,:,:]-frac(v))**2).sum(2); mn=math.sqrt(d2.min())
-    if mn>0.85: return None,A,V,mn
+    if mn>0.8954: return None,A,V,mn   # the game: 2 x VOXEL_RADIUS 0.407 x scale 1.1
     sv={tuple(p) for p in V}; A2=[p for p in A if tuple(p) not in sv]   # one owner per cell
     ca={(p[0],p[2]) for p in A2}; cv={(p[0],p[2]) for p in V}; sh=ca&cv
     pts=[p for p in A2 if (p[0],p[2]) in sh]+[p for p in V if (p[0],p[2]) in sh]+[(x,0.,z) for x,z in sh]

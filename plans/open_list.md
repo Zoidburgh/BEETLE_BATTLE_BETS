@@ -47,7 +47,10 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] FPS on the slower mini PC, with the new hits.
 
 ## 4. Known weak spots (fix as part of the whole system, no band-aids)
-- [ ] Butt and side lifts are weak.
+- [ ] Butt and side lifts are weak. MAIN CAUSE FIXED 2026-12-26 (`_drawn_touch`, user to test): the grid saw a touch at 0.9 between voxel middles, the push-apart keeps
+      cubes 1.0 apart, so walking square into a butt / side was often no hit at all, only slid along. Now what is drawn decides, same hit math.
+      Simulator (Strength 2, Throw 4.2, Lift Tip 8), feet up / tilt: rhino butt 0 / 0 -> 1.0 / 23, side 0 / 0 -> 1.6 / 32. STILL WEAK: stag + hercules butt 0 / 0, side 0.5 / 2-3: cause unknown, next.
+      Also: stutter when turning into someone 21 -> 1-3% of steps; hits at Throw Height 3 throw higher than before (most 11 -> 19 voxels), watch for too strong.
 - [ ] On another beetle's back: now and then a single 2-4 voxel jump (~2% of steps).
 - [ ] Some jitter when walking + turning into someone.
 

@@ -24419,16 +24419,29 @@ def _shell_parts(b):
 def _placed_voxels(b, exact=False):
     """The drawn outer voxels of beetle b where they are now (world): turned, put on whole voxels like the drawing does,
     then moved to the beetle's exact place. Same joints as _surface_speed. exact: not put on whole voxels."""
+    return _posed_voxels(b)[0 if exact else 1] + (b.x, b.y, b.z)   # (exact height too: that is where it is drawn)
+
+
+def _posed_voxels(b):
+    """(exact, on whole voxels, lowest corner, highest corner of those) around the beetle's center. Asked for several times
+    per step in the same pose: worked out once, until a turn or a joint changes."""
+    parts = [(vox, _part_joints(b, name)) for name, vox in _shell_parts(b)]
+    key = (_drawn_shape_key(b), b.rotation, b.pitch, b.roll,
+           tuple((px, py, dip, tuple((axis, angle) for axis, angle, _r in joints)) for _v, (px, py, joints, dip) in parts))
+    have = getattr(b, '_posed', None)
+    if have is not None and have[0] == key:
+        return have[1]
     m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
     out = []
-    for name, vox in _shell_parts(b):
-        px, py, joints, dip = _part_joints(b, name)
+    for vox, (px, py, joints, dip) in parts:
         rest = (px, py, 0.0)
         lift = (0.0, dip * joints[0][1], 0.0) if dip else (0.0, 0.0, 0.0)
         g = m @ _turns(*((axis, angle) for axis, angle, _r in joints))
         out.append((vox - rest) @ g.T + m @ np.add(rest, lift))
     v = np.vstack(out)
-    return (v if exact else np.rint(v)) + (b.x, b.y, b.z)   # (exact height too: that is where it is drawn)
+    whole = np.rint(v)
+    b._posed = (key, (v, whole, whole.min(0), whole.max(0)))
+    return b._posed[1]
 
 
 def _turns(*joints):
@@ -24440,6 +24453,85 @@ def _turns(*joints):
                      ((c, -s, 0), (s, c, 0), (0, 0, 1)) if axis == 'z' else
                      ((1, 0, 0), (0, c, -s), (0, s, c)), dtype=float) @ g
     return g
+
+
+_leg_cells_cache = {}
+
+
+def _is_leg(b, v):
+    """Which of these placed voxels of b are leg voxels (back in the beetle's own space, the body part does not bend)."""
+    k = _drawn_shape_key(b)
+    legs = _leg_cells_cache.get(k)
+    if legs is None:
+        ht, shaft, prong, back_h, body_len, body_w, leg_len = k
+        keep = getattr(generate_beetle_geometry, '_giraffe_pivot', None)
+        g = generate_beetle_geometry(shaft, prong, 4, back_h, body_len, body_w, leg_len, ht)
+        if keep is not None:
+            generate_beetle_geometry._giraffe_pivot = keep
+        legs = _leg_cells_cache[k] = np.array([q[:3] for side in (g[1], g[2]) for leg in side for q in leg], dtype=float).reshape(-1, 3)
+    if len(legs) == 0:
+        return np.zeros(len(v), dtype=bool)
+    own = (v - (b.x, b.y, b.z)) @ _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
+    return (((own[:, None, :] - legs[None, :, :]) ** 2).sum(2)).min(1) < 0.8
+
+
+def _drawn_touch(b1, b2):
+    """A touch the grid did not see: do drawn voxels of the two share space (full cubes, the same rule _way_out moves them
+    apart by)? (surface row as from _contact_surface, legs only) or None.
+    The grid asks for voxel MIDDLES within 0.9, but the push-apart keeps the cubes a full 1.0 apart, so someone walking square
+    into a butt or side was slid along by position with no hit at all: no push, no lift."""
+    (_e, a, lo1, hi1), (_e, b, lo2, hi2) = _posed_voxels(b1), _posed_voxels(b2)
+    p1, p2 = np.array((b1.x, b1.y, b1.z)), np.array((b2.x, b2.y, b2.z))
+    lo, hi = np.maximum(lo1 + p1, lo2 + p2) - 1.2, np.minimum(hi1 + p1, hi2 + p2) + 1.2
+    if (hi - lo <= 1.4).any():               # (their boxes do not even share space)
+        return None
+    a, b = a[((a >= lo - p1) & (a <= hi - p1)).all(1)], b[((b >= lo - p2) & (b <= hi - p2)).all(1)]
+    if len(a) == 0 or len(b) == 0:
+        return None
+    # Voxels sit on whole places around their beetle: one of b1 shares space only with the (up to 8) cells of b2 around it,
+    # so look those up. Comparing all pairs is only for a real touch
+    ka, kb = np.rint(a).astype(np.int64), np.rint(b).astype(np.int64)
+    off = p1 - p2
+    low = np.floor(off + 1e-6)
+    ka += low.astype(np.int64)
+    base = np.minimum(ka.min(0), kb.min(0))
+    size = np.maximum(ka.max(0), kb.max(0)) - base + 2
+    step = np.array((size[1] * size[2], size[2], 1))
+    there = np.zeros(int(size[0] * size[1] * size[2]), dtype=bool)
+    there[(kb - base) @ step] = True
+    at = (ka - base) @ step
+    two = off - low > 1e-6                   # (exactly on a whole place along an axis: only that one cell)
+    if not any(there[at + i * step[0] + j * step[1] + k].any()
+               for i in range(1 + int(two[0])) for j in range(1 + int(two[1])) for k in range(1 + int(two[2]))):
+        return None
+    a, b = a + p1, b + p2
+    ca, cb = np.rint(a).astype(np.int64), np.rint(b).astype(np.int64)
+    base = np.minimum(ca.min(0), cb.min(0)) - 2
+    size = tuple(np.maximum(ca.max(0), cb.max(0)) - base + 3)
+    keep = []
+    for own, other in ((ca, cb), (cb, ca)):  # only bits with the other one within 2 cells: the pairs below reach 1.2
+        full = np.zeros(size, dtype=bool)
+        full[tuple((other - base).T)] = True
+        for ax in range(3):
+            f = np.moveaxis(full, ax, 0)
+            g = f.copy()
+            for s in (1, 2):
+                f[s:] |= g[:-s]
+                f[:-s] |= g[s:]
+        keep.append(full[tuple((own - base).T)])
+    all_a, all_b, a, b = a, b, a[keep[0]], b[keep[1]]
+    d = a[:, None, :] - b[None, :, :]
+    far = abs(d).max(2)
+    shared = far < 1.0 - 1e-6
+    if not shared.any():
+        return None
+    i, k = np.nonzero(shared | ((d * d).sum(2) <= 1.44))      # (touching pairs: the same ones the grid averages)
+    c = 0.5 * (a[i] + b[k]).mean(0)
+    n = [v[((v - c) ** 2).sum(1) < CONTACT_SURFACE_RADIUS ** 2] for v in (all_a, all_b)]
+    n = n[0].mean(0) - n[1].mean(0) if len(n[0]) and len(n[1]) else np.zeros(3)
+    legs = bool(_is_leg(b1, a[np.unique(i)]).all() and _is_leg(b2, b[np.unique(k)]).all())
+    return (float(c[0]), float(c[1]), float(c[2]), float(len(i)), float(n[0]), float(n[1]), float(n[2]),
+            float(1.0 - far[shared].min())), legs
 
 
 def _touch_direction(b1, b2):
@@ -24676,11 +24768,19 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     On a slope everything (n, u, j) is in the frame of the ground they stand on, see _ground_frame."""
     crossed = False
     m = _ground_frame(b1, b2)
+    legs = pack is not None and pack[8] <= 0.5
     if surface is None or surface[3] < 0.5:
+        surface = None
+        seen = _drawn_touch(b1, b2)          # the grid saw nothing: what is drawn decides
+        if seen is not None:
+            surface, legs = seen
+            note_touch(_slot_of(b1), _slot_of(b2))
+            note_touch(_slot_of(b2), _slot_of(b1))
+            pair_collision_last[(_slot_of(b1), _slot_of(b2))] = 1
+    if surface is None:
         surface = _horn_crossed(b1, b2)      # nothing touches NOW: did the horns jump through each other?
         if surface is None:
-            _move_apart(b1, b2, None, 0.0, 0.0, params, m=m)   # (the grid cannot see a bit that is all the way inside)
-            return
+            return                           # (no voxel in another one, so nothing to move apart either)
         crossed = True
     nx, ny, nz = float(surface[4]), float(surface[5]), float(surface[6])
     if not crossed:
@@ -24767,7 +24867,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
         own2 = max(0.0, u2[0] * nx + u2[1] * ny + u2[2] * nz)
         if closing > 0.0:
             j = closing * (1.0 + params["RESTITUTION"]) / give(nx, ny, nz) * params.get("NEW_HIT_STRENGTH", 1.0)
-            if pack is not None and pack[8] <= 0.5:   # legs only: springy, not a battering ram
+            if legs:                         # legs only: springy, not a battering ram
                 j *= params.get("LEG_CONTACT_FORCE", 0.6)
             jx, jy, jz = nx * j, ny * j, nz * j
             tx, ty, tz = rx + closing * nx, ry + closing * ny, rz + closing * nz   # shells grip: part of the sliding goes along
@@ -29950,14 +30050,14 @@ physics_params = {
     "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
     "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
-    "NEW_HIT_STRENGTH": 1.2,  # new rule: size of the whole hit, 1 = pure physics
+    "NEW_HIT_STRENGTH": 2.0,  # new rule: size of the whole hit, 1 = pure physics
     "NEW_FOOTING": 0.7,       # new rule: share of your own hit's kickback the ground takes while you stand (0 = none)
     "NEW_SWING_SLOW": 1.0,    # new rule: how much hitting something slows your horn and turn (0 = not at all)
     "NEW_HIT_SPIN": 1.0,      # new rule: how much off-center hits turn
     "NEW_TURN_SLIP": 0.99,    # new rule: spin kept per step after a real hit / in the air (0.65 = normal foot grip, 0.99 = like KNOCK_SLIDE)
     "NEW_HIT_TIP": 1.0,       # new rule: how much hits tip
     "NEW_THROW_HEIGHT": 4.2,  # new rule: times the UP speed a hit gives, 1 = pure physics (a small hop)
-    "NEW_LIFT_TIP": 7.0,      # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
+    "NEW_LIFT_TIP": 8.0,      # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
     "NEW_HOOK": 1.0,          # new rule: how well a rising horn pressed into a butt / side / front holds and lifts it (0 = only from under)
     "NEW_UNDER": 0.3,         # new rule: how much of the touch direction must be up to count as under (0.3 = 17 deg)
     "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
@@ -42052,7 +42152,7 @@ try:
         window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)
-        physics_params["NEW_LIFT_TIP"] = window.GUI.slider_float("New: Lift Tip (1 real)", physics_params.get("NEW_LIFT_TIP", 1.0), 0.0, 8.0)
+        physics_params["NEW_LIFT_TIP"] = window.GUI.slider_float("New: Lift Tip (1 real)", physics_params.get("NEW_LIFT_TIP", 1.0), 0.0, 20.0)
         physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)
         physics_params["NEW_HIT_STRENGTH"] = window.GUI.slider_float("New: Hit Strength (1 real)", physics_params.get("NEW_HIT_STRENGTH", 1.0), 0.0, 3.0)
         physics_params["NEW_FOOTING"] = window.GUI.slider_float("New: Bracing (0 none)", physics_params.get("NEW_FOOTING", 0.7), 0.0, 0.95)

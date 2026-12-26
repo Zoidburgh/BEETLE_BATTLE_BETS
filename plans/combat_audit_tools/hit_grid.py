@@ -54,7 +54,9 @@ def go(ta,part,act,face,d,sg,steps=50,tv='rhino'):
             v.pending_lift+=P['YAW_GRIND_LIFT']*DT; g=P['YAW_GRIND_TILT']/DT*.71; v.pitch_velocity-=fx*g; v.roll_velocity+=fz*g
         for b in(a,v): b.rotation+=b.angular_velocity*DT; b.update_physics(DT); floorstep(b)
         a.in_horn_collision=v.in_horn_collision=False
-        pk,sf,ov=con(a,v); last=pk is not None
+        pk,sf,ov=con(a,v); dt_=ns['_drawn_touch'](a,v) if HIT_SYSTEM and pk is None and '_drawn_touch' in ns else None   # what the grid misses, the new rule sees
+        if dt_: sf=dt_[0]; pk=[0.]*8+[0. if dt_[1] else 1.]
+        last=pk is not None
         if last and first is None: first=s; x0=(v.x,v.z); y0=v.y; a0=(a.x,a.z); f0=v.rotation
         if last and sf and s-first<15:
             n=np.array([-sf[4],-sf[6]]); L=np.linalg.norm(n); u,wz,uy=surf(a,sf[:3],a.vx,a.vz,w+a.angular_velocity)
