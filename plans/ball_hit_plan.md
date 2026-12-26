@@ -36,6 +36,12 @@ So the same swing is judged by other rules than against a beetle, and by a shape
 Rolling, air drag, ball gravity, floor / rim / goal bounces, ball vs ball, silk, ice, goal scoring, last touch credit.
 The bomb uses the same code path: it moves along with its own weight and gets its own check.
 
+## Idea from the user (2026-12-26, not decided): real curved bowl for the ball arena
+Today's bowl is fake: DRAWN slope 0.15 per voxel (about 2 high over 12 wide), bounces use 0.4, and `apply_bowl_slide` moves things inward by position,
+reflects fast shots off nothing and has a hard cap at ARENA_RADIUS + 12. Proposal: a terrain arena, flat middle, rim curving up; ground + gravity bring ball
+and beetles back; one plain wall above the top edge as the last stop. Then the slide, conveyor, rim bounce and grace bands go. User's conditions: camera
+looks good, nothing falls out. Goals stay open. Suggested order: ball hits first (B0-B5), then this.
+
 ## Sliders after it
 Ball Weight, Ball Bounce, Ball Lift, (Ball Grip only if needed). About a dozen old ones go once the user is sure.
 
