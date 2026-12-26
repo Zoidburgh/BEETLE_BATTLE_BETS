@@ -3786,7 +3786,7 @@ class Beetle:
             self.pitch_velocity *= ball_spin_retain
             self.roll_velocity *= ball_spin_retain
         elif (self.on_ground and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))
-              and not self._hit_rocking()):
+              and not self._hit_rocking() and not _on_a_back(self)):
             # Blend damping only when landing (vy < -1) and tilted — lets restoring slam beetle flat
             # Don't blend when on ground being tipped by hazards (vy >= -1)
             tilt = abs(self.pitch) + abs(self.roll)
@@ -3813,7 +3813,7 @@ class Beetle:
             # Light damping when airborne to allow dramatic tumbling (tunable via slider)
             airborne_damping = physics_params.get("AIRBORNE_DAMPING", 0.98)
             # (new hit rule: on the way UP nothing brakes it, the brake below stopped every lift at ~10 deg)
-            if (getattr(self, 'hit_rock', False)
+            if (getattr(self, 'hit_rock', False) and not _on_a_back(self)
                     and not (self.vy - getattr(self, 'ground_vy', 0.0) > 0.0 and _new_hits_on())):
                 # The leveling spring below needs its matching brake: just enough that a hit
                 # rocks the beetle ONCE and it comes back level without swinging past it
@@ -3825,7 +3825,8 @@ class Beetle:
             self.roll_velocity *= airborne_damping
 
         # Airborne restoring torque - gently pull beetle upright while falling
-        if (not self.on_ground and self.horn_type != "ball"
+        # (Lying on another beetle nothing levels it: gravity tips it over the spot it rests on, see _low_end_on_floor)
+        if (not self.on_ground and self.horn_type != "ball" and not _on_a_back(self)
                 and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))):
             AIR_RESTORING = physics_params.get("AIR_RESTORING", 35.0)
             self.pitch_velocity -= self.pitch * AIR_RESTORING * dt
@@ -3838,7 +3839,8 @@ class Beetle:
         # (edge_death_retrospective bug 3), so the leveling springs + heavy
         # ground damping kept running mid-fall and pulled the tip back flat.
         # Over the void (no_floor_below) the beetle keeps its rotation.
-        if self.horn_type != "ball" and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False)):
+        if (self.horn_type != "ball" and not _on_a_back(self)
+                and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))):
             # TERRAIN: "level" = the ground's tilt under the beetle (0 on flat)
             _slp = getattr(self, 'slope_pitch', 0.0)
             _slr = getattr(self, 'slope_roll', 0.0)
@@ -23425,8 +23427,8 @@ def _hit_glide_step(b, slot, before):
     gp[1] -= b.prev_y - py
     gp[2] -= b.prev_z - pz
     # New hit rule: it is pushed out exactly as far as needed, so whatever glides is drawn INSIDE the other one. Contact
-    # (pushes up to a voxel) is drawn as it is, only the rest of a rare bigger jump glides
-    drawn_now = 1.0 if _new_hits_on() else 0.0
+    # (pushes up to 0.4 voxel) is drawn as it is, only the rest of a rare bigger jump glides
+    drawn_now = 0.4 if _new_hits_on() else 0.0
     push = math.sqrt((b.x - x0) ** 2 + (b.z - z0) ** 2)
     if push > 1e-4:
         dx, dz = b.x - px, b.z - pz
@@ -23910,7 +23912,7 @@ def _hit_side(b, m, cx, cy, cz, brace=0.0):
     c, s = math.cos(b.rotation), math.sin(b.rotation)
     dx, dy, dz = cx - b.x, cy - b.y, cz - b.z
     f, k = dx * c + dz * s, dz * c - dx * s
-    planted = not b.airborne_h and b.air_gap <= 1.0
+    planted = not b.airborne_h and b.air_gap <= 1.0 and not _on_a_back(b)
     return b, m, c, s, f, dy, k, f - fwd, dy - up, m * flat, m * nose, m * side, planted, fwd, _feet(b) if planted else (), 1.0 - brace
 
 
@@ -24003,9 +24005,9 @@ def _shell_parts(b):
     return out
 
 
-def _placed_voxels(b):
+def _placed_voxels(b, exact=False):
     """The drawn outer voxels of beetle b where they are now (world): turned, put on whole voxels like the drawing does,
-    then moved to the beetle's exact place. Same joints as _surface_speed."""
+    then moved to the beetle's exact place. Same joints as _surface_speed. exact: not put on whole voxels."""
     m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
     out = []
     for name, vox in _shell_parts(b):
@@ -24014,6 +24016,8 @@ def _placed_voxels(b):
         lift = (0.0, dip * joints[0][1], 0.0) if dip else (0.0, 0.0, 0.0)
         g = m @ _turns(*((axis, angle) for axis, angle, _r in joints))
         out.append((vox - rest) @ g.T + m @ np.add(rest, lift))
+    if exact:
+        return np.vstack(out) + (b.x, b.y, b.z)
     return np.rint(np.vstack(out)) + (b.x, math.floor(b.y), b.z)
 
 
@@ -24028,13 +24032,56 @@ def _turns(*joints):
     return g
 
 
+def _touch_direction(b1, b2):
+    """Direction out of b2 toward b1 where they touch, from the exact shapes, or None. The grid's own direction comes from
+    voxels snapped to whole places: with a few touching ones it flipped left / right from step to step while a horn turned,
+    and so did the push. Middle of b1's shell around the touch minus middle of b2's: steady even when they are a bit
+    inside each other. The nearer the more it counts, fading out smoothly so no voxel pops in or out."""
+    a, b = _placed_voxels(b1, True), _placed_voxels(b2, True)
+    lo, hi = np.maximum(a.min(0), b.min(0)) - 5.0, np.minimum(a.max(0), b.max(0)) + 5.0
+    a, b = a[((a >= lo) & (a <= hi)).all(1)], b[((b >= lo) & (b <= hi)).all(1)]
+    if len(a) == 0 or len(b) == 0:
+        return None
+    q = (a * a).sum(1)[:, None] + (b * b).sum(1)[None, :] - 2.0 * (a @ b.T)
+    ia, ib = np.nonzero(q < 9.0)
+    if len(ia) == 0:
+        return None
+    w = (9.0 - q[ia, ib]) ** 3
+    c = (w[:, None] * (a[ia] + b[ib])).sum(0) / (2.0 * w.sum())
+    wa = np.maximum(0.0, 25.0 - ((a - c) ** 2).sum(1)) ** 2
+    wb = np.maximum(0.0, 25.0 - ((b - c) ** 2).sum(1)) ** 2
+    n = (wa[:, None] * a).sum(0) / max(1e-9, wa.sum()) - (wb[:, None] * b).sum(0) / max(1e-9, wb.sum())
+    size = float(np.linalg.norm(n))
+    return None if size < 0.05 else n / size
+
+
 def _lies_on(b1, b2):
-    """+1: b1 is in the air on top of the standing b2, -1: the other way round, 0: neither."""
-    if b1.airborne_h and not b2.airborne_h and b1.y > b2.y + BACK_LAND_ABOVE:
-        return 1
-    if b2.airborne_h and not b1.airborne_h and b2.y > b1.y + BACK_LAND_ABOVE:
-        return -1
+    """+1: b1 lies on top of the standing b2, -1: the other way round, 0: neither. It starts in the air; one that already
+    lies there stays so while it is tipped, with its low end on the floor, until its middle is down."""
+    for top, low, k in ((b1, b2, 1), (b2, b1, -1)):
+        if _on_a_back(top):
+            if top.y > low.y + 1.5 and not low.airborne_h:
+                return k
+        elif top.airborne_h and not low.airborne_h and top.y > low.y + BACK_LAND_ABOVE:
+            return k
     return 0
+
+
+def _low_end_on_floor(b, params):
+    """b lies on another one, tipped: where its lowest bit meets the floor the floor holds it (a hit from below, there)."""
+    if b.air_gap > 1.0:
+        return
+    v = _placed_voxels(b, True)
+    x, y, z = (float(q) for q in v[int(np.argmin(v[:, 1]))])
+    down = _surface_speed(b, x, y, z)[1]
+    if down >= 0.0:
+        return
+    q, tip = _hit_side(b, _hit_weight(b), x, y, z), params.get("NEW_HIT_TIP", 1.0)
+    j = -down / max(1e-3, _hit_answer(q, 0.0, 1.0, 0.0, 0.0, tip)[7])
+    _x, up, _z, _w, n, r = _hit_answer(q, 0.0, j, 0.0, 0.0, tip)[:6]
+    b.vy += up
+    b.pitch_velocity += n * q[2] + r * q[3]
+    b.roll_velocity += r * q[2] - n * q[3]
 
 
 def _on_a_back(b):
@@ -24161,6 +24208,10 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
             return
         crossed = True
     nx, ny, nz = float(surface[4]), float(surface[5]), float(surface[6])
+    if not crossed:
+        exact = _touch_direction(b1, b2)
+        if exact is not None:
+            nx, ny, nz = (float(v) for v in exact)
     nl = math.sqrt(nx * nx + ny * ny + nz * nz)
     if not nl >= 0.05:                       # (also when it could not be measured) touching in two places that cancel out: no direction to push in
         _move_apart(b1, b2, None, 0.0, 0.0, params)
@@ -24174,8 +24225,9 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     # ON A BACK (user, 2026-12-26: no landing system, let them stack): shells are smooth, so it does not get carried along
     # when the lower one walks away, and its own legs work up there (_on_a_back). Horn, tail and claw still grip and lift
     on, grip = _lies_on(b1, b2), params.get("HIT_GRIP", 0.5)
-    if on and (u2 if on > 0 else u1)[3] in ('body', 'aim', 'abdomen'):
-        grip, top = 0.0, b1 if on > 0 else b2
+    top = b1 if on > 0 else b2
+    if on and (_on_a_back(top) or (u2 if on > 0 else u1)[3] in ('body', 'aim', 'abdomen')):   # (once it lies there, all of it does)
+        grip = 0.0
         top.on_back_frame = physics_frame
         for i in range(active_player_count):     # a respawn drop is pinned to its spot until it lands: this is landing
             if beetles[i] is top:
@@ -24198,7 +24250,9 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     rise1, rise2 = u1[4], u2[4]              # what the horn itself does, not being thrown up or tumbling
     under = params.get("NEW_UNDER", 0.3)
     up, hold = 0.0, 1.0                      # up +1: b1 goes up, -1: b2
-    if abs(ny) > under and (u2[1] - u1[1]) * ny > 0.0:
+    if on:
+        pass                                 # lying on a back is no carrying: the slope it lies on may push it off sideways
+    elif abs(ny) > under and (u2[1] - u1[1]) * ny > 0.0:
         up = 1.0 if ny > 0.0 else -1.0
     elif max(rise1, rise2) > 3.0:
         up = 1.0 if rise2 > rise1 else -1.0
@@ -24224,47 +24278,56 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
             if rise * hold > 6.0:            # picked up: its legs cannot hold it level (same mark as a real hit)
                 (b1 if up > 0.0 else b2).hit_rock = True
             u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
-    rx, ry, rz = u1[0] - u2[0], u1[1] - u2[1], u1[2] - u2[2]
-    closing = -(rx * nx + ry * ny + rz * nz)
-    if closing > 0.0:
-        j = closing * (1.0 + params["RESTITUTION"]) / give(nx, ny, nz) * params.get("NEW_HIT_STRENGTH", 1.0)
-        if pack is not None and pack[8] <= 0.5:   # legs only: springy, not a battering ram
-            j *= params.get("LEG_CONTACT_FORCE", 0.6)
-        jx, jy, jz = nx * j, ny * j, nz * j
-        tx, ty, tz = rx + closing * nx, ry + closing * ny, rz + closing * nz   # shells grip: part of the sliding goes along
-        slide = math.sqrt(tx * tx + ty * ty + tz * tz)
-        if slide > 1e-3:
-            tx, ty, tz = -tx / slide, -ty / slide, -tz / slide
-            g = min(grip * j, slide / give(tx, ty, tz))
-            jx, jy, jz = jx + tx * g, jy + ty * g, jz + tz * g
-        _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, 1.0,
-                   (_lift_boost(b2, u2[0] * nx + u2[4] * ny + u2[2] * nz, closing, params),
-                    _lift_boost(b1, -(u1[0] * nx + u1[4] * ny + u1[2] * nz), closing, params)))
-        # SWING SLOWDOWN: a horn or turn that drives into something is held back by the share the other one does not
-        # yield, instead of running on through it (same brakes as before: horn damping, turn lock; they fade by themselves)
-        hold = params.get("NEW_SWING_SLOW", 1.0)
-        if hold > 0.0:
-            a1, a2 = _hit_answer(s1, nx, ny, nz, spin, tip), _hit_answer(s2, -nx, -ny, -nz, spin, tip)
-            g1 = max(0.0, a1[6] * nx + a1[7] * ny + a1[8] * nz)
-            g2 = max(0.0, -(a2[6] * nx + a2[7] * ny + a2[8] * nz))
-            for b, own, ga, part in ((b1, own1, g1, u1[3]), (b2, own2, g2, u2[3])):
-                if own > 1e-6:
-                    stop = min(1.0, hold * min(1.0, closing / own) * ga / max(1e-6, g1 + g2))
-                    if part in ('tail', 'abdomen', 'aim') or part.startswith('butt'):   # like a horn, on its own joint
-                        b.aim_damping = max(b.aim_damping, stop)
-                    else:
-                        b.horn_pitch_damping = max(b.horn_pitch_damping, stop)
-                        b.horn_yaw_damping = max(b.horn_yaw_damping, stop)
-                    b.horn_engagement = max(getattr(b, 'horn_engagement', 0.0), stop)
-                    b.in_horn_collision = True
+    # The same push-apart direction for the hit: the measured one comes from averages and can point along a horn while the
+    # shortest way out is straight ahead. Whoever still drives in THAT way is stopped too; else it was shoved out by
+    # position every step and drove in again (stutter when turning or walking against someone)
+    way = None if crossed else _way_out(b1, b2, math.atan2(nz, nx), on)
+    dirs = [(nx, ny, nz)] + ([tuple(float(q) for q in way[0])] if way is not None else [])
+    for nx, ny, nz in dirs:
+        u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
+        rx, ry, rz = u1[0] - u2[0], u1[1] - u2[1], u1[2] - u2[2]
+        closing = -(rx * nx + ry * ny + rz * nz)
+        own1 = max(0.0, -(u1[0] * nx + u1[1] * ny + u1[2] * nz))
+        own2 = max(0.0, u2[0] * nx + u2[1] * ny + u2[2] * nz)
+        if closing > 0.0:
+            j = closing * (1.0 + params["RESTITUTION"]) / give(nx, ny, nz) * params.get("NEW_HIT_STRENGTH", 1.0)
+            if pack is not None and pack[8] <= 0.5:   # legs only: springy, not a battering ram
+                j *= params.get("LEG_CONTACT_FORCE", 0.6)
+            jx, jy, jz = nx * j, ny * j, nz * j
+            tx, ty, tz = rx + closing * nx, ry + closing * ny, rz + closing * nz   # shells grip: part of the sliding goes along
+            slide = math.sqrt(tx * tx + ty * ty + tz * tz)
+            if slide > 1e-3:
+                tx, ty, tz = -tx / slide, -ty / slide, -tz / slide
+                g = min(grip * j, slide / give(tx, ty, tz))
+                jx, jy, jz = jx + tx * g, jy + ty * g, jz + tz * g
+            _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, 1.0,
+                       (_lift_boost(b2, u2[0] * nx + u2[4] * ny + u2[2] * nz, closing, params),
+                        _lift_boost(b1, -(u1[0] * nx + u1[4] * ny + u1[2] * nz), closing, params)))
+            # SWING SLOWDOWN: a horn or turn that drives into something is held back by the share the other one does not
+            # yield, instead of running on through it (same brakes as before: horn damping, turn lock; they fade by themselves)
+            hold = params.get("NEW_SWING_SLOW", 1.0)
+            if hold > 0.0:
+                a1, a2 = _hit_answer(s1, nx, ny, nz, spin, tip), _hit_answer(s2, -nx, -ny, -nz, spin, tip)
+                g1 = max(0.0, a1[6] * nx + a1[7] * ny + a1[8] * nz)
+                g2 = max(0.0, -(a2[6] * nx + a2[7] * ny + a2[8] * nz))
+                for b, own, ga, part in ((b1, own1, g1, u1[3]), (b2, own2, g2, u2[3])):
+                    if own > 1e-6:
+                        stop = min(1.0, hold * min(1.0, closing / own) * ga / max(1e-6, g1 + g2))
+                        if part in ('tail', 'abdomen', 'aim') or part.startswith('butt'):   # like a horn, on its own joint
+                            b.aim_damping = max(b.aim_damping, stop)
+                        else:
+                            b.horn_pitch_damping = max(b.horn_pitch_damping, stop)
+                            b.horn_yaw_damping = max(b.horn_yaw_damping, stop)
+                        b.horn_engagement = max(getattr(b, 'horn_engagement', 0.0), stop)
+                        b.in_horn_collision = True
 
+    if on:
+        _low_end_on_floor(b1 if on > 0 else b2, params)
     if crossed:                              # back to the side it came from
         nf = math.sqrt(nx * nx + nz * nz)
         way = (((nx / nf, 0.0, nz / nf), float(surface[7]) / max(0.5, nf)) if nf > 0.2 else None)
-        if way is not None:
-            _move_apart(b1, b2, way, f1, f2, params)
-    else:
-        _move_apart(b1, b2, None, f1, f2, params, math.atan2(nz, nx), on)
+    if way is not None:
+        _move_apart(b1, b2, way, f1, f2, params)
 
 
 def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pack=None, surface=None):

@@ -335,6 +335,14 @@ with the final function names and only `math` + game helpers, so it can be moved
   2. No touch seen by the grid when a part is all the way inside: no push. Now the voxels are checked anyway.
   3. `_way_out` looked ~2 voxels far. Now up to 7 in one look (only when needed), so the shortest way is really the shortest.
 - `hit_clip_where.py [seconds] [types | all]`, all 8 types: physics 0%, picture 2-7% (rest = the moment drawn between two steps, mostly 1-4 voxels). Rare big pushes stay (most 4.4 voxels, ~1 in 300 touching steps over 1.5).
+### Lying on a back tilts and slips off; jitter next to someone (user 2026-12-26)
+- User: up there gravity should tilt it naturally, and slipping off slowly while tilted makes sense. Was: the in-air leveling spring held it flat, and the CARRY rule ate the whole fall.
+  Now (new system): no leveling while lying on someone, the floor holds the low end (`_low_end_on_floor`), no carry there. Tips 12-32 deg toward the side it hangs over, slides off;
+  lower one walks away: off after 0.45 s usual, 1.1 worst. It counts as lying until its middle is down (`_lies_on`).
+- Jitter causes: (1) hit and push-apart used different directions: drove in again every step; now the hit also stops the push-apart direction. (2) the grid's direction flipped with single snapped
+  voxels; now `_touch_direction` from the exact shapes. (3) glide: contact up to 0.4 voxel drawn as it is, the rest glides.
+- `hit_jitter_check.py`, back and forth / stutter of THEM: turn into 2.4 / 11.1% -> 0.3 / 8.0%; walk + turn 3.6 / 17% -> 1.4 / 14%; walk into 0.3 / 5.6% -> 1.0 / 3.4%;
+  slide past and both push slightly up (1.2 -> 3.6, 2.9 -> 3.6% stutter). Old system 0-4% stutter. NOT all gone: walk + turn is the worst left.
 ### Slopes and board edges, to do
 - Slopes: hits treat the beetle as level (push should go along the ground, tilt from the slope); floor push on the feet assumes flat ground; push-apart is purely flat.
 - Edges: only feet with floor under them may be held up by the floor in a hit; push-apart must not nudge anyone over the edge; edge fights old against new. Edge tipping itself stays as it is.
