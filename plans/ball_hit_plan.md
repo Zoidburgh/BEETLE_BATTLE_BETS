@@ -55,7 +55,7 @@ Replaces "rolling, air drag, ball gravity, floor bounce, ball vs ball stay as th
 - A bounce never gives back more energy than went in (`settle` in ball_hit): a ball wedged between beetle and floor threw the beetle up from nowhere.
 - Several touches on a standing beetle: pushes down and up cancel first, the floor takes only the rest (`_hit_answer`): claws squeezing the ball launched the scorpion.
 - Lift counts only what is left of all touches together. Grip 0.25 (hard ball on hard shell); at 0.5 the ball stuck under the giraffe's neck.
-- User tuned 2026-12-26: Bounce 0.824, Roll Drag 0.19, Lift 2.9 (defaults; the numbers below were measured at 0.75 / 0.05).
+- User tuned 2026-12-26: Bounce 0.824, Roll Drag 0.19, Lift 2.9, Squish 0.71 (defaults; the numbers below were measured at 0.75 / 0.05).
 - Sliders left: Radius, Weight, Bounce, Lift, Roll Drag. In the bowl: 138 of 150 aimed shots score (112 before), 0 of 850 reach the unseen stop, up to speed 80.
 
 ## What you see of it (2026-12-26, user: bounce animation on slopes / angled hits, choppy roll, trail by speed)

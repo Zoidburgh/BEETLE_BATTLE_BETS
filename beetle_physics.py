@@ -9050,6 +9050,33 @@ def terrain_feet_tilt(b):
     return None if fit is None else (fit[1], fit[2])
 
 
+def _least_tilt(rows):
+    """The smallest extra tilt (pitch, roll) that lifts EVERY point far enough. rows: (lift per radian of pitch, of roll, lift needed),
+    most demanding first. Exact, and it never jumps: two equal pincers rest on both, nose straight up. Lifting only the deepest point
+    leaned the stag left, then right, as the deepest one changed sides (turning on flat ground: up to 1.2 deg a step)."""
+    p = r = 0.0
+    for i, (a, c, need) in enumerate(rows):
+        if a * p + c * r >= need - 1e-9:
+            continue
+        # this one decides: go along the line where it just clears, as near to no tilt as the points before allow
+        s = a * a + c * c
+        p0, r0, dp, dr = a * need / s, c * need / s, -c / math.sqrt(s), a / math.sqrt(s)
+        lo, hi = -1e9, 1e9
+        for a2, c2, need2 in rows[:i]:
+            along, miss = a2 * dp + c2 * dr, need2 - (a2 * p0 + c2 * r0)
+            if along > 1e-9:
+                lo = max(lo, miss / along)
+            elif along < -1e-9:
+                hi = min(hi, miss / along)
+        t = min(max(0.0, lo), hi) if lo <= hi else (lo + hi) * 0.5    # (held from both sides: halfway)
+        # ground on opposite sides: no small tilt clears both (it asked for 29 deg for a hair), the body has to rise, which the
+        # clearance does. Never more than twice what the point alone needs = points up to 120 deg apart are still cleared
+        most = 1.732 * need / math.sqrt(s)
+        t = min(most, max(-most, t))
+        p, r = p0 + dp * t, r0 + dr * t
+    return p, r
+
+
 def horn_terrain_contact(b, rest_y):
     """TERRAIN: keep the horn out of the ground. Every horn segment's tip and
     midpoint is checked against the terrain AS IF the beetle rested at its slope
@@ -9112,6 +9139,7 @@ def horn_terrain_contact(b, rest_y):
     bjp = bjr = 0.0
     best_ang = 0.0
     btag = ''
+    rows = []
     for qx, qy, qz, tag in pts:
         ox = qx - b.x                     # yaw-only offsets from the body origin
         oz = qz - b.z
@@ -9144,6 +9172,7 @@ def horn_terrain_contact(b, rest_y):
         # a point near the pivot rises little per degree, so after rearing up enough
         # for the deep tip, the horn BASE was still in the slope (steep ramps)
         ang = pen_t / math.sqrt(jj)
+        rows.append((ang, jp, jr, pen_t))
         if ang > best_ang:
             best_ang = ang
             best, box, boz, btag = pen_t, t2x, fz, tag
@@ -9155,11 +9184,9 @@ def horn_terrain_contact(b, rest_y):
     capped = False
     if best > 0.0 and bjp * bjp + bjr * bjr > 1e-6:
         l2 = box * box + boz * boz
-        # the minimal EXTRA tilt (on top of the slope) that lifts that point by `best`
-        # (= best * (x, -z) / (x^2 + z^2) on flat ground, the old formula)
-        _jj = bjp * bjp + bjr * bjr
-        need_p = best * bjp / _jj
-        need_r = best * bjr / _jj
+        # the minimal EXTRA tilt (on top of the slope) that lifts every point that is too low
+        rows.sort(reverse=True)
+        need_p, need_r = _least_tilt([q[1:] for q in rows])
         # CAP THE REAR-UP, not the total tilt (2026-12-23): capping slope + rear-up
         # at 28 deg pulled a beetle on a steeper slope BELOW the slope (front + horn
         # into the climb) and fired the horn wall straight up it
@@ -24856,7 +24883,7 @@ def _squash_move(ball, dt):
     if abs(q[0]) < 1.0 and abs(q[1]) < speed:
         ball.squish = None
         return None
-    flat = 0.5 * (1.0 - math.exp(-(abs(q[0]) / 35.0) ** 1.5)) * physics_params.get("BALL_SQUASH", 1.0)    # hit 10: 7%, 20: 18, 40: 35, 80: 48
+    flat = 0.5 * (1.0 - math.exp(-(abs(q[0]) / 35.0) ** 1.5)) * physics_params.get("BALL_SQUASH", 0.71)    # hit 10: 7%, 20: 18, 40: 35, 80: 48
     along = max(0.35, 1.0 - flat) if q[0] > 0.0 else 1.0 + min(0.6, flat)
     return along, 1.0 / math.sqrt(along)
 
@@ -29919,6 +29946,7 @@ physics_params = {
     "BALL_WEIGHT": 0.3,  # new ball rule: weight, rhino = 1
     "BALL_HIT_BOUNCE": 0.824,  # new ball rule: how much of a hard hit bounces back, off anything (slow touches never do), 0..1
     "BALL_ROLL_DRAG": 0.19,  # new ball rule: rolling slows it by this share of gravity, 0 = never stops
+    "BALL_SQUASH": 0.71,  # how strongly a hit squeezes the ball (looks only)
     "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
     "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
@@ -38404,7 +38432,7 @@ try:
         elif _mb_ball.squash_timer > 0.0:
             _mb_ball.squash_timer = max(0.0, _mb_ball.squash_timer - frame_dt)
             _sq_t = 1.0 - _mb_ball.squash_timer / BALL_SQUASH_DURATION
-            _sq_a = _mb_ball.squash_amount * physics_params.get("BALL_SQUASH", 1.0)
+            _sq_a = _mb_ball.squash_amount * physics_params.get("BALL_SQUASH", 0.71)
             if _sq_t < 0.4:
                 _sq_k = _sq_t / 0.4
                 _sq_k = _sq_k * _sq_k * (3.0 - 2.0 * _sq_k)
@@ -42019,7 +42047,7 @@ try:
         physics_params["BALL_WEIGHT"] = window.GUI.slider_float("Ball: Weight (rhino = 1)", physics_params.get("BALL_WEIGHT", 0.3), 0.05, 2.0)
         physics_params["BALL_HIT_BOUNCE"] = window.GUI.slider_float("Ball: Bounce", physics_params.get("BALL_HIT_BOUNCE", 0.824), 0.0, 0.95)
         physics_params["BALL_HIT_LIFT"] = window.GUI.slider_float("Ball: Lift (1 real)", physics_params.get("BALL_HIT_LIFT", 1.0), 0.0, 5.0)
-        physics_params["BALL_SQUASH"] = window.GUI.slider_float("Ball: Squish (looks only)", physics_params.get("BALL_SQUASH", 1.0), 0.0, 2.0)
+        physics_params["BALL_SQUASH"] = window.GUI.slider_float("Ball: Squish (looks only)", physics_params.get("BALL_SQUASH", 0.71), 0.0, 2.0)
         physics_params["BALL_ROLL_DRAG"] = window.GUI.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.19), 0.0, 0.3)
         window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
