@@ -23883,7 +23883,8 @@ def _hit_glide_step(b, slot, before):
     push = abs(b.y - y0)
     if push > 1e-4:
         dy = b.y - py
-        pop = min(push, abs(dy) - max(abs(vy), abs(b.vy)) * PHYSICS_TIMESTEP) - drawn_now
+        # On another one's back it is lifted a whole voxel at a time (a tilting body clicks over to the next height): all of that glides
+        pop = min(push, abs(dy) - max(abs(vy), abs(b.vy)) * PHYSICS_TIMESTEP) - (0.0 if _on_a_back(b) else drawn_now)
         if pop > 0.0:
             g[1] -= math.copysign(pop, dy)
     m = math.sqrt(g[0] ** 2 + g[1] ** 2 + g[2] ** 2)

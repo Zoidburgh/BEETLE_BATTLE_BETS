@@ -67,7 +67,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       Simulator (Strength 2, Throw 4.2, Lift Tip 8), feet up / tilt: rhino butt 0 / 0 -> 1.0 / 23, side 0 / 0 -> 1.6 / 32. Stag + hercules butt 0 in that test, but the user CAN lift with them in play (angle, timing): fine, leave it.
       Also: stutter when turning into someone 21 -> 1-3% of steps; hits at Throw Height 3 throw higher than before (most 11 -> 19 voxels), watch for too strong.
 - [ ] On another beetle's back: small hops, about one voxel straight up (2-3% of steps). Cause: a tilting body's voxels click over to the next height. Easing it out (2026-12-27) made
-      fewer hops but looked jerkier on screen (it sinks in and comes up again), so not in. Next idea: a steady rest height instead of a push each step.
+      fewer hops but looked jerkier on screen (it sinks in and comes up again), so not in. Instead only the DRAWING glides the whole lift (`_hit_glide_step`, 2026-12-27): strong jerks
+      7.0 -> 3.4% of steps in a copy of the glide math, not yet run through the real function; confirm in play. Barely noticed by the user: good enough unless they say so.
 - [ ] Jitter when walking + turning into someone: FIXED 2026-12-27 in the simulator (`LEG_BEND` in `_move_apart`; user's idea: it is the legs), confirm in play. One leg voxel clicking over to the
       next grid place shoved both beetles; legs now give and ease apart, body and horn stay solid. Stutter 16 -> 5% (them), 11 -> 1.5% (you). `leg_bend_check.py`.
 
