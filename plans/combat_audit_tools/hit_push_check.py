@@ -1,15 +1,15 @@
 # S2 CHECK: beetle_hit against numbers worked out by hand. Made-up clean touches, one step, no grid.
-# Run from repo root: python plans/combat_audit_tools/hit_push_check.py
+# (tipping off here: it has its own check, hit_tip_check.py) Run from repo root: python plans/combat_audit_tools/hit_push_check.py
 import sys; sys.argv=['x','rhino']
 exec(open('plans/combat_audit_tools/hit_grid.py').read().split("if __name__=='__main__'")[0])
 hit=ns['beetle_hit']; w1=lambda t:ST[TID[t]]['weight']; pk=[0,0,0,5,0,0,0,0,1]
 def two(ta,rot=0.):
     a=mk(ta,0,0,rot,5); v=mk('rhino',0,0,0.,6); a.turn_input_rate=v.turn_input_rate=0.; return a,v
 def place(a,v,lx,lz,nx,nz,rot,face=0.):    # touch at attacker-local (lx,lz), victim's middle straight behind it along the push
-    R=lambda x,z:(x*math.cos(rot)-z*math.sin(rot),x*math.sin(rot)+z*math.cos(rot)); c=R(lx,lz); n=R(nx,nz); v.rotation=face; f=ns['_flat_spread'](v)[0]
+    R=lambda x,z:(x*math.cos(rot)-z*math.sin(rot),x*math.sin(rot)+z*math.cos(rot)); c=R(lx,lz); n=R(nx,nz); v.rotation=face; f=ns['_body_spread'](v)[0]
     v.x=c[0]-n[0]*4-f*math.cos(face); v.z=c[1]-n[1]*4-f*math.sin(face); return [c[0],a.y+2.,c[1],5,n[0],0.,n[1],0.]
 print('ONE CLEAN HIT on a standing rhino through its middle: rule against hand calculation (HIT_GRIP 0, no bounce)')
-P['HIT_GRIP']=0.; keep=P['RESTITUTION']; P['RESTITUTION']=0.; bad=0
+P['NEW_HIT_TIP']=0.; P['HIT_GRIP']=0.; keep=P['RESTITUTION']; P['RESTITUTION']=0.; bad=0
 for t in TID:
     X=np.vstack(GEO[t]); m=X.mean(0); k2=((X[:,0]-m[0])**2+(X[:,2]-m[2])**2).mean(); tip,butt=X[:,0].max(),X[:,0].min(); st=ST[TID[t]]; w=RS*st['turn']*1.3; fw=P['FORWARD_SPEED']*st['fwd']
     for nm,lx,(nx,nz),set_ in(('walk',tip,(-1,0),dict(vx=fw)),('full charge',tip,(-1,0),dict(vx=fw*(1+st['charge']))),('turn, tip',tip,(0,-1),dict(turn_input_rate=w)),('turn, butt',butt,(0,1),dict(turn_input_rate=w))):
@@ -32,7 +32,7 @@ for _ in range(500):               # mirrored left / right, slots swapped, never
         for b,o in((a,4),(v,7)): b.vx,b.vz,b.angular_velocity=vals[o]*15,vals[o+1]*15*mz,vals[o+2]*4*mz
         s=[6*vals[1],2.,6*vals[2]*mz,5,vals[10],0.,vals[11]*mz,.2]
         def E(b):
-            f,k=ns['_flat_spread'](b); c,z=math.cos(b.rotation)*f,math.sin(b.rotation)*f; return w1(b.horn_type)*((b.vx-z*b.angular_velocity)**2+(b.vz+c*b.angular_velocity)**2+k*b.angular_velocity**2)
+            f,_u,k=ns['_body_spread'](b)[:3]; c,z=math.cos(b.rotation)*f,math.sin(b.rotation)*f; return w1(b.horn_type)*((b.vx-z*b.angular_velocity)**2+(b.vz+c*b.angular_velocity)**2+k*b.angular_velocity**2)
         e0=E(a)+E(v)
         if swap: s[4],s[6]=-s[4],-s[6]; hit(v,a,P,pk,s)
         else: hit(a,v,P,pk,s)

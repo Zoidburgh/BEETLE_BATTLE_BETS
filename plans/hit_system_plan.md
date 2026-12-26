@@ -252,7 +252,14 @@ with the final function names and only `math` + game helpers, so it can be moved
   - Walking pushes less than today (2.2-2.9 against 3.5-4.1): the walker loses half its speed to the hit until it has footing (S5).
   - Attacker still slides about as far as today: also S5.
   - Hercules: same-way sweep adds nothing to his turn (2.8 against 3.2): he twists, and these touches are mostly on his body.
-- **S3** Tip (flat spin is in S2). **S4** Lift and throws. Match today's good throws (walk + scoop) for height first, then compare.
+- **S3** Tip (flat spin is in S2).
+  DONE 2026-12-26 (`hit_tip_check.py`). Tipping shares the same hit with push and spin (one sum, nothing counted twice). Above the middle = tips
+  away, below = slightly toward, same at every heading, sides ~3-6x easier than front / back. Grid: 82 of 381 wrong (S2: 80), pushes unchanged.
+  - A LEVEL hit hardly tips: full charge 0-2 deg (old up to 14). Beetles are low and wide. Today's rocking comes mostly from the hit pop's
+    upward throw, so look at it again after S4.
+  - Full charge throws 5-10 voxels, old 7-17. Footing (S5) first, then Hit Strength is the user's call.
+  - WATCH: a few hercules turn hits leave the victim tipped > 18 deg for up to 1.4 s (old: 0 there, it only slid). Goal is under 1 s.
+- **S4** Lift and throws. Match today's good throws (walk + scoop) for height first, then compare.
   AGREED WITH USER 2026-12-26: hercules' weak scoop is a bug (S1 notes): fixed in the new rule, the OLD system stays as it is. So do not match
   his 0.13: rhino (2.9) and stag (3.8) are the reference, his own number comes out of his real horn speed and weight. His stats were
   tuned around the broken scoop: tell the user he is probably the first one to re-tune.
