@@ -323,6 +323,12 @@ with the final function names and only `math` + game helpers, so it can be moved
   tilt 61 -> 21 deg, weak walking 27 -> 10%. Throw Height 3: 3 usual / 10 most, both in the air 0.8%, weak 12%. So the earlier Throw Height numbers above no longer hold.
 - Left: a victim flying up can still bump the lifter up (not multiplied). Tool: `hit_loop_check.py`.
 
+### Throw Height 3.5 + spawn wind (user 2026-12-26: lifts not high enough; spawn wind makes them go crazy, make it like the old knockback)
+- Throw Height default 2 -> 3.5. 9 mock fights: usual best throw 3, most 8 voxels, both in the air 1.0%, weak walking 14%.
+- Spawn wind (`_downwash_push_others`), new system only: `_wind_push`, one sideways push through the hit math (weight counts), no made-up lift or tipping torque. One number: SPAWN_WIND_PUSH 300.
+  Target = one old full charge hit (pushed 9 usual / 17 most, tilt 0 / 7). Wind before: tilt 57 usual / 93 most, 1.6 s off balance, pushed 6. Now: tilt 0, pushed 7 usual / 13 most.
+  Tool: `spawn_wind_check.py`. Old system: wind unchanged. Other hazards still use the old made-up tipping.
+
 ### For the tuning instructions later (user, 2026-12-26: wants as FEW sliders as possible)
 - Lift Tip exists because Tip alone trades lift for tipping (the touched spot gives way more). Explain that when giving tuning steps.
 - Tune first: Hit Strength, Throw Height, Lift Tip, Bracing. Leave alone unless something is wrong: Spin, Turn Slip (user likes turning), Tip, Swing Slowdown, Lift Hook.

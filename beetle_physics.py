@@ -3030,6 +3030,7 @@ DOWNWASH_PUSH_FORCE = 135.0       # Outward nudge on enemy
 DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
+SPAWN_WIND_PUSH = 300.0           # New hit system: a plain sideways push instead (no flip). ~8 voxels up close = one old full charge hit
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
 DOWNWASH_DUST_INTERVAL = 0.033    # ~30Hz spawn rate for continuous stream
 DOWNWASH_DUST_COUNT = 27          # Particles per burst (overlapping = continuous look)
@@ -23935,6 +23936,18 @@ def _hit_answer(q, dx, dy, dz, spin, tip):
             k_ * (pf * c - pk * s), k_ * (up + f * n - k * r), k_ * (pf * s + pk * c))
 
 
+def _wind_push(b, dx, dz, push, params):
+    """A step of wind on b toward (dx, dz) (length 1), answered like a hit: heavy ones move less,
+    it presses on the middle of the body (no flip), and the feet on the floor hold against it."""
+    q = _hit_side(b, _hit_weight(b), b.x, b.y + _body_spread(b)[1], b.z)
+    px, py, pz, _w, n, r = _hit_answer(q, dx * push, 0.0, dz * push, 0.0, params.get("NEW_HIT_TIP", 1.0))[:6]
+    b.vx += px
+    b.vy += py
+    b.vz += pz
+    b.pitch_velocity += n * q[2] + r * q[3]
+    b.roll_velocity += r * q[2] - n * q[3]
+
+
 def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0)):
     """Give both beetles their half of the hit (jx, jy, jz) (that way for the first, against it for the second).
     boost: how much of Throw Height / Lift Tip each one gets, see _lift_boost."""
@@ -28910,7 +28923,7 @@ physics_params = {
     "NEW_HIT_SPIN": 1.0,      # new rule: how much off-center hits turn
     "NEW_TURN_SLIP": 0.99,    # new rule: spin kept per step after a real hit / in the air (0.65 = normal foot grip, 0.99 = like KNOCK_SLIDE)
     "NEW_HIT_TIP": 1.0,       # new rule: how much hits tip
-    "NEW_THROW_HEIGHT": 2.0,  # new rule: times the UP speed a hit gives, 1 = pure physics (a small hop)
+    "NEW_THROW_HEIGHT": 3.5,  # new rule: times the UP speed a hit gives, 1 = pure physics (a small hop)
     "NEW_LIFT_TIP": 3.0,      # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
     "NEW_HOOK": 1.0,          # new rule: how well a rising horn pressed into a butt / side / front holds and lifts it (0 = only from under)
     "NEW_UNDER": 0.3,         # new rule: how much of the touch direction must be up to count as under (0.3 = 17 deg)
@@ -33637,6 +33650,10 @@ try:
                         falloff = 1.0
                     else:
                         falloff = 1.0 - dist_o / DOWNWASH_RADIUS
+                    if _new_hits_on():       # a shove like a hit, not a flip
+                        _wind_push(ob, dx_o / dist_o, dz_o / dist_o,
+                                   SPAWN_WIND_PUSH * strength * falloff * PHYSICS_TIMESTEP, physics_params)
+                        continue
                     push_mag = DOWNWASH_PUSH_FORCE * strength * falloff * PHYSICS_TIMESTEP
                     ob.vx += (dx_o / dist_o) * push_mag
                     ob.vz += (dz_o / dist_o) * push_mag
