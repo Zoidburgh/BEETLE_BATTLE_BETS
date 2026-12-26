@@ -281,7 +281,15 @@ with the final function names and only `math` + game helpers, so it can be moved
     New: center up 1-2, feet ~1, tilt 5-8 deg, 0.6-0.8 s. Throw Height 3: rhino feet 4, stag 2, Hercules 4 (uneven, one case 9, one 0).
   - Full grid with carry but WITHOUT floor push: 90/381 wrong (S3: 82), extra ones mostly rhino / Hercules scoops. NOT run yet with floor push.
   - Full charges with floor push: stag face to face 7.5 (was 2.5), others 5-11; victims do not tip at all (old up to 14 deg).
-  - OPEN, user's choice: should a good scoop flip them, or send them flying?
+  - DECIDED (user, 2026-12-26): a good scoop sends them FLYING (feet clearly up, land mostly level), no flip on end. Loss of walking stays physical
+    (off the floor / tipped), no stun timer.
+  - MOCK FIGHTS (`hit_chase.py`, user's point: they charge, turn, lift and chase all at once). 18 fights of 8 s, simple drivers, flat endless floor:
+    | | usual best / most feet height | weak or no walking | longest in a row usual / worst | touching | top speed | overlap usual / most |
+    | old | 4 / 9 | 25% | 1.4 / 2.2 s | 13% | 111 | 5 / 11 |
+    | new | 1 / 2 | 2% | 0.1 / 0.4 s | 48% | 33 | 10 / 17 |
+    | new, Throw Height 3 | 6 / 12 | 27% | 1.5 / 4.7 s | 43% | 35 | 8 / 17 |
+    So: Throw Height 3 for every upward hit JUGGLES when they keep chasing (it multiplies every step of a long touch). Not the answer as it is.
+    New also stays in touch far longer and overlaps more than old: look at that in S5.
 - **S5** Footing and swing slowdown. Print the charge / spin table per type again.
 - **S6** (Atlas: the old code gives a touch > 1.5 off his center line no lift; with the horn swung sideways that is probably his moving horn,
   same mistake as hercules, not measured yet.) Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
