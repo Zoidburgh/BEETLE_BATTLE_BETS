@@ -6443,6 +6443,38 @@ def tick_blast_waves(dt):
             blast_waves.remove(_w)
 
 
+# A blast on the new hit rule, right at the bomb: push away and up (speed of a rhino), and how much of a plain push's tipping / turning
+BLAST_HIT = (78.0, 32.0, 1.0, 0.5)      # (as far and as much tilt as the old blast, plans/combat_audit_tools/blast_check.py)
+BLAST_BALL = (60.0, 50.0)      # the same for a ball of weight 0.3
+
+
+def _blast_hit(b, bx, by, bz, f, vert, size, params):
+    """The wave pushes the side of b that faces the blast, away from it and up: one hit like any other (_hit_apply), so weight, turning,
+    tipping and sliding come out of it. f = strength here 0..1, vert = b above (+1) / below (-1) the blast, size = 1 for the bomb."""
+    lift = 1.0 + (0.8 if vert > 0.0 else 1.6) * vert           # above it: thrown higher, right below: pressed down
+    if b.horn_type == "ball":
+        dx, dz = b.x - bx, b.z - bz
+        d = max(0.5, math.hypot(dx, dz))
+        k = f * math.sqrt(size) * 0.3 / _ball_facts(b, params)[0]      # (root: a mine is meant to send a ball or the bomb flying)
+        b.vx, b.vz, b.vy = b.vx + dx / d * BLAST_BALL[0] * k, b.vz + dz / d * BLAST_BALL[0] * k, b.vy + BLAST_BALL[1] * lift * k
+        b.on_ground = False
+        _ball_squash(b, (dx / d, 0.0, dz / d), BLAST_BALL[0] * k)
+        return
+    v = _placed_voxels(b, True)
+    d = np.sqrt(((v - (bx, by, bz)) ** 2).sum(1))
+    w = np.exp((d.min() - d) / 3.0)                             # (the near side, not one voxel)
+    x, y, z = (float(q) for q in (w[:, None] * v).sum(0) / w.sum())
+    dx, dz = x - bx, z - bz
+    d = math.hypot(dx, dz)
+    if d < 2.0:                                                 # on top of it: from the middle, there is no side
+        dx, dz = b.x - bx + 1e-3 * math.cos(b.rotation), b.z - bz + 1e-3 * math.sin(b.rotation)
+        d = math.hypot(dx, dz)
+    push, up, tip, spin = BLAST_HIT
+    push, up, m = push * f * size, up * f * size * lift, _ground_frame(b)
+    q = _hit_side(b, _hit_weight(b), x, y, z, 0.0, m)
+    _hit_apply(None, q, *(-p for p in _into(m, dx / d * push, up, dz / d * push)), spin, tip, params, boost=(0.0, 0.0))
+
+
 def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove, edge_floor=0.0, only=None):
     """SHARED comedy-blast physics (bomb + mines): quadratic falloff, vertical
     geometry (above = launched, under an airburst = slammed down), beetle
@@ -6465,6 +6497,10 @@ def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove, edge_flo
             dir_x, dir_z = ddx / _dh, ddz / _dh
         else:
             dir_x, dir_z = math.cos(_t.rotation), math.sin(_t.rotation)
+        if _new_hits_on() if _t.horn_type != "ball" else _new_ball_on():
+            # (above or below it: seen from the ground the bomb lies on, not from its middle, that pressed everyone down)
+            _blast_hit(_t, bx, by, bz, falloff, max(-1.0, min(1.0, (ddy + BOMB_RADIUS) / max(_d, 0.5))), push / BOMB_BLAST_PUSH, physics_params)
+            continue
         _hw = hazard_weight(_t)
         _push_applied = push * falloff / _hw
         _t.vx += dir_x * _push_applied

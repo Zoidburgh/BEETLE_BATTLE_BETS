@@ -34,6 +34,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] BOMB on the ball's physics (B6, 2026-12-27), confirm in play: same flight, floor, beetle, ball and shot rules, own numbers in `BOMB_KIND` (weight 0.6 = 2 balls, bounce 0.25, lift 2, roll
       drag 0.4), radius 5 (`BOMB_RADIUS`) and a bigger portal. Same throw as before but a bit slower (normal gravity). Balls of different weight share a hit by weight. `bomb_ball_check.py`.
       Not checked: BALL BOWL with the bomb, sloped arenas (it rests as on flat ground there, as before), a mine or geyser throwing it, old BALL arena (bomb is 4 there, one shared shape).
+- [ ] EXPLOSIONS (bomb + mines) on the new hit rule (2026-12-27), confirm in play: one push on the side that faces the blast (`_blast_hit`, BLAST_HIT / BLAST_BALL), so it turns you and ball weight
+      counts; no separate shove afterwards. Beetles go as far as before. A blast on the floor no longer presses you down. `blast_check.py`, `blast_ball_check.py`. Comet, UFO, geyser: still old.
 - [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).
