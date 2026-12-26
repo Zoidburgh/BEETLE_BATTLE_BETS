@@ -95,7 +95,7 @@ Ball Weight, Ball Bounce, Ball Lift, (Ball Grip only if needed). About a dozen o
   - No grid check and no redraw of the ball between steps any more; a touch costs ~0.5 ms, worst ~3 (measured outside the game).
   - First play-test (user, 2026-12-26): "normal physics and collision pretty good", but the ball spun like crazy. The spin itself was right; the drawing went through a flip between two
     steps (angle helper returns 0..360) and the renderer's leftover turn ran the wrong way. Fixed, `ball_drawn_spin.py` checks what is SHOWN, not only the end of a step.
-  - B4b started: `ball_r` in the arena (`_set_ball_size`); BALL BOWL has radius 6 to try (user: "up 2 radius just to see"), old arena + bomb stay at 4. Still to do: weight, bounce, look.
+  - B4b started: `ball_r` in the arena (`_set_ball_size`); BALL BOWL has radius 5 (user, after trying 6), old arena + bomb stay at 4. Still to do: weight, bounce, look.
   - Two beetles on one ball are still worked out one after the other.
 - B6 Bomb (still on the old rule), edges, slopes, bots with 4 beetles. Then with the rest: online, delete the old ball rules.
 

@@ -9500,7 +9500,10 @@ def init_ball_cache(radius: float):
 
 def _set_ball_size(arena):
     """Every arena can have its own ball: ball_r in its ARENAS entry, 4 where it says nothing. All balls share one shape."""
-    r = float(simulation.ARENAS.get(arena, {}).get('ball_r', 4.0))
+    _resize_ball(float(simulation.ARENAS.get(arena, {}).get('ball_r', 4.0)))
+
+
+def _resize_ball(r):
     if r == beetle_ball.radius:
         return
     for b in balls:                          # take the old ones out of the grid with the old shape
@@ -13212,7 +13215,7 @@ def _ball_on_bowl(ball, params):
     back = params["BALL_GROUND_BOUNCE"] * lively
     # rolling drag every step, bounce grip only on a real bounce
     keep = params.get("BOWL_BALL_ROLL", 0.99) / max(0.01, params["BALL_ROLLING_FRICTION"]) if edge is None else 1.0
-    keep = min(1.0, keep) * (1.0 - (1.0 - params.get("BALL_BOUNCE_GRIP", 0.899)) * lively)
+    keep = min(1.0 / 0.99, keep) * (1.0 - (1.0 - params.get("BALL_BOUNCE_GRIP", 0.899)) * lively)
     ball.vx = (ball.vx - vn * nx) * keep - vn * back * nx
     ball.vy = (ball.vy - vn * ny) * keep - vn * back * ny
     ball.vz = (ball.vz - vn * nz) * keep - vn * back * nz
@@ -41360,22 +41363,7 @@ try:
                     # v7: guests mirror the live count (options carry it)
                     if network_manager and network_manager.is_host and game_state == GAME_STATE_ONLINE_PLAY:
                         network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
-                new_ball_radius = window.GUI.slider_int("Ball Radius", int(beetle_ball.radius), 3, 10)
-                if new_ball_radius != int(beetle_ball.radius):
-                    # Clear the OLD stamped ball with the OLD cache FIRST —
-                    # init_ball_cache resets ball_last_rendered, which made
-                    # the next render skip its clear pass and orphan the old-
-                    # radius ball in the voxel grid (ghost shell artifacts +
-                    # phantom collisions). UI-frame only, scalar reads fine
-                    if ball_last_rendered[0] == 1:
-                        try:
-                            clear_ball_fast(ball_last_grid_x[0], ball_last_grid_y[0],
-                                            ball_last_grid_z[0], ball_cache_size[None])
-                        except Exception:
-                            pass
-                        ball_last_rendered[0] = 0
-                    beetle_ball.radius = float(new_ball_radius)
-                    init_ball_cache(beetle_ball.radius)
+                window.GUI.text("(radius, weight, bounce, lift, roll, gravity: BEETLE TUNING window)")
                 window.GUI.text(f"Ball Position: ({beetle_ball.x:.1f}, {beetle_ball.y:.1f}, {beetle_ball.z:.1f})")
                 window.GUI.text(f"Ball Velocity: ({beetle_ball.vx:.1f}, {beetle_ball.vy:.1f}, {beetle_ball.vz:.1f})")
 
@@ -41393,9 +41381,6 @@ try:
                 new_friction = window.GUI.slider_float("Rolling Friction", physics_params["BALL_ROLLING_FRICTION"], 0.80, 0.99)
                 if new_friction != physics_params["BALL_ROLLING_FRICTION"]:
                     physics_params["BALL_ROLLING_FRICTION"] = new_friction
-                new_ground_bounce = window.GUI.slider_float("Ground Bounce", physics_params["BALL_GROUND_BOUNCE"], 0.0, 0.95)
-                if new_ground_bounce != physics_params["BALL_GROUND_BOUNCE"]:
-                    physics_params["BALL_GROUND_BOUNCE"] = new_ground_bounce
                 # Horizontal slow-down: per-tick air drag + per-bounce grip scrub
                 physics_params["BALL_AIR_DRAG"] = window.GUI.slider_float("Air Drag", physics_params.get("BALL_AIR_DRAG", 0.99), 0.97, 1.0)
                 physics_params["BALL_BOUNCE_GRIP"] = window.GUI.slider_float("Bounce Grip", physics_params.get("BALL_BOUNCE_GRIP", 0.899), 0.5, 1.0)
@@ -41435,7 +41420,6 @@ try:
                 # Arena rim (bowl band) feel: restitution for fast shots
                 # into the band (0 = old soft ooze), and how much speed the
                 # ball keeps on the ice (higher = rides the ramp farther)
-                physics_params["BOWL_BALL_ROLL"] = window.GUI.slider_float("Bowl Ball Roll", physics_params.get("BOWL_BALL_ROLL", 0.99), 0.85, 0.99)
                 physics_params["BALL_RIM_BOUNCE"] = window.GUI.slider_float("Rim Bounce", physics_params.get("BALL_RIM_BOUNCE", 0.21), 0.0, 0.9)
                 # Dead-corner fixes 2026-07-18 (0 = old dead-stop behavior)
                 physics_params["GOAL_EDGE_BOUNCE"] = window.GUI.slider_float("Goal Edge Bounce", physics_params.get("GOAL_EDGE_BOUNCE", 0.3), 0.0, 0.8)
@@ -41479,9 +41463,6 @@ try:
                 new_torque = window.GUI.slider_float("Torque Strength", physics_params["BALL_TORQUE_STRENGTH"], 0.0, 10.0)
                 if new_torque != physics_params["BALL_TORQUE_STRENGTH"]:
                     physics_params["BALL_TORQUE_STRENGTH"] = new_torque
-                new_grav = window.GUI.slider_float("Gravity Multiplier", physics_params["BALL_GRAVITY_MULTIPLIER"], 1.0, 5.0)
-                if new_grav != physics_params["BALL_GRAVITY_MULTIPLIER"]:
-                    physics_params["BALL_GRAVITY_MULTIPLIER"] = new_grav
 
                 window.GUI.text("")
                 window.GUI.text("--- Ball Feel (Mass/Spin) ---")
@@ -41748,11 +41729,17 @@ try:
         rebuild_horn_limit_tables()  # Apply range edits to the physics lookup tables
 
         window.GUI.text("")
-        window.GUI.text("--- BALL SYSTEM (beetle vs ball, live, not online) ---")
+        window.GUI.text("--- BALL (live; new system not online) ---")
         physics_params["BALL_SYSTEM"] = window.GUI.slider_int("BALL SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("BALL_SYSTEM", 0)), 0, 1)
+        if beetle_ball.active:
+            _resize_ball(float(window.GUI.slider_int("Ball: Radius", int(beetle_ball.radius), 3, 10)))
         physics_params["BALL_WEIGHT"] = window.GUI.slider_float("Ball: Weight (rhino = 1)", physics_params.get("BALL_WEIGHT", 0.3), 0.05, 2.0)
         physics_params["BALL_HIT_BOUNCE"] = window.GUI.slider_float("Ball: Bounce off beetles", physics_params.get("BALL_HIT_BOUNCE", 0.6), 0.0, 1.0)
         physics_params["BALL_HIT_LIFT"] = window.GUI.slider_float("Ball: Lift (1 real)", physics_params.get("BALL_HIT_LIFT", 1.0), 0.0, 5.0)
+        physics_params["BALL_HIT_GRIP"] = window.GUI.slider_float("Ball: Grip on beetles", physics_params.get("BALL_HIT_GRIP", 0.5), 0.0, 1.0)
+        physics_params["BALL_GROUND_BOUNCE"] = window.GUI.slider_float("Ball: Bounce off floor", physics_params["BALL_GROUND_BOUNCE"], 0.0, 0.95)
+        physics_params["BOWL_BALL_ROLL"] = window.GUI.slider_float("Ball: Roll in bowl (1 forever)", physics_params.get("BOWL_BALL_ROLL", 0.99), 0.95, 1.0)
+        physics_params["BALL_GRAVITY_MULTIPLIER"] = window.GUI.slider_float("Ball: Gravity", physics_params["BALL_GRAVITY_MULTIPLIER"], 1.0, 5.0)
         window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)

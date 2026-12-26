@@ -14,7 +14,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 
 ## 2. Next builds
 - [ ] Ball on the new hit system: B0-B5 built 2026-12-26 (BALL SYSTEM slider, default on for now), NOT play-tested. To try: every type, 3-4 beetles on one ball, claws, ball on a back, 3 balls.
-- [ ] Ball size: BALL BOWL tries radius 6 (`ball_r`), old BALL arena still 4. User decides after playing.
+- [ ] Ball size: BALL BOWL has radius 5 (`ball_r`, user tried 6), old BALL arena still 4.
+- [ ] Ball rolling on slopes is not calibrated: it speeds up like a sliding block; a real solid ball has 5/7 of that (part goes into spin). Ask the user before changing.
 - [ ] B4b ball's numbers from the arena (size, weight, bounce, look), B6 bomb onto the new ball rule.
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
