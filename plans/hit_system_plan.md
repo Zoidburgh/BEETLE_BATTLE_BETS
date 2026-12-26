@@ -290,6 +290,11 @@ with the final function names and only `math` + game helpers, so it can be moved
     | new, Throw Height 3 | 6 / 12 | 27% | 1.5 / 4.7 s | 43% | 35 | 8 / 17 |
     So: Throw Height 3 for every upward hit JUGGLES when they keep chasing (it multiplies every step of a long touch). Not the answer as it is.
     New also stays in touch far longer and overlaps more than old: look at that in S5.
+  - Mock fights by Throw Height (usual best / most feet height; longest weak walking usual / worst; fights with > 1.5 s): 1.5: 1.5 / 4; 0.2 / 1.2 s; 0 of 18.
+    2: 3 / 11; 0.7 / 3.0 s; 3 of 18. 2.5: 3 / 11; 0.8 / 3.2 s; 4 of 18. Start value 2. User: long juggles are acceptable at times, so NO juggle limit.
+  - IN THE GAME EARLY (user, 2026-12-26: "lets set it up so i can actually test what we have"), before S5-S7: G1 done, slider HIT SYSTEM in BEETLE
+    TUNING, default 0 = old. The rule now lives ONLY in beetle_physics.py (hit_rule.py is gone, the test tools use the game's copy).
+    Off online (`_new_hits_on`). beetle_collision itself is unchanged. Not in the new rule yet: back landing, swing slowdown in contact, footing.
 - **S5** Footing and swing slowdown. Print the charge / spin table per type again.
 - **S6** (Atlas: the old code gives a touch > 1.5 off his center line no lift; with the horn swung sideways that is probably his moving horn,
   same mistake as hercules, not measured yet.) Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,

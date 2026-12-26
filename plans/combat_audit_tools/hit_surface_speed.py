@@ -1,9 +1,8 @@
-# S1 CHECK: _surface_speed (hit_rule.py) against how far the drawn voxels really move in one step, all 8 types.
+# S1 CHECK: _surface_speed (beetle_physics.py) against how far the drawn voxels really move in one step, all 8 types.
 # The reference is not a copy: it is place_animated_beetle's own source, cut out of beetle_physics.py and run without
 # its rounding to whole voxels. Run from repo root: python plans/combat_audit_tools/hit_surface_speed.py
 import os,sys,copy,warnings; warnings.filterwarnings('ignore')
 exec(open('plans/combat_audit_tools/shape_audit.py').read().split("if __name__")[0].replace("os.path.abspath(__file__)","'plans/combat_audit_tools/x'"))
-exec(compile(open('plans/combat_audit_tools/hit_rule.py').read(),'hit_rule.py','exec'),ns)
 P=ns['physics_params']; ST=ns['BEETLE_TYPE_STATS']; DT=1/60; TID={n:i for i,n in enumerate(NAMES)}
 SA,SP=ns['SPRAY_AIM_MAX'],ns['SPIDER_AIM_MAX']; YO=ns.get('RENDER_Y_OFFSET',0.)
 # ---- the drawing itself

@@ -4,7 +4,6 @@ import sys; RULES=[r for w in sys.argv[1:] for r in {'old':[0],'new':[1],'both':
 WHO=[w for w in sys.argv[1:] if w not in('old','new','both')] or ['rhino','stag','hercules']; HIT_SYSTEM=RULES[0]
 exec(open('plans/combat_audit_tools/hit_sweep.py').read().split("if __name__")[0])
 import time as T0
-exec(compile(open('plans/combat_audit_tools/hit_rule.py').read(),'hit_rule.py','exec'),ns)   # new rule, inside the game's namespace
 RS=ns['ROTATION_SPEED']; MF=120.
 def surf(a,cp,vx,vz,w):   # real velocity (x,z,y) of a's surface at cp: the checked S1 measure (its own copy tilted hercules' fixed horn)
     u=ns['_surface_speed'](a,*cp); return u[0],u[2],u[1]
