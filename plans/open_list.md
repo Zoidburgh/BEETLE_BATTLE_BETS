@@ -1,6 +1,20 @@
 # OPEN LIST: everything skipped, postponed or promised (started 2026-12-26)
 One place so nothing gets lost. Tick off or delete when done. Details: `hit_system_plan.md`, `ball_hit_plan.md`, `terrain_arenas_plan.md`.
 
+## 0. ROUGH ORDER (agreed with user 2026-12-26; a guide, can change any time)
+1. **Finish beetle physics:** butt / side lifts weak (start here), jitter when walking + turning into someone, small jumps on another's back,
+   giraffe neck pinching the ball, horn rear-up on steep slopes. (Details in 1, 2, 4.)
+2. **Skipped checks** (section 3): simulator first, user plays only where feel matters. Bomb onto the new ball physics (B6).
+3. **User's tuning pass** (section 5), mostly 1v1 so low fps doesn't blur the feel. Claude gives a short list of the few sliders that matter.
+4. **Remove the old hit rules** once the user is sure.
+5. **Optimize**, old vs new must give the same hits. Start: beetle-on-beetle hits (`bc_response`: 3.1 ms average, 6-15 ms in most of the slowest frames),
+   then drawing, then the slow full rebuild. Baseline: perf_20261226_213524_4p (BALL BOWL, 4 rhinos, 3 balls): 45 fps, ~24.5 ms a frame,
+   physics 7.5, scene 7.1, present 3.0, beetles 2.5, gui 1.8. 60 fps = save ~8 ms. If fps gets in the way of tuning, do the hit speedup before 3.
+6. **Wider world**, sideways only: 128 -> 192 (idea, not decided). Fixes the ladybug being cut off in BALL BOWL (only the middle 124 is drawn, the bowl uses ~116).
+   Work: 128 and its middle 64 are written into several hundred places, each needs checking. Forces a full rebuild, so fix the slow one first.
+7. **One big test arena** with 4 players, check fps.
+8. **6 players / 3v3:** colliding pairs 6 -> 15; colors, spawns, lives, menus, camera, online are built for 4. Local with bots first, online last.
+
 ## 1. User is testing now
 - [ ] BALL BOWL: look, goals, camera (3rd person not checked), goal holes (beetles fall in: yes, user; made 50% bigger 2026-12-26), beetles near the top edge,
       Bowl Ball Roll. Never run in the real game by Claude, only simulator + offline pictures.
