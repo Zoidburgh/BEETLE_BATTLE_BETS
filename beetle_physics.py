@@ -9478,7 +9478,6 @@ def init_ball_cache(radius: float):
     EACH, ~2000 of them) cost ~50ms — in combat mode this ran at the FIRST
     BOMB LAUNCH and was half of the portal lag spike."""
     r_int = int(radius) + 1
-    stripe_width = 2.0  # Same as render_ball
     _xs, _ys, _zs, _st = [], [], [], []
     for dx in range(-r_int, r_int + 1):
         for dy in range(-r_int, r_int + 1):
@@ -9487,8 +9486,8 @@ def init_ball_cache(radius: float):
                     _xs.append(dx)
                     _ys.append(dy)
                     _zs.append(dz)
-                    # Pre-compute stripe based on x position (default orientation)
-                    _st.append(1 if abs(dx) <= stripe_width else 0)
+                    # Stripes of the ball while it assembles: the two crossed ones, as in restamp_ball
+                    _st.append(1 if abs(dx) <= 1 or abs(dz) <= 1 else 0)
     idx = len(_xs)
     _pad = MAX_BALL_VOXELS - idx
     ball_cache_x.from_numpy(np.array(_xs + [0] * _pad, dtype=np.int32))
@@ -15253,7 +15252,7 @@ def render_ball_fast(grid_x: ti.i32, grid_y: ti.i32, grid_z: ti.i32,
 def restamp_ball(a: ti.types.ndarray()):
     """clear_ball_fast + render_ball_fast + the last-position fields in one launch on one thread
     (2 launches and 9 single field accesses cost far more than the ~260 voxels).
-    a: ball index, grid x, y, z, body id, yaw, pitch, roll."""
+    a: ball index, grid x, y, z, body id, yaw, pitch, roll, 1 = crossed stripes (lying straight: yaw, pitch 0)."""
     b = int(a[0])
     g = ti.Vector([int(a[1]), int(a[2]), int(a[3])])
     body_id = int(a[4])
@@ -15278,7 +15277,10 @@ def restamp_ball(a: ti.types.ndarray()):
             if simulation.voxel_type[v] == 0:  # Only set if empty
                 temp_x = float(dx) * cos_yaw - float(dz) * sin_yaw
                 stripe_x = temp_x * cos_pitch - float(dy) * sin_pitch
-                simulation.voxel_type[v] = body_id + 1 if ti.abs(stripe_x) <= 2.0 else body_id
+                striped = ti.abs(stripe_x) <= 2.0
+                if a[8] > 0.5:               # new ball: two thinner stripes that cross, so a roll shows in every direction
+                    striped = ti.abs(dx) <= 1 or ti.abs(dz) <= 1
+                simulation.voxel_type[v] = body_id + 1 if striped else body_id
     ball_last_grid_x[b], ball_last_grid_y[b], ball_last_grid_z[b] = g[0], g[1], g[2]
     ball_last_rendered[b] = 1
 
@@ -15307,7 +15309,7 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
         # Repainting the stripe on voxels that stand still made it hop from voxel to voxel (~11 deg each)
         renderer.owner_rot_residual_np[_slot] = pose
         renderer.owner_rot_pivot_np[_slot] = (float(grid_x) - 64.0, float(grid_y), float(grid_z) - 64.0)
-        restamp_ball(np.array([_bi, grid_x, grid_y, grid_z, ball.color, 0.0, 0.0, 0.0], dtype=np.float32))
+        restamp_ball(np.array([_bi, grid_x, grid_y, grid_z, ball.color, 0.0, 0.0, 0.0, 1.0], dtype=np.float32))
         return
 
     # Rotation-residual smoothing: stamp the ball at quantized spin angles
@@ -15322,7 +15324,7 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
     renderer.owner_rot_pivot_np[_slot] = (float(grid_x) - 64.0, float(grid_y), float(grid_z) - 64.0)
     rotation, pitch, roll = _rq, _pq, _lq
 
-    restamp_ball(np.array([_bi, grid_x, grid_y, grid_z, ball.color, rotation, pitch, roll], dtype=np.float32))
+    restamp_ball(np.array([_bi, grid_x, grid_y, grid_z, ball.color, rotation, pitch, roll, 0.0], dtype=np.float32))
 
 def check_ball_beetle_collision(beetle_x, beetle_y, beetle_z, beetle_vx, beetle_vz):
     """Check if ball collides with beetle using voxel-perfect detection and apply impulse"""
@@ -30351,7 +30353,7 @@ spawn_ball_roll_dust(0.0, -100.0, 0.0, 10.0, 0.0, 4.0)
 render_ball_fast(64, 2, 64, 0.0, 0.0, 0.0, 0, simulation.BALL)
 clear_ball_fast(64, 2, 64, 0, simulation.BALL)
 _lr = ball_last_rendered[3]
-restamp_ball(np.array([3, 64, -500, 64, simulation.BALL, 0.0, 0.0, 0.0], dtype=np.float32))   # off the grid
+restamp_ball(np.array([3, 64, -500, 64, simulation.BALL, 0.0, 0.0, 0.0, 0.0], dtype=np.float32))   # off the grid
 ball_last_rendered[3] = _lr
 boot_mark("  P2a death/ball explosions + ball stamp")
 # Round 2 (2026-12-16, spike log frame 673: physics +73.7ms / ball_render

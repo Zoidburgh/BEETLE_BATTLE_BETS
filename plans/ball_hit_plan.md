@@ -60,6 +60,7 @@ Replaces "rolling, air drag, ball gravity, floor bounce, ball vs ball stay as th
 
 ## What you see of it (2026-12-26, user: bounce animation on slopes / angled hits, choppy roll, trail by speed)
 - Roll: the ball is stamped lying one way and the renderer turns all its voxels (`ball.turn` quaternion, `_ball_pose`). Before, the stripe was repainted on voxels standing still.
+- Two crossed stripes 3 wide (user; was one, 5 wide; same share of dark), so a roll shows in every direction. Bomb and old ball keep the single one.
 - Squash: `_ball_squash`, one look for ground / beetles / balls: along the real push direction, size from the impact speed (10 = none .. 50 = full 0.44).
   `_squash_place`: the hit side stays put, no bulge into the ground.
 - Roll dust: thrown back / sideways / up by speed (was the same at any speed), starts where the ball touches the slope (was at flat floor height, buried on the curve).
