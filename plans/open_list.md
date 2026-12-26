@@ -21,6 +21,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] Edge, tipping (logs 2026-12-26 22:32 / 22:33), confirm in play: (1) SPAZZING = the floor lifted a tipped beetle onto its end hanging beside the board (y 1.8 -> 16 in 2 steps):
       now it holds only parts above the board (`_hangs_below`), tipped over 40 deg with an end hanging = keeps falling. (2) WHIPLASH for the one next to it: the edge's made-up
       tipping speed no longer counts as a swing in hits (`_made_up_speed`), and the tipping one makes the room. Terrain arenas: (1) had its own check already, (2) applies too.
+- [ ] Venom / bombardier (user 2026-12-27: some venom hits knock way further), confirm in play: the long slide (KNOCK_SLIDE) and spin (Turn Slip) now belong to real hits only
+      (`slip_timer`). Weapons and hazards opened the same window without a direction, so they slid along the victim's LAST hit, 2-3 x too far. Venom spin +50% (user), bombardier spin
+      about the same, shots landing beside the head / butt now turn them a little. `splash_turn_check.py`. Bombs, geysers, comets: same slide fix, not measured.
 - [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).

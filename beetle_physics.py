@@ -3741,8 +3741,10 @@ class Beetle:
             # ALONG THE HIT keeps sliding; sideways grip and its own steering
             # against the slide work as always. Grinds and bumps never open it
             _ksl = physics_params.get("KNOCK_SLIDE", 0.99)
+            # (slip_timer: set together with knock_dir, by real hits only. Venom, spray and hazards open the
+            # knockback window too but have no knock_dir: they slid along whatever hit came last, 2 x as far)
             if (self.horn_type != "ball" and self.on_ground and _ksl > linear_friction
-                    and getattr(self, 'knockback_timer', 0.0) > 0.0):
+                    and getattr(self, 'slip_timer', 0.0) > 0.0):
                 _kdx, _kdz = getattr(self, 'knock_dir', (0.0, 0.0))
                 _kal = self.vx * _kdx + self.vz * _kdz   # already after normal friction
                 if _kal > 0.0:
@@ -3771,7 +3773,7 @@ class Beetle:
         if self.horn_type == "ball":
             ball_angular_friction = physics_params.get("BALL_ANGULAR_FRICTION", 0.98)
             self.angular_velocity *= ball_angular_friction
-        elif _new_hits_on() and (self.airborne_h or getattr(self, 'knockback_timer', 0.0) > 0.0):
+        elif _new_hits_on() and (self.airborne_h or getattr(self, 'slip_timer', 0.0) > 0.0):
             # new hit rule: feet that slip after a real hit (KNOCK SLIDE) or hang in the air cannot
             # stop the spin either; the normal grip ate 35% of it per step
             self.angular_velocity *= physics_params.get("NEW_TURN_SLIP", 0.99)
@@ -3929,6 +3931,7 @@ class Beetle:
             # steps. Timer set only by collision impulses > 6 u/s; normal
             # rules resume on expiry (or the window just runs out mid-air)
             _kt = getattr(self, 'knockback_timer', 0.0)
+            self.slip_timer = max(0.0, getattr(self, 'slip_timer', 0.0) - dt)
             if _kt > 0.0:
                 self.knockback_timer = _kt - dt
                 # Per-hit ceiling (set at the impulse site): tracks the
@@ -5778,8 +5781,8 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         tip_mag = VENOM_FLIP_STRENGTH * leverage_mult * height_mult * VENOM_HIT_MULT
         _tip_away(target_beetle, push_dir_x, push_dir_z, tip_mag, physics_params.get("VENOM_TIP", 1.0))
 
-        # Moderate yaw spin for off-center hits (unchanged flavor)
-        yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * leverage_mult * 0.8 * VENOM_HIT_MULT
+        # Moderate yaw spin for off-center hits (0.8 -> 1.2, user 2026-12-27: a bit more spin, +50%)
+        yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * leverage_mult * 1.2 * VENOM_HIT_MULT
         target_beetle.angular_velocity += yaw_torque / target_beetle.moment_of_inertia
 
         # STAGGER WINDOW: tilt-speed cap raised + knockback carry (see VENOM_STAGGER_TIME)
@@ -5808,7 +5811,8 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
                                             physics_params.get("KNOCKBACK_GRACE", 0.7))
 
         # Yaw torque (horizontal spin)
-        yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * push_force * 0.15
+        # (0.15 -> 0.03, 2026-12-27: it lifts them, and in the air nothing stops a spin any more. Turns ~50% more than in the old game)
+        yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * push_force * 0.03
         target_beetle.angular_velocity += yaw_torque / target_beetle.moment_of_inertia
 
         # Vertical lift (based on spray's vertical velocity)
@@ -5967,6 +5971,7 @@ SPLASH_FULL_SHARE = 0.4   # this share of a burst landing right at the feet = th
 # push / up / tip speed of a full splash at slider 1, venom and bombardier. Measured so that
 # 0.25 tilts / moves a rhino about a quarter of a direct burst (plans/combat_audit_tools/splash.py)
 SPLASH_DIRECT = ((10.0, 8.0, 40.0), (40.0, 30.0, 12.0))
+SPLASH_TURN = (75.0, 190.0)   # turning of a full splash per voxel it lands off the middle (about what a direct burst gives)
 _splash_used = {}         # (shooter, victim, kind) -> [share of the full splash given, frame]
 
 
@@ -6023,6 +6028,17 @@ def _spray_landings(pack, slot_mask, fx_out):
         if not (w > 0.0).any():
             continue
         d = np.maximum(np.sqrt(dx * dx + dz * dz), 0.5)
+        ux, uz, turn = dx / d, dz / d, np.zeros(len(px))
+        if not is_ball:
+            # it pushes the NEAREST bit of the body away from the spot: beside the head = the head goes away, so it turns
+            f, sd = -(dx * c + dz * sn), -(dz * c - dx * sn)        # the spot, seen from the beetle (forward, side)
+            hl = _slot_body_dims(_s)[0] * 0.5 + 2.0
+            nf, ns_ = np.clip(f, -hl, hl), np.clip(sd, -5.0, 5.0)
+            of, os_ = nf - f - f / d, ns_ - sd - sd / d             # (+ a bit from the middle: a spot under the body)
+            ol = np.maximum(np.sqrt(of * of + os_ * os_), 1e-6)
+            of, os_ = of / ol, os_ / ol
+            ux, uz = of * c - os_ * sn, of * sn + os_ * c
+            turn = nf * os_ - ns_ * of
         for _o in np.unique(owner[w > 0.0]).tolist():
             for _k in (0, 1):
                 m = (owner == _o) & (kind == _k)
@@ -6033,7 +6049,7 @@ def _spray_landings(pack, slot_mask, fx_out):
                 if share <= 0.0:
                     continue
                 # average direction away from the spots: bursts on both sides cancel out
-                ax, az = float((w[m] * dx[m] / d[m]).sum()) / tot, float((w[m] * dz[m] / d[m]).sum()) / tot
+                ax, az = float((w[m] * ux[m]).sum()) / tot, float((w[m] * uz[m]).sum()) / tot
                 push, lift, tip = SPLASH_DIRECT[_k]
                 f = math.sqrt(k) * share / hazard_weight(b)   # root: tilt / distance grow with speed squared
                 b.vx += ax * push * f
@@ -6044,6 +6060,7 @@ def _spray_landings(pack, slot_mask, fx_out):
                         b.last_touch = (_o, physics_frame)
                     continue
                 note_touch(_s, _o)
+                b.angular_velocity += float((w[m] * turn[m]).sum()) / tot * SPLASH_TURN[_k] * math.sqrt(k) * share / max(b.moment_of_inertia, 0.1)
                 b.pitch_velocity -= ax * tip * f   # near side up (pitch / roll turn about WORLD z / x)
                 b.roll_velocity += az * tip * f
                 # the walk speed clamp must not eat the push the next step
@@ -24422,6 +24439,7 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
             kx, _ky, kz = _out_of(m, px, 0.0, pz)
             kl = max(1e-6, math.hypot(kx, kz))
             b.knock_dir = (kx / kl, kz / kl)
+            b.slip_timer = b.knockback_timer
             b.turn_hold_time = 0.0
         if got > 6.0 or py > 6.0:
             b.hit_rock = True            # rocks once and comes back level (recovery rules unchanged)
@@ -28430,6 +28448,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                                   b1.vy - max(_up0, 0.0) if b1.vy > _up0 else 0.0, impulse_z * _b1_scale)
                         b1.knockback_timer = _kb_grace
                         b1.knock_dir = (impulse_x / _imp_h, impulse_z / _imp_h)
+                        b1.slip_timer = _kb_grace
                         b1.turn_hold_time = 0.0  # a real knock wipes the turn ramp
                     if _imp_h * _b2_scale > 6.0:
                         _prev2 = getattr(b2, 'knockback_cap_hit', 0.0) \
@@ -28444,6 +28463,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
                                   b2.vy - max(_up0, 0.0) if b2.vy > _up0 else 0.0, -impulse_z * _b2_scale)
                         b2.knockback_timer = _kb_grace
                         b2.knock_dir = (-impulse_x / _imp_h, -impulse_z / _imp_h)
+                        b2.slip_timer = _kb_grace
                         b2.turn_hold_time = 0.0  # a real knock wipes the turn ramp
 
                 # HORIZONTAL SQUISH (2026-07-18): a push compresses the ball
