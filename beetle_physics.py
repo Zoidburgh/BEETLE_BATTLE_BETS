@@ -7144,6 +7144,8 @@ def launch_bomb():
     # The shared ball voxel cache only gets built when a game ball first
     # activates — in combat mode it's empty and the bomb would stamp NOTHING
     # (invisible bomb). Build it here if needed.
+    if not beetle_ball.active:
+        _set_ball_size(None)               # (a ball arena before this one may have left its own size)
     if not ball_cache_initialized:
         init_ball_cache(beetle_ball.radius)
         ball_cache_initialized = True
@@ -9495,6 +9497,20 @@ def init_ball_cache(radius: float):
     for _bri in range(4):
         ball_last_rendered[_bri] = 0  # No balls rendered yet (3 = bomb)
     print(f"Ball cache initialized with {idx} voxels (radius={radius})")
+
+def _set_ball_size(arena):
+    """Every arena can have its own ball: ball_r in its ARENAS entry, 4 where it says nothing. All balls share one shape."""
+    r = float(simulation.ARENAS.get(arena, {}).get('ball_r', 4.0))
+    if r == beetle_ball.radius:
+        return
+    for b in balls:                          # take the old ones out of the grid with the old shape
+        if ball_last_rendered[b.index] == 1 and ball_cache_size[None] > 0:
+            clear_ball_fast(ball_last_grid_x[b.index], ball_last_grid_y[b.index], ball_last_grid_z[b.index],
+                            ball_cache_size[None], b.color)
+        b.radius = r
+    if ball_cache_size[None] > 0:            # (not built yet: whoever needs it first builds it)
+        init_ball_cache(r)
+
 
 def make_render_assembly_kernel(slot):
     """Per-slot GPU assembly-animation kernel (slot 1 flips X/Z to face 180)."""
@@ -15284,7 +15300,9 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
     _rq = round(rotation / 0.05) * 0.05
     _pq = round(pitch / 0.05) * 0.05
     _lq = round(roll / 0.05) * 0.05
-    renderer.owner_rot_residual_np[_slot] = (rotation - _rq, pitch - _pq, roll - _lq)
+    # (minus: the stamp turns the pattern the other way round than the renderer turns the ball; with plus it shook while rolling.
+    # Roll turns about the stripe's own axis: nothing to see)
+    renderer.owner_rot_residual_np[_slot] = (_rq - rotation, _pq - pitch, 0.0)
     renderer.owner_rot_pivot_np[_slot] = (float(grid_x) - 64.0, float(grid_y), float(grid_z) - 64.0)
     rotation, pitch, roll = _rq, _pq, _lq
 
@@ -19231,6 +19249,8 @@ def update_pending_arena_switch(dt):
         pending_arena_switch = None
         _arena_event(f"arena switch EXECUTED: {mode_name}")
         simulation.clear_terrain_high_rows()   # tall terrain columns must not survive a switch
+        if beetle_ball.active:
+            _set_ball_size(mode_name)
 
         if mode_name == 'normal':
             simulation.init_beetle_arena()
@@ -24767,7 +24787,7 @@ def _ball_turn(ball, dt):
     for sg in (1.0, -1.0):                   # both ends of the axis look the same, and each has two pairs of angles: take the
         yaw, pitch = math.atan2(-sg * z, sg * x), math.asin(max(-1.0, min(1.0, -sg * y)))      # nearest to the last
         for r, p in ((yaw, pitch), (yaw + math.pi, math.pi - pitch)):
-            dr, dp = normalize_angle(r - ball.rotation), normalize_angle(p - ball.pitch)
+            dr, dp = ((q + math.pi) % TWO_PI - math.pi for q in (r - ball.rotation, p - ball.pitch))    # (-180..180: the short way)
             if best is None or abs(dr) + abs(dp) < best[0]:
                 best = (abs(dr) + abs(dp), dr, dp)
     ball.rotation = normalize_angle(ball.rotation + best[1])
@@ -38749,6 +38769,7 @@ try:
                         if mode_id == 'circle':
                             queue_arena_switch('normal')
                         elif mode_id in ('ball', 'ballbowl'):
+                            _set_ball_size(mode_id)
                             if not ball_cache_initialized:
                                 init_ball_cache(beetle_ball.radius)
                                 ball_cache_initialized = True

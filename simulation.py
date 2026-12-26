@@ -1177,6 +1177,7 @@ ARENAS = {
     # behind them a RIDGE, raised and flatter than the wall: with speed a beetle runs along it from one back
     # corner to the other, stopping slides it into the goal (ridge_*; fades out |z| ridge_z0..ridge_z1)
     'ballbowl': dict(kind=9, r=58.0, terrain='ballbowl', flat=28.0, curve=0.0175,
+                     ball_r=6.0,   # its own ball: radius (others: 4); most horns get under the middle of this one
                      goal_x0=31.5, goal_x1=48.0, goal_z=18.0, goal_corner=6.0,
                      ridge_r=47.0, ridge_in=8.0, ridge_up=4.5, ridge_slope=0.5, ridge_end=52.0, ridge_curve=0.11, ridge_z0=20.0, ridge_z1=32.0,
                      end_r=52.0, end_curve=0.11,   # the last 6 voxels all around bend up steep (user: looks like you can't get out)
