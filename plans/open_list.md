@@ -17,6 +17,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] Ball size: BALL BOWL has radius 5 (`ball_r`, user tried 6), old BALL arena still 4.
 - [x] Ball rolling, floor, slopes, ball against ball on real physics (2026-12-26, user: "conform to physics properly"). NOT play-tested. Watch: floatier (gravity now as for beetles, was x1.8),
       flat BALL arena rim / ice ring and bomb still use the old rules, silk and ice circles under the ball never tried.
+- [ ] SLOW FULL REBUILD (user: later, 2026-12-26): one start step, "P2j floor merge + ice" (4 terrain drawing kernels in renderer.py: merge_terrain_smooth, emit_terrain_rim,
+      merge_terrain_rects, emit_terrain_underlay), takes 219 of 289 s when everything is rebuilt, and ~5.5 s of every normal start. Time each, split / simplify the slow one, same look.
+      Rebuild of everything happens when a Taichi field is added / removed / changes shape, or the cache is lost: warn the user before such a change.
 - [ ] Giraffe: ball pinched under its neck; the beetles' own balance rule holds the neck down, so the ball is squeezed out by position (beetle side, not the ball's).
 - [ ] B4b ball's numbers from the arena (size, weight, bounce, look), B6 bomb onto the new ball rule.
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.

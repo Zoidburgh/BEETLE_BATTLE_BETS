@@ -13379,7 +13379,8 @@ def apply_bowl_slide(entity, params):
                         beetle_ball.squash_timer = BALL_SQUASH_DURATION
                         beetle_ball.squash_yaw = math.atan2(entity.z, entity.x)
                         beetle_ball.squash_horiz = True
-                        beetle_ball.squash_axis = (dir_x, 0.0, dir_z)
+                        if _new_ball_on():
+                            _ball_squash(entity, (dir_x, 0.0, dir_z), outward_vel)
                 else:
                     # Dampen outward velocity (stronger dampening further out).
                     # RAMP MOMENTUM: the ball keeps most of its speed on the
@@ -24821,28 +24822,58 @@ def _ball_pose(ball, alpha):
             math.atan2(2.0 * (j * k + w * i), 1.0 - 2.0 * (i * i + k * k)))
 
 
+BALL_WOBBLE_TIME = 0.048  # seconds for one full wobble per voxel of radius (radius 5: 0.24, pressed in after 0.05)
+BALL_WOBBLE_DAMP = 0.25   # 0 = wobbles forever, 1 = not at all
+
+
 def _ball_squash(ball, n, hit):
-    """Squeezed flat along n (the way it is pushed) by a hit of this speed: one look for ground, beetles and other balls. Nothing
-    for a drop of less than half a voxel. A weaker hit does not replace a stronger one that still shows."""
-    if hit < 10.0:
+    """What a hit looks like: the ball is a spring. A hit of this speed along n (the way it is pushed) kicks it, it is pressed
+    in, springs back, stretches a bit and settles (_squash_move). Several hits in a row add up by themselves.
+    ball.squish = [how far, how fast (both as the speed of a hit), direction, still at what hit it]."""
+    if hit < 3.0:                            # lying, rolling, being pushed along
         return
-    flat = min(0.44, 0.05 + (hit - 10.0) / 40.0 * 0.39)
-    if flat > ball.squash_amount * max(0.0, ball.squash_timer) / BALL_SQUASH_DURATION:
-        ball.squash_amount, ball.squash_timer = flat, BALL_SQUASH_DURATION
-        ball.squash_axis = tuple(float(p) for p in n)
+    n = tuple(float(p) for p in n)
+    x, v, way, _ = getattr(ball, 'squish', None) or (0.0, 0.0, n, True)
+    c = sum(p * q for p, q in zip(n, way))
+    same = (3.0 * c * c - 1.0) * 0.5         # pressed flat one way = bulged the other ways: what is left of it, seen along n
+    speed = TWO_PI / (BALL_WOBBLE_TIME * ball.radius)
+    ball.squish = [x * same, v * same + float(hit) * speed / 0.711, n, True]    # (0.711: what the damping leaves at the first peak)
+
+
+def _squash_move(ball, dt):
+    """One drawn frame of the spring. Returns (size along the hit, size across it) or None when round."""
+    q = getattr(ball, 'squish', None)
+    if q is None:
+        return None
+    speed = TWO_PI / (BALL_WOBBLE_TIME * ball.radius)
+    steps = max(1, int(math.ceil(min(dt, 0.1) / 0.004)))
+    h = min(dt, 0.1) / steps
+    for _ in range(steps):
+        q[1] -= (speed * speed * q[0] + 2.0 * BALL_WOBBLE_DAMP * speed * q[1]) * h
+        q[0] += q[1] * h
+        if q[0] < 0.0:
+            q[3] = False                     # off whatever hit it
+    if abs(q[0]) < 1.0 and abs(q[1]) < speed:
+        ball.squish = None
+        return None
+    flat = 0.5 * (1.0 - math.exp(-(abs(q[0]) / 35.0) ** 1.5)) * physics_params.get("BALL_SQUASH", 1.0)    # hit 10: 7%, 20: 18, 40: 35, 80: 48
+    along = max(0.35, 1.0 - flat) if q[0] > 0.0 else 1.0 + min(0.6, flat)
+    return along, 1.0 / math.sqrt(along)
 
 
 def _squash_place(ball, along, across):
-    """Where the squeezed ball's middle goes: the side that was hit stays put, and lying on the ground it does not bulge into it."""
-    n, r = ball.squash_axis, ball.radius
-    move = [-p * r * (1.0 - along) for p in n]
+    """Where the squeezed ball's middle goes: while pressed in, the side that was hit stays at what hit it; flying it wobbles
+    about its middle; and lying on the ground it does not bulge into it."""
+    _x, _v, n, touching = ball.squish
+    r = ball.radius
+    move = [-p * r * (1.0 - along) if touching else 0.0 for p in n]
     if ball.on_ground:
         f = getattr(ball, 'floor_n', (0.0, 1.0, 0.0))
         c = sum(p * q for p, q in zip(n, f))
         low = r * math.sqrt(across * across * max(0.0, 1.0 - c * c) + along * along * c * c)     # how far it reaches down
         up = max(0.0, low - r - sum(p * q for p, q in zip(move, f)))
         move = [p + q * up for p, q in zip(move, f)]
-    return tuple(move)
+    return tuple(float(p) for p in move)
 
 
 def _ball_turn(ball, dt):
@@ -24870,7 +24901,7 @@ def _ball_facts(ball, params):
     """The ONE place the new rule reads what kind of ball it is: (weight, bounce, grip, lift). Weight as with beetles: rhino = 1.
     Bounce and grip are the BALL's: the same on the floor, on beetles and on another ball."""
     return (max(0.02, params.get("BALL_WEIGHT", 0.3)), params.get("BALL_HIT_BOUNCE", 0.824),
-            params.get("BALL_HIT_GRIP", 0.25), params.get("BALL_HIT_LIFT", 1.5))
+            params.get("BALL_HIT_GRIP", 0.25), params.get("BALL_HIT_LIFT", 2.9))
 
 
 BALL_TOP_SPEED = 80.0     # new ball rule: safety stop only (1.3 voxels a step), any direction
@@ -24927,6 +24958,7 @@ def _ball_on_ground(ball, nx, ny, nz, params):
     if closing <= 0.0:
         return 0.0
     _ball_squash(ball, ball.floor_n, closing)
+    ball.floor_hit_step = physics_frame
     _weight, bounce, grip, _lift = _ball_facts(ball, params)
     grip *= getattr(ball, 'floor_grip', 1.0)
     back = _bounce_back(closing, bounce, params)
@@ -25026,6 +25058,7 @@ def ball_hit(b, ball, params):
     spin, tip = params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0)
     frame, bm = _ground_frame(b), _hit_weight(b)
     v, w = np.array((ball.vx, ball.vy, ball.vz)), np.array(_ball_spin(ball))
+    taken = np.zeros(3)                      # speed it gets by being carried or thrown up (for how it looks)
     floor = None
     if ball.on_ground:
         gx, gz = terrain_grad(ball.x, ball.z) if TERRAIN_ON else (0.0, 0.0)
@@ -25047,7 +25080,8 @@ def ball_hit(b, ball, params):
                     * min(1.0, max(0.0, (0.9 + level) / 0.3))) if level < params.get("NEW_UNDER", 0.3) else 1.0
             side = _hit_side(b, bm, *p, 0.0, frame)
             j = take * rise / (1.0 / weight + max(0.0, -_hit_answer(side, 0.0, -1.0, 0.0, spin, tip)[7]))
-            v = v + sky * (j / weight * (1.0 + (lift - 1.0) * _lift_boost(b, s[4], rise, params)))
+            taken = sky * (j / weight * (1.0 + (lift - 1.0) * _lift_boost(b, s[4], rise, params)))
+            v = v + taken
             _hit_apply(None, side, 0.0, j, 0.0, spin, tip, params, boost=(0.0, 0.0))    # (a ball never lifts anyone on purpose)
             s = _speed_in(frame, b, *p)
         u = np.array(_out_of(frame, *s[:3]))
@@ -25144,6 +25178,7 @@ def ball_hit(b, ball, params):
     if thrown > 0.0:                         # LIFT multiplies only what the beetle's own horn / legs did, like Throw Height: what is
         own_up = sum(p * q[10] for p, q in zip(ups, row) if p > 0.0) / up      # left over of all touches together (squeezing is no lift)
         v[1] += (lift - 1.0) * own_up * thrown / weight
+        taken[1] += (lift - 1.0) * own_up * thrown / weight
     for n, _u, soft_b, _back, side, push, _pull, closing, own, part, _boost, _u0, _loose in row:
         if push <= 0.0:
             continue
@@ -25161,10 +25196,10 @@ def ball_hit(b, ball, params):
     ball.vx, ball.vy, ball.vz = (float(q) for q in v)
     _set_ball_spin(ball, w)
     # what you see of it: a hard hit squeezes the ball flat along the way it is pushed and puffs dust near the floor
-    shove = sum(q[0] * q[5] for q in row) / weight
+    shove = sum(q[0] * q[5] for q in row) / (weight * (1.0 + bounce)) + taken      # (as if it had hit something that does not move)
     hard = math.sqrt(float(shove @ shove))
     if hard > 1e-6:
-        _ball_squash(ball, shove / hard, hard / (1.0 + bounce))      # (as if it had hit something that does not move)
+        _ball_squash(ball, shove / hard, hard)
     kx, kz = ball.vx - was[0], ball.vz - was[1]
     knock = math.hypot(kx, kz)
     if knock > 10.0:
@@ -29884,7 +29919,7 @@ physics_params = {
     "BALL_WEIGHT": 0.3,  # new ball rule: weight, rhino = 1
     "BALL_HIT_BOUNCE": 0.824,  # new ball rule: how much of a hard hit bounces back, off anything (slow touches never do), 0..1
     "BALL_ROLL_DRAG": 0.19,  # new ball rule: rolling slows it by this share of gravity, 0 = never stops
-    "BALL_HIT_LIFT": 1.5,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
+    "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
     "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
     "NEW_HIT_STRENGTH": 1.2,  # new rule: size of the whole hit, 1 = pure physics
@@ -36995,7 +37030,8 @@ try:
                                 # dust (computed above), SUBTLE at the gate and
                                 # ramping hard with fall height
                                 if _new_ball and _mb_ball is not bomb_ball:
-                                    _ball_squash(_mb_ball, (0.0, 1.0, 0.0), impact_speed)   # (ice ring; the floor did its own)
+                                    if getattr(_mb_ball, 'floor_hit_step', -1) != physics_frame:   # (ice ring, goal edge; the floor did its own)
+                                        _ball_squash(_mb_ball, (0.0, 1.0, 0.0), impact_speed)
                                 elif impact_speed >= _sq_min_impact:
                                     _sq_over = (impact_speed - _sq_min_impact) / 35.0  # 0 at gate -> ~1 at huge slams
                                     _mb_ball.squash_amount = min(0.44, 0.05 + _sq_over * 0.39)
@@ -38359,7 +38395,13 @@ try:
         # Bounce squash & stretch — animated at render rate in float extract
         # space (sub-voxel smooth; the grid stays a sphere). Curve: squashed
         # at impact -> brief vertical overshoot -> ease back to round
-        if _mb_ball.squash_timer > 0.0:
+        if _new_drawn:
+            _sq_now = _squash_move(_mb_ball, frame_dt)
+            if _sq_now is None:
+                renderer.set_owner_squash(_mb_ball.owner_slot, 1.0, 1.0)
+            else:
+                renderer.set_owner_squash(_mb_ball.owner_slot, *_sq_now, _mb_ball.squish[2], _squash_place(_mb_ball, *_sq_now))
+        elif _mb_ball.squash_timer > 0.0:
             _mb_ball.squash_timer = max(0.0, _mb_ball.squash_timer - frame_dt)
             _sq_t = 1.0 - _mb_ball.squash_timer / BALL_SQUASH_DURATION
             _sq_a = _mb_ball.squash_amount * physics_params.get("BALL_SQUASH", 1.0)
@@ -38372,10 +38414,7 @@ try:
                 _sq_k = _sq_k * _sq_k * (3.0 - 2.0 * _sq_k)
                 _sq_y = (1.0 + _sq_a * 0.35) * (1.0 - _sq_k) + _sq_k  # -> round
             _sq_xz = 1.0 / math.sqrt(max(_sq_y, 0.4))  # volume-preserving bulge
-            if _new_drawn and getattr(_mb_ball, 'squash_axis', None) is not None:
-                renderer.set_owner_squash(_mb_ball.owner_slot, _sq_y, _sq_xz, _mb_ball.squash_axis,
-                                          _squash_place(_mb_ball, _sq_y, _sq_xz))
-            elif _mb_ball.squash_horiz:
+            if _mb_ball.squash_horiz:
                 # Side hit: about the ball's middle (no floor to press against)
                 renderer.set_owner_squash(_mb_ball.owner_slot, _sq_y, _sq_xz,
                                           (math.cos(_mb_ball.squash_yaw), 0.0, math.sin(_mb_ball.squash_yaw)))
@@ -41630,7 +41669,6 @@ try:
                 physics_params["BALL_AIR_DRAG"] = window.GUI.slider_float("Air Drag", physics_params.get("BALL_AIR_DRAG", 0.99), 0.97, 1.0)
                 physics_params["BALL_BOUNCE_GRIP"] = window.GUI.slider_float("Bounce Grip", physics_params.get("BALL_BOUNCE_GRIP", 0.899), 0.5, 1.0)
                 # Bounce squash-stretch intensity (0 = off, 1 = default, 2 = cartoony)
-                physics_params["BALL_SQUASH"] = window.GUI.slider_float("Ball Squash", physics_params.get("BALL_SQUASH", 1.0), 0.0, 2.0)
                 # Bounciness of beetle backs/horns (0 = roll off like before)
                 physics_params["BALL_BEETLE_BOUNCE"] = window.GUI.slider_float("Beetle Bounce", physics_params.get("BALL_BEETLE_BOUNCE", 0.45), 0.0, 0.8)
                 physics_params["SWEEP_BULLDOZE"] = window.GUI.slider_float("Sweep Bulldoze", physics_params.get("SWEEP_BULLDOZE", 1.0), 0.0, 2.0)
@@ -41981,6 +42019,7 @@ try:
         physics_params["BALL_WEIGHT"] = window.GUI.slider_float("Ball: Weight (rhino = 1)", physics_params.get("BALL_WEIGHT", 0.3), 0.05, 2.0)
         physics_params["BALL_HIT_BOUNCE"] = window.GUI.slider_float("Ball: Bounce", physics_params.get("BALL_HIT_BOUNCE", 0.824), 0.0, 0.95)
         physics_params["BALL_HIT_LIFT"] = window.GUI.slider_float("Ball: Lift (1 real)", physics_params.get("BALL_HIT_LIFT", 1.0), 0.0, 5.0)
+        physics_params["BALL_SQUASH"] = window.GUI.slider_float("Ball: Squish (looks only)", physics_params.get("BALL_SQUASH", 1.0), 0.0, 2.0)
         physics_params["BALL_ROLL_DRAG"] = window.GUI.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.19), 0.0, 0.3)
         window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)

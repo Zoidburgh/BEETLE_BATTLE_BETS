@@ -24,6 +24,7 @@ for nm,w in (('rolls east',(0,0,-6)),('rolls south',(6,0,0)),('diagonal',(3,0,-4
     print(f'{nm:14} voxels farthest from where they belong: {bad:.4f}')
 b=ball(0,5.5,0); b.turn=(1.,0.,0.,0.)
 for nm,n,g in (('flat floor',(0,1,0),False),('slope 31 deg',(-.52,.854,0),False),('from the side, on the floor',(1,0,0),True),('from below at 45 deg',(.707,.707,0),False)):
-    b.squash_timer=b.squash_amount=0.; b.squash_axis=None; b.on_ground=g; b.floor_n=(0.,1.,0.); ns['_ball_squash'](b,n,40.); a=1-b.squash_amount; c=1/math.sqrt(a)
-    p=drawn(b,1.,(a,c,b.squash_axis,ns['_squash_place'](b,a,c))); h=p@np.array(n)
-    print(f'squeezed {nm:28}: {a:.2f} | thickness along the hit {np.ptp(h):.1f} of 10 | side that was hit at {h.min():+.1f} (round: -5) | lowest point {p[:,1].min():+.1f}')
+    b.squish=None; b.on_ground=g; b.floor_n=(0.,1.,0.); ns['_ball_squash'](b,n,40.)
+    for _ in range(3): s=ns['_squash_move'](b,DT)
+    p=drawn(b,1.,(*s,b.squish[2],ns['_squash_place'](b,*s))); h=p@np.array(n)
+    print(f'squeezed {nm:28}: {s[0]:.2f} | thickness along the hit {np.ptp(h):.1f} of 10 | side that was hit at {h.min():+.1f} (round: -5) | lowest point {p[:,1].min():+.1f}')
