@@ -30,6 +30,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] Venom +50% (user 2026-12-27) and no more "too fresh to hit" rule for shots on beetles (19% of venom flew through a thin part point blank, now 0): confirm in play. `shot_hits_check.py`.
 - [ ] Shots on a BALL are on the ball's new hit math (2026-12-27), confirm in play: a drop has a little weight and its own speed and splats on the round surface (`_drop_on_ball`,
       weight from VENOM_DROP / SPRAY_DROP; splash = the same drops, weaker). Before: one venom drop = +39 speed, any weight, any spot, from 2 voxels away. `shot_ball_check.py`.
+      Venom also bursts upward and takes the ball along (VENOM_ON_BALL), bombardier drops count 1.5 x (SPRAY_ON_BALL): user 2026-12-27.
       The bomb still takes shots the old way (B6).
 - [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.

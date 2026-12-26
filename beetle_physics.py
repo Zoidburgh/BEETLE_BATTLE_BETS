@@ -6110,11 +6110,17 @@ def _spray_landings(pack, slot_mask, fx_out):
                 b.knockback_timer = max(getattr(b, 'knockback_timer', 0.0), 0.3)
 
 
+# A drop on a ball: weight times what it is against a beetle, and how fast it bursts upward (takes the ball along, as it lifts a beetle)
+VENOM_ON_BALL = (1.0, 60.0)      # (pops it up so a horn gets under it, user 2026-12-27)
+SPRAY_ON_BALL = (1.5, 0.0)       # (1.0 was a bit weak, user 2026-12-27)
+
+
 def _drop_on_ball(ball, n, vel, part, venom, params):
     """New ball rule: a drop with a little weight splats on the ball (n = from the spot it hits to the ball's middle). It does not
     bounce: straight in it gives all the speed it has more than the ball, sideways as far as the shell grips, which spins the ball.
     Its weight is what makes it push a beetle as hard as VENOM_DROP / SPRAY_DROP say. part = share of a drop (splash)."""
-    drop = part * (VENOM_DROP[0] / VENOM_SPEED if venom else SPRAY_DROP[0] / SPRAY_SPEED)
+    heavy, burst_up = VENOM_ON_BALL if venom else SPRAY_ON_BALL
+    drop = part * heavy * (VENOM_DROP[0] / VENOM_SPEED if venom else SPRAY_DROP[0] / SPRAY_SPEED)
     weight, _bounce, grip, _lift = _ball_facts(ball, params)
     r, both = ball.radius, 1.0 / drop + 1.0 / weight
     v, w = np.array((ball.vx, ball.vy, ball.vz)), np.array(_ball_spin(ball))
@@ -6128,6 +6134,7 @@ def _drop_on_ball(ball, n, vel, part, venom, params):
     rub = side * (min(grip * push, size / (both + 2.5 / weight)) / size) if size > 1e-9 else side * 0.0
     v = v + (n * push + rub) / weight
     w = w - _cross(n, rub) * (2.5 / (weight * r))
+    v[1] += max(0.0, burst_up - v[1]) / both / weight if burst_up > 0.0 else 0.0      # (never faster than the burst itself)
     ball.vx, ball.vy, ball.vz = (float(q) for q in v)
     _set_ball_spin(ball, w)
     _ball_squash(ball, tuple(float(q) for q in n), push / weight)
