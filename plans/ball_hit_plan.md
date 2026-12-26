@@ -36,11 +36,13 @@ So the same swing is judged by other rules than against a beetle, and by a shape
 Rolling, air drag, ball gravity, floor / rim / goal bounces, ball vs ball, silk, ice, goal scoring, last touch credit.
 The bomb uses the same code path: it moves along with its own weight and gets its own check.
 
-## Idea from the user (2026-12-26, not decided): real curved bowl for the ball arena
-Today's bowl is fake: DRAWN slope 0.15 per voxel (about 2 high over 12 wide), bounces use 0.4, and `apply_bowl_slide` moves things inward by position,
-reflects fast shots off nothing and has a hard cap at ARENA_RADIUS + 12. Proposal: a terrain arena, flat middle, rim curving up; ground + gravity bring ball
-and beetles back; one plain wall above the top edge as the last stop. Then the slide, conveyor, rim bounce and grace bands go. User's conditions: camera
-looks good, nothing falls out. Goals stay open. Suggested order: ball hits first (B0-B5), then this.
+## BALL BOWL arena (built 2026-12-26, user wanted it FIRST as the test spot for the new ball; not play-tested yet)
+Own arena `ballbowl` (star family byte 17, protocol v19, ball always on); the old BALL arena is unchanged. Flat middle r 24, ground curves up to
++12..15 at r 54. Goals are POCKETS: a hole in a flat lane with the rim going on behind it as a real wall, in the team's color. None of the old slide /
+conveyor / rim bounce / goal lane rules run there. Ball vs ground = `_ball_on_bowl` (nearest spot of the drawn ground, hole edges included).
+Only unseen thing left: `_bowl_lip`, straight above the top edge (0 of 300 random shots reached it; it also keeps beetles from walking over the top).
+Rolling drag there = BOWL_BALL_ROLL 0.98 (slider Bowl Ball Roll). The old flat floor brakes a rolling ball ~11% per step because its bounce grip
+also runs while rolling: speed 30 stops after 4.5 voxels. Check: plans/combat_audit_tools/bowl_ball_check.py. Watch in play: beetles at the goal holes.
 
 ## Sliders after it
 Ball Weight, Ball Bounce, Ball Lift, (Ball Grip only if needed). About a dozen old ones go once the user is sure.

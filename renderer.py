@@ -495,7 +495,42 @@ def load_sdf_params():
     _sh = getattr(simulation, 'CURRENT_ARENA', '')
     if _sh in simulation.SHAPE_ARENAS:
         p[14, :8] = list(simulation.shape_params(_sh))
+    goal_tint_on[None] = 1 if p[14, 0] == 9 else 0
     sdf_params.from_numpy(p)
+
+
+# BALL BOWL: the goals (edge of the hole + the wall behind it) in their team's color
+goal_tint_on = ti.field(ti.i32, shape=())
+GOAL_TINT_BAND = 2.0      # width of the colored edge around the hole (voxels)
+GOAL_TINT = 0.8           # how much of the team color covers the stone
+
+
+@ti.func
+def goal_tint(x: ti.f32, z: ti.f32) -> ti.i32:
+    """1 = this spot of the floor belongs to a goal (its edge band or its back wall)."""
+    on = 0
+    if goal_tint_on[None] == 1:
+        x1 = sdf_params[14, 3]
+        hz = sdf_params[14, 4]
+        d = simulation.goal_hole_sdf(x, z, sdf_params[14, 2], x1, hz, sdf_params[14, 5])
+        if d < GOAL_TINT_BAND or (ti.abs(x) > x1 and ti.abs(z) < hz + GOAL_TINT_BAND):
+            on = 1
+    return on
+
+
+@ti.kernel
+def tint_goal_floor():
+    """After the floor quads are built (the cells around the goals are drawn one by one,
+    so the color can't smear along a merged quad)."""
+    for v in range(ti.min(num_floor_quads[None], MAX_FLOOR_QUADS) * 4):
+        p = floor_vertices[v]
+        if goal_tint(p[0], p[2]) == 1:
+            team = simulation.blue_body_color[None]
+            if p[0] > 0.0:
+                team = simulation.red_body_color[None]
+            c = floor_colors[v]
+            light = (c[0] + c[1] + c[2]) / 3.0      # keeps the stone's own light and slope shade
+            floor_colors[v] = c * (1.0 - GOAL_TINT) + team * GOAL_TINT * (0.45 + 1.1 * light)
 
 
 def set_arena_snap(mode):
@@ -1964,6 +1999,12 @@ def merge_terrain_smooth(voxel_field: ti.template(), n_grid: ti.i32):
                                      ti.abs(y_px - 0.5 * (cb1[0] + ct1[0]))))
             # cell close enough to ONE plane to be part of a merged quad
             cell_ok = bend <= TERRAIN_MERGE_EPS and ti.abs(dz1 - dz0) <= TERRAIN_MERGE_EPS
+            if goal_tint_on[None] == 1:   # cells at a goal's colored parts stay single
+                _gx = float(i) - half_grid
+                _gz = float(k) - half_grid
+                if goal_tint(_gx - 1.0, _gz - 1.0) + goal_tint(_gx + 1.0, _gz - 1.0) + \
+                        goal_tint(_gx - 1.0, _gz + 1.0) + goal_tint(_gx + 1.0, _gz + 1.0) > 0:
+                    cell_ok = False
             if interior == 1:
                 can_join = 0
                 if run_start >= 0 and cell_ok and i - run_start <= 7:
@@ -3578,6 +3619,8 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             merge_terrain_rects(voxel_field, n_grid)
             emit_terrain_rim(voxel_field, n_grid)
             emit_terrain_underlay(voxel_field, n_grid)   # backing layer: hides hairline seams
+            if goal_tint_on[None] == 1:
+                tint_goal_floor()
         else:
             merge_interior_floor(voxel_field, n_grid, 33)
     _t_merge1 = time.perf_counter()

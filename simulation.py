@@ -1170,9 +1170,17 @@ ARENAS = {
     # (cubic: steeper toward the lip) to +18 north / +8 south (camera side)
     'halfpipe': dict(kind=6, r=46.0, terrain='halfpipe',
                      spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-20.0, 0.0), (20.0, 0.0))),
+    # BALL BOWL (2026-12-26): beetle ball in a real bowl. Flat middle (radius flat),
+    # the ground curves up all the way around (curve * distance^2); the goals are
+    # POCKETS: holes x goal_x0..goal_x1, |z| < goal_z in a flat lane (lane_z, back on the
+    # curve at lane_out), with a steep back wall (back_slope) behind each hole
+    'ballbowl': dict(kind=9, r=54.0, terrain='ballbowl', flat=24.0, curve=0.0165,
+                     goal_x0=33.0, goal_x1=48.0, goal_z=12.0, goal_corner=4.0, lane_z=13.0, lane_out=24.0,
+                     back_slope=2.45,
+                     spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-18.0, 0.0), (18.0, 0.0))),
 }
 
-TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe')
+TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe', 'ballbowl')
 SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test') + TERRAIN_PROTOTYPES
 TERRAIN_MIN_H = -2.0     # terrain voxels live in grid rows 31..57 (builders clear 30..40;
 TERRAIN_MAX_H = 24.0     # clear_terrain_high_rows wipes 41..60 on every arena switch)
@@ -1297,6 +1305,11 @@ def terrain_height_grid(name=None, extended=False):
         apo = a['r'] * _np.cos(_np.pi / 6.0)
         t = _np.clip((_np.abs(Z) - 10.0) / (apo - 10.0), 0.0, 1.0)
         h = _np.where(Z > 0.0, 18.0, 8.0) * t * t * t
+    elif a['terrain'] == 'ballbowl':
+        rim = a['curve'] * _np.maximum(0.0, _np.hypot(X, Z) - a['flat']) ** 2
+        side = _smooth01((_np.abs(Z) - a['lane_z']) / (a['lane_out'] - a['lane_z']))   # 0 in the goal lane
+        back = _np.maximum(0.0, _np.hypot(X, Z) - a['goal_x1']) * a['back_slope']   # (round, like the rim: its top edge stays level)
+        h = _np.maximum(rim * side, _np.minimum(rim, back))
     elif a['terrain'] == 'ridge':
         # THE RIDGE: +5 spine along z (x = 0), sides 1.0/voxel (base half-width 6),
         # two saddles at z = +-14 dipping to +1 - fights at the passes
@@ -1319,6 +1332,11 @@ def terrain_height_grid(name=None, extended=False):
         if k == 8:
             rr = _np.hypot(Xb, Zb)
             foot = _np.maximum(rr - a0, a1 - rr) <= 0.0
+        elif k == 9:
+            qx = _np.abs(_np.abs(Xb) - 0.5 * (a1 + a2)) - 0.5 * (a2 - a1) + a4
+            qz = _np.abs(Zb) - a3 + a4
+            hole = _np.hypot(_np.maximum(qx, 0.0), _np.maximum(qz, 0.0)) + _np.minimum(_np.maximum(qx, qz), 0.0) - a4
+            foot = _np.maximum(_np.hypot(Xb, Zb) - a0, -hole) <= 0.0
         elif k == 7:
             u1 = Xb * _np.cos(a3) + Zb * _np.sin(a3)
             v1 = -Xb * _np.sin(a3) + Zb * _np.cos(a3)
@@ -1423,6 +1441,8 @@ def shape_params(name):
         return (6, a['r'], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)                 # terrain arena footprint: hexagon, corners at r
     if a['kind'] == 8:
         return (8, a['r'], a['hole_r'], 0.0, 0.0, 0.0, 0.0, 0.0)        # RING footprint: circle with a hole
+    if a['kind'] == 9:
+        return (9, a['r'], a['goal_x0'], a['goal_x1'], a['goal_z'], a['goal_corner'], 0.0, 0.0)   # BOWL: circle minus 2 goal holes
     if a['kind'] == 7:
         # MOUNTAIN footprint: the mesa's base circle + 2 diagonal bars (4 ramp
         # arms), all from the hill's own numbers
@@ -1510,7 +1530,7 @@ ARENA_REF_EXTENT = {
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
     'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0, 'lily': 38.0, 'slope_test': 38.0,
     'crater': 38.0, 'koth': 38.0, 'tilt': 38.0, 'dunes': 38.0, 'ridge': 38.0,   # terrain prototypes (hazards scale with r/38)
-    'saddle': 38.0, 'funnel': 38.0, 'halfpipe': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
+    'saddle': 38.0, 'funnel': 38.0, 'halfpipe': 38.0, 'ballbowl': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
@@ -2071,6 +2091,16 @@ def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32, num_point
 
 
 @ti.func
+def goal_hole_sdf(x, z, x0, x1, hz, cr):
+    """Signed distance (< 0 inside) to the BALL BOWL's goal holes (both sides): rounded rectangles."""
+    qx = ti.abs(ti.abs(x) - 0.5 * (x0 + x1)) - 0.5 * (x1 - x0) + cr
+    qz = ti.abs(z) - hz + cr
+    ox = ti.max(qx, 0.0)
+    oz = ti.max(qz, 0.0)
+    return ti.sqrt(ox * ox + oz * oz) + ti.min(ti.max(qx, qz), 0.0) - cr
+
+
+@ti.func
 def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     """Signed distance (<0 inside) for the SHAPE arenas, world coords around
     the arena center. kind 1 CLOVER (a0 lobe_r, a1 lobe_dist, a2 lobes, a3 rot),
@@ -2080,7 +2110,8 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     5 LILY PADS (a0 pad count, a1 bridge count; from the lily_pads / lily_bridges fields),
     6 TERRAIN footprint hexagon (a0 corner radius, a flat side toward +z),
     7 MOUNTAIN footprint (a0 core circle r, arms: half-width a1 - a4*along, reach a2, angle a3),
-    8 RING footprint (a0 outer radius, a1 hole radius).
+    8 RING footprint (a0 outer radius, a1 hole radius),
+    9 BALL BOWL footprint (a0 outer radius, goal holes: a1..a2 along x, half-width a3, corners a4).
     Shared by the builder (voxels) and the renderer (smooth border snap)."""
     d = 999.0
     if kind == 1:
@@ -2157,6 +2188,8 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     elif kind == 8:
         r8 = ti.sqrt(x * x + z * z)
         d = ti.max(r8 - a0, a1 - r8)
+    elif kind == 9:
+        d = ti.max(ti.sqrt(x * x + z * z) - a0, -goal_hole_sdf(x, z, a1, a2, a3, a4))
     elif kind == 7:
         c7 = ti.cos(a3)
         s7 = ti.sin(a3)

@@ -40,7 +40,7 @@ except Exception as e:
 # Protocol version - bump whenever a packet format changes incompatibly.
 # Carried in MSG_READY (guest->host) and MSG_START (host->guest); a mismatch
 # refuses the match with a clear message instead of desyncing silently.
-PROTOCOL_VERSION = 18  # v18 (2026-12-23): star bytes 14-16 = saddle/drain/halfpipe; v17 (2026-12-23): star bytes 9-13 = terrain prototypes (crater/koth/tilt/dunes/ridge); v16 (2026-12-22): star byte 8 = SLOPE TEST (terrain arena); v15 (2026-12-21): star byte 7 = LILY PADS + stage geysers ride the geyser clock sync; v14: star byte 6 = BUBBLES arena; v13 (2026-12-20): hazard-bits byte +GEYSERS (bit2), clocks +geyser_time; v12 (2026-12-20): mine spawn payload + chain id/links (CHAIN MINES); v11 (2026-12-19): INPUTS_ALL carries the host's silk speed byte per player; v10 (2026-12-19): star byte 3/4/5 = CLOVER / HEXAGON / GEAR; v9 (2026-12-19): star byte 0/1/2 (2 = TRI-STAR); v8: +tripad_mode (27 bytes);
+PROTOCOL_VERSION = 19  # v19 (2026-12-26): star byte 17 = ball bowl; v18 (2026-12-23): star bytes 14-16 = saddle/drain/halfpipe; v17 (2026-12-23): star bytes 9-13 = terrain prototypes (crater/koth/tilt/dunes/ridge); v16 (2026-12-22): star byte 8 = SLOPE TEST (terrain arena); v15 (2026-12-21): star byte 7 = LILY PADS + stage geysers ride the geyser clock sync; v14: star byte 6 = BUBBLES arena; v13 (2026-12-20): hazard-bits byte +GEYSERS (bit2), clocks +geyser_time; v12 (2026-12-20): mine spawn payload + chain id/links (CHAIN MINES); v11 (2026-12-19): INPUTS_ALL carries the host's silk speed byte per player; v10 (2026-12-19): star byte 3/4/5 = CLOVER / HEXAGON / GEAR; v9 (2026-12-19): star byte 0/1/2 (2 = TRI-STAR); v8: +tripad_mode (27 bytes);
                       # arena table resize (donut/x-stage/barbell/figure8/
                       # hourglass) — mixed builds would build different floors.
                       # v7 (2026-12-16, HAZARD SYNC v7 Phase 1): state sync
@@ -1563,7 +1563,7 @@ class NetworkManager:
                     'star_mode': star_mode >= 1,
             'star_variant': {2: 'tristar', 3: 'clover', 4: 'hexagon', 5: 'gear', 6: 'bubbles', 7: 'lily', 8: 'slope_test',
                             9: 'crater', 10: 'koth', 11: 'tilt', 12: 'dunes', 13: 'ridge',
-                            14: 'saddle', 15: 'funnel', 16: 'halfpipe'}.get(star_mode, 'star'),  # v9/v10/v14/v15/v16
+                            14: 'saddle', 15: 'funnel', 16: 'halfpipe', 17: 'ballbowl'}.get(star_mode, 'star'),  # v9/v10/v14/v15/v16
                     'bomb_mode': bomb_mode == 1,
                     'mine_mode': (mine_mode & 1) != 0,
             'chain_mine_mode': (mine_mode & 2) != 0,   # v12
