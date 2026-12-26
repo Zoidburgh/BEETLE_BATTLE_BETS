@@ -3170,8 +3170,9 @@ BOMB_BLAST_POP = 11.5       # pending_lift launch quantum at blast center (+20% 
                             # vertical channel — raw vy clamps at 20; ram pop's cap is 3.5 for scale)
 BOMB_SHOVE_FORCE = 2240.0   # Short slide-only aftermath (+20% twice; reuses the comet shove pipeline)
 BOMB_PORTAL_R = 42.0        # Portal distance from center (hovers at the board edge)
-BOMB_PORTAL_HEIGHT = 14.0   # Physics-y of the portal center (well above the board)
-BOMB_PORTAL_RING_R = 6.5    # Ring radius at full strength (bomb r=4 needs clearance through the band)
+BOMB_PORTAL_HEIGHT = 15.5   # Physics-y of the portal center (well above the board)
+BOMB_RADIUS = 5.0           # like the BALL BOWL ball (was 4, user 2026-12-27). With a ball in play it has the ball's size: one shared shape
+BOMB_PORTAL_RING_R = 8.0    # Ring radius at full strength (bomb r=5 needs clearance through the band; was 6.5 for r=4)
 BOMB_PORTAL_WARNING = 0.8   # Ring-forming telegraph before the bomb pops out
 BOMB_PORTAL_FADE = 0.5      # Ring dissolve after the bomb is away
 BOMB_LAUNCH_VY = 68.0       # Upward launch speed out of the portal (vertical-first solve)
@@ -6059,7 +6060,7 @@ def _spray_landings(pack, slot_mask, fx_out):
         w[owner == _s] = 0.0   # never your own
         if not (w > 0.0).any():
             continue
-        if is_ball and _new_ball_on() and not getattr(b, 'is_bomb', False):
+        if is_ball and _new_ball_on():
             # drops bursting beside it: the same drops, weaker, flying from the spot at the ball
             for _j in np.nonzero(w > 0.0)[0].tolist():
                 n = np.array((b.x - px[_j], b.y - py[_j], b.z - pz[_j]), dtype=float)
@@ -6178,8 +6179,7 @@ def _spray_ball_and_mines_batched(pack, fx_out):
         if (((act > 0) & (_md2 < 3.24)) | ((act == 2) & (_md2 < _mine_r2))).any():  # within 1.8 (a landing burst: its reach)
             _m['chain'] = 0.0  # Detonates this substep via the chain path
     if _new_ball_on():
-        _real = [_b for _b in active_balls if not getattr(_b, 'is_bomb', False)]
-        active_balls = [_b for _b in active_balls if getattr(_b, 'is_bomb', False)]     # (the bomb is still on the old rule)
+        _real, active_balls = active_balls, []
         _gone = {int(_f[7]) for _f in fx_out}                # hit a beetle this step
         for _ball in _real:
             _near = np.abs(pos - np.array((_ball.x, _ball.y + RENDER_Y_OFFSET, _ball.z), dtype=np.float32)).max(axis=1) < _ball.radius + 4.0
@@ -7154,6 +7154,10 @@ def _spots_on_remaining_floor(spots):
     return out
 
 
+def _bomb_radius():
+    return beetle_ball.radius if any(_b.active for _b in balls) else BOMB_RADIUS
+
+
 def begin_bomb_portal():
     """Open the portal: pick an edge position + a floor-validated landing spot
     (works on every arena shape), solve the launch velocity NOW so the ring
@@ -7181,7 +7185,7 @@ def begin_bomb_portal():
     else:
         _tx, _tz = 0.0, 0.0  # Degenerate arena: aim center
     # Solve the lob from portal center to target (~44 u/s, vy lands at rest height)
-    g_eff = physics_params["GRAVITY"] * physics_params["BALL_GRAVITY_MULTIPLIER"]
+    g_eff = _ball_gravity(bomb_ball, physics_params)
     _ddx = _tx - bomb_portal_x
     _ddz = _tz - bomb_portal_z
     _dist = math.sqrt(_ddx * _ddx + _ddz * _ddz)
@@ -7189,8 +7193,9 @@ def begin_bomb_portal():
     # time from the drop to rest height, then set horizontal speed to land on
     # target. Exit angle ends up ~70 deg — rockets UP out of the portal, no
     # sagging through the ring's lower rim
-    bomb_portal_vy = BOMB_LAUNCH_VY
-    _drop = bomb_portal_y - beetle_ball.radius  # net fall from portal to rest
+    # (BOMB_LAUNCH_VY was made for 1.8 x gravity: with less the same arc needs less speed)
+    bomb_portal_vy = BOMB_LAUNCH_VY * math.sqrt(g_eff / (physics_params["GRAVITY"] * physics_params["BALL_GRAVITY_MULTIPLIER"]))
+    _drop = bomb_portal_y - _bomb_radius()  # net fall from portal to rest
     _T = (bomb_portal_vy + math.sqrt(bomb_portal_vy * bomb_portal_vy + 2.0 * g_eff * _drop)) / g_eff
     bomb_portal_vx = _ddx / _T
     bomb_portal_vz = _ddz / _T
@@ -7272,20 +7277,20 @@ def launch_bomb():
     # The shared ball voxel cache only gets built when a game ball first
     # activates — in combat mode it's empty and the bomb would stamp NOTHING
     # (invisible bomb). Build it here if needed.
-    if not beetle_ball.active:
-        _set_ball_size(None)               # (a ball arena before this one may have left its own size)
+    _resize_ball(_bomb_radius())           # (a ball arena before this one may have left its own size)
     if not ball_cache_initialized:
         init_ball_cache(beetle_ball.radius)
         ball_cache_initialized = True
     bomb_ball.radius = beetle_ball.radius  # Shared voxel cache = shared size
-    bomb_ball.x = bomb_portal_x - bomb_portal_nx * 3.5
-    bomb_ball.y = bomb_portal_y - bomb_portal_ny * 3.5
-    bomb_ball.z = bomb_portal_z - bomb_portal_nz * 3.5
+    bomb_ball.x = bomb_portal_x - bomb_portal_nx * 4.4
+    bomb_ball.y = bomb_portal_y - bomb_portal_ny * 4.4
+    bomb_ball.z = bomb_portal_z - bomb_portal_nz * 4.4
     bomb_ball.vx = bomb_portal_vx
     bomb_ball.vz = bomb_portal_vz
     bomb_ball.vy = bomb_portal_vy
     bomb_ball.rotation = bomb_ball.pitch = bomb_ball.roll = 0.0
     bomb_ball.angular_velocity = bomb_ball.pitch_velocity = bomb_ball.roll_velocity = 0.0
+    bomb_ball.turn, bomb_ball.turn_step, bomb_ball.squish = (1.0, 0.0, 0.0, 0.0), None, None
     bomb_ball.has_exploded = False
     bomb_ball.scored_this_fall = False
     bomb_ball.visible = True
@@ -7305,10 +7310,10 @@ def launch_bomb():
     # and stream along the launch direction with the emerging bomb
     spawn_portal_ring(bomb_portal_x, bomb_portal_y + RENDER_Y_OFFSET, bomb_portal_z,
                       bomb_portal_nx, bomb_portal_ny, bomb_portal_nz,
-                      bomb_portal_spin, BOMB_PORTAL_RING_R, 46, 1, 0.62, 0.2, 1.0, 0.0, 0.0)
+                      bomb_portal_spin, BOMB_PORTAL_RING_R, 56, 1, 0.62, 0.2, 1.0, 0.0, 0.0)
     spawn_portal_ring(bomb_portal_x, bomb_portal_y + RENDER_Y_OFFSET, bomb_portal_z,
                       bomb_portal_nx, bomb_portal_ny, bomb_portal_nz,
-                      bomb_portal_spin + 0.3, BOMB_PORTAL_RING_R * 0.45, 28, 1, 0.62, 0.2, 1.0, 0.0, 0.0)
+                      bomb_portal_spin + 0.3, BOMB_PORTAL_RING_R * 0.45, 34, 1, 0.62, 0.2, 1.0, 0.0, 0.0)
 
 
 def deactivate_bomb():
@@ -9689,7 +9694,7 @@ def _set_ball_size(arena):
 def _resize_ball(r):
     if r == beetle_ball.radius:
         return
-    for b in balls:                          # take the old ones out of the grid with the old shape
+    for b in balls + [bomb_ball]:            # take the old ones out of the grid with the old shape (the bomb shares it)
         if ball_last_rendered[b.index] == 1 and ball_cache_size[None] > 0:
             clear_ball_fast(ball_last_grid_x[b.index], ball_last_grid_y[b.index], ball_last_grid_z[b.index],
                             ball_cache_size[None], b.color)
@@ -25091,7 +25096,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
 
 
 # ================= THE BALL ON THE SAME RULE (plans/ball_hit_plan.md) =================
-# Used INSTEAD of beetle_collision for balls while the BALL SYSTEM slider is 1. The bomb still uses the old rule.
+# Used INSTEAD of beetle_collision for balls (and the bomb) while the BALL SYSTEM slider is 1.
 def _new_ball_on():
     """Never online, like _new_hits_on: the switch is not sent."""
     if physics_params.get("BALL_SYSTEM", 0) < 0.5:
@@ -25141,6 +25146,8 @@ def _ball_squash(ball, n, hit):
     """What a hit looks like: the ball is a spring. A hit of this speed along n (the way it is pushed) kicks it, it is pressed
     in, springs back, stretches a bit and settles (_squash_move). Several hits in a row add up by themselves.
     ball.squish = [how far, how fast (both as the speed of a hit), direction, still at what hit it]."""
+    if getattr(ball, 'is_bomb', False):      # iron: hardly gives
+        hit = hit * 0.4
     if hit < 3.0:                            # lying, rolling, being pushed along
         return
     n = tuple(float(p) for p in n)
@@ -25208,9 +25215,14 @@ def _ball_turn(ball, dt):
     ball.pitch = normalize_angle(ball.pitch + best[2])
 
 
+BOMB_KIND = (0.6, 0.25, 0.25, 2.0, 0.4)     # the bomb is iron: weight (ball 0.3), bounce, grip, lift, roll drag
+
+
 def _ball_facts(ball, params):
     """The ONE place the new rule reads what kind of ball it is: (weight, bounce, grip, lift). Weight as with beetles: rhino = 1.
     Bounce and grip are the BALL's: the same on the floor, on beetles and on another ball."""
+    if getattr(ball, 'is_bomb', False):
+        return BOMB_KIND[:4]
     return (max(0.02, params.get("BALL_WEIGHT", 0.3)), params.get("BALL_HIT_BOUNCE", 0.824),
             params.get("BALL_HIT_GRIP", 0.25), params.get("BALL_HIT_LIFT", 2.9))
 
@@ -25219,8 +25231,8 @@ BALL_TOP_SPEED = 80.0     # new ball rule: safety stop only (1.3 voxels a step),
 
 
 def _ball_gravity(ball, params):
-    """New ball rule: a ball falls like everything else. The old one (and the bomb) falls 1.8 times as fast."""
-    if _new_ball_on() and not getattr(ball, 'is_bomb', False):
+    """New ball rule: a ball falls like everything else. The old one falls 1.8 times as fast."""
+    if _new_ball_on():
         return params["GRAVITY"]
     return params["GRAVITY"] * params["BALL_GRAVITY_MULTIPLIER"]
 
@@ -25250,7 +25262,7 @@ def _roll_drag(ball, v, w, n, push, params):
     good in the end. Spinning on the spot stops too: it stands on a small patch, not on a point."""
     level = v - n * float(v @ n)
     speed = math.sqrt(float(level @ level))
-    lose = params.get("BALL_ROLL_DRAG", 0.19) * push + getattr(ball, 'floor_drag', 0.0) * speed     # (silk: sticks more the faster it is)
+    lose = (BOMB_KIND[4] if getattr(ball, 'is_bomb', False) else params.get("BALL_ROLL_DRAG", 0.19)) * push + getattr(ball, 'floor_drag', 0.0) * speed     # (silk: sticks more the faster it is)
     keep = 0.0 if speed <= lose else 1.0 - lose / speed
     upright = float(w @ n)
     flat = w - n * upright
@@ -25290,7 +25302,7 @@ def _ball_on_ground(ball, nx, ny, nz, params):
 
 
 def _balls_touch(a, b, params):
-    """New ball rule: two balls, same rule again. All balls of a match are the same kind, so they share evenly."""
+    """New ball rule: two balls, same rule again: shared by weight (the bomb is heavier), the duller one decides the bounce."""
     d = np.array((b.x - a.x, b.y - a.y, b.z - a.z))
     dist = math.sqrt(float(d @ d))
     n, deep = d / dist, a.radius + b.radius - dist
@@ -25300,22 +25312,25 @@ def _balls_touch(a, b, params):
     if closing > 0.0:
         _ball_squash(a, -n, closing)
         _ball_squash(b, n, closing)
-        _weight, bounce, grip, _lift = _ball_facts(a, params)
-        j = (closing + _bounce_back(closing, bounce, params)) * 0.5
+        ma, bounce, grip, _lift = _ball_facts(a, params)
+        mb, bounce_b, grip_b, _lift = _ball_facts(b, params)
+        bounce, grip, both = min(bounce, bounce_b), min(grip, grip_b), 1.0 / ma + 1.0 / mb
+        j = (closing + _bounce_back(closing, bounce, params)) / both
         slide = va + _cross(wa, n) * a.radius - vb + _cross(wb, n) * b.radius
         slide = slide - n * float(slide @ n)
         size = math.sqrt(float(slide @ slide))
-        t = slide * (-min(grip * j, size / 7.0) / size) if size > 1e-9 else slide * 0.0
-        va, vb = va - n * j + t, vb + n * j - t
-        wa, wb = wa + _cross(n, t) * (2.5 / a.radius), wb + _cross(n, t) * (2.5 / b.radius)
+        t = slide * (-min(grip * j, size / (3.5 * both)) / size) if size > 1e-9 else slide * 0.0
+        va, vb = va + (t - n * j) / ma, vb + (n * j - t) / mb
+        wa, wb = wa + _cross(n, t) * (2.5 / (ma * a.radius)), wb + _cross(n, t) * (2.5 / (mb * b.radius))
         for q, v, w in ((a, va, wa), (b, vb, wb)):
             q.vx, q.vy, q.vz = (float(p) for p in v)
             _set_ball_spin(q, w)
-    da, db = -n * (deep * 0.5), n * (deep * 0.5)
+    ma, mb = _ball_facts(a, params)[0], _ball_facts(b, params)[0]
+    da, db = -n * (deep * mb / (ma + mb)), n * (deep * ma / (ma + mb))
     if a.on_ground and da[1] < 0.0:          # not into the floor: the other one makes the room
-        da, db = da * 0.0, db * 2.0
+        da, db = da * 0.0, n * deep
     elif b.on_ground and db[1] < 0.0:
-        da, db = da * 2.0, db * 0.0
+        da, db = n * -deep, db * 0.0
     for q, m in ((a, da), (b, db)):
         q.x, q.y, q.z = q.x + float(m[0]), q.y + float(m[1]), q.z + float(m[2])
     return max(0.0, closing)
@@ -33231,7 +33246,7 @@ try:
                 _pdy = _pb.y - _pbb.y
                 _pdz = _pb.z - _pbb.z
                 if _pdx * _pdx + _pdy * _pdy + _pdz * _pdz < 900.0:
-                    if _new_ball and _pb is not bomb_ball:
+                    if _new_ball:
                         _ballpair_hit[(_pb.index, _ps)] = 0    # ball_hit finds the touch itself: no grid check
                         continue
                     _row = len(_ballpair_rows)
@@ -33278,12 +33293,12 @@ try:
                 _mb_ball.z += _mb_ball.vz * PHYSICS_TIMESTEP
                 if _new_ball:
                     _ball_turn(_mb_ball, PHYSICS_TIMESTEP)
-            elif _new_ball and _mb_ball is not bomb_ball:
+            elif _new_ball:
                 _ball_fly(_mb_ball, PHYSICS_TIMESTEP, physics_params)
                 # what it rolls on: an ice circle hardly grips, silk brakes (as much a step as before)
                 _mb_ball.floor_grip = 0.05 if id(_mb_ball) in balls_on_ice else 1.0
                 _mb_ball.floor_drag = 0.0
-                if silk_might_exist and silk_counts is not None:
+                if silk_might_exist and silk_counts is not None and _mb_ball is not bomb_ball:   # (counted for the game ball only)
                     _mb_ball.floor_drag = min(0.60, 0.04 * silk_counts[8] + 0.02 * silk_counts[9])
                 if _mb_ball.on_ground and math.hypot(_mb_ball.vx, _mb_ball.vz) > 4.0:
                     _rdn = getattr(_mb_ball, 'floor_n', (0.0, 1.0, 0.0))     # from where it touches the ground, on slopes too
@@ -33291,7 +33306,8 @@ try:
                                          float(RENDER_Y_OFFSET + _mb_ball.y - _rdn[1] * _mb_ball.radius),
                                          float(_mb_ball.z - _rdn[2] * _mb_ball.radius),
                                          float(_mb_ball.vx), float(_mb_ball.vz), float(_mb_ball.radius))
-                apply_bowl_slide(_mb_ball, physics_params)   # (old BALL arena: its rim; BALL BOWL: chutes + last stop)
+                if _mb_ball is not bomb_ball or _on_ball_bowl():    # (players may knock the bomb off any edge)
+                    apply_bowl_slide(_mb_ball, physics_params)   # (old BALL arena: its rim; BALL BOWL: chutes + last stop)
             else:
                 _mb_ball.update_physics(PHYSICS_TIMESTEP)
 
@@ -33487,7 +33503,7 @@ try:
                                     or abs(_mb_ball.rotation - _lms[3])
                                     + abs(_mb_ball.pitch - _lms[4])
                                     + abs(_mb_ball.roll - _lms[5]) > _rot_gate)
-                _own_hits = _new_ball and _mb_ball is not bomb_ball    # nothing reads the ball's voxels in between then
+                _own_hits = _new_ball    # nothing reads the ball's voxels in between then
                 if (not _mb_ball.has_exploded and not _ball_parked_p
                         and _needs_stamp and not _spiral_skip and not _own_hits):
                     _t_stamp = time.perf_counter()
@@ -33557,7 +33573,7 @@ try:
                     _d2 = _ddx * _ddx + _ddy * _ddy + _ddz * _ddz
                     if _d2 >= _rsum * _rsum or _d2 < 1e-9:
                         continue
-                    if _new_ball and _bb is not bomb_ball:
+                    if _new_ball:
                         _balls_touch(_ba, _bb, physics_params)
                         collision_stats['ball_ball_hits'] = collision_stats.get('ball_ball_hits', 0) + 1
                         continue
@@ -36185,7 +36201,7 @@ try:
                         spawn_portal_ring(bomb_portal_x, bomb_portal_y + RENDER_Y_OFFSET, bomb_portal_z,
                                           bomb_portal_nx, bomb_portal_ny, bomb_portal_nz, bomb_portal_spin,
                                           max(0.4, BOMB_PORTAL_RING_R * _pfade),
-                                          int(6 + 18 * _pfade), 0, 0.62, 0.2, 1.0, 0.0, 0.0)
+                                          int(7 + 22 * _pfade), 0, 0.62, 0.2, 1.0, 0.0, 0.0)
                         # Brief sustained after-jet right behind the bomb: the
                         # squirt lasts ~0.15s instead of a single-frame puff
                         if bomb_portal_timer > BOMB_PORTAL_FADE - 0.15:
@@ -36203,7 +36219,7 @@ try:
                     spawn_portal_ring(bomb_portal_x, bomb_portal_y + RENDER_Y_OFFSET, bomb_portal_z,
                                       bomb_portal_nx, bomb_portal_ny, bomb_portal_nz, bomb_portal_spin,
                                       BOMB_PORTAL_RING_R + (1.0 - _pprog) * 3.5,
-                                      int(4 + 22 * _pprog), 0, 0.62, 0.2, 1.0, 0.0, 0.0)
+                                      int(5 + 27 * _pprog), 0, 0.62, 0.2, 1.0, 0.0, 0.0)
                 if bomb_portal_timer <= 0.0:
                     launch_bomb()
                     bomb_portal_phase = 2
@@ -37006,7 +37022,7 @@ try:
         for _mb_ball in balls + [bomb_ball]:  # MB1: per-ball floor collision (+ bomb)
             if not _mb_ball.active:
                 continue
-            if _on_ball_bowl() and not getattr(_mb_ball, 'is_bomb', False):
+            if _on_ball_bowl() and (_new_ball or not getattr(_mb_ball, 'is_bomb', False)):
                 _bw_hit = _ball_on_bowl(_mb_ball, physics_params)
                 _bw_min = math.sqrt(4.0 * _ball_gravity(_mb_ball, physics_params))   # a 2-voxel drop
                 if _bw_hit >= _bw_min:   # same dust + squash as on the flat floor
@@ -37330,7 +37346,7 @@ try:
                                         # moving along/off the slope already —
                                         # no reflection, just settle handling
                                         _mb_ball.vy = abs(_mb_ball.vy) * physics_params.get("BALL_ICE_BOUNCE", 0.4) * _micro_ring
-                                elif _new_ball and _mb_ball is not bomb_ball:
+                                elif _new_ball:
                                     _ball_on_ground(_mb_ball, 0.0, 1.0, 0.0, physics_params)
                                 else:
                                     _bounce_rest = physics_params["BALL_GROUND_BOUNCE"]
@@ -37353,7 +37369,7 @@ try:
                                 # Squash & stretch: same 2-voxel gate as the
                                 # dust (computed above), SUBTLE at the gate and
                                 # ramping hard with fall height
-                                if _new_ball and _mb_ball is not bomb_ball:
+                                if _new_ball:
                                     if getattr(_mb_ball, 'floor_hit_step', -1) != physics_frame:   # (ice ring, goal edge; the floor did its own)
                                         _ball_squash(_mb_ball, (0.0, 1.0, 0.0), impact_speed)
                                 elif impact_speed >= _sq_min_impact:
@@ -38712,7 +38728,7 @@ try:
                 _mb_ball.net_vis_offset[_k] *= NET_VIS_DECAY
                 if abs(_mb_ball.net_vis_offset[_k]) < 0.001:
                     _mb_ball.net_vis_offset[_k] = 0.0
-        _new_drawn = _mb_ball is not bomb_ball and _new_ball_on()
+        _new_drawn = _new_ball_on()
         ball_render_rotation = lerp_angle(_mb_ball.prev_rotation, _mb_ball.rotation, alpha)
         ball_render_pitch = lerp_angle(_mb_ball.prev_pitch, _mb_ball.pitch, alpha)
         ball_render_roll = lerp_angle(_mb_ball.prev_roll, _mb_ball.roll, alpha)

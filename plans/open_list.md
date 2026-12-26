@@ -31,7 +31,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] Shots on a BALL are on the ball's new hit math (2026-12-27), confirm in play: a drop has a little weight and its own speed and splats on the round surface (`_drop_on_ball`,
       weight from VENOM_DROP / SPRAY_DROP; splash = the same drops, weaker). Before: one venom drop = +39 speed, any weight, any spot, from 2 voxels away. `shot_ball_check.py`.
       Venom also bursts upward and takes the ball along (VENOM_ON_BALL), bombardier drops count 1.5 x (SPRAY_ON_BALL): user 2026-12-27.
-      The bomb still takes shots the old way (B6).
+- [ ] BOMB on the ball's physics (B6, 2026-12-27), confirm in play: same flight, floor, beetle, ball and shot rules, own numbers in `BOMB_KIND` (weight 0.6 = 2 balls, bounce 0.25, lift 2, roll
+      drag 0.4), radius 5 (`BOMB_RADIUS`) and a bigger portal. Same throw as before but a bit slower (normal gravity). Balls of different weight share a hit by weight. `bomb_ball_check.py`.
+      Not checked: BALL BOWL with the bomb, sloped arenas (it rests as on flat ground there, as before), a mine or geyser throwing it, old BALL arena (bomb is 4 there, one shared shape).
 - [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).
@@ -50,7 +52,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       merge_terrain_rects, emit_terrain_underlay), takes 219 of 289 s when everything is rebuilt, and ~5.5 s of every normal start. Time each, split / simplify the slow one, same look.
       Rebuild of everything happens when a Taichi field is added / removed / changes shape, or the cache is lost: warn the user before such a change.
 - [ ] Giraffe: ball pinched under its neck; the beetles' own balance rule holds the neck down, so the ball is squeezed out by position (beetle side, not the ball's).
-- [ ] B4b ball's numbers from the arena (size, weight, bounce, look), B6 bomb onto the new ball rule.
+- [ ] B4b ball's numbers from the arena (size, weight, bounce, look), (B6 bomb: done, see 1).
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
 ## 3. Checks we skipped (new hit system)
