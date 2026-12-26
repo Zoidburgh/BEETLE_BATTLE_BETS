@@ -3030,7 +3030,7 @@ DOWNWASH_PUSH_FORCE = 135.0       # Outward nudge on enemy
 DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
-SPAWN_WIND = (40.0, 8.0)          # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
+SPAWN_WIND = (80.0, 8.0)          # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
 SPAWN_WIND_LEAD = 1.3             # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
 SPAWN_WIND_START = 0.2            # strength at the start (1 = just before the gust)
 SPAWN_WIND_GUST = 2.2             # the gust that ends it, right before the beetle is let go: the biggest push. No wind during the fall
@@ -35156,7 +35156,7 @@ try:
                 if downwash_dust_timer[slot] >= DOWNWASH_DUST_INTERVAL:
                     downwash_dust_timer[slot] -= DOWNWASH_DUST_INTERVAL
                     # wider and faster with the strength (1 = as wide as the wind reaches), above that denser
-                    for _ in range(1 + int(_wind_now + 0.35)):
+                    for _ in range(2 * (1 + int(_wind_now + 0.35))):
                         spawn_downwash_dust(downwash_x[slot], downwash_z[slot], min(1.0, _wind_now))
                 _downwash_push_others(slot, _wind_now)
                 continue
