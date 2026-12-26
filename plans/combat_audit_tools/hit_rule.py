@@ -162,62 +162,80 @@ def _body_spread(b):
     return s
 
 
+def _hit_side(b, m, cx, cy, cz):
+    """What a hit at (cx, cy, cz) needs to know about beetle b: levers from its center (what the drawing turns about) and
+    from its middle (what a push turns it about), and how hard it is to turn, tip over its nose, tip over its side."""
+    fwd, up, flat, nose, side = _body_spread(b)
+    c, s = math.cos(b.rotation), math.sin(b.rotation)
+    dx, dy, dz = cx - b.x, cy - b.y, cz - b.z
+    f, k = dx * c + dz * s, dz * c - dx * s
+    planted = not b.airborne_h and b.air_gap <= 1.0
+    return b, m, c, s, f, dy, k, f - fwd, dy - up, m * flat, m * nose, m * side, planted
+
+
+def _hit_answer(q, dx, dy, dz, spin, tip):
+    """What a hit (dx, dy, dz) does to one beetle: speed of its center (world), turn, nose up, side tilt, then the speed
+    the struck point itself gets. Pushed down while standing: the floor takes it."""
+    b, m, c, s, f, h, k, qf, qh, flat, nose, side, planted = q
+    if planted and dy < 0.0:
+        dy = 0.0
+    jf, jk = dx * c + dz * s, dz * c - dx * s
+    w = spin * (qf * jk - k * jf) / flat
+    n = tip * (qf * dy - qh * jf) / nose
+    r = tip * (qh * jk - k * dy) / side
+    pf, pk = jf / m - k * w - h * n, jk / m + f * w + h * r
+    return dx / m, dy / m, dz / m, w, n, r, pf * c - pk * s, dy / m + f * n - k * r, pf * s + pk * c
+
+
 def beetle_hit(b1, b2, params, pack=None, surface=None):
     """One physical hit between two beetles. Called every step for every close pair; pack / surface = None: no touch.
 
     surface: touch point (3), number of touching voxel pairs, direction out of b2 toward b1 (3), overlap depth.
     How fast the two touching bits close in decides the hit, the weight behind them how hard it is. The hit is as big as
     it takes to stop them closing in, so it settles by itself: a long touch is a shove, a short one a smack.
-    S2-S3: push along the ground + the turning and tipping that belong to it. Lifting = S4, footing = S5."""
+    One hit, one place, one direction: push, spin, tip and lift all come out of it. Footing = S5."""
     if surface is None or surface[3] < 0.5:
         return
-    nx, nz = float(surface[4]), float(surface[6])
-    nl = math.sqrt(nx * nx + nz * nz)
-    if nl < 0.05:                            # touching in two places that cancel out, or straight on top: no way to push
+    nx, ny, nz = float(surface[4]), float(surface[5]), float(surface[6])
+    nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if nl < 0.05:                            # touching in two places that cancel out: no direction to push in
         return
-    nx, nz = nx / nl, nz / nl
+    nx, ny, nz = nx / nl, ny / nl, nz / nl
     cx, cy, cz = float(surface[0]), float(surface[1]), float(surface[2])
     m1, m2 = _beetle_weight(b1), _beetle_weight(b2)
 
     u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
-    rvx, rvz = u1[0] - u2[0], u1[2] - u2[2]
-    closing = -(rvx * nx + rvz * nz)
+    rx, ry, rz = u1[0] - u2[0], u1[1] - u2[1], u1[2] - u2[2]
+    closing = -(rx * nx + ry * ny + rz * nz)
     if closing > 0.0:
-        turn, tip = params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0)
-        lever = []
-        for b, m in ((b1, m1), (b2, m2)):
-            fwd, up, flat, nose, side = _body_spread(b)
-            c, s = math.cos(b.rotation), math.sin(b.rotation)
-            rx, rz = cx - b.x, cz - b.z      # the touch from its center, then from its middle
-            lever.append((b, m, rx, rz, rx - fwd * c, rz - fwd * s, m * flat, c, s, cy - b.y, cy - b.y - up, m * nose, m * side))
+        spin, tip = params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0)
+        s1, s2 = _hit_side(b1, m1, cx, cy, cz), _hit_side(b2, m2, cx, cy, cz)
 
-        def give(dx, dz):                    # speed the two touching bits part with, per unit of hit along (dx, dz)
-            t = 0.0
-            for _b, m, rx, rz, qx, qz, flat, c, s, ry, qy, nose, side in lever:
-                f, k = dx * c + dz * s, dz * c - dx * s
-                t += (1.0 / m + turn * (qx * dz - qz * dx) * (rx * dz - rz * dx) / flat
-                      + tip * ry * qy * (f * f / nose + k * k / side))
-            return t
-        j = closing * (1.0 + params["RESTITUTION"]) / give(nx, nz) * params.get("NEW_HIT_STRENGTH", 1.0)
+        def give(dx, dy, dz):                # how fast the two touching bits part, per unit of hit along (dx, dy, dz)
+            a, b = _hit_answer(s1, dx, dy, dz, spin, tip), _hit_answer(s2, -dx, -dy, -dz, spin, tip)
+            return max(1e-3, (a[6] - b[6]) * dx + (a[7] - b[7]) * dy + (a[8] - b[8]) * dz)
+        j = closing * (1.0 + params["RESTITUTION"]) / give(nx, ny, nz) * params.get("NEW_HIT_STRENGTH", 1.0)
         if pack is not None and pack[8] <= 0.5:   # legs only: springy, not a battering ram
             j *= params.get("LEG_CONTACT_FORCE", 0.6)
-        jx, jz = nx * j, nz * j
-        tx, tz = rvx + closing * nx, rvz + closing * nz      # shells grip: part of the sliding goes along
-        slide = math.sqrt(tx * tx + tz * tz)
+        jx, jy, jz = nx * j, ny * j, nz * j
+        tx, ty, tz = rx + closing * nx, ry + closing * ny, rz + closing * nz   # shells grip: part of the sliding goes along
+        slide = math.sqrt(tx * tx + ty * ty + tz * tz)
         if slide > 1e-3:
-            tx, tz = tx / slide, tz / slide
-            g = min(params.get("HIT_GRIP", 0.5) * j, slide / give(tx, tz))
-            jx, jz = jx - tx * g, jz - tz * g
-        for (b, m, rx, rz, qx, qz, flat, c, s, ry, qy, nose, side), sgn in zip(lever, (1.0, -1.0)):
-            px, pz = sgn * jx / m, sgn * jz / m
+            tx, ty, tz = -tx / slide, -ty / slide, -tz / slide
+            g = min(params.get("HIT_GRIP", 0.5) * j, slide / give(tx, ty, tz))
+            jx, jy, jz = jx + tx * g, jy + ty * g, jz + tz * g
+        for q, sgn in ((s1, 1.0), (s2, -1.0)):
+            b, c, s = q[0], q[2], q[3]
+            px, py, pz, w, n, r = _hit_answer(q, sgn * jx, sgn * jy, sgn * jz, spin, tip)[:6]
             b.vx += px
             b.vz += pz
-            b.angular_velocity += turn * sgn * (qx * jz - qz * jx) / flat
-            # pushed above its middle it tips away from the push, below toward it (nose / side levers, then world axes)
-            f = -tip * sgn * qy * (jx * c + jz * s) / nose
-            k = tip * sgn * qy * (jz * c - jx * s) / side
-            b.pitch_velocity += f * c + k * s
-            b.roll_velocity += k * c - f * s
+            if py > 0.0:                     # (opens the launch allowance when it is a hard throw)
+                _hit_throw_up(b, _vy_on_ground(b) + py * params.get("NEW_THROW_HEIGHT", 1.0))
+            else:
+                b.vy += py
+            b.angular_velocity += w
+            b.pitch_velocity += n * c + r * s    # nose / side tilt -> world axes
+            b.roll_velocity += r * c - n * s
             got = math.sqrt(px * px + pz * pz)
             if got > 6.0:                    # a real hit: it slides, and nothing cuts the speed it was given
                 old = getattr(b, 'knockback_cap_hit', 0.0) if getattr(b, 'knockback_timer', 0.0) > 0.0 else 0.0
@@ -225,13 +243,14 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
                 b.knockback_timer = params.get("KNOCKBACK_GRACE", 0.7)
                 b.knock_dir = (px / got, pz / got)
                 b.turn_hold_time = 0.0
+            if got > 6.0 or py > 6.0:
                 b.hit_rock = True            # rocks once and comes back level (recovery rules unchanged)
 
     # ANTI-CLIPPING ONLY: apart by what really overlaps, the lighter one yields more. No speed, spin or tip
-    depth = float(surface[7])
-    if depth > 0.0:
-        a1 = depth * m2 / (m1 + m2)
+    depth, nf = float(surface[7]), math.sqrt(nx * nx + nz * nz)
+    if depth > 0.0 and nf * nl > 0.05:
+        a1, a2 = depth * m2 / (m1 + m2) / nf, depth * m1 / (m1 + m2) / nf
         b1.x += nx * a1
         b1.z += nz * a1
-        b2.x -= nx * (depth - a1)
-        b2.z -= nz * (depth - a1)
+        b2.x -= nx * a2
+        b2.z -= nz * a2

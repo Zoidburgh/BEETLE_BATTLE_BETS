@@ -263,6 +263,14 @@ with the final function names and only `math` + game helpers, so it can be moved
   AGREED WITH USER 2026-12-26: hercules' weak scoop is a bug (S1 notes): fixed in the new rule, the OLD system stays as it is. So do not match
   his 0.13: rhino (2.9) and stag (3.8) are the reference, his own number comes out of his real horn speed and weight. His stats were
   tuned around the broken scoop: tell the user he is probably the first one to re-tune.
+  IN PROGRESS 2026-12-26: `beetle_hit` is 3D now (up-part of the hit lifts, floor takes a push down on a planted beetle). Push / tip checks still
+  pass (the full grid has NOT been run again on it). LIFT DOES NOT WORK YET: old scoops 2-4 voxels on average, new ~0.
+  - `hit_scoop.py`: the grid's scoops start with the horn at rest height. In most that throw today the horn passes BESIDE the victim (shortest
+    way apart is sideways, straight down 6.5 voxels), up part of the direction ~0. The old rule throws 8-13 up because the button is held.
+  - The measured direction is NOT at fault (`hit_direction_truth.py`: 6 deg off at first touches, 13 deg in scoops). Do not replace it.
+  - `hit_scoop_low.py` (horn down, walk in, raise): horn then is 0.2-0.5 "under"; old throws 7-14 in the face-to-face cases, new 0-1. The hit only
+    gives a part of the horn's speed upward, gravity (1.9 u/s per step) eats it, and the push shoves the victim off the horn.
+  - OPEN, user's choice: what counts as a scoop (horn beside them too, or only under / hooked).
 - **S5** Footing and swing slowdown. Print the charge / spin table per type again.
 - **S6** (Atlas: the old code gives a touch > 1.5 off his center line no lift; with the horn swung sideways that is probably his moving horn,
   same mistake as hercules, not measured yet.) Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
