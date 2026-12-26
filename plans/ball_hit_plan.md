@@ -41,7 +41,8 @@ Own arena `ballbowl` (star family byte 17, protocol v19, ball always on); the ol
 the last 6 voxels bend up steep (r 58: ~+19, was +16; user: a little taller, steeper at the very top, must fit on camera). Goals (user: "same size hole, but pushed back and up into the wall", higher wall around them) are holes IN that curve: ~22 long x 36 wide,
 front edge +0.5, back edge +11, wall above them up to +22, team color, a chute with solid drawn side walls under them. None of the old slide /
 conveyor / rim bounce / goal lane rules run there. Ball vs ground = `_ball_on_bowl` (nearest spot of the drawn ground, hole edges, chute walls).
-Only unseen thing left: `_bowl_lip`, straight above the top edge (0 of 450 test shots reached it; it also keeps beetles from walking over the top).
+Only unseen thing left: `_bowl_lip`, straight above the top edge (0 of 450 test shots reached it; it also keeps beetles from walking over the top: they climb until their outermost
+feet are 1.5 over the edge or their weight 0.5 over it; the rim then always holds them).
 Rolling drag = BOWL_BALL_ROLL 0.99 (slider Bowl Ball Roll); at 0.98 full-speed rolls died before the hole. Of 150 shots aimed at a goal 66 score.
 The old flat floor brakes a rolling ball ~11% per step because its bounce grip also runs while rolling: speed 30 stops after 4.5 voxels.
 Checks: plans/combat_audit_tools/bowl_ball_check.py, bowl_chute_check.py.

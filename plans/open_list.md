@@ -6,6 +6,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       Bowl Ball Roll. Never run in the real game by Claude, only simulator + offline pictures.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).
+- [ ] Beetles climbing the bowl's rim with leg tips over the edge (`_over_the_lip`): fights and big hits up there, look from the near side.
 
 ## 2. Next builds
 - [ ] Ball onto the new hit system, B0-B6 in `ball_hit_plan.md` (waits for the user's go). Includes the bomb: same code path.

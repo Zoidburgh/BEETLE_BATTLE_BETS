@@ -7886,6 +7886,10 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
     """Floor height under the COG: highest floor within EDGE_COG_ALLOW
     voxels (round, any direction) of the COG — the weight allowance;
     shrink / moving-hole cells count as void."""
+    if _on_ball_bowl():        # nobody gets out over the bowl's rim (_bowl_lip), so hanging over it is no fall
+        _d, _in = math.hypot(cog_x, cog_z), simulation.ARENAS['ballbowl']['r'] - 1.0
+        if _d > _in:
+            cog_x, cog_z = cog_x / _d * _in, cog_z / _d * _in
     gi = int(cog_x + 64.0)
     gk = int(cog_z + 64.0)
     if not (0 <= gi < 128 and 0 <= gk < 128):
@@ -13077,8 +13081,9 @@ def _in_goal_lane(x, z):
 
 # ---- BALL BOWL (2026-12-26): beetle ball in a real bowl. No slide, no conveyor, no goal rules: the
 # ball only meets the ground that is drawn (curved floor, edges of the goal holes, wall behind them).
-BOWL_LIP_BALL = 4.0      # last stop, straight up from the bowl's top edge: how far inside it the middle of a ball ...
-BOWL_LIP_BEETLE = 10.0   # ... / a beetle stays (its feet reach ~10 out)
+BOWL_LIP_BALL = 4.0      # last stop, straight up from the bowl's top edge: how far inside it the middle of a ball stays
+BOWL_LIP_FEET = 1.5      # beetles climb until their outermost feet reach this far OVER the edge ...
+BOWL_LIP_WEIGHT = 0.5    # ... or their weight hangs this far over it (the rim holds them, see _cog_floor_height)
 
 
 def _on_ball_bowl():
@@ -13180,6 +13185,21 @@ GOAL_WALL_ROOM = 7.0      # going down a goal: a beetle's middle is moved this f
 GOAL_WALL_SPEED = 10.0    # ... at this speed
 
 
+def _over_the_lip(b):
+    """How far a beetle is past the highest it may climb in the bowl (<= 0: not there yet), from its feet as they
+    stand on the slope and from where its weight rests."""
+    r = simulation.ARENAS['ballbowl']['r']
+    cp, sp, cr, sr = math.cos(b.pitch), math.sin(b.pitch), math.cos(b.roll), math.sin(b.roll)
+    feet = 0.0
+    for sg in _leg_strut_capsules(b):
+        fx, fz = sg[3] - b.x, sg[5] - b.z
+        feet = max(feet, math.hypot(b.x + cp * fx, b.z + sp * sr * fx + cr * fz))
+    c = edge_tip_cog_py[_slot_of(b)]                   # its real weight spot (measured near edges only)
+    wx, wz = (float(c[0]), float(c[1])) if c is not None and float(c[2]) > 0.5 and math.hypot(c[0] - b.x, c[1] - b.z) < 8.0 else (b.x, b.z)
+    weight = math.hypot(*_weight_over_feet(b, wx, wz))
+    return max(feet - r - BOWL_LIP_FEET, weight - r - BOWL_LIP_WEIGHT)
+
+
 def _bowl_lip(entity, params):
     """Goal chutes, and the only thing in the bowl you can't see: the last stop straight above its top edge."""
     ball = entity.horn_type == "ball"
@@ -13205,8 +13225,16 @@ def _bowl_lip(entity, params):
             if more > 0.0:
                 entity.vx += ix / o * more
                 entity.vz += iz / o * more
-    top = simulation.ARENAS['ballbowl']['r'] - (BOWL_LIP_BALL if ball else BOWL_LIP_BEETLE)
-    if d <= top or entity.y < 0.0 or getattr(entity, 'is_falling', False):
+    if d < 30.0 or entity.y < 0.0 or getattr(entity, 'is_falling', False):
+        return
+    if ball:
+        top = simulation.ARENAS['ballbowl']['r'] - BOWL_LIP_BALL
+    else:
+        over = _over_the_lip(entity)
+        if over <= 0.0:
+            return
+        top = min(d - min(over, 0.5), simulation.ARENAS['ballbowl']['r'] - 1.0)   # (turning swings a leg out: eased back in)
+    if d <= top:
         return
     ox, oz = entity.x / d, entity.z / d
     entity.x, entity.z = ox * top, oz * top
