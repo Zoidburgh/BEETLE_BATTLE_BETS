@@ -3030,12 +3030,12 @@ DOWNWASH_PUSH_FORCE = 135.0       # Outward nudge on enemy
 DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
-SPAWN_WIND = (80.0, 8.0)          # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
+SPAWN_WIND = (110.0, 8.0)         # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
 SPAWN_WIND_REACH = 16.0           # how far out it blows, the dust rings stop there too (26 was too far out, user 2026-12-27)
 SPAWN_WIND_LEAD = 1.3             # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
 SPAWN_WIND_START = 0.6            # strength at the start (1 = just before the gust)
 SPAWN_WIND_GUST = 1.1             # (over 1 = feet slip, so it carries much farther) the gust that ends it, right before the beetle is let go: the biggest push. No wind during the fall
-SPAWN_WIND_GUST_TIME = 0.12
+SPAWN_WIND_GUST_TIME = 0.15
 SPAWN_WIND_SLIP = 0.1            # seconds the feet slip after the gust, same rule as after a hard hit (0.7 there)
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
 DOWNWASH_DUST_INTERVAL = 0.033    # ~30Hz spawn rate for continuous stream
@@ -24620,7 +24620,7 @@ def _hover_spawns():
 
 def _wind_starts(slot, x, z):
     downwash_active[slot] = True
-    downwash_strength[slot] = DOWNWASH_MIN_STRENGTH
+    downwash_strength[slot] = 0.0
     downwash_x[slot], downwash_z[slot] = x, z
     downwash_dust_timer[slot] = downwash_fade_timer[slot] = 0.0
 
@@ -35181,17 +35181,17 @@ try:
                 _wind_now = _spawn_wind_step(slot, PHYSICS_TIMESTEP)
                 if _wind_now <= 0.0:
                     continue
-                # Rings of dust along the floor, out to where the wind ends: faster and closer together as it builds up, thick ones
-                # for the gust
+                # Rings of dust along the floor, out to where the wind ends: three slow ones while it builds up, one thick one for the
+                # gust (more and faster was too busy, user 2026-12-27)
                 _gust = _wind_now > 1.0
-                if _gust and downwash_strength[slot] <= 1.0:
-                    downwash_dust_timer[slot] = 1.0                 # (the first one right when it starts)
+                if downwash_strength[slot] == 0.0 or (_gust and downwash_strength[slot] <= 1.0):
+                    downwash_dust_timer[slot] = 1.0                 # (one right when the wind starts, one right with the gust)
                 downwash_strength[slot] = _wind_now
                 downwash_dust_timer[slot] += PHYSICS_TIMESTEP
-                if downwash_dust_timer[slot] >= (0.05 if _gust else 0.2 - 0.1 * _wind_now):
+                if downwash_dust_timer[slot] >= (0.5 if _gust else 0.4):
                     downwash_dust_timer[slot] = 0.0
                     spawn_wind_ring(downwash_x[slot], RENDER_Y_OFFSET + 0.9 + _spawn_ground(downwash_x[slot], downwash_z[slot]), downwash_z[slot],
-                                    72 if _gust else 32, SPAWN_WIND_REACH, 80.0 if _gust else 45.0 * _wind_now,
+                                    72 if _gust else 32, SPAWN_WIND_REACH, 36.0 if _gust else 18.0 * _wind_now,
                                     0.6 if _gust else 0.32, random.random() * TWO_PI)
                 _downwash_push_others(slot, _wind_now)
                 continue
