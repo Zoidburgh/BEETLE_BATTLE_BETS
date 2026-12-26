@@ -7802,7 +7802,7 @@ def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
     if (EDGE_RIM_LANDING and out is not None and b.vy < -EDGE_RIM_LAND_SPEED
             and state not in ('skip_bb_hover',)):
         _penl = float(out[3]) + 0.5 - float(out[0])
-        if 0.0 < _penl <= EDGE_RIM_LAND_MAX_PEN and not _is_pole_support(b, float(out[0])):
+        if 0.0 < _penl <= EDGE_RIM_LAND_MAX_PEN and not _is_pole_support(b, float(out[0])) and not _down_a_goal(b):
             b.y += min(_penl, 1.0)
             b.vy = 0.0
             state = state + '+rimland'
@@ -13165,13 +13165,29 @@ def _ball_on_bowl(ball, params):
     return -vn
 
 
+def _down_a_goal(b):
+    """BALL BOWL: over a goal hole and tipped over or sunk below where the ground would be = going down. The wall
+    around the hole can then only hold it IN (_bowl_lip), never lift it: every part that swung under the wall
+    counted as deep in the ground, the beetle was carried up to the wall's top (y 10 -> 30), fell, and again."""
+    if not _on_ball_bowl() or _goal_edge(b.x, b.z) is None:
+        return False
+    if b.y < _bowl_ground(b.x, b.z)[0]:
+        return True
+    return math.cos(b.pitch) * math.cos(b.roll) < math.cos(math.radians(EDGE_RESUPPORT_MAX_TILT))
+
+
+GOAL_WALL_ROOM = 7.0      # going down a goal: a beetle's middle is moved this far from the chute's walls (half its body) ...
+GOAL_WALL_SPEED = 10.0    # ... at this speed
+
+
 def _bowl_lip(entity, params):
     """Goal chutes, and the only thing in the bowl you can't see: the last stop straight above its top edge."""
     ball = entity.horn_type == "ball"
     d = math.hypot(entity.x, entity.z)
     was = _goal_edge(entity.prev_x, entity.prev_z)
-    if was is not None and _goal_edge(entity.x, entity.z) is None and entity.y < _bowl_ground(*was)[0] - 2.0:
-        # going down a goal: the chute's side walls (drawn) keep it from drifting under the floor
+    if (was is not None and _goal_edge(entity.x, entity.z) is None
+            and entity.y < (_bowl_ground(*was)[0] - 2.0 if ball else _bowl_ground(entity.x, entity.z)[0])):
+        # from the hole INTO the ground around it: the chute's side walls (drawn) and the wall above stop it
         entity.x, entity.z = entity.prev_x, entity.prev_z
         ox, oz = was[0] - entity.x, was[1] - entity.z
         o = math.hypot(ox, oz)
@@ -13180,6 +13196,15 @@ def _bowl_lip(entity, params):
             entity.vx -= ox / o * out
             entity.vz -= oz / o * out
         return
+    if not ball and _down_a_goal(entity):
+        ex, ez = _goal_edge(entity.x, entity.z)
+        ix, iz = entity.x - ex, entity.z - ez
+        o = math.hypot(ix, iz)
+        if 1e-6 < o < GOAL_WALL_ROOM:
+            more = GOAL_WALL_SPEED - (entity.vx * ix + entity.vz * iz) / o
+            if more > 0.0:
+                entity.vx += ix / o * more
+                entity.vz += iz / o * more
     top = simulation.ARENAS['ballbowl']['r'] - (BOWL_LIP_BALL if ball else BOWL_LIP_BEETLE)
     if d <= top or entity.y < 0.0 or getattr(entity, 'is_falling', False):
         return
@@ -35859,6 +35884,8 @@ try:
                     if (_rb.y < EDGE_RESUPPORT_MIN_Y + _rfr
                             or (_rtilt > EDGE_RESUPPORT_MAX_TILT and _rb.y < 1.0 + _rfr)):
                         floor_y_by_slot[slot] = -1000.0
+                if floor_y_by_slot[slot] > -100.0 and _down_a_goal(beetles[slot]):
+                    floor_y_by_slot[slot] = -1000.0
                 if floor_y_by_slot[slot] > -100.0:  # Floor detected under beetle (world space, floor is at Y=0)
                     _lp_slots.append(slot)
 

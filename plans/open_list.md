@@ -4,6 +4,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 ## 1. User is testing now
 - [ ] BALL BOWL: look, goals, camera (3rd person not checked), goal holes (beetles fall in: yes, user; made 50% bigger 2026-12-26), beetles near the top edge,
       Bowl Ball Roll. Never run in the real game by Claude, only simulator + offline pictures.
+- [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
+- [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (user's idea, waiting for their yes).
 
 ## 2. Next builds
 - [ ] Ball onto the new hit system, B0-B6 in `ball_hit_plan.md` (waits for the user's go). Includes the bomb: same code path.
