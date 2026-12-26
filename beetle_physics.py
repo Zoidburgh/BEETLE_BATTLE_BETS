@@ -28900,7 +28900,7 @@ dynamic_lighting_enabled = False  # Camera-relative lighting for cinematic effec
 # Advanced settings panel (collapsed by default for performance)
 show_advanced_settings = False
 show_settings_panel = False  # Hide settings panel until game starts
-show_beetle_tuning = False  # Standalone BEETLE TUNING window (horn ranges + combat feel)
+show_beetle_tuning = True  # Standalone BEETLE TUNING window (horn ranges + combat feel)
 show_type_identity = False  # Standalone TYPE IDENTITY window (per-type movement/weight/horn-speed sliders)
 show_edge_tuning = False  # Standalone EDGE TUNING window (edge support / tipping / hinge / recovery)
 edge_tuning_msg = ''      # last SAVE/LOAD/RESET result shown in the window
@@ -29052,7 +29052,7 @@ physics_params = {
     # Yaw grind (holding horn left/right through contact) - was hardcoded 40/25/0.02
     "YAW_GRIND_PUSH": 75.0,   # Forward shove on contacts while yaw-grinding (units/s) — 2026-07-12 tune
     "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
-    "HIT_SYSTEM": 0,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
+    "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
     "NEW_HIT_STRENGTH": 1.2,  # new rule: size of the whole hit, 1 = pure physics
     "NEW_FOOTING": 0.7,       # new rule: share of your own hit's kickback the ground takes while you stand (0 = none)
     "NEW_SWING_SLOW": 1.0,    # new rule: how much hitting something slows your horn and turn (0 = not at all)
@@ -29060,7 +29060,7 @@ physics_params = {
     "NEW_TURN_SLIP": 0.99,    # new rule: spin kept per step after a real hit / in the air (0.65 = normal foot grip, 0.99 = like KNOCK_SLIDE)
     "NEW_HIT_TIP": 1.0,       # new rule: how much hits tip
     "NEW_THROW_HEIGHT": 4.2,  # new rule: times the UP speed a hit gives, 1 = pure physics (a small hop)
-    "NEW_LIFT_TIP": 3.6,      # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
+    "NEW_LIFT_TIP": 7.0,      # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
     "NEW_HOOK": 1.0,          # new rule: how well a rising horn pressed into a butt / side / front holds and lifts it (0 = only from under)
     "NEW_UNDER": 0.3,         # new rule: how much of the touch direction must be up to count as under (0.3 = 17 deg)
     "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
