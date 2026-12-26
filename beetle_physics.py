@@ -24270,9 +24270,11 @@ def _wind_push(b, dx, dz, push, params):
 
 
 def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0)):
-    """Give both beetles their half of the hit (jx, jy, jz) (that way for the first, against it for the second).
-    boost: how much of Throw Height / Lift Tip each one gets, see _lift_boost."""
+    """Give both beetles their half of the hit (jx, jy, jz) (that way for the first, against it for the second; None = no
+    beetle there: a ball, see ball_hit). boost: how much of Throw Height / Lift Tip each one gets, see _lift_boost."""
     for q, sgn, bo in ((s1, 1.0, boost[0]), (s2, -1.0, boost[1])):
+        if q is None:
+            continue
         b, c, s, m = q[0], q[2], q[3], q[16]
         px, py, pz, w, n, r = _hit_answer(q, sgn * jx, sgn * jy, sgn * jz, spin, tip)[:6]
         if m is None:
@@ -24717,6 +24719,162 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
         way = ((_out_of(m, nx / nf, 0.0, nz / nf), float(surface[7]) / max(0.5, nf)) if nf > 0.2 else None)
     if way is not None:
         _move_apart(b1, b2, way, f1, f2, params, m=m)
+
+
+# ================= THE BALL ON THE SAME RULE (plans/ball_hit_plan.md) =================
+def _ball_facts(ball, params):
+    """The ONE place the new rule reads what kind of ball it is: (weight, bounce, grip, lift). Weight as with beetles: rhino = 1."""
+    return (max(0.02, params.get("BALL_WEIGHT", 0.3)), params.get("BALL_HIT_BOUNCE", 0.6),
+            params.get("BALL_HIT_GRIP", 0.5), params.get("BALL_HIT_LIFT", 1.0))
+
+
+def _ball_touches(near, ball, reach):
+    """Where the round ball touches these drawn voxels: [(direction out of the beetle, how deep)], deepest first. A second
+    touch is one from clearly another side (claws, two horns): its neighbours on the same surface are the same touch."""
+    d = (ball.x, ball.y, ball.z) - near
+    dist = np.sqrt((d * d).sum(1))
+    out = []
+    for i in np.argsort(dist):
+        if dist[i] >= reach or len(out) == 4:
+            break
+        n = d[i] / dist[i] if dist[i] > 1e-6 else np.array((0.0, 1.0, 0.0))
+        if all(float(n @ q[0]) < 0.7 for q in out):
+            out.append((n, float(reach - dist[i])))
+    return out
+
+
+def _yields_at(side, answer):
+    """How fast the point of _hit_side side moves when its beetle got this _hit_answer (from a hit somewhere else on it)."""
+    c, s, f, h, k = side[2:7]
+    dx, up, dz, w, n, r = answer[:6]
+    pf, pk = dx * c + dz * s - k * w - h * n, dz * c - dx * s + f * w + h * r
+    return pf * c - pk * s, up + f * n - k * r, pf * s + pk * c
+
+
+def ball_hit(b, ball, params):
+    """One physical hit between beetle b and a ball, same rule as beetle_hit. Returns True when they touch.
+
+    The ball is round: a touch is where a DRAWN voxel is nearer to its middle than its radius, and it is pushed straight
+    from there to its middle. How fast that bit of beetle closes in decides the hit, the weights how it is shared; as big
+    as it takes to stop them closing in. Slow touches do not bounce, so it rides, rolls and is carried by itself.
+    Several touches and the floor under it are worked out together, or a held ball would jitter."""
+    r = ball.radius
+    reach = r + 0.5                          # a voxel is half a voxel thick around its middle
+    vox = _placed_voxels(b, True)            # (not on whole voxels: a horn that turns would push it in jerks)
+    vox = vox[(abs(vox - (ball.x, ball.y, ball.z)) < reach + 2.0).all(1)]
+    touches = _ball_touches(vox, ball, reach) if len(vox) else ()
+    if not touches:
+        return False
+    weight, bounce, grip, lift = _ball_facts(ball, params)
+    spin, tip = params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0)
+    frame, bm = _ground_frame(b), _hit_weight(b)
+    v, w = np.array((ball.vx, ball.vy, ball.vz)), np.array(getattr(ball, 'spin', (0.0, 0.0, 0.0)))
+    floor = None
+    if ball.on_ground:
+        gx, gz = terrain_grad(ball.x, ball.z) if TERRAIN_ON else (0.0, 0.0)
+        floor = np.array((-gx, 1.0, -gz)) / math.sqrt(1.0 + gx * gx + gz * gz)
+    # no bounce up to the speed of a small drop, all of it from three times that
+    soft = math.sqrt(2.0 * params["GRAVITY"] * params["BALL_GRAVITY_MULTIPLIER"] * 0.25)
+    row = []
+    middle, sky = np.array((ball.x, ball.y, ball.z)), np.array(_out_of(frame, 0.0, 1.0, 0.0))
+    for n, deep in touches:
+        p = middle - n * r
+        s = _speed_in(frame, b, *p)
+        # CARRY and HOOK, as in beetle_hit: a horn, claw or tail that goes up UNDER the ball takes it up as fast as it goes itself.
+        # Above the ball's middle there is nothing under it: then it has to be PRESSED into the ball; one that only slides past
+        # does not take it, and from on top there is no hold. (A back that just holds the ball is neither: it rolls off that)
+        level = float(n @ sky)
+        rise = s[1] - float(v @ sky)
+        if s[4] > 3.0 and rise > 0.0:
+            turn = getattr(b, 'turn_input_rate', 0.0) + b.angular_velocity
+            legs = np.array((b.vx - turn * (p[2] - b.z), b.vy, b.vz + turn * (p[0] - b.x)))
+            take = (params.get("NEW_HOOK", 1.0) * min(1.0, max(float((legs - v) @ n) / 2.0, deep / 0.2, 0.0))
+                    * min(1.0, max(0.0, (0.9 + level) / 0.3))) if level < params.get("NEW_UNDER", 0.3) else 1.0
+            side = _hit_side(b, bm, *p, 0.0, frame)
+            j = take * rise / (1.0 / weight + max(0.0, -_hit_answer(side, 0.0, -1.0, 0.0, spin, tip)[7]))
+            v = v + sky * (j / weight * (1.0 + (lift - 1.0) * _lift_boost(b, s[4], rise, params)))
+            _hit_apply(None, side, 0.0, j, 0.0, spin, tip, params, boost=(0.0, 0.0))    # (a ball never lifts anyone on purpose)
+            s = _speed_in(frame, b, *p)
+        u = np.array(_out_of(frame, *s[:3]))
+        own = max(0.0, float(u @ n))
+        closing = float((u - v) @ n)
+        side = _hit_side(b, bm, *p, _hit_brace(b, own, max(own, closing), params), frame)
+        answer = _hit_answer(side, *_into(frame, *(-n)), spin, tip)     # what one unit of hit does to it
+        gives = np.array(_out_of(frame, *answer[6:9]))                  # ... at the touched bit
+        back = bounce * min(1.0, max(0.0, (closing - soft) / (2.0 * soft))) * max(0.0, closing)
+        fi = _into(frame, *n)
+        row.append([n, u, gives, back, side, 0.0, np.zeros(3), closing, own, s[3],
+                    _lift_boost(b, s[0] * fi[0] + s[4] * fi[1] + s[2] * fi[2], closing, params), answer])
+    # ... and at its other touches: two claws that press from both sides hold each other
+    cross = [[np.array(_out_of(frame, *_yields_at(o[4], q[11]))) if o is not q else None for o in row] for q in row]
+    held = 0.0
+    for _ in range(40):
+        most = 0.0
+        for q, others in zip(row, cross):
+            n, u, gives, back = q[:4]
+            soft_b = max(0.0, -float(gives @ n))                    # how much the beetle's side yields
+            more = max(-q[5], (back - float((v - u) @ n)) / (1.0 / weight + soft_b))
+            q[5] += more
+            v = v + n * (more / weight)
+            u = u + gives * more
+            for o, moved in zip(row, others):
+                if moved is not None:
+                    o[1] = o[1] + moved * more
+            most = max(most, abs(more))
+            # GRIP: the two surfaces stop sliding, as far as the push holds them together. Turns the ball (a solid one: 2/5 of weight x radius^2)
+            t = v - np.cross(w, n) * r - u
+            t = t - n * float(t @ n)
+            pull = q[6] - t / (3.5 / weight + soft_b)
+            size, limit = math.sqrt(float(pull @ pull)), grip * q[5]
+            if size > limit:
+                pull = pull * (limit / size)
+            t, q[6] = pull - q[6], pull
+            v = v + t / weight
+            w = w - np.cross(n, t) * (2.5 / (weight * r))
+            q[1] = u - t * soft_b
+            most = max(most, float(abs(t).max()))
+        if floor is not None:                # lies on the floor: that pushes back too, but never pulls
+            more = max(-held, -float(v @ floor) * weight)
+            held += more
+            v = v + floor * (more / weight)
+            most = max(most, abs(more))
+        if most < 1e-4 * weight:
+            break
+    hold = params.get("NEW_SWING_SLOW", 1.0)
+    for n, _u, gives, _back, side, push, pull, closing, own, part, boost, _answer in row:
+        j = n * push + pull
+        if j[1] > 0.0:                       # LIFT multiplies only what the beetle's own horn / legs did, like Throw Height
+            v[1] += (lift - 1.0) * boost * float(j[1]) / weight
+        if push <= 0.0:
+            continue
+        _hit_apply(None, side, *_into(frame, *(float(q) for q in j)), spin, tip, params, boost=(0.0, 0.0))
+        if own > 1e-6 and hold > 0.0:        # the swing is slowed by the share the ball does not yield (see beetle_hit)
+            soft_b = max(0.0, -float(gives @ n))
+            stop = min(1.0, hold * min(1.0, closing / own) * soft_b / (soft_b + 1.0 / weight))
+            if part in ('tail', 'abdomen', 'aim') or part.startswith('butt'):
+                b.aim_damping = max(b.aim_damping, stop)
+            else:
+                b.horn_pitch_damping = max(b.horn_pitch_damping, stop)
+                b.horn_yaw_damping = max(b.horn_yaw_damping, stop)
+            b.horn_engagement = max(getattr(b, 'horn_engagement', 0.0), stop)
+            b.in_horn_collision = True
+    ball.vx, ball.vy, ball.vz = (float(q) for q in v)
+    ball.spin = tuple(float(q) for q in w)
+    # OUT OF EACH OTHER, no speed: the ball moves; what it cannot (floor under it, other claw) the beetle does
+    start = np.array((ball.x, ball.y, ball.z))
+    for _ in range(12):
+        n, deep = touches[0]
+        ball.x, ball.y, ball.z = (float(q) for q in np.array((ball.x, ball.y, ball.z)) + n * deep)
+        if floor is not None:
+            sunk = float((np.array((ball.x, ball.y, ball.z)) - start) @ floor)
+            if sunk < 0.0:
+                ball.x, ball.y, ball.z = (float(q) for q in np.array((ball.x, ball.y, ball.z)) - floor * sunk)
+        touches = _ball_touches(vox, ball, reach)
+        if not touches or touches[0][1] < 0.02:
+            return True
+    n, deep = touches[0]
+    b.x, b.y, b.z = b.x - float(n[0]) * deep, b.y - float(n[1]) * deep, b.z - float(n[2]) * deep
+    return True
 
 
 def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pack=None, surface=None):
