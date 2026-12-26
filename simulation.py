@@ -1172,13 +1172,13 @@ ARENAS = {
                      spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-20.0, 0.0), (20.0, 0.0))),
     # BALL BOWL (2026-12-26): beetle ball in a real bowl. Flat middle (radius flat),
     # the ground curves up all the way around (curve * distance^2). The goals are holes IN
-    # that curve (x goal_x0..goal_x1, |z| < goal_z: ~22 along the slope x 36, front edge at +0.5,
+    # that curve (x goal_x0..goal_x1, |z| < goal_z: ~18 along the slope x 36, front edge at +0.2,
     # back edge at +12; user: 'pushed back and up into the wall') with a chute under them;
     # behind them a RIDGE, raised and flatter than the wall: with speed a beetle runs along it from one back
     # corner to the other, stopping slides it into the goal (ridge_*; fades out |z| ridge_z0..ridge_z1)
     'ballbowl': dict(kind=9, r=58.0, terrain='ballbowl', flat=28.0, curve=0.0175,
-                     goal_x0=31.5, goal_x1=51.0, goal_z=18.0, goal_corner=6.0,
-                     ridge_r=50.0, ridge_in=8.0, ridge_up=2.5, ridge_slope=0.7, ridge_lip=56.0, ridge_z0=20.0, ridge_z1=32.0,
+                     goal_x0=31.5, goal_x1=48.0, goal_z=18.0, goal_corner=6.0,
+                     ridge_r=47.0, ridge_in=8.0, ridge_up=4.5, ridge_slope=0.5, ridge_lip=56.0, ridge_z0=20.0, ridge_z1=32.0,
                      end_r=52.0, end_curve=0.11,   # the last 6 voxels all around bend up steep (user: looks like you can't get out)
                      spawn=((-18.0, 0.0), (18.0, 0.0)), respawn=((-15.0, 0.0), (15.0, 0.0))),
 }
