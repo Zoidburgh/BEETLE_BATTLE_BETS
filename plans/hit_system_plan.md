@@ -356,7 +356,7 @@ with the final function names and only `math` + game helpers, so it can be moved
 - User on edges, 2026-12-26: "its solid".
 - Edges DONE 2026-12-26 (user to test): `_footing` = share of the stance with board under it + where it really stands (ends at the lip). Feet in the air hold nothing: a push down on an overhanging end tips it, bracing fades with the share.
   `_shift_drops`: the push-apart alone never takes anyone's weight off the board, the other one makes the room (`hit_edge_check.py`: 9 of 36 shoves before, now 0; real shoves still go over, 34 of 36, before 35). Edge tipping / falling itself unchanged, not simulated.
-- Values set by the user: Hit Strength 1.2 -> 2 and Lift Tip 7 -> 8 (2026-12-26, for testing, slider now up to 20), Throw Height 4.2. HIT SYSTEM on and BEETLE TUNING window open on load are FOR NOW (while tuning): undo before release.
+- Values set by the user: Hit Strength 1.2 -> 1.1 (tried 2) and Lift Tip 7 -> 8 (2026-12-26, slider now up to 20; user: 'things are good'), Throw Height 4.2. HIT SYSTEM on and BEETLE TUNING window open on load are FOR NOW (while tuning): undo before release.
 
 ### For the tuning instructions later (user, 2026-12-26: wants as FEW sliders as possible)
 - Lift Tip exists because Tip alone trades lift for tipping (the touched spot gives way more). Explain that when giving tuning steps.

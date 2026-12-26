@@ -18,6 +18,10 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 ## 1. User is testing now
 - [ ] BALL BOWL: look, goals, camera (3rd person not checked), goal holes (beetles fall in: yes, user; made 50% bigger 2026-12-26), beetles near the top edge,
       Bowl Ball Roll. Never run in the real game by Claude, only simulator + offline pictures.
+- [ ] Edge, tipping (logs 2026-12-26 22:32 / 22:33), confirm in play: (1) SPAZZING = the floor lifted a tipped beetle onto its end hanging beside the board (y 1.8 -> 16 in 2 steps):
+      now it holds only parts above the board (`_hangs_below`), tipped over 40 deg with an end hanging = keeps falling. (2) WHIPLASH for the one next to it: the edge's made-up
+      tipping speed no longer counts as a swing in hits (`_made_up_speed`), and the tipping one makes the room. Terrain arenas: (1) had its own check already, (2) applies too.
+- [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).
 - [ ] Beetles climbing the bowl's rim with leg tips over the edge (`_over_the_lip`): fights and big hits up there, look from the near side.
@@ -49,7 +53,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 ## 4. Known weak spots (fix as part of the whole system, no band-aids)
 - [ ] Butt and side lifts are weak. MAIN CAUSE FIXED 2026-12-26 (`_drawn_touch`, user to test): the grid saw a touch at 0.9 between voxel middles, the push-apart keeps
       cubes 1.0 apart, so walking square into a butt / side was often no hit at all, only slid along. Now what is drawn decides, same hit math.
-      Simulator (Strength 2, Throw 4.2, Lift Tip 8), feet up / tilt: rhino butt 0 / 0 -> 1.0 / 23, side 0 / 0 -> 1.6 / 32. STILL WEAK: stag + hercules butt 0 / 0, side 0.5 / 2-3: cause unknown, next.
+      Simulator (Strength 2, Throw 4.2, Lift Tip 8), feet up / tilt: rhino butt 0 / 0 -> 1.0 / 23, side 0 / 0 -> 1.6 / 32. Stag + hercules butt 0 in that test, but the user CAN lift with them in play (angle, timing): fine, leave it.
       Also: stutter when turning into someone 21 -> 1-3% of steps; hits at Throw Height 3 throw higher than before (most 11 -> 19 voxels), watch for too strong.
 - [ ] On another beetle's back: now and then a single 2-4 voxel jump (~2% of steps).
 - [ ] Some jitter when walking + turning into someone.

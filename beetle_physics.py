@@ -7724,7 +7724,36 @@ def _straddle_score(out):
     return max(0.0, min(1.0, (180.0 - gap) / 67.5))
 
 
+def _hangs_below(b, immune=False):
+    """How much lower the parts with NO board under them reach than the parts above the board; None = nothing above it.
+    An end that hangs down beside the board is not standing on it: the floor lifted the whole beetle onto that end
+    (rhino tipped 64 deg: 14 voxels up in one step, user 2026-12-26 'edge spazzing')."""
+    v = _placed_voxels(b)
+    over = _floor_there(v[:, 0], v[:, 2], immune)
+    if not over.any():
+        return None
+    return float(v[over, 1].min() - v[:, 1].min())
+
+
+def _made_up_speed(b):
+    """(down / up speed, nose turn, side turn) of b that the edge's tipping push made, not falling or a hit. It pulls 5 x
+    harder than gravity and whips the far end round at 200+ a second: looks good, but it is no swing. Hits leave it out,
+    or a beetle going over the edge throws the one next to it (user 2026-12-26: 'whiplash')."""
+    q = getattr(b, '_edge_push', None)
+    if q is None:
+        return 0.0, 0.0, 0.0
+    return tuple(max(0.0, min(m, s)) if m > 0.0 else min(0.0, max(m, s))
+                 for m, s in zip(q, (b.vy, b.pitch_velocity, b.roll_velocity)))
+
+
 def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
+    """One tipping substep, and what it made is remembered (see _made_up_speed)."""
+    made, was = _made_up_speed(b), (b.vy, b.pitch_velocity, b.roll_velocity)
+    _edge_tip_step(slot, b, tip_vy, tip_pv, tip_rv)
+    b._edge_push = tuple(m + now - old for m, now, old in zip(made, (b.vy, b.pitch_velocity, b.roll_velocity), was))
+
+
+def _edge_tip_step(slot, b, tip_vy, tip_pv, tip_rv):
     """One tipping substep (floor support lost): applies the tipping push —
     softened when straddling a gap — then the lip hinge."""
     state = 'off'
@@ -24116,8 +24145,9 @@ def _surface_speed(b, x, y, z):
     Walking / sliding + the player's turn + spin + tilting + the horn, claw, tail or aim it belongs to. No speed limits here:
     every rate is already limited where it is set. The turn comes from the input code (turn_input_rate), not from
     comparing rotations: a respawn or a network correction is not a swing."""
+    fall, nose, side = _made_up_speed(b)
     body = (('y', b.rotation, getattr(b, 'turn_input_rate', 0.0) + b.angular_velocity),
-            ('z', b.pitch, b.pitch_velocity), ('x', b.roll, b.roll_velocity))
+            ('z', b.pitch, b.pitch_velocity - nose), ('x', b.roll, b.roll_velocity - side))
     dx, dy, dz = x - b.x, y - b.y, z - b.z
     u, v, w, lx, ly, lz = _joint_speed(body, dx, dy, dz)
     name, best, pu, pv, pw = 'body', 1e9, 0.0, 0.0, 0.0
@@ -24133,7 +24163,7 @@ def _surface_speed(b, x, y, z):
         for axis, angle, _r in body:
             pu, pv, pw = _turn_about(axis, angle, pu, pv, pw)
     # (its real speed, climbing included: two beetles meeting on a slope close in along the slope)
-    return b.vx + u + pu, b.vy + v + pv, b.vz + w + pw, name, pv, pu, pw   # pu, pv, pw = the horn / tail / aim alone
+    return b.vx + u + pu, b.vy - fall + v + pv, b.vz + w + pw, name, pv, pu, pw   # pu, pv, pw = the horn / tail / aim alone
 
 
 def _speed_in(m, b, x, y, z):
@@ -24667,8 +24697,9 @@ def _way_out(b1, b2, ang, on=0, m=None):
             t = np.maximum(t, np.where(block, end, 0.0).max(0))
         cost = np.where(t > 0.0, t, 1e9)
         cost[16:] *= 2.0
-        if on:
-            cost[16 if on > 0 else 17] *= 0.25
+        up = 16 if on > 0 else 17
+        if on and t[up] <= 1.5:              # (a bump. The scorpion's tail beside it is a wall: up went 8 voxels, through the tail)
+            cost[up] *= 0.25
         k = int(np.argmin(np.round(cost, 6)))
         if t[k] <= reach and cost[k] <= reach:
             break
@@ -24744,6 +24775,10 @@ def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0, m=None):
         w1, w2 = (1.0 - f1) * _hit_weight(b2), (1.0 - f2) * _hit_weight(b1)
         a1, a2 = depth * w1 / (w1 + w2), depth * w2 / (w1 + w2)
         # Being pushed out of each other is no hit: it must not carry anyone off the board. Then the other one makes the room
+        # One that tips over the edge is thrown about by the edge, not by itself: it makes the room, the one next to it stays
+        t1, t2 = getattr(b1, '_edge_push', None) is not None, getattr(b2, '_edge_push', None) is not None
+        if t1 != t2:
+            a1, a2 = (depth, 0.0) if t1 else (0.0, depth)
         off1, off2 = _shift_drops(b1, dx * a1, dz * a1), _shift_drops(b2, -dx * a2, -dz * a2)
         if off1 and not off2 and not _shift_drops(b2, -dx * depth, -dz * depth):
             a1, a2 = 0.0, depth
@@ -30050,7 +30085,7 @@ physics_params = {
     "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
     "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
-    "NEW_HIT_STRENGTH": 2.0,  # new rule: size of the whole hit, 1 = pure physics
+    "NEW_HIT_STRENGTH": 1.1,  # new rule: size of the whole hit, 1 = pure physics
     "NEW_FOOTING": 0.7,       # new rule: share of your own hit's kickback the ground takes while you stand (0 = none)
     "NEW_SWING_SLOW": 1.0,    # new rule: how much hitting something slows your horn and turn (0 = not at all)
     "NEW_HIT_SPIN": 1.0,      # new rule: how much off-center hits turn
@@ -36620,7 +36655,8 @@ try:
                     # (2026-12-19 trace: 1.4-2.4s pops, climbing to y 15)
                     _rfr = getattr(_rb, 'fall_ref', 0.0)   # sunk below the ground last stood on
                     if (_rb.y < EDGE_RESUPPORT_MIN_Y + _rfr
-                            or (_rtilt > EDGE_RESUPPORT_MAX_TILT and _rb.y < 1.0 + _rfr)):
+                            or (_rtilt > EDGE_RESUPPORT_MAX_TILT
+                                and (_rb.y < 1.0 + _rfr or (_hangs_below(_rb, spawn_immunity[slot] > 0) or 0.0) > 1.2))):
                         floor_y_by_slot[slot] = -1000.0
                 if floor_y_by_slot[slot] > -100.0 and _down_a_goal(beetles[slot]):
                     floor_y_by_slot[slot] = -1000.0
@@ -36724,6 +36760,14 @@ try:
 
                     # Check if beetle penetrates floor (lowest point goes into or below floor)
                     floor_surface = floor_y_by_slot[slot] + 0.5  # Top of floor voxel surface
+                    _low_pose = lowest_point
+                    if lowest_point < floor_surface and _pole_low != 'off' and _edge_near(beetles[slot].x, beetles[slot].z):
+                        _hang = _hangs_below(beetles[slot], spawn_immunity[slot] > 0)
+                        if _hang is not None:   # (terrain's own check leaves parts over the void out already)
+                            lowest_point += _hang
+                        else:                   # nothing of it is above the board: no floor, it tips on
+                            lowest_point = floor_surface + 0.5
+                            floor_y_by_slot[slot] = -1000.0
                     # Cache lift for the air-traction nerf (input block reads it next step)
                     beetles[slot].air_gap = max(0.0, lowest_point - floor_surface)
                     beetles[slot].ground_vy = _ground_rise(beetles[slot]) if beetles[slot].air_gap <= 1.0 else 0.0
@@ -36737,7 +36781,7 @@ try:
                     # based like the measurement, so no bob): what TURNING added since last step
                     _rb = beetles[slot]
                     _exact = _pole_low == 'off'   # terrain, measured per voxel
-                    _reach = (float(_rb.y) if TERRAIN_ON else float(int(_rb.y))) - lowest_point
+                    _reach = (float(_rb.y) if TERRAIN_ON else float(int(_rb.y))) - _low_pose
                     _rlast = getattr(_rb, '_floor_reach', None)   # (reach, how measured, pitch, roll)
                     _turned_in = 0.0
                     if _rlast is not None and _rlast[1] == _exact and (_exact or not TERRAIN_ON):
@@ -36783,6 +36827,7 @@ try:
                     # over the board — hanging over the rim or sliding off the
                     # ledge is not "in the air" and must not trigger the slow
                     beetles[slot].ground_vy = 0.0
+                    beetles[slot]._floor_reach = None   # not measured now: later this would count as turned in ONE step
                 # FALL REFERENCE (terrain plan step 5): the ground last stood on, so the
                 # death-fall thresholds measure from the edge you went off (a +6 edge
                 # ramp locked controls 11 below it, not 5). 0 on flat arenas = as before
@@ -37248,6 +37293,7 @@ try:
                     _edge_lip_hinge(slot, b, _tp[0], _tp[1], _tp[2])
                 else:
                     edge_lip_time[slot] = 0.0  # supported: next tip starts a fresh hinge window
+                    b._edge_push = None
                     edge_scramble_mult[slot] = 1.0
                     edge_noenter_total[slot] = 0.0  # supported: next fall gets a fresh no-enter budget
                     edge_hardfloor_total[slot] = 0.0
