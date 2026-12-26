@@ -10,7 +10,7 @@ P=ns['physics_params']; dt=ns['PHYSICS_TIMESTEP']; A=_Sim.ARENAS['ballbowl']
 I,K=np.nonzero(G>-500); C=np.stack([I-63.5,G[I,K]+.5,K-63.5],1)
 R_=A.get('ball_r',4.); F_=R_+.5
 def ball(x,y,z,vx=0.,vy=0.,vz=0.):
-    b=TB(x,z,0.,5); b.horn_type='ball'; b.radius=R_; b.x,b.y,b.z,b.vx,b.vy,b.vz=x,y,z,vx,vy,vz; b.on_ground=False; b.active=True; return b
+    b=TB(x,z,0.,5); b.horn_type='ball'; b.radius=R_; b.squash_amount=b.squash_timer=0.; b.x,b.y,b.z,b.vx,b.vy,b.vz=x,y,z,vx,vy,vz; b.on_ground=False; b.active=True; return b
 def step(b):
     b.save_previous_state(); ns['_ball_fly'](b,dt,P)
     d0=math.hypot(b.x,b.z); ns['apply_bowl_slide'](b,P); lip=math.hypot(b.x,b.z)<d0-1e-9; ns['_ball_on_bowl'](b,P); return lip
