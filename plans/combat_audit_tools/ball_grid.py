@@ -27,13 +27,12 @@ def floor(b,place=False):
     b.airborne_h=(b.air_gap>.8) if b.airborne_h else b.air_gap>1.2
     b.feet_y=low
 def ball(x,y,z,vx=0.,vy=0.,vz=0.):
-    b=ns['Beetle'](x,z,0.,9); b.horn_type='ball'; b.radius=RAD; b.index=0; b.y=y; b.vx,b.vy,b.vz=vx,vy,vz; b.on_ground=y<=RAD+.51; b.active=True; b.has_exploded=False; b.is_bomb=False; b.scored_this_fall=False; b.squash_amount=b.squash_timer=b.squash_yaw=0.; b.squash_horiz=False; b.spin=(0.,0.,0.); return b
+    b=ns['Beetle'](x,z,0.,9); b.horn_type='ball'; b.radius=RAD; b.index=0; b.y=y; b.vx,b.vy,b.vz=vx,vy,vz; b.on_ground=y<=RAD+.51; b.active=True; b.has_exploded=False; b.is_bomb=False; b.scored_this_fall=False; b.squash_amount=b.squash_timer=b.squash_yaw=0.; b.squash_horiz=False; return b
 def ballstep(b):
     b.save_previous_state(); b.update_physics(DT); b.vy-=P['GRAVITY']*(P['BALL_GRAVITY_MULTIPLIER']-1)*DT
     if b.on_ground:
         f=P['BALL_ROLLING_FRICTION']; b.vx*=f; b.vz*=f; b.pitch_velocity+=(-b.vx/b.radius-b.pitch_velocity)*.15; b.roll_velocity+=(-b.vz/b.radius-b.roll_velocity)*.15
     else: b.vx*=P.get('BALL_AIR_DRAG',.99); b.vz*=P.get('BALL_AIR_DRAG',.99)
-    if RULE!='old' and b.on_ground: w=b.spin; b.spin=(w[0]+(b.vz/b.radius-w[0])*.15,w[1]*.98,w[2]+(-b.vx/b.radius-w[2])*.15)
     b.pitch+=b.pitch_velocity*DT; b.roll+=b.roll_velocity*DT; b.rotation+=b.angular_velocity*DT
 def ballfloor(b): ns['_ball_on_bowl'](b,P)
 def depth(a,b):       # how far the drawn beetle sticks into the round ball (voxel = small ball of half a voxel), nearest part

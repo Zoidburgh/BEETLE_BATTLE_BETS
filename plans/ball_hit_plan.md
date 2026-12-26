@@ -1,4 +1,4 @@
-# Ball on the new hit system: plan (2026-12-26, user said go 2026-12-26, B0 running)
+# Ball on the new hit system: plan (2026-12-26, user said go 2026-12-26; B0-B5 built, user play-tests next)
 
 User: "the ball feels good, but we need the same physics consistency and collisions as beetle to beetle ... crisp ...
 of course i can tune bounciness and lift applied on the ball". Same way of working as `hit_system_plan.md`: one switch old / new,
@@ -83,7 +83,18 @@ Ball Weight, Ball Bounce, Ball Lift, (Ball Grip only if needed). About a dozen o
 - B4 Lift. ONE value for all types; near today's heights where those make sense.
 - B4b The ball's numbers from the arena (size, weight, bounce, color); the old ball arena and the bowl keep today's.
 - B5 Into the game behind a BALL SYSTEM switch (0 old, 1 new). User plays, tunes Weight / Bounce / Lift. Speed: must cost less than now.
-- B6 Bomb, edges, slopes, bots with 4 beetles. Then with the rest: online, delete the old ball rules.
+  BUILT 2026-12-26 (B1-B5): `ball_hit`, `_ball_facts` (the one place for weight / bounce / grip / lift), `_ball_spin`, `_ball_turn`. Slider BALL SYSTEM in the BEETLE TUNING window,
+  default 1 for now, never online. Not play-tested. Results `ball_grid_new.txt` (compare `ball_grid_old.txt`), random check `ball_random.py`. Start values: weight 0.3, bounce 0.6, lift 2.
+  - Walk 12 -> ball 13 and stays on the horn (was 40). Charge 31 -> 33. A ball at 30 into a standing beetle comes back at 0-8 (was up to 40).
+  - Dropped on a back it bounces about 5, then lies still. A standing beetle never adds energy (3 kinds of ball, random hits); a heavy ball on the light spider can still get a push from its feet.
+  - Scoops: a horn / claw going up under the ball carries it, one above its middle must be pressed in (same two rules as beetles). Today's ball (radius 4) is LOWER than most horn tips:
+    walking scoops work for stag 7 and scorpion 4 only; charging 4-7 for the horned ones; bombardier, spider, giraffe next to nothing. Radius 5: atlas 7, giraffe 6 / 14. Radius 6: hercules 5 too.
+    So ball size is the honest way to more scoops, not an extra rule.
+  - No path test needed: fastest swing 1.7 voxels a step, never through a ball down to radius 1.5.
+  - The stripe was drawn turning backwards going east / west and not at all going south: fixed (new system only). Flat floor: rolling no longer brakes 11% a step (new system only).
+  - No grid check and no redraw of the ball between steps any more; a touch costs ~0.5 ms, worst ~3 (measured outside the game).
+  - Two beetles on one ball are still worked out one after the other.
+- B6 Bomb (still on the old rule), edges, slopes, bots with 4 beetles. Then with the rest: online, delete the old ball rules.
 
 ## Risks
 - Today's feel is partly made BY the extra rules (scoop that always works, carry). Where the new ball plays differently, tell the user what and why;

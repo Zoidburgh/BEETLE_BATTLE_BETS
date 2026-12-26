@@ -4,7 +4,7 @@ import sys; A=sys.argv[1:]; sys.argv=['x','rule=new']; exec(open('plans/combat_a
 import time as T0
 N=int(A[0]) if A else 20; BALLS=dict(small=(2.5,.1,.85),today=(4.,.3,.6),big=(7.,1.2,.3)); rng=np.random.default_rng(3)
 def kin(a,b,w):
-    m=ST[a.horn_type_id]['weight']; return .5*m*(a.vx**2+a.vy**2+a.vz**2)+.5*w*(b.vx**2+b.vy**2+b.vz**2)+.2*w*b.radius**2*sum(q*q for q in b.spin)+.5*(lambda s:s[2]*(a.angular_velocity)**2+s[3]*a.pitch_velocity**2+s[4]*a.roll_velocity**2)(ns['_body_spread'](a))*m
+    m=ST[a.horn_type_id]['weight']; return .5*m*(a.vx**2+a.vy**2+a.vz**2)+.5*w*(b.vx**2+b.vy**2+b.vz**2)+.2*w*b.radius**2*sum(q*q for q in ns['_ball_spin'](b))+.5*(lambda s:s[2]*(a.angular_velocity)**2+s[3]*a.pitch_velocity**2+s[4]*a.roll_velocity**2)(ns['_body_spread'](a))*m
 for nm,(RAD,w,e) in BALLS.items():
     P['BALL_WEIGHT'],P['BALL_HIT_BOUNCE']=w,e; P['BALL_HIT_LIFT']=1.; J=[];D=[];T=[];G=[];bad=[];hits=0
     for i in range(N*8):
@@ -24,7 +24,7 @@ for nm,(RAD,w,e) in BALLS.items():
             if h:
                 hits+=1; J.append(math.dist(p,(b.x,b.y,b.z))); D.append(depth(a,b)[0])
                 if not mv: G.append(kin(a,b,w)-e0)
-                if not np.isfinite([b.x,b.y,b.z,b.vx,b.vy,b.vz,a.x,a.vx,*b.spin]).all(): bad.append(t)
+                if not np.isfinite([b.x,b.y,b.z,b.vx,b.vy,b.vz,a.x,a.vx,*ns['_ball_spin'](b)]).all(): bad.append(t)
             ballfloor(b)
     print(f"{nm:6} r {RAD} weight {w}: {hits} touches, errors {len(bad)} | shove usual {np.percentile(J,50):.2f} 99% {np.percentile(J,99):.2f} most {max(J):.2f} | left inside 99% {np.percentile(D,99):.2f} most {max(D):.2f} | energy won standing beetle most {max(G):.1f} | time {np.median(T)*1e3:.2f} ms, 99% {np.percentile(T,99)*1e3:.2f} ms",flush=True)
 # holding still: ball in the open claws / on the back / between horn and floor, nobody moves

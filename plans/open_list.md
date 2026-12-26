@@ -13,7 +13,10 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] Popping up on the goal ridge (user 2026-12-26): fixed in the simulator (lean over the hole in `terrain_support`, top of the ridge curved), confirm in play. Left: now and then one bump for hercules / scorpion / spider or when walking.
 
 ## 2. Next builds
-- [ ] Ball onto the new hit system, B0-B6 in `ball_hit_plan.md` (waits for the user's go). Includes the bomb: same code path.
+- [ ] Ball on the new hit system: B0-B5 built 2026-12-26 (BALL SYSTEM slider, default on for now), NOT play-tested. To try: every type, 3-4 beetles on one ball, claws, ball on a back, 3 balls.
+- [ ] Ball size: radius 4 is lower than most horn tips, so few walking scoops; 5-6 fixes most of it (numbers in `ball_hit_plan.md`). User decides per arena.
+- [ ] B4b ball's numbers from the arena (size, weight, bounce, look), B6 bomb onto the new ball rule.
+- [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
 ## 3. Checks we skipped (new hit system)
 - [ ] ALL 8 TYPES against each other, in real play: rhino, stag, hercules, scorpion, atlas, giraffe, spider, bombardier. Smoke test runs all 8 without
