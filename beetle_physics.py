@@ -8894,6 +8894,7 @@ floor_height_np = np.full((128, 128), -1000.0, dtype=np.float32)
 # only where floor meets void (terrain_sample / _ground_bilinear / the drawing)
 floor_height_ext_np = np.zeros((128, 128), dtype=np.float32)
 floor_height_ext = ti.field(ti.f32, shape=(128, 128))
+rim_holds_r2 = ti.field(ti.f32, shape=())      # BALL BOWL: beyond this radius (squared) parts stand on the wall as if it went on; 0 = off
 
 # TERRAIN (slope fundamentals, 2026-12-22): on a terrain arena floor_height_np
 # holds SMOOTH float heights and probes sample them bilinearly. Near any void
@@ -8950,6 +8951,21 @@ def _fit_feet_plane(pts):
     return mh - gx * mx - gz * mz, gx, gz
 
 
+def _foot_ground(x, z):
+    """Ground height under a foot. BALL BOWL: a foot over the rim rests on the wall as if it went on - the rim always
+    holds a beetle (_bowl_lip). Counted as 'no ground', each foot crossing the edge changed the tilt by up to 18 deg
+    in one step, which pulled the foot back in, and so on: beetles pulsed up there. Goal holes stay holes."""
+    if _on_ball_bowl():
+        r, top = math.hypot(x, z), simulation.ARENAS['ballbowl']['r'] - 1.5     # (the last spot with only real cells around it)
+        if r > top:
+            # ONE smooth continuation for everything past it: mixed with the edge cells' own values the height
+            # jumped 1.3 between two steps of a horn tip that hardly moved
+            k, k2 = top / r, (top - 1.0) / r
+            h1 = terrain_sample(x * k, z * k)
+            return h1 + (h1 - terrain_sample(x * k2, z * k2)) * (r - top)
+    return terrain_sample(x, z)
+
+
 def terrain_support(b):
     """TERRAIN: how the beetle stands, from its REAL FEET (2026-12-22). The
     feet are the type's actual stance (_leg_strut_capsules: 6 legs, the
@@ -8966,7 +8982,7 @@ def terrain_support(b):
     struts = _leg_strut_capsules(b)
     offs = [(sg[3] - b.x, sg[5] - b.z) for sg in struts]
     belly = min(sg[1] for sg in struts) - b.y          # body underside above the feet
-    hs = [terrain_sample(b.x + ox, b.z + oz) for ox, oz in offs]
+    hs = [_foot_ground(b.x + ox, b.z + oz) for ox, oz in offs]
     real = [h > -500.0 for h in hs]
     if not any(real):
         b._ts_ok = False
@@ -9015,7 +9031,7 @@ def terrain_feet_tilt(b):
     pts = []
     for sg in _leg_strut_capsules(b):
         ox, oz = sg[3] - b.x, sg[5] - b.z
-        h = terrain_sample(b.x + ox, b.z + oz)
+        h = _foot_ground(b.x + ox, b.z + oz)
         if h > -500.0:
             pts.append((ox, oz, h))
     fit = _fit_feet_plane(pts)
@@ -9097,7 +9113,7 @@ def horn_terrain_contact(b, rest_y):
         fz = t2y * _sr + oz * _cr         # ... and sideways position
         if ox * ox + oz * oz < 9.0:
             continue                      # near the center: the body clearance owns it
-        surf = terrain_sample(b.x + t2x, b.z + fz)   # the ground where the horn REALLY is
+        surf = _foot_ground(b.x + t2x, b.z + fz)     # the ground where the horn REALLY is (over the bowl's rim: as for feet)
         if surf < -100.0:
             continue
         surf += 0.5                       # surface top
@@ -9408,8 +9424,19 @@ def build_floor_height_cache():
         renderer.terrain_h.from_numpy(np.where(_tg > -500.0, _tg, -1000.0).astype(np.float32))
         # the ground continued past the floor's edge (rims: real heights, not averages)
         floor_height_ext_np = simulation.terrain_height_grid(simulation.CURRENT_ARENA, extended=True)
-        floor_height_ext.from_numpy(floor_height_ext_np)
         renderer.terrain_h_ext.from_numpy(floor_height_ext_np)
+        rim_holds_r2[None] = 0.0
+        if _on_ball_bowl():
+            # the same continued wall for single voxels as for feet and horn: a leg tip crossing the edge
+            # stopped counting = the ground under the beetle jumped ~1 voxel = it bobbed along the rim
+            _rb = simulation.ARENAS['ballbowl']['r']
+            _ext = floor_height_ext_np.copy()
+            for _i, _k in zip(*np.nonzero(floor_height_np < -500.0)):
+                if math.hypot(_i - 63.5, _k - 63.5) > _rb - 1.5:
+                    _ext[_i, _k] = _foot_ground(_i - 63.5, _k - 63.5)
+            floor_height_ext_np = _ext
+            rim_holds_r2[None] = (_rb - 1.0) ** 2
+        floor_height_ext.from_numpy(floor_height_ext_np)
         renderer.set_terrain_smooth(TERRAIN_SMOOTH_DRAW)
         scan_extra_rows[None] = int(math.ceil(max(0.0, float(_tg[_tg > -500.0].max()))))   # combat scans reach the summit
     else:
@@ -13189,7 +13216,10 @@ def _over_the_lip(b):
     """How far a beetle is past the highest it may climb in the bowl (<= 0: not there yet), from its feet as they
     stand on the slope and from where its weight rests."""
     r = simulation.ARENAS['ballbowl']['r']
-    cp, sp, cr, sr = math.cos(b.pitch), math.sin(b.pitch), math.cos(b.roll), math.sin(b.roll)
+    # the GROUND's tilt, not the body's: rearing up on its horn pulled the feet in = allowed higher = horn free = body
+    # back down = pushed back, every 5 steps (spider)
+    tp, tr = math.atan(getattr(b, 'slope_gx', 0.0)), -math.atan(getattr(b, 'slope_gz', 0.0))
+    cp, sp, cr, sr = math.cos(tp), math.sin(tp), math.cos(tr), math.sin(tr)
     feet = 0.0
     for sg in _leg_strut_capsules(b):
         fx, fz = sg[3] - b.x, sg[5] - b.z
@@ -13662,8 +13692,8 @@ lip_point_kernels = [make_lip_point_kernel(_s) for _s in range(4)]
 
 
 @ti.func
-def _ground_bilinear(x, z):
-    """Smooth floor height at world (x, z) from floor_height_cache; -1000 only
+def _ground_bilinear(x, z, beetle_part):
+    """(beetle_part 1: may stand on the bowl's continued wall, rim_holds_r2; particles don't.) Smooth floor height at world (x, z) from floor_height_cache; -1000 only
     where ALL 4 cells are void. Next to the void: the SMOOTH continuation of the
     cells that exist (weights renormalized) - same rule as terrain_sample and the
     drawn rim (2026-12-23). Was -1000 if ANY cell was void: clearance switched off
@@ -13695,7 +13725,8 @@ def _ground_bilinear(x, z):
     # its center): the continuation must not extend the board past its edge
     ci = ti.max(0, ti.min(127, ti.cast(ti.round(fx), ti.i32)))
     ck = ti.max(0, ti.min(127, ti.cast(ti.round(fz), ti.i32)))
-    if any_floor and floor_height_cache[ci, ck] > -500.0:
+    over_rim = beetle_part == 1 and rim_holds_r2[None] > 0.0 and x * x + z * z > rim_holds_r2[None]
+    if (any_floor and floor_height_cache[ci, ck] > -500.0) or over_rim:
         out = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
     return out
 
@@ -13780,7 +13811,7 @@ def make_lowest_point_batch_kernel():
                             is_horn = False
                         gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
                         gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
-                        gh = _ground_bilinear(gx_, gz_)
+                        gh = _ground_bilinear(gx_, gz_, 1)
                         if gh > -500.0:
                             c_ = wy + final_y - gh
                             if not is_horn:
@@ -13808,7 +13839,7 @@ def make_lowest_point_batch_kernel():
                         if terrain == 1:
                             gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
                             gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
-                            gh = _ground_bilinear(gx_, gz_)
+                            gh = _ground_bilinear(gx_, gz_, 1)
                             if gh > -500.0:
                                 c_ = wy + final_y - gh
                                 if c_ < clear:
@@ -13833,7 +13864,7 @@ def make_lowest_point_batch_kernel():
                         if terrain == 1:
                             gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
                             gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
-                            gh = _ground_bilinear(gx_, gz_)
+                            gh = _ground_bilinear(gx_, gz_, 1)
                             if gh > -500.0:
                                 c_ = wy + final_y - gh
                                 if c_ < clear:
@@ -18183,7 +18214,7 @@ def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
             # off its physics cells (cell i drawn at i-64, physics i-63.5): the
             # ground a particle sits on, as drawn, is the physics ground at +0.5
             # (unshifted, dust sank ~0.85 into a 1.7 slope rising toward +x/+z)
-            gh = _ground_bilinear(pp.x + 0.5, pp.z + 0.5)
+            gh = _ground_bilinear(pp.x + 0.5, pp.z + 0.5, 0)
             if gh > -500.0:
                 ground_y = RENDER_Y_OFFSET + gh + 0.45
                 if pp.y < ground_y:
@@ -19487,7 +19518,7 @@ def _shot_ground(x, z, terrain):
     if h <= -100.0 or shot_open[ci, ck] == 1:
         h = -1000.0
     elif terrain == 1:
-        h = _ground_bilinear(x, z)
+        h = _ground_bilinear(x, z, 0)
     if hole_hazard_active[None] == 1:
         dx, dz = x - hole_center_x[None], z - hole_center_z[None]
         if dx * dx + dz * dz < HOLE_RADIUS * HOLE_RADIUS:
