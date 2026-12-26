@@ -23845,11 +23845,60 @@ def _surface_speed(b, x, y, z):
                 best, name, pu, pv, pw = d, nm, ju, jv + (dip * joints[0][2] if dip else 0.0), jw
         for axis, angle, _r in body:
             pu, pv, pw = _turn_about(axis, angle, pu, pv, pw)
-    return b.vx + u + pu, _vy_on_ground(b) + v + pv, b.vz + w + pw, name, pv   # pv = up speed of the horn / tail / aim alone
+    # (its real speed, climbing included: two beetles meeting on a slope close in along the slope)
+    return b.vx + u + pu, b.vy + v + pv, b.vz + w + pw, name, pv, pu, pw   # pu, pv, pw = the horn / tail / aim alone
+
+
+def _speed_in(m, b, x, y, z):
+    """_surface_speed in the ground frame: (3 speeds, part name, the part's own speed away from the ground)."""
+    q = _surface_speed(b, x, y, z)
+    return _into(m, *q[:3]) + (q[3], _into(m, q[5], q[4], q[6])[1])
 
 
 # ---------------------------------------------------------------- S2: the push
 _drawn_spread_cache = {}
+
+
+def _ground_frame(*bs):
+    """The tilt of the ground under those of these beetles that stand on it, as (east, up, south axis, nose tilt, side tilt)
+    of a frame that lies on the slope; None = level. A hit is worked out in there: a slope is then flat ground, turned.
+    'up' is away from the ground, 'sideways' is along it. Built like the drawing tilts a body (pitch, then roll)."""
+    gx = gz = 0.0
+    n = 0
+    for b in bs:
+        if not b.airborne_h and b.air_gap <= 1.0 and not _on_a_back(b):
+            gx, gz, n = gx + getattr(b, 'slope_gx', 0.0), gz + getattr(b, 'slope_gz', 0.0), n + 1
+    if n == 0 or abs(gx) + abs(gz) < 0.01 * n:
+        return None
+    p, q = math.atan(gx / n), -math.atan(gz / n)
+    cp, sp, cr, sr = math.cos(p), math.sin(p), math.cos(q), math.sin(q)
+    return (cp, sp * cr, sp * sr), (-sp, cp * cr, cp * sr), (0.0, -sr, cr), p, q
+
+
+def _into(m, x, y, z):
+    """World direction -> ground frame."""
+    if m is None:
+        return x, y, z
+    e, u, w = m[0], m[1], m[2]
+    return (x * e[0] + y * e[1] + z * e[2], x * u[0] + y * u[1] + z * u[2], x * w[0] + y * w[1] + z * w[2])
+
+
+def _out_of(m, x, y, z):
+    """Ground frame -> world direction."""
+    if m is None:
+        return x, y, z
+    e, u, w = m[0], m[1], m[2]
+    return (x * e[0] + y * u[0] + z * w[0], x * e[1] + y * u[1] + z * w[1], x * e[2] + y * u[2] + z * w[2])
+
+
+def _add_tilt(b, m, w, pitch, roll):
+    """Give b a turn rate around the ground frame's up / south / east axis. b's own roll turns about the LEVEL east axis:
+    scaled so that its back tips over just as fast (no heading change: leveling out would not turn that back)."""
+    if m is not None:
+        roll /= max(0.3, math.cos(m[3]))
+    b.angular_velocity += w
+    b.pitch_velocity += pitch
+    b.roll_velocity += roll
 
 
 def _hit_weight(b):
@@ -23912,7 +23961,8 @@ def _footing(b):
     (f0, k0), (f1, k1) = feet[0], feet[3]
     n = 13
     f, k = np.meshgrid(np.linspace(f0, f1, n), np.linspace(k0, k1, n), indexing='ij')
-    ok = _floor_there(b.x + f * c - k * s, b.z + f * s + k * c, immune)
+    x, _y, z = _out_of(_ground_frame(b), f * c - k * s, 0.0, f * s + k * c)
+    ok = _floor_there(b.x + x, b.z + z, immune)
     if ok.all():
         return 1.0, feet
     out = []
@@ -23947,23 +23997,23 @@ def _lift_boost(lifter, own_up, total, params):
     return min(1.0, own_up / total)
 
 
-def _hit_side(b, m, cx, cy, cz, brace=0.0):
+def _hit_side(b, m, cx, cy, cz, brace=0.0, frame=None):
     """What a hit at (cx, cy, cz) needs to know about beetle b: levers from its center (what the drawing turns about) and
     from its middle (what a push turns it about), and how hard it is to turn, tip over its nose, tip over its side."""
     fwd, up, flat, nose, side = _body_spread(b)
     c, s = math.cos(b.rotation), math.sin(b.rotation)
-    dx, dy, dz = cx - b.x, cy - b.y, cz - b.z
+    dx, dy, dz = _into(frame, cx - b.x, cy - b.y, cz - b.z)
     f, k = dx * c + dz * s, dz * c - dx * s
     planted = not b.airborne_h and b.air_gap <= 1.0 and not _on_a_back(b)
     held, feet = _footing(b) if planted else (0.0, ())
     # planted = the floor takes a push straight down. With an end over the edge only the feet that have board do (below)
-    return b, m, c, s, f, dy, k, f - fwd, dy - up, m * flat, m * nose, m * side, planted and held >= 1.0, fwd, feet, 1.0 - brace
+    return b, m, c, s, f, dy, k, f - fwd, dy - up, m * flat, m * nose, m * side, planted and held >= 1.0, fwd, feet, 1.0 - brace, frame
 
 
 def _hit_answer(q, dx, dy, dz, spin, tip):
-    """What a hit (dx, dy, dz) does to one beetle: speed of its center (world), turn, nose up, side tilt, then the speed
+    """What a hit (dx, dy, dz) does to one beetle, all in the ground frame of _hit_side: speed of its center, turn, nose up, side tilt, then the speed
     the struck point itself gets. Pushed down while standing: the floor takes it."""
-    b, m, c, s, f, h, k, qf, qh, flat, nose, side, planted, fwd, feet, k_ = q
+    b, m, c, s, f, h, k, qf, qh, flat, nose, side, planted, fwd, feet, k_, _frame = q
     if planted and dy < 0.0:
         dy = 0.0
     jf, jk = dx * c + dz * s, dz * c - dx * s
@@ -23993,38 +24043,53 @@ def _hit_answer(q, dx, dy, dz, spin, tip):
 def _wind_push(b, dx, dz, push, params):
     """A step of wind on b toward (dx, dz) (length 1), answered like a hit: heavy ones move less,
     it presses on the middle of the body (no flip), and the feet on the floor hold against it."""
-    q = _hit_side(b, _hit_weight(b), b.x, b.y + _body_spread(b)[1], b.z)
-    px, py, pz, _w, n, r = _hit_answer(q, dx * push, 0.0, dz * push, 0.0, params.get("NEW_HIT_TIP", 1.0))[:6]
+    m = _ground_frame(b)
+    ux, uy, uz = _out_of(m, 0.0, _body_spread(b)[1], 0.0)
+    q = _hit_side(b, _hit_weight(b), b.x + ux, b.y + uy, b.z + uz, 0.0, m)
+    px, py, pz, _w, n, r = _hit_answer(q, *_into(m, dx * push, 0.0, dz * push), 0.0, params.get("NEW_HIT_TIP", 1.0))[:6]
+    px, py, pz = _out_of(m, px, py, pz)
     b.vx += px
     b.vy += py
     b.vz += pz
-    b.pitch_velocity += n * q[2] + r * q[3]
-    b.roll_velocity += r * q[2] - n * q[3]
+    _add_tilt(b, m, 0.0, n * q[2] + r * q[3], r * q[2] - n * q[3])
 
 
 def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0)):
     """Give both beetles their half of the hit (jx, jy, jz) (that way for the first, against it for the second).
     boost: how much of Throw Height / Lift Tip each one gets, see _lift_boost."""
     for q, sgn, bo in ((s1, 1.0, boost[0]), (s2, -1.0, boost[1])):
-        b, c, s = q[0], q[2], q[3]
+        b, c, s, m = q[0], q[2], q[3], q[16]
         px, py, pz, w, n, r = _hit_answer(q, sgn * jx, sgn * jy, sgn * jz, spin, tip)[:6]
-        b.vx += px
-        b.vz += pz
+        if m is None:
+            b.vx += px
+            b.vz += pz
+        else:                            # shoved along the slope: the climb that comes with it is no throw
+            ex, ey, ez = _out_of(m, px, 0.0, pz)
+            b.vx, b.vy, b.vz = b.vx + ex, b.vy + ey, b.vz + ez
+            if not b.airborne_h and b.air_gap <= 1.0:
+                b.ground_vy = getattr(b, 'ground_vy', 0.0) + ey
         if py > 0.0:                     # (opens the launch allowance when it is a hard throw)
-            _hit_throw_up(b, _vy_on_ground(b) + py * (1.0 + (params.get("NEW_THROW_HEIGHT", 1.0) - 1.0) * bo))
+            up = py * (1.0 + (params.get("NEW_THROW_HEIGHT", 1.0) - 1.0) * bo)
+            if m is not None:            # thrown away from the ground (same limit as straight up): the level part here, the rest below
+                off = _into(m, b.vx, b.vy, b.vz)[1]
+                up = max(0.0, min(off + up, max(MAX_VERTICAL_VELOCITY, params.get("HIT_POP_LIMIT", 45.0))) - off)
+                ex, up, ez = _out_of(m, 0.0, up, 0.0)
+                b.vx, b.vz = b.vx + ex, b.vz + ez
+            _hit_throw_up(b, _vy_on_ground(b) + up)
         else:
-            b.vy += py
-        b.angular_velocity += w
+            ex, ey, ez = _out_of(m, 0.0, py, 0.0)
+            b.vx, b.vy, b.vz = b.vx + ex, b.vy + ey, b.vz + ez
         k = 1.0 + (lift_tip - 1.0) * bo
         n, r = n * k, r * k
-        b.pitch_velocity += n * c + r * s    # nose / side tilt -> world axes
-        b.roll_velocity += r * c - n * s
+        _add_tilt(b, m, w, n * c + r * s, r * c - n * s)    # nose / side tilt -> the frame's axes
         got = math.sqrt(px * px + pz * pz)
         if got > 6.0:                    # a real hit: it slides, and nothing cuts the speed it was given
             old = getattr(b, 'knockback_cap_hit', 0.0) if getattr(b, 'knockback_timer', 0.0) > 0.0 else 0.0
             b.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), got * 0.95, old)
             b.knockback_timer = params.get("KNOCKBACK_GRACE", 0.7)
-            b.knock_dir = (px / got, pz / got)
+            kx, _ky, kz = _out_of(m, px, 0.0, pz)
+            kl = max(1e-6, math.hypot(kx, kz))
+            b.knock_dir = (kx / kl, kz / kl)
             b.turn_hold_time = 0.0
         if got > 6.0 or py > 6.0:
             b.hit_rock = True            # rocks once and comes back level (recovery rules unchanged)
@@ -24113,29 +24178,32 @@ def _lies_on(b1, b2):
     """+1: b1 lies on top of the standing b2, -1: the other way round, 0: neither. It starts in the air; one that already
     lies there stays so while it is tipped, with its low end on the floor, until its middle is down."""
     for top, low, k in ((b1, b2, 1), (b2, b1, -1)):
+        if low.airborne_h:
+            continue
+        above = _into(_ground_frame(low), top.x - low.x, top.y - low.y, top.z - low.z)[1]   # (standing uphill of someone is not on top)
         if _on_a_back(top):
-            if top.y > low.y + 1.5 and not low.airborne_h:
+            if above > 1.5:
                 return k
-        elif top.airborne_h and not low.airborne_h and top.y > low.y + BACK_LAND_ABOVE:
+        elif top.airborne_h and above > BACK_LAND_ABOVE:
             return k
     return 0
 
 
-def _low_end_on_floor(b, params):
+def _low_end_on_floor(b, params, m=None):
     """b lies on another one, tipped: where its lowest bit meets the floor the floor holds it (a hit from below, there)."""
     if b.air_gap > 1.0:
         return
     v = _placed_voxels(b, True)
-    x, y, z = (float(q) for q in v[int(np.argmin(v[:, 1]))])
-    down = _surface_speed(b, x, y, z)[1]
+    x, y, z = (float(q) for q in v[int(np.argmin(v[:, 1] if m is None else v @ np.array(m[1])))])
+    down = _speed_in(m, b, x, y, z)[1]
     if down >= 0.0:
         return
-    q, tip = _hit_side(b, _hit_weight(b), x, y, z), params.get("NEW_HIT_TIP", 1.0)
+    q, tip = _hit_side(b, _hit_weight(b), x, y, z, 0.0, m), params.get("NEW_HIT_TIP", 1.0)
     j = -down / max(1e-3, _hit_answer(q, 0.0, 1.0, 0.0, 0.0, tip)[7])
     _x, up, _z, _w, n, r = _hit_answer(q, 0.0, j, 0.0, 0.0, tip)[:6]
-    b.vy += up
-    b.pitch_velocity += n * q[2] + r * q[3]
-    b.roll_velocity += r * q[2] - n * q[3]
+    ux, uy, uz = _out_of(m, 0.0, up, 0.0)
+    b.vx, b.vy, b.vz = b.vx + ux, b.vy + uy, b.vz + uz
+    _add_tilt(b, m, 0.0, n * q[2] + r * q[3], r * q[2] - n * q[3])
 
 
 def _on_a_back(b):
@@ -24143,9 +24211,9 @@ def _on_a_back(b):
     return physics_frame - getattr(b, 'on_back_frame', -100000) <= 6 and _new_hits_on()
 
 
-def _way_out(b1, b2, ang, on=0):
+def _way_out(b1, b2, ang, on=0, m=None):
     """The shortest way to move two beetles apart until no drawn voxels share space: (direction for b1, distance) or
-    None. Voxels are full cubes: 1 apart along some axis. (All beetles are drawn into one grid. With round ones, 0.9 apart, two
+    None. m = ground frame: 'flat' is along the slope there. Voxels are full cubes: 1 apart along some axis. (All beetles are drawn into one grid. With round ones, 0.9 apart, two
     voxels often fell into the same cell and one beetle wiped bits off the other.) ang = where to start looking (flat angle of the touched surface). Flat ways, and up / down at double cost: a
     horn really under or on top of them must not be shoved out through the whole beetle. One that lies ON the other goes
     up first: legs sit in the bumps of a shell, and sideways out of a bump is back to where it came from."""
@@ -24155,6 +24223,8 @@ def _way_out(b1, b2, ang, on=0):
         return None
     t16 = ang + np.arange(16) * (math.pi / 8.0)
     ways = np.vstack((np.stack((np.cos(t16), np.zeros(16), np.sin(t16)), 1), ((0.0, 1.0, 0.0), (0.0, -1.0, 0.0))))
+    if m is not None:
+        ways = ways @ np.array(m[:3])
     # Drawn voxels sit on whole places, so all that counts is WHICH offsets between a voxel of b1 and one of b2 exist: look
     # those up. (Going through all voxel pairs took 20 - 30 ms when they were deep in each other: the frame drops)
     off = np.array((b1.x - b2.x, b1.y - b2.y, b1.z - b2.z))
@@ -24172,11 +24242,17 @@ def _way_out(b1, b2, ang, on=0):
         b = kb[kb_in & ((pb >= lo - reach - 1.0) & (pb <= hi + reach + 1.0)).all(1)]
         far = int(reach + 1.9)
         n = np.arange(-far, far + 1)
-        kx, ky, kz = (q.ravel() for q in np.meshgrid(n, (-1, 0, 1), n))
-        k = np.concatenate((np.stack((kx, ky, kz), 1),                          # flat ways: voxels at about the same height
-                            np.array([(x, y, z) for x in (-1, 0, 1) for z in (-1, 0, 1) for y in n if abs(y) > 1])))
-        d = k + (c + off)
-        near = (abs(d) < (reach + 1.0, 1.0, reach + 1.0)).all(1) | (abs(d) < (1.0, reach + 1.0, 1.0)).all(1)
+        if m is None:
+            kx, ky, kz = (q.ravel() for q in np.meshgrid(n, (-1, 0, 1), n))
+            k = np.concatenate((np.stack((kx, ky, kz), 1),                          # flat ways: voxels at about the same height
+                                np.array([(x, y, z) for x in (-1, 0, 1) for z in (-1, 0, 1) for y in n if abs(y) > 1])))
+            d = k + (c + off)
+            near = (abs(d) < (reach + 1.0, 1.0, reach + 1.0)).all(1) | (abs(d) < (1.0, reach + 1.0, 1.0)).all(1)
+        else:                                # the same on a slope: offsets near its plane, or near the way straight off it
+            k = np.stack([q.ravel() for q in np.meshgrid(n, n, n)], 1)
+            d = k + (c + off)
+            up = d @ np.array(m[1])
+            near = (abs(d) < reach + 1.0).all(1) & ((abs(up) < sum(abs(q) for q in m[1])) | ((d * d).sum(1) - up * up < 3.0))
         k, d = k[near], d[near]
         d = d[there[(b @ step)[:, None] + (k @ step)[None, :]].any(0)]
         if not (abs(d) < 1.0 - 1e-6).all(1).any():
@@ -24257,19 +24333,19 @@ def _shift_drops(b, dx, dz):
     return _cog_floor_height(x, z, immune) > -100.0 and _cog_floor_height(x + dx, z + dz, immune) <= -100.0
 
 
-def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0):
+def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0, m=None):
     """ANTI-CLIPPING ONLY: out of each other the shortest way, the lighter and the not braced one yields more. No speed,
     spin or tip. Up / down only the upper one moves (the floor is under the other)."""
     if way is None:
-        way = _way_out(b1, b2, ang, on)
+        way = _way_out(b1, b2, ang, on, m)
         if way is None:
             return
     (dx, dy, dz), depth = way
-    dx, dz = float(dx), float(dz)
-    if dy > 0.5:
-        b1.y += depth
-    elif dy < -0.5:
-        b2.y += depth
+    dx, dy, dz = float(dx), float(dy), float(dz)
+    off = _into(m, dx, dy, dz)[1]
+    if abs(off) > 0.5:                       # off the ground (straight up when it is level)
+        b, sgn = (b1, 1.0) if off > 0.0 else (b2, -1.0)
+        b.x, b.y, b.z = b.x + sgn * dx * depth, b.y + sgn * dy * depth, b.z + sgn * dz * depth
     else:
         w1, w2 = (1.0 - f1) * _hit_weight(b2), (1.0 - f2) * _hit_weight(b1)
         a1, a2 = depth * w1 / (w1 + w2), depth * w2 / (w1 + w2)
@@ -24283,6 +24359,9 @@ def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0):
         b1.z += dz * a1
         b2.x -= dx * a2
         b2.z -= dz * a2
+        if m is not None:                    # along the slope, not into it
+            b1.y += dy * a1
+            b2.y -= dy * a2
 
 
 def beetle_hit(b1, b2, params, pack=None, surface=None):
@@ -24291,12 +24370,14 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     surface: touch point (3), number of touching voxel pairs, direction out of b2 toward b1 (3), overlap depth.
     How fast the two touching bits close in decides the hit, the weight behind them how hard it is. The hit is as big as
     it takes to stop them closing in, so it settles by itself: a long touch is a shove, a short one a smack.
-    One hit, one place, one direction: push, spin, tip and lift all come out of it. Footing = S5."""
+    One hit, one place, one direction: push, spin, tip and lift all come out of it. Footing = S5.
+    On a slope everything (n, u, j) is in the frame of the ground they stand on, see _ground_frame."""
     crossed = False
+    m = _ground_frame(b1, b2)
     if surface is None or surface[3] < 0.5:
         surface = _horn_crossed(b1, b2)      # nothing touches NOW: did the horns jump through each other?
         if surface is None:
-            _move_apart(b1, b2, None, 0.0, 0.0, params)   # (the grid cannot see a bit that is all the way inside)
+            _move_apart(b1, b2, None, 0.0, 0.0, params, m=m)   # (the grid cannot see a bit that is all the way inside)
             return
         crossed = True
     nx, ny, nz = float(surface[4]), float(surface[5]), float(surface[6])
@@ -24306,14 +24387,14 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
             nx, ny, nz = (float(v) for v in exact)
     nl = math.sqrt(nx * nx + ny * ny + nz * nz)
     if not nl >= 0.05:                       # (also when it could not be measured) touching in two places that cancel out: no direction to push in
-        _move_apart(b1, b2, None, 0.0, 0.0, params)
+        _move_apart(b1, b2, None, 0.0, 0.0, params, m=m)
         return
-    nx, ny, nz = nx / nl, ny / nl, nz / nl
+    nx, ny, nz = _into(m, nx / nl, ny / nl, nz / nl)
     cx, cy, cz = float(surface[0]), float(surface[1]), float(surface[2])
     m1, m2 = _hit_weight(b1), _hit_weight(b2)
 
     spin, tip = params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0)
-    u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
+    u1, u2 = _speed_in(m, b1, cx, cy, cz), _speed_in(m, b2, cx, cy, cz)
     # ON A BACK (user, 2026-12-26: no landing system, let them stack): shells are smooth, so it does not get carried along
     # when the lower one walks away, and its own legs work up there (_on_a_back). Horn, tail and claw still grip and lift
     on, grip = _lies_on(b1, b2), params.get("HIT_GRIP", 0.5)
@@ -24329,7 +24410,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     own1 = max(0.0, -(u1[0] * nx + u1[1] * ny + u1[2] * nz))
     own2 = max(0.0, u2[0] * nx + u2[1] * ny + u2[2] * nz)
     f1, f2 = _hit_brace(b1, own1, own1 + own2, params), _hit_brace(b2, own2, own1 + own2, params)
-    s1, s2 = _hit_side(b1, m1, cx, cy, cz, f1), _hit_side(b2, m2, cx, cy, cz, f2)
+    s1, s2 = _hit_side(b1, m1, cx, cy, cz, f1, m), _hit_side(b2, m2, cx, cy, cz, f2, m)
 
     def give(dx, dy, dz):                    # how fast the two touching bits part, per unit of hit along (dx, dy, dz)
         a, b = _hit_answer(s1, dx, dy, dz, spin, tip), _hit_answer(s2, -dx, -dy, -dz, spin, tip)
@@ -24351,8 +24432,9 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
         # pressed in = the lifter's BODY pushes that way (legs, turn): the horn tip itself swings back while it rises
         t1 = getattr(b1, 'turn_input_rate', 0.0) + b1.angular_velocity
         t2 = getattr(b2, 'turn_input_rate', 0.0) + b2.angular_velocity
-        press = -((b1.vx - t1 * (cz - b1.z) - b2.vx + t2 * (cz - b2.z)) * nx
-                  + (b1.vz + t1 * (cx - b1.x) - b2.vz - t2 * (cx - b2.x)) * nz)
+        v1, v2 = _into(m, b1.vx, b1.vy, b1.vz), _into(m, b2.vx, b2.vy, b2.vz)
+        o1, o2 = _into(m, cx - b1.x, cy - b1.y, cz - b1.z), _into(m, cx - b2.x, cy - b2.y, cz - b2.z)
+        press = -((v1[0] - t1 * o1[2] - v2[0] + t2 * o2[2]) * nx + (v1[2] + t1 * o1[0] - v2[2] - t2 * o2[0]) * nz)
         hold = params.get("NEW_HOOK", 1.0) * min(1.0, max(press / 2.0, float(surface[7]) / 0.2, 0.0))
         hold *= min(1.0, max(0.0, (0.9 + ny * up) / 0.3))   # lying on top: no hold, a top edge still catches
     if up != 0.0 and hold > 0.0:
@@ -24369,14 +24451,14 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
                        (_lift_boost(b2, rise2, rise, params), _lift_boost(b1, rise1, rise, params)))
             if rise * hold > 6.0:            # picked up: its legs cannot hold it level (same mark as a real hit)
                 (b1 if up > 0.0 else b2).hit_rock = True
-            u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
+            u1, u2 = _speed_in(m, b1, cx, cy, cz), _speed_in(m, b2, cx, cy, cz)
     # The same push-apart direction for the hit: the measured one comes from averages and can point along a horn while the
     # shortest way out is straight ahead. Whoever still drives in THAT way is stopped too; else it was shoved out by
     # position every step and drove in again (stutter when turning or walking against someone)
-    way = None if crossed else _way_out(b1, b2, math.atan2(nz, nx), on)
-    dirs = [(nx, ny, nz)] + ([tuple(float(q) for q in way[0])] if way is not None else [])
+    way = None if crossed else _way_out(b1, b2, math.atan2(nz, nx), on, m)
+    dirs = [(nx, ny, nz)] + ([_into(m, *(float(q) for q in way[0]))] if way is not None else [])
     for nx, ny, nz in dirs:
-        u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
+        u1, u2 = _speed_in(m, b1, cx, cy, cz), _speed_in(m, b2, cx, cy, cz)
         rx, ry, rz = u1[0] - u2[0], u1[1] - u2[1], u1[2] - u2[2]
         closing = -(rx * nx + ry * ny + rz * nz)
         own1 = max(0.0, -(u1[0] * nx + u1[1] * ny + u1[2] * nz))
@@ -24414,12 +24496,12 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
                         b.in_horn_collision = True
 
     if on:
-        _low_end_on_floor(b1 if on > 0 else b2, params)
+        _low_end_on_floor(b1 if on > 0 else b2, params, m)
     if crossed:                              # back to the side it came from
         nf = math.sqrt(nx * nx + nz * nz)
-        way = (((nx / nf, 0.0, nz / nf), float(surface[7]) / max(0.5, nf)) if nf > 0.2 else None)
+        way = ((_out_of(m, nx / nf, 0.0, nz / nf), float(surface[7]) / max(0.5, nf)) if nf > 0.2 else None)
     if way is not None:
-        _move_apart(b1, b2, way, f1, f2, params)
+        _move_apart(b1, b2, way, f1, f2, params, m=m)
 
 
 def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pack=None, surface=None):

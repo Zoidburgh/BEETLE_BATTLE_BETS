@@ -350,7 +350,10 @@ with the final function names and only `math` + game helpers, so it can be moved
 - Left: single jumps of 2 - 4 voxels on a back (about 2% of steps over 1 voxel); walk + turn jitter as before.
 - Solo bot matches (--bots, no human guest) DO use the new system (`connected` stays False). `hit_crowd_check.py` = 3 - 4 beetles.
 ### Slopes and board edges, to do
-- Slopes: hits treat the beetle as level (push should go along the ground, tilt from the slope); floor push on the feet assumes flat ground; push-apart is purely flat.
+- Slopes DONE 2026-12-26 (user to test): the whole hit is worked out in the frame of the ground they stand on (`_ground_frame`, mean of the standing ones; both in the air = level). Push along the slope, throw away from the ground
+  (same speed limit), feet, bracing, carry, push-apart and 'lies on a back' all in that frame; real speeds incl. climbing (`_surface_speed` dropped the climb: at 45 deg half the closing speed was missing).
+  `hit_slope_check.py`: same hit at 0 / 15 / 30 / 45 deg, up / down / across = same result (turning into someone: their sideways push was -33 to +28, now -2.3 everywhere). Single hits only: no moving fights on a real arena in the simulator.
+- User on edges, 2026-12-26: "its solid".
 - Edges DONE 2026-12-26 (user to test): `_footing` = share of the stance with board under it + where it really stands (ends at the lip). Feet in the air hold nothing: a push down on an overhanging end tips it, bracing fades with the share.
   `_shift_drops`: the push-apart alone never takes anyone's weight off the board, the other one makes the room (`hit_edge_check.py`: 9 of 36 shoves before, now 0; real shoves still go over, 34 of 36, before 35). Edge tipping / falling itself unchanged, not simulated.
 - Values set by the user: Hit Strength 1.2, Throw Height 4.2, Lift Tip 7. HIT SYSTEM on and BEETLE TUNING window open on load are FOR NOW (while tuning): undo before release.
