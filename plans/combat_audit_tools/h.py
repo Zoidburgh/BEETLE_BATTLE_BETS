@@ -41,3 +41,4 @@ class _W: pass
 for _c in('blue','red'):
     for _k,_v in dict(horn_shaft=12,horn_prong=5,back_body_height=6,body_length=12,body_width=7,leg_length=8).items(): setattr(_W,f'{_c}_{_k}_value',_v)
 ns['window']=_W; ns.setdefault('_applied_remote_geo',{})
+for _k,_v in dict(floor_height_np=np.zeros((128,128),np.float32),shrink_mask_np=np.zeros((128,128),np.uint8),bb_mask_np=np.zeros((128,128),np.uint8)).items(): ns.setdefault(_k,_v)   # endless-looking flat floor

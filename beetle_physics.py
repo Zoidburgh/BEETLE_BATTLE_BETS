@@ -23885,6 +23885,48 @@ def _feet(b):
     return s
 
 
+def _floor_there(x, z, immune=False):
+    """Is there board under each of these spots (arrays, world)? The same edges as _cog_floor_height: rim, pits, shrink
+    ring, moving hole, board break. No weight allowance: this is about one foot."""
+    i, k = np.floor(x + 64.0).astype(int), np.floor(z + 64.0).astype(int)
+    ok = (i >= 0) & (i < 128) & (k >= 0) & (k < 128)
+    i, k = np.clip(i, 0, 127), np.clip(k, 0, 127)
+    ok &= floor_height_np[i, k] > -100.0
+    if shrink_radius is not None:
+        ok &= shrink_mask_np[i, k] == 0
+    if hole_mode and not beetle_ball.active:
+        ok &= (x - hole_x) ** 2 + (z - hole_z) ** 2 >= HOLE_RADIUS * HOLE_RADIUS
+    if board_break_active and not beetle_ball.active and not immune:
+        ok &= bb_mask_np[i, k] == 0
+    return ok
+
+
+def _footing(b):
+    """(share of its stance with board under it, the corners it really stands on). Away from any edge: (1, _feet). Over an
+    edge a corner in the air holds nothing: the stance ends at the lip, found by walking in from that corner."""
+    feet = _feet(b)
+    if not _edge_near(b.x, b.z):
+        return 1.0, feet
+    immune = spawn_immunity[_slot_of(b)] > 0
+    c, s = math.cos(b.rotation), math.sin(b.rotation)
+    (f0, k0), (f1, k1) = feet[0], feet[3]
+    n = 13
+    f, k = np.meshgrid(np.linspace(f0, f1, n), np.linspace(k0, k1, n), indexing='ij')
+    ok = _floor_there(b.x + f * c - k * s, b.z + f * s + k * c, immune)
+    if ok.all():
+        return 1.0, feet
+    out = []
+    for i, j in ((0, 0), (0, n - 1), (n - 1, 0), (n - 1, n - 1)):
+        long, wide = np.nonzero(ok[:, j])[0], np.nonzero(ok[i, :])[0]    # along both sides of the stance
+        if len(long):
+            q = int(long[0 if i == 0 else -1])
+            out.append((float(f[q, j]), float(k[q, j])))
+        if len(wide):
+            q = int(wide[0 if j == 0 else -1])
+            out.append((float(f[i, q]), float(k[i, q])))
+    return float(ok.mean()), tuple(dict.fromkeys(out))
+
+
 def _hit_brace(b, own, total, params):
     """Share of a hit's kickback the ground takes for b. own = how much of the closing speed (total) is b's own doing:
     whoever drives into the other one has its legs behind it, whoever just stands there has not. No attacker label: two
@@ -23893,7 +23935,7 @@ def _hit_brace(b, own, total, params):
         return 0.0
     start = params.get("TILT_DRIVE_START", 0.2)
     grip = 1.0 - min(1.0, max(0.0, (_knock_tilt_frac(b) - start) / max(1e-6, 1.0 - start)))
-    return min(0.95, max(0.0, params.get("NEW_FOOTING", 0.7))) * grip * min(1.0, own / total)
+    return min(0.95, max(0.0, params.get("NEW_FOOTING", 0.7))) * grip * min(1.0, own / total) * _footing(b)[0]
 
 
 def _lift_boost(lifter, own_up, total, params):
@@ -23913,7 +23955,9 @@ def _hit_side(b, m, cx, cy, cz, brace=0.0):
     dx, dy, dz = cx - b.x, cy - b.y, cz - b.z
     f, k = dx * c + dz * s, dz * c - dx * s
     planted = not b.airborne_h and b.air_gap <= 1.0 and not _on_a_back(b)
-    return b, m, c, s, f, dy, k, f - fwd, dy - up, m * flat, m * nose, m * side, planted, fwd, _feet(b) if planted else (), 1.0 - brace
+    held, feet = _footing(b) if planted else (0.0, ())
+    # planted = the floor takes a push straight down. With an end over the edge only the feet that have board do (below)
+    return b, m, c, s, f, dy, k, f - fwd, dy - up, m * flat, m * nose, m * side, planted and held >= 1.0, fwd, feet, 1.0 - brace
 
 
 def _hit_answer(q, dx, dy, dz, spin, tip):
@@ -23928,7 +23972,7 @@ def _hit_answer(q, dx, dy, dz, spin, tip):
     r = tip * (qh * jk - k * dy) / side
     up = dy / m
     if feet:                             # a foot that would be pressed into the floor: the floor pushes back there, so a
-        push = [0.0] * 4                 # beetle lifted at one end swings up around its feet at the other end
+        push = [0.0] * len(feet)         # beetle lifted at one end swings up around its feet at the other end
         for _ in range(200):             # until it settles (stopping early leaves a false sideways lean)
             most = 0.0
             for i, (ff, fk) in enumerate(feet):
@@ -24204,6 +24248,15 @@ def _horn_crossed(b1, b2):
             found[1], found[2], found[3], found[0] + 0.9)
 
 
+def _shift_drops(b, dx, dz):
+    """Would this shift alone take b's weight off the board? (Same weight allowance as standing at an edge.)"""
+    if not _edge_near(b.x, b.z):
+        return False
+    immune, fwd = spawn_immunity[_slot_of(b)] > 0, _body_spread(b)[0]
+    x, z = b.x + fwd * math.cos(b.rotation), b.z + fwd * math.sin(b.rotation)
+    return _cog_floor_height(x, z, immune) > -100.0 and _cog_floor_height(x + dx, z + dz, immune) <= -100.0
+
+
 def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0):
     """ANTI-CLIPPING ONLY: out of each other the shortest way, the lighter and the not braced one yields more. No speed,
     spin or tip. Up / down only the upper one moves (the floor is under the other)."""
@@ -24212,6 +24265,7 @@ def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0):
         if way is None:
             return
     (dx, dy, dz), depth = way
+    dx, dz = float(dx), float(dz)
     if dy > 0.5:
         b1.y += depth
     elif dy < -0.5:
@@ -24219,10 +24273,16 @@ def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0):
     else:
         w1, w2 = (1.0 - f1) * _hit_weight(b2), (1.0 - f2) * _hit_weight(b1)
         a1, a2 = depth * w1 / (w1 + w2), depth * w2 / (w1 + w2)
-        b1.x += float(dx) * a1
-        b1.z += float(dz) * a1
-        b2.x -= float(dx) * a2
-        b2.z -= float(dz) * a2
+        # Being pushed out of each other is no hit: it must not carry anyone off the board. Then the other one makes the room
+        off1, off2 = _shift_drops(b1, dx * a1, dz * a1), _shift_drops(b2, -dx * a2, -dz * a2)
+        if off1 and not off2 and not _shift_drops(b2, -dx * depth, -dz * depth):
+            a1, a2 = 0.0, depth
+        elif off2 and not off1 and not _shift_drops(b1, dx * depth, dz * depth):
+            a1, a2 = depth, 0.0
+        b1.x += dx * a1
+        b1.z += dz * a1
+        b2.x -= dx * a2
+        b2.z -= dz * a2
 
 
 def beetle_hit(b1, b2, params, pack=None, surface=None):
