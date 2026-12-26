@@ -1517,7 +1517,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "HIT_SYSTEM", "NEW_THROW_HEIGHT", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "HIT_SYSTEM", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3807,7 +3807,9 @@ class Beetle:
         else:
             # Light damping when airborne to allow dramatic tumbling (tunable via slider)
             airborne_damping = physics_params.get("AIRBORNE_DAMPING", 0.98)
-            if getattr(self, 'hit_rock', False):
+            # (new hit rule: on the way UP nothing brakes it, the brake below stopped every lift at ~10 deg)
+            if (getattr(self, 'hit_rock', False)
+                    and not (self.vy - getattr(self, 'ground_vy', 0.0) > 0.0 and _new_hits_on())):
                 # The leveling spring below needs its matching brake: just enough that a hit
                 # rocks the beetle ONCE and it comes back level without swinging past it
                 # (critical damping). At 0.95 it swung to and fro like a pendulum
@@ -23924,7 +23926,7 @@ def _hit_answer(q, dx, dy, dz, spin, tip):
             k_ * (pf * c - pk * s), k_ * (up + f * n - k * r), k_ * (pf * s + pk * c))
 
 
-def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params):
+def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0):
     """Give both beetles their half of the hit (jx, jy, jz) (that way for the first, against it for the second)."""
     for q, sgn in ((s1, 1.0), (s2, -1.0)):
         b, c, s = q[0], q[2], q[3]
@@ -23936,6 +23938,7 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params):
         else:
             b.vy += py
         b.angular_velocity += w
+        n, r = n * lift_tip, r * lift_tip
         b.pitch_velocity += n * c + r * s    # nose / side tilt -> world axes
         b.roll_velocity += r * c - n * s
         got = math.sqrt(px * px + pz * pz)
@@ -24006,7 +24009,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
             if slide > 1e-3:
                 tx, tz = tx / slide, tz / slide
                 g = min(params.get("HIT_GRIP", 0.5) * abs(jy), slide / give(tx, 0.0, tz))
-            _hit_apply(s1, s2, tx * g, jy, tz * g, spin, tip, params)
+            _hit_apply(s1, s2, tx * g, jy, tz * g, spin, tip, params, params.get("NEW_LIFT_TIP", 1.0))
             if rise * hold > 6.0:            # picked up: its legs cannot hold it level (same mark as a real hit)
                 (b1 if up > 0.0 else b2).hit_rock = True
             u1, u2 = _surface_speed(b1, cx, cy, cz), _surface_speed(b2, cx, cy, cz)
@@ -28748,6 +28751,7 @@ physics_params = {
     "NEW_TURN_SLIP": 0.99,    # new rule: spin kept per step after a real hit / in the air (0.65 = normal foot grip, 0.99 = like KNOCK_SLIDE)
     "NEW_HIT_TIP": 1.0,       # new rule: how much hits tip
     "NEW_THROW_HEIGHT": 2.0,  # new rule: times the UP speed a hit gives, 1 = pure physics (a small hop)
+    "NEW_LIFT_TIP": 3.0,      # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
     "NEW_HOOK": 1.0,          # new rule: how well a rising horn pressed into a butt / side / front holds and lifts it (0 = only from under)
     "NEW_UNDER": 0.3,         # new rule: how much of the touch direction must be up to count as under (0.3 = 17 deg)
     "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
@@ -40770,7 +40774,8 @@ try:
         window.GUI.text("")
         window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
-        physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 4.0)
+        physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)
+        physics_params["NEW_LIFT_TIP"] = window.GUI.slider_float("New: Lift Tip (1 real)", physics_params.get("NEW_LIFT_TIP", 1.0), 0.0, 8.0)
         physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)
         physics_params["NEW_HIT_STRENGTH"] = window.GUI.slider_float("New: Hit Strength (1 real)", physics_params.get("NEW_HIT_STRENGTH", 1.0), 0.0, 3.0)
         physics_params["NEW_FOOTING"] = window.GUI.slider_float("New: Bracing (0 none)", physics_params.get("NEW_FOOTING", 0.7), 0.0, 0.95)

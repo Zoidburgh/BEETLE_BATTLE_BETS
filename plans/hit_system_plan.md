@@ -305,6 +305,11 @@ with the final function names and only `math` + game helpers, so it can be moved
     pressed into a butt / side / front (lifter's body pushes, or overlap) takes that end along; a top edge still catches, lying on top does not.
     `hit_hook_check.py` (feet / center up): butt stag 2 / 2.7, hercules angled 2 / 2.3, rhino 0 / 0.8 (its horn only gets down to the butt's top edge
     and slips off); side: stag and hercules 0, rhino 0 / 0.8. Mock fights: feet 3 / 7, longest weak walking 1.1 s, overlap most 29 (before 17): look at it.
+  - LIFT AND TIP MORE (user 2026-12-26). Lifts stopped tipping at ~10 deg because the hit_rock brake (critical damping, ~19% per step) also ran while
+    the victim was still flying UP. New system: no such brake on the way up, unchanged on the way down. New slider Lift Tip (tipping of lifts only).
+    Mock fights (9 of 8 s, Throw Height / Lift Tip: feet usual / most, tilt usual, weak walking, longest worst): before 2 / 1: 3 / 7, 8 deg, 10%, 1.1 s;
+    2 / 3 (default): 9 / 12, 58 deg, 28%, 2.6 s (old system: 4 / 9, 68 deg, 25%, 2.2 s); 2.5 / 3: 13 / 19, 34%, 6.8 s; 3 / 3: 17 / 27, 37%, 3.3 s; 4 / 4: 18 / 24, 51%, 6.8 s.
+    Butt lifts alone are still weak (tilt 3-11 deg, feet 0-1).
 - **S6** (Atlas: the old code gives a touch > 1.5 off his center line no lift; with the horn swung sideways that is probably his moving horn,
   same mistake as hercules, not measured yet.) Widen: all 8 attackers and victims, moving / turning / counter-swinging victims, mirrored left / right, slopes,
   airborne, big / small custom shapes, 2-3 hits in a row, then random fights (`random_fights.py`, `horn_push_fights.py`
