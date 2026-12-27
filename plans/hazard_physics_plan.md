@@ -53,3 +53,9 @@ cleanly for tornado and geyser (the others touch neighbouring lines).
 Real game: bot runs with every hazard on (all 8 types), no crash, no broken numbers.
 Not checked: how it feels; ball or bomb in hazards in the real game (only simulator; geysers are off while the BALL is on, as before); sloped arenas; board edges with wind; online (hazards use the old rule there).
 Landing wind: unchanged, still its own code (`_wind_push`); could move onto the shared air.
+
+## After the user's first test (2026-12-27)
+Geyser "pretty good", bomb with ball fine for now (maybe tune later).
+- Tornado too calm -> `TORNADO_AIR` (45, 22, 60) -> (50, 52, 85). Faster whirl alone made it calmer (threw them out before they turned or rose): suction holds them in, then they rise.
+- Comet sweet spot (between legs and floor): any touch, even a toe, gave the full burst (36-41 far), 2 voxels beside it 14-25. Now the burst counts the distance to every outer voxel: direct typical 16, at most 27.
+- Laser too weak -> `UFO_LASER_POWER` 0.8 -> 1.6.

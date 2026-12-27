@@ -3060,7 +3060,7 @@ TORNADO_TIP_SHARE = 0.55          # with HAZARD_TIP on: the tip always points ou
 TORNADO_SPIN_FORCE = 85.0         # Tangential swirl push on beetles (was 120 — suction tightened orbits, old value spun too fast)
 TORNADO_YAW_STRENGTH = 8.0        # Yaw spin (rotation) applied to beetles (was 12)
 # New rule (HIT / BALL SYSTEM 1), instead of the forces above: how fast the air moves in the funnel
-TORNADO_AIR = (45.0, 22.0, 60.0)  # round and round / inward down low, outward at the top / up in the middle
+TORNADO_AIR = (50.0, 52.0, 85.0)  # round and round / inward down low, outward at the top / up in the middle
 TORNADO_CORE = 12.0               # the air only rises within this of the middle: a body half in there gets tipped over
 TORNADO_TOP = 14.0                # height where the air stops sucking in and starts blowing out: that throws them out
 TORNADO_SPIN_SPEED = 8.0          # Visual particle spin (rad/s)
