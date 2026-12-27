@@ -3031,6 +3031,7 @@ DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
 SPAWN_WIND = (52.0, 60.0)         # New hit system: speed of the air (NOTHING it blows on gets faster than that), how fast it takes a rhino along (per s)
+SPAWN_WIND_GUST_REACH = 22.0     # the last gust goes farther, like its dust: by then the wind before it has pushed them out to where that ends
 SPAWN_WIND_EVEN = 0.5             # the air is equally fast out to this share of the reach, then fades: no sweet spot in the middle
 SPAWN_WIND_REACH = 16.0           # how far out it blows, the dust rings stop there too (26 was too far out, user 2026-12-27)
 SPAWN_WIND_LEAD = 1.2             # ... it starts this long before the drop and builds up (user 2026-12-27)
@@ -3039,7 +3040,7 @@ SPAWN_WIND_BLAST = 0.5            # the last part of it: the gust, then fading w
 SPAWN_WIND_LIFT = (2.5, 0.9, 6.0) # share of a beetle's weight the air carries on the side it gets under, at most (over 1 it would float), how much
                                   # of a plain push's tilt
 SPAWN_WIND_START = 0.95            # strength at the start (1 = just before the gust)
-SPAWN_WIND_GUST = 1.1             # (over 1 = feet slip, so it carries much farther) the gust that ends it: the biggest push
+SPAWN_WIND_GUST = 1.2             # (over 1 = feet slip, so it carries much farther) the gust that ends it: the biggest push
 SPAWN_WIND_GUST_TIME = 0.12
 SPAWN_WIND_SLIP = 0.35            # seconds the feet slip after the gust, same rule as after a hard hit (0.7 there)
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
@@ -24594,7 +24595,7 @@ def _wind_push(b, x0, z0, strength, dt, params):
     if strength <= 0.0:
         return
     v = _placed_voxels(b, True)
-    w = np.clip((1.0 - np.hypot(v[:, 0] - x0, v[:, 2] - z0) / SPAWN_WIND_REACH) / (1.0 - SPAWN_WIND_EVEN), 0.0, 1.0)
+    w = np.clip((1.0 - np.hypot(v[:, 0] - x0, v[:, 2] - z0) / (SPAWN_WIND_GUST_REACH if gust else SPAWN_WIND_REACH)) / (1.0 - SPAWN_WIND_EVEN), 0.0, 1.0)
     caught = float(w.mean())                 # over the whole body: a horn tip in the middle catches only what a horn tip can (it used to
     if caught <= 0.0:                        # be the nearest bit that counted: facing the spot = thrown 2 x as hard, user 2026-12-27)
         return
@@ -35217,7 +35218,7 @@ try:
                     _rx, _rz = downwash_x[slot], downwash_z[slot]
                     _ry = RENDER_Y_OFFSET + 0.9 + _spawn_ground(_rx, _rz)
                     if _gust:                # the landing blast looks different: a wide one along the floor and a slower, a bit higher one behind it, both mostly outward
-                        spawn_wind_ring(_rx, _ry, _rz, 440, SPAWN_WIND_REACH + 6.0, 40.0, 0.25, 6.0, random.random() * TWO_PI, 0.0, 0.0)
+                        spawn_wind_ring(_rx, _ry, _rz, 440, SPAWN_WIND_GUST_REACH, 40.0, 0.25, 6.0, random.random() * TWO_PI, 0.0, 0.0)
                         spawn_wind_ring(_rx, _ry, _rz, 340, SPAWN_WIND_REACH + 3.0, 32.0, 0.25, 13.0, random.random() * TWO_PI, 0.0, 0.0)
                     else:                    # the rings before it start small and grow (user 2026-12-27)
                         _grow = 1.0 - (_ring[0] - SPAWN_WIND_BLAST) / (SPAWN_WIND_LEAD + SPAWN_WIND_AFTER - SPAWN_WIND_BLAST)
