@@ -73,6 +73,10 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] LANDING WIND again (user 2026-12-27: "not terrible for now"): tune or rework it together with the other hazards, one kind of wind for all of them.
 - [x] CHARGE + LIFT (user 2026-12-27: lifted ones land on the lifter's back too often, not pushed back enough), user: "working well for now": Throw Height now also strengthens the
       level part of a lift. Simulator (charge_lift_check.py): back speed 15 -> 23, height 4.2 -> 3.6. Landing on the back SOMETIMES is wanted.
+- [ ] SCRAPE FIX (2026-12-27), confirm in play: Throw Height only strengthens the push of the lift itself, not the shells' grip on a tumbling victim. Worst hit of 336 (all 8 types,
+      `eight_types_check.py`) 143 -> 76; height and landings on the back the same.
+- [ ] WEIGHT when charged (user to choose): a rhino throws heavy ones 15 voxels, a rhino 20, light ones 18. Bracing makes any charger hit as if ~7 x its weight. Option: feet slip more
+      when pushing something heavier than yourself (measured, rhino against rhino stays the same), or leave it.
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
 ## 3. Checks we skipped (new hit system)

@@ -24668,17 +24668,23 @@ def _spawn_wind_step(slot, dt):
     return SPAWN_WIND_START + (1.0 - SPAWN_WIND_START) * min(1.0, max(0.0, p))
 
 
-def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0), others=()):
+def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0), others=(), push=None):
     """Give both beetles their half of the hit (jx, jy, jz) (that way for the first, against it for the second; None = no
-    beetle there: a ball, see ball_hit). boost: how much of Throw Height / Lift Tip each one gets, see _lift_boost."""
+    beetle there: a ball, see ball_hit). boost: how much of Throw Height / Lift Tip each one gets, see _lift_boost.
+    push: the hit without the shells' grip. Only that can be a lift: a tumbling beetle scraping down a horn is pushed up by the grip
+    of its OWN spin, and Throw Height took that for a lift (thrown at 143 by an atlas doing 40, user 2026-12-27)."""
     for q, sgn, bo in ((s1, 1.0, boost[0]), (s2, -1.0, boost[1])):
         if q is None:
             continue
         b, c, s, m = q[0], q[2], q[3], q[16]
         px, py, pz, w, n, r = _hit_answer(q, sgn * jx, sgn * jy, sgn * jz, spin, tip, others)[:6]
-        if py > 0.0:                     # Throw Height strengthens the level part of a lift too, the more the hit goes up (a level hit: nothing).
-            k = 1.0 + (params.get("NEW_THROW_HEIGHT", 1.0) - 1.0) * bo * py / math.sqrt(px * px + py * py + pz * pz)    # Only the up part
-            px, pz = px * k, pz * k      # popped them up steeply, and the charging lifter ran in under them (user 2026-12-27)
+        hard = py
+        if bo > 0.0:                     # Throw Height: the up part of a lift, and its level part the more it goes up (a level push: nothing).
+            lx, ly, lz = (px, py, pz) if push is None else _hit_answer(q, *(sgn * p for p in push), spin, tip, others)[:3]
+            if ly > 0.0:                 # Only the up part popped them up steeply, and the charging lifter ran in under them
+                k = (params.get("NEW_THROW_HEIGHT", 1.0) - 1.0) * bo
+                side = k * ly / math.sqrt(lx * lx + ly * ly + lz * lz)
+                px, py, pz = px + side * lx, py + k * ly, pz + side * lz
         if m is None:
             b.vx += px
             b.vz += pz
@@ -24688,7 +24694,7 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
             if not b.airborne_h and b.air_gap <= 1.0:
                 b.ground_vy = getattr(b, 'ground_vy', 0.0) + ey
         if py > 0.0:                     # (opens the launch allowance when it is a hard throw)
-            up = py * (1.0 + (params.get("NEW_THROW_HEIGHT", 1.0) - 1.0) * bo)
+            up = py
             if m is not None:            # thrown away from the ground (same limit as straight up): the level part here, the rest below
                 off = _into(m, b.vx, b.vy, b.vz)[1]
                 up = max(0.0, min(off + up, max(MAX_VERTICAL_VELOCITY, params.get("HIT_POP_LIMIT", 45.0))) - off)
@@ -24711,7 +24717,7 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
             b.knock_dir = (kx / kl, kz / kl)
             b.slip_timer = b.knockback_timer
             b.turn_hold_time = 0.0
-        if got > 6.0 or py > 6.0:
+        if got > 6.0 or hard > 6.0:       # (hard: the up speed before Throw Height)
             b.hit_rock = True            # rocks once and comes back level (recovery rules unchanged)
 
 
@@ -25191,7 +25197,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
                 tx, tz = tx / slide, tz / slide
                 g = min(grip * abs(jy), slide / give(tx, 0.0, tz))
             _hit_apply(s1, s2, tx * g, jy, tz * g, spin, tip, params, params.get("NEW_LIFT_TIP", 1.0),
-                       (_lift_boost(b2, rise2, rise, params), _lift_boost(b1, rise1, rise, params)))
+                       (_lift_boost(b2, rise2, rise, params), _lift_boost(b1, rise1, rise, params)), push=(0.0, jy, 0.0))
             if rise * hold > 6.0:            # picked up: its legs cannot hold it level (same mark as a real hit)
                 (b1 if up > 0.0 else b2).hit_rock = True
             u1, u2 = _speed_in(m, b1, cx, cy, cz), _speed_in(m, b2, cx, cy, cz)
@@ -25210,7 +25216,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
             j = closing * (1.0 + params["RESTITUTION"]) / give(nx, ny, nz) * params.get("NEW_HIT_STRENGTH", 1.0)
             if legs:                         # legs only: springy, not a battering ram
                 j *= params.get("LEG_CONTACT_FORCE", 0.6)
-            jx, jy, jz = nx * j, ny * j, nz * j
+            jx, jy, jz = push = nx * j, ny * j, nz * j
             tx, ty, tz = rx + closing * nx, ry + closing * ny, rz + closing * nz   # shells grip: part of the sliding goes along
             slide = math.sqrt(tx * tx + ty * ty + tz * tz)
             if slide > 1e-3:
@@ -25219,7 +25225,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
                 jx, jy, jz = jx + tx * g, jy + ty * g, jz + tz * g
             _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, 1.0,
                        (_lift_boost(b2, u2[0] * nx + u2[4] * ny + u2[2] * nz, closing, params),
-                        _lift_boost(b1, -(u1[0] * nx + u1[4] * ny + u1[2] * nz), closing, params)))
+                        _lift_boost(b1, -(u1[0] * nx + u1[4] * ny + u1[2] * nz), closing, params)), push=push)
             # SWING SLOWDOWN: a horn or turn that drives into something is held back by the share the other one does not
             # yield, instead of running on through it (same brakes as before: horn damping, turn lock; they fade by themselves)
             hold = params.get("NEW_SWING_SLOW", 1.0)
