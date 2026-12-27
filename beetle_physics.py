@@ -3748,6 +3748,7 @@ class Beetle:
                 linear_friction = physics_params.get("AIR_FRICTION", 0.985)
             self.vx *= linear_friction
             self.vz *= linear_friction
+            self.air_carry = getattr(self, 'air_carry', 0.0) * linear_friction
             # KNOCK SLIDE: ground grip (12% of the speed per step) ate every hit
             # within ~1 voxel, however hard it was. A beetle that takes a real hit
             # loses its footing: for the knockback window, the speed it was given
@@ -3961,6 +3962,9 @@ class Beetle:
                     _kcap = physics_params.get("KNOCKBACK_CAP", 12.0)
                 forward_max = max(forward_max, _kcap)
                 backward_max = max(backward_max, _kcap)
+            # What moving air gave it is not walking (_air_push): the limit comes down from there as its feet brake it
+            forward_max = max(forward_max, getattr(self, 'air_carry', 0.0))
+            backward_max = max(backward_max, getattr(self, 'air_carry', 0.0))
             if dot_product >= 0:  # Moving forward
                 if speed > forward_max:
                     self.vx = (self.vx / speed) * forward_max
@@ -24659,6 +24663,95 @@ def _wind_push(b, x0, z0, strength, dt, params):
         b.slip_timer = max(getattr(b, 'slip_timer', 0.0), SPAWN_WIND_SLIP)
         b.knock_dir = (dx, dz)
         b.turn_hold_time = 0.0
+
+
+# ---- MOVING AIR AND WATER on the new rule: sandstorm, tornado, UFO beam, geyser. (The landing wind keeps its own _wind_push for now.)
+AIR_GRIP = 6.0          # how fast moving air takes a rhino along (share of the speed difference per second). The same air everywhere:
+                        # a hazard only says how fast its air moves where. To carry a beetle it must rise faster than 112 * weight / AIR_GRIP
+AIR_ON_BALL = 0.5       # a ball of radius 5 shows the air half as much of itself as a beetle (bigger ball: more, by area)
+_ball_skin = [(i / d, j / d, k / d) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)       # 26 spots around a ball of radius 1
+              for d in ((i * i + j * j + k * k) ** 0.5,) if d]
+
+
+def _air_push(b, air, dt, params, grip=AIR_GRIP):
+    """One step of moving air (or water) on a beetle or a ball. air(points) -> (its speed at each point, how much of it is there 0..1).
+    Every outer voxel is taken along by the air AT THAT VOXEL, compared with how fast that voxel itself moves: so nothing gets faster
+    than the air, a whirl turns what is in it, a horn alone in it pulls only like a horn, and the air also slows down what flies
+    into it. The side the air comes from catches most (the rest is in its lee). Weight and feet count as with any hit, and feet that hold
+    the body back do so down at the floor: that is what tips it over. True = it caught something."""
+    ball = b.horn_type == "ball"
+    if ball:
+        r = np.array(_ball_skin) * b.radius
+        weight = _ball_facts(b, params)[0]
+        grip *= AIR_ON_BALL * (b.radius / 5.0) ** 2
+        own = (b.vx, b.vy, b.vz) + np.cross(_ball_spin(b), r)
+        v = r + (b.x, b.y, b.z)
+    else:
+        v = _placed_voxels(b, True)
+        r = v - (b.x, b.y, b.z)
+        weight = _hit_weight(b)
+        w, p, q = b.angular_velocity, b.pitch_velocity, b.roll_velocity       # (about up / south / east, as in _add_tilt)
+        x, y, z = r[:, 0], r[:, 1], r[:, 2]
+        own = np.stack((b.vx - z * w - y * p, b.vy + x * p - z * q, b.vz + x * w + y * q), axis=1)
+    speed, share = air(v)
+    there = float(share.sum())
+    if there <= 1e-6:
+        return False
+    rel = speed - own
+    way = (share[:, None] * rel).sum(0) / there
+    size = math.sqrt(float(way @ way))
+    if size < 1e-6:
+        return True
+    k = grip * dt / weight
+    k = weight * (1.0 - math.exp(-k)) / len(v)       # (exact over the step: strong water on a light ball cannot overshoot)
+    if ball:
+        f = rel * (share * k)[:, None]
+        jx, jy, jz = (float(q) for q in f.sum(0))
+        b.vx, b.vy, b.vz = b.vx + jx / weight, b.vy + jy / weight, b.vz + jz / weight
+        _set_ball_spin(b, np.array(_ball_spin(b)) + np.cross(r, f).sum(0) / (0.4 * weight * b.radius ** 2))
+        return True
+    lee = r @ (way / size)
+    lee = lee - lee.mean()
+    f = rel * (share * k * (1.0 - lee / max(1.0, float(np.abs(lee).max()))))[:, None]
+    # Front / back x left / right: four pushes at the same moment, each where its part of the body is
+    m = _ground_frame(b)
+    base = _hit_side(b, weight, b.x, b.y, b.z, 0.0, m)
+    c, s = base[2], base[3]
+    from_feet = not b.airborne_h and b.air_gap <= 1.0 and getattr(b, 'slip_timer', 0.0) <= 0.0
+    middle = float(r[:, 1].min()) if from_feet else _body_spread(b)[1]       # (height a level push turns it about)
+    parts = []
+    front, left = r[:, 0] * c + r[:, 2] * s > base[13], r[:, 2] * c - r[:, 0] * s > 0.0
+    for a in (front & left, front & ~left, ~front & left, ~front & ~left):
+        n = float(share[a].sum())
+        if n > 1e-6:
+            dx, dy, dz = _into(m, *(float(q) for q in (share[a][:, None] * r[a]).sum(0) / n))
+            pf, pk = dx * c + dz * s, dz * c - dx * s
+            parts.append((base[:4] + (pf, dy, pk, pf - base[13], dy - middle) + base[9:],
+                          *_into(m, *(float(q) for q in f[a].sum(0)))))
+    q = parts[0]
+    px, py, pz, turn, n, t = _hit_answer(*q, params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), parts[1:])[:6]
+    px, py, pz = _out_of(m, px, py, pz)
+    b.vx += px
+    b.vy += py
+    b.vz += pz
+    _add_tilt(b, m, turn, n * c + t * s, t * c - n * s)
+    b.hit_rock, b.wind_frame = True, physics_frame    # leans until air and weight balance, then comes back level like after a hit
+    b.air_carry = math.hypot(b.vx, b.vz)              # (the walking speed limit is about walking, see update_physics)
+    over = b.vy - MAX_VERTICAL_VELOCITY
+    if over > 0.0:                                    # (rising on air is no glitch launch)
+        b.launch_vy_cap = max(b.vy, getattr(b, 'launch_vy_cap', 0.0) if getattr(b, 'launch_vy_timer', 0.0) > 0.0 else 0.0)
+        b.launch_vy_timer = max(getattr(b, 'launch_vy_timer', 0.0), over / max(1.0, params["GRAVITY"]) + 0.05)
+    return True
+
+
+def _air_targets():
+    """Everything moving air can push right now, new rule or not decided per target: not what hangs up there waiting to drop."""
+    hanging = {id(beetles[s]) for s in range(active_player_count) if hovering[s] or assembling[s]}
+    return [t for t in hazard_targets() if t.active and id(t) not in hanging]
+
+
+def _new_rule_for(t):
+    return _new_ball_on() if t.horn_type == "ball" else _new_hits_on()
 
 
 def _hover_spawns():
