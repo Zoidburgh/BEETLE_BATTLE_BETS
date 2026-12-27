@@ -106,3 +106,29 @@ if WHAT=='comet':
     for lab,dx,dz in(('on its back',0.,0.),('on its front',12.,0.),('on its rear',-8.,0.),('its left side',0.,6.),('on the floor, 10 behind',-14.,0.),('on the floor, 10 beside',0.,14.)):
         print(lab)
         for n,m in THINGS: show(n,[run(WHAT,2.5,lambda:m(0.),mkstep(dx,dz,f)) for f in((9.,0.),(-9.,0.),(0.,9.))])
+
+def ufo_on(state,x,z,t):
+    N.update(ufo_mode=True,ufo_time=t,ufo_x=x,ufo_z=z,ufo_prev_x=x,ufo_prev_z=z,ufo_phase=0.,ufo_dust_timer=0.,ufo_abduct_state=state,ufo_abduct_timer=0.,ufo_abduct_victim=None,ufo_abduct_dir=(1.,0.),ufo_ring_phase=0.,ufo_ring_prefilled=True,ufo_beam_hit=[0]*4)
+def beam_scan(x,z,head):
+    for s_ in range(N['active_player_count']):
+        v=N['_placed_voxels'](N['beetles'][s_]); N['ufo_beam_hit'][s_]=int(((np.abs(v[:,0]-x)<=3.5)&(np.abs(v[:,2]-z)<=3.5)&(v[:,1]>=int(head)-1)).any())
+N['check_ufo_beam_collision']=beam_scan
+if WHAT=='laser':
+    CYC=next(c for c in range(1,50) if random.Random(c*7919+13).random()>=N['UFO_ABDUCT_CHANCE']); g=1.6180339887; R=N['UFO_ORBIT_BOUNDS']*.6*(.5+.5*math.sin(CYC*g*2.3)); UX,UZ=math.cos(CYC*g*6.2832)*R,math.sin(CYC*g*6.2832)*R
+    def mkstep(dx,dz):
+        def step(k,b):
+            if k==0: ufo_on(0,UX,UZ,CYC*4.+2.4)
+            return ['ufo']
+        return step
+    for lab,d in(('right under it',0.),('4 off its middle',4.),('8 off its middle',8.)):
+        print(lab)
+        for n,m in THINGS: show(n,[run(WHAT,2.4,lambda r=r,a=a:m(r,UX+d*math.cos(a),UZ+d*math.sin(a)),mkstep(0,0)) for r,a in((0.,0.),(0.,1.6),(0.,3.1),(2.,4.7))])
+if WHAT=='beam':
+    def step(k,b):
+        if k==0: ufo_on(1,0.,0.,2.6); random.seed(3)
+        return ['ufo']
+    def each(k,b,o):
+        o['near']=min(o['near'],math.hypot(b.x-N['ufo_x'],b.z-N['ufo_z'])); o['held']=o.get('held',0.)+DT*(N['ufo_abduct_state']==2 and b.y>8.)
+    for d in(0.,5.,9.,12.,15.):
+        print('%.0f from the beam'%d)
+        for n,m in THINGS: show(n,[run(WHAT,4.4,lambda r=r,a=a:m(r,d*math.cos(a),d*math.sin(a)),step,each) for r,a in((0.,0.),(1.6,0.),(3.1,0.))])

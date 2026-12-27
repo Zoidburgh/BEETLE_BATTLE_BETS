@@ -3091,6 +3091,7 @@ UFO_BEAM_RADIUS = 6.0            # Effect radius on ground for physics falloff
 UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 4500, +50% 2026-12-15)
 UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
 UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
+UFO_LASER_POWER = 0.8            # new rule (HIT / BALL SYSTEM 1), instead of the forces here: one bang, times a bomb right next to you
 UFO_ABDUCT_CHANCE = 0.6          # Per-cycle roll: 60% abduction / 40% laser zap (was 50/50)
 UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
 UFO_ABDUCT_LIFT = 350.0          # Tractor upward force (per-tick, / weight — heavies resist)
@@ -6488,10 +6489,11 @@ BLAST_BALL = (60.0, 50.0)      # the same for a ball of weight 0.3
 BOMB_POWER, MINE_POWER = 1.3, 2.0       # times all of that, on everything (user 2026-12-27: bomb +30%, mines +100%)
 
 
-def _blast_hit(b, bx, by, bz, f, vert, size, params):
+def _blast_hit(b, bx, by, bz, f, vert, size, params, power=None):
     """The wave pushes the side of b that faces the blast, away from it and up: one hit like any other (_hit_apply), so weight, turning,
     tipping and sliding come out of it. f = strength here 0..1, vert = b above (+1) / below (-1) the blast, size = 1 for the bomb."""
-    power = BOMB_POWER if size >= 1.0 else MINE_POWER
+    if power is None:
+        power = BOMB_POWER if size >= 1.0 else MINE_POWER
     lift = 1.0 + (0.8 if vert > 0.0 else 1.6) * vert           # above it: thrown higher, right below: pressed down
     if b.horn_type == "ball":
         dx, dz = b.x - bx, b.z - bz
@@ -24768,6 +24770,17 @@ def _new_rule_for(t):
     return _new_ball_on() if t.horn_type == "ball" else _new_hits_on()
 
 
+def ufo_laser_hit(b, x, y, z, cycle, params):
+    """New rule: the laser (y = how far down it has come) goes through b and bursts right under it: one bang per shot, like a bomb there."""
+    under = max(0.5, b.y - (b.radius if b.horn_type == "ball" else 1.0))
+    if y > under or getattr(b, 'ufo_zap_cycle', -1) == cycle:
+        return
+    b.ufo_zap_cycle = cycle
+    y = under
+    d = max(0.5, math.sqrt((b.x - x) ** 2 + (b.y - y) ** 2 + (b.z - z) ** 2))
+    _blast_hit(b, x, y, z, 1.0, max(-1.0, min(1.0, (b.y - y + BOMB_RADIUS) / d)), 1.0, params, UFO_LASER_POWER)
+
+
 def comet_strike(b, x, y, z, vx, vy, vz, params):
     """New rule: a comet flying at (vx, vy, vz) hits b at (x, y, z) and bursts there: one hit without bounce, its weight against
     b's. The burst is right on b, so b gets it here at full strength wherever it was touched (the wave measures from b's middle:
@@ -35908,7 +35921,10 @@ try:
                 # the consumer previously read only slots 0/1)
                 for beetle, was_hit in [(beetles[_us], ufo_beam_hit[_us])
                                         for _us in range(active_player_count)]:
-                    if was_hit and beetle.active and not beetle.is_falling:
+                    if was_hit and beetle.active and not beetle.is_falling and _new_rule_for(beetle):
+                        ufo_laser_hit(beetle, ufo_x, beam_head_y, ufo_z, cycle_count, physics_params)
+                        spawn_spray_explosion(beetle.x, beetle.y + RENDER_Y_OFFSET, beetle.z, 0.2, 1.0, 0.3, 1.5)
+                    elif was_hit and beetle.active and not beetle.is_falling:
                         dx_b = beetle.x - ufo_x
                         dz_b = beetle.z - ufo_z
                         dist_b = math.sqrt(dx_b * dx_b + dz_b * dz_b)
@@ -35983,7 +35999,10 @@ try:
                         dx_b = _ub.x - ufo_x
                         dz_b = _ub.z - ufo_z
                         dist_b = math.sqrt(dx_b * dx_b + dz_b * dz_b)
-                        if dist_b < UFO_BEAM_RADIUS + _ub.radius:
+                        if dist_b < UFO_BEAM_RADIUS + _ub.radius and _new_rule_for(_ub):
+                            ufo_laser_hit(_ub, ufo_x, beam_head_y, ufo_z, cycle_count, physics_params)
+                            spawn_spray_explosion(_ub.x, _ub.y + RENDER_Y_OFFSET, _ub.z, 0.2, 1.0, 0.3, 1.5)
+                        elif dist_b < UFO_BEAM_RADIUS + _ub.radius:
                             if dist_b > 0.5:
                                 dir_x = dx_b / dist_b
                                 dir_z = dz_b / dist_b
