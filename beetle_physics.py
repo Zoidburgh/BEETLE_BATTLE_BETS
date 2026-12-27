@@ -24878,8 +24878,8 @@ def ufo_laser_hit(b, x, y, z, cycle, params):
 
 def comet_strike(b, x, y, z, vx, vy, vz, params):
     """New rule: a comet flying at (vx, vy, vz) hits b at (x, y, z) and bursts there: one hit without bounce, its weight against
-    b's. The burst is right on b, so b gets it here at full strength wherever it was touched (the wave measures from b's middle:
-    a horn tip was out of its reach) and the wave that goes on to the others skips b."""
+    b's. The burst is as strong as it reaches b's whole body (every outer voxel by its own distance): touching a toe is hardly
+    more than just missing it, on the back is most, and a horn tip still gets some. The wave that goes on to the others skips b."""
     if blast_waves:
         blast_waves[-1]['done'].add(id(b))
     weight = _ball_facts(b, params)[0] if b.horn_type == "ball" else _hit_weight(b)
@@ -24894,7 +24894,9 @@ def comet_strike(b, x, y, z, vx, vy, vz, params):
         q = _hit_side(b, weight, x, y, z, 0.0, m)
         _hit_apply(None, q, *(-p for p in _into(m, jx, jy, jz)), params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), params, boost=(0.0, 0.0))
     d = max(0.5, math.sqrt((b.x - x) ** 2 + (b.y - y) ** 2 + (b.z - z) ** 2))
-    _blast_hit(b, x, y, z, 1.0, max(-1.0, min(1.0, (b.y - y + BOMB_RADIUS) / d)), COMET_BLAST_MULT * MINE_BLAST_PUSH / BOMB_BLAST_PUSH, params)
+    skin = np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if b.horn_type == "ball" else _placed_voxels(b, True)
+    near = float(np.maximum(0.0, 1.0 - ((skin - (x, y, z)) ** 2).sum(1) / COMET_BLAST_RADIUS ** 2).mean())
+    _blast_hit(b, x, y, z, near, max(-1.0, min(1.0, (b.y - y + BOMB_RADIUS) / d)), COMET_BLAST_MULT * MINE_BLAST_PUSH / BOMB_BLAST_PUSH, params)
 
 
 def sandstorm_air(dx, dz, storm, wall, dt, params):
