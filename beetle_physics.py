@@ -3071,6 +3071,9 @@ SANDSTORM_FORCE = 150.0           # Lateral push strength (200 -> 130 -> 100 -> 
 SANDSTORM_LIFT = 55.0             # Upward pop during gusts (55 -> 33 -> 40 -> 46 -> 55; kicks in above 20% intensity)
 SANDSTORM_TIP = 1440.0            # Tipping torque at strong gusts (2000 -> 800 -> 1000 -> 1200 -> 1440; tornado is 5000)
 SANDSTORM_YAW = 0.6               # Subtle yaw wobble from wind buffeting (was 1.5 before 2026-12-12 removal, re-added softer)
+# New rule (HIT / BALL SYSTEM 1), instead of the four above: how fast the air moves
+SANDSTORM_AIR = (12.0, 50.0)      # between the sand walls (at full storm) / while a wall crosses the board
+SANDSTORM_RISE = 0.7              # share of that it also blows upward, off the floor: gets under a body and tips it
 SANDSTORM_DUST_INTERVAL = 0.025   # ~40Hz spawn rate
 SANDSTORM_DUST_MAX = 7            # Max particles per spawn at peak
 SANDSTORM_PARTICLE_SPEED = 40.0   # Horizontal streak speed
@@ -24754,6 +24757,15 @@ def _new_rule_for(t):
     return _new_ball_on() if t.horn_type == "ball" else _new_hits_on()
 
 
+def sandstorm_air(dx, dz, storm, wall, dt, params):
+    """New rule: the storm is air that moves along (dx, dz) and off the floor. storm, wall = 0..1."""
+    air = SANDSTORM_AIR[0] * storm + SANDSTORM_AIR[1] * wall
+    blow = np.array((dx * air, SANDSTORM_RISE * air, dz * air))
+    for t in _air_targets():
+        if _new_rule_for(t):
+            _air_push(t, lambda p: (blow, np.ones(len(p))), dt, params)
+
+
 def _hover_spawns():
     """Arenas where one that comes back flies in from the middle first."""
     return (donut_mode or barbell_mode or figure8_mode or yinyang_mode or hourglass_mode or square_bridge_mode
@@ -35555,8 +35567,9 @@ try:
 
             # Apply forces to ALL beetles + all balls + the bomb
             if sandstorm_force_intensity > 0.0:
+                sandstorm_air(wind_dx, wind_dz, sandstorm_force_intensity, _pulse, PHYSICS_TIMESTEP, physics_params)
                 for beetle in hazard_targets():
-                    if beetle.active and not beetle.is_falling:
+                    if beetle.active and not beetle.is_falling and not _new_rule_for(beetle):
                         # Ball gets 3x force (heavier, needs more push)
                         force_mult = 3.0 if beetle.horn_type == "ball" else 1.0
                         _hw = hazard_weight(beetle)
