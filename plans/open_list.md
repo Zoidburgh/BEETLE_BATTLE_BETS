@@ -69,6 +69,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       ball's and bomb's too; no separate made-up tip / lift / shove amounts. Two kinds: BANGS (comet, UFO laser, geyser) = one push, reuse `_blast_hit` / `_drop_hit`; WINDS (tornado,
       sandstorm, UFO beam) = a steady push over time on the side that faces it. Measure each one first and keep about today's strength, then the user tunes.
 - [ ] LANDING WIND again (user 2026-12-27: "not terrible for now"): tune or rework it together with the other hazards, one kind of wind for all of them.
+- [ ] CHARGE + LIFT (user 2026-12-27: lifted ones land on the lifter's back too often, not pushed back enough), confirm in play: Throw Height now also strengthens the
+      level part of a lift. Simulator (charge_lift_check.py): back speed 15 -> 23, height 4.2 -> 3.6. Landing on the back SOMETIMES is wanted.
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
 ## 3. Checks we skipped (new hit system)

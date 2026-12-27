@@ -24670,6 +24670,9 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
             continue
         b, c, s, m = q[0], q[2], q[3], q[16]
         px, py, pz, w, n, r = _hit_answer(q, sgn * jx, sgn * jy, sgn * jz, spin, tip, others)[:6]
+        if py > 0.0:                     # Throw Height strengthens the level part of a lift too, the more the hit goes up (a level hit: nothing).
+            k = 1.0 + (params.get("NEW_THROW_HEIGHT", 1.0) - 1.0) * bo * py / math.sqrt(px * px + py * py + pz * pz)    # Only the up part
+            px, pz = px * k, pz * k      # popped them up steeply, and the charging lifter ran in under them (user 2026-12-27)
         if m is None:
             b.vx += px
             b.vz += pz
@@ -30400,7 +30403,7 @@ physics_params = {
     "NEW_HIT_SPIN": 1.0,      # new rule: how much off-center hits turn
     "NEW_TURN_SLIP": 0.99,    # new rule: spin kept per step after a real hit / in the air (0.65 = normal foot grip, 0.99 = like KNOCK_SLIDE)
     "NEW_HIT_TIP": 1.0,       # new rule: how much hits tip
-    "NEW_THROW_HEIGHT": 4.2,  # new rule: times the UP speed a hit gives, 1 = pure physics (a small hop)
+    "NEW_THROW_HEIGHT": 4.2,  # new rule: times the UP speed a lift gives (its level part grows too, see _hit_apply), 1 = pure physics (a small hop)
     "NEW_LIFT_TIP": 11.3,     # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
     "NEW_HOOK": 1.0,          # new rule: how well a rising horn pressed into a butt / side / front holds and lifts it (0 = only from under)
     "NEW_UNDER": 0.3,         # new rule: how much of the touch direction must be up to count as under (0.3 = 17 deg)
