@@ -66,10 +66,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       Rebuild of everything happens when a Taichi field is added / removed / changes shape, or the cache is lost: warn the user before such a change.
 - [ ] Giraffe: ball pinched under its neck; the beetles' own balance rule holds the neck down, so the ball is squeezed out by position (beetle side, not the ball's).
 - [ ] B4b ball's numbers from the arena (size, weight, bounce, look), (B6 bomb: done, see 1).
-- [ ] OTHER HAZARDS onto the new physics (user 2026-12-27: later, but they should all match its philosophy in the end). Still old: comet, UFO (laser + beam), geyser, tornado, sandstorm.
-      (Respawn wind: done 2026-12-27, `_wind_push`, reuse it for the winds.) Same rules as bomb / mines / venom: a push lands on the SPOT it reaches, and sliding, hopping, tipping and turning all come out of that one push; weight counts, the
-      ball's and bomb's too; no separate made-up tip / lift / shove amounts. Two kinds: BANGS (comet, UFO laser, geyser) = one push, reuse `_blast_hit` / `_drop_hit`; WINDS (tornado,
-      sandstorm, UFO beam) = a steady push over time on the side that faces it. Measure each one first and keep about today's strength, then the user tunes.
+- [ ] HAZARDS on the new physics (built 2026-12-27): sandstorm, tornado, comet, UFO laser + beam, geyser. User tests + tunes: `hazard_physics_plan.md`, RESULT. `OLD_HAZARDS` puts one back.
 - [ ] LANDING WIND again (user 2026-12-27: "not terrible for now"): tune or rework it together with the other hazards, one kind of wind for all of them.
 - [x] CHARGE + LIFT (user 2026-12-27: lifted ones land on the lifter's back too often, not pushed back enough), user: "working well for now": Throw Height now also strengthens the
       level part of a lift. Simulator (charge_lift_check.py): back speed 15 -> 23, height 4.2 -> 3.6. Landing on the back SOMETIMES is wanted.
@@ -126,5 +123,6 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
       fields = one slow full rebuild.
 
 ## 8. Parked
+- [ ] SLOPES wait: the user is thinking about changing the hard limit on the slope angle first (2026-12-27). Then sandstorm, moving hole and the other hazards on slopes.
 - [ ] Terrain: hazards and bots on slopes (see terrain notes).
 - [ ] Speed work: `perf_testing.md`.

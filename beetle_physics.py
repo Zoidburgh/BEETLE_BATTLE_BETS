@@ -6963,7 +6963,7 @@ def geyser_water(gi, gx, gz, top, strength, dt, params):
         wet = (np.hypot(p[:, 0] - gx, p[:, 2] - gz) < GEYSER_PUSH_RADIUS) & (p[:, 1] < top) & (p[:, 1] > GEYSER_BOTTOM)
         return np.stack((side[:, 0], np.full(len(p), up), side[:, 1]), axis=1), wet * strength
     for t in _air_targets():
-        if not _new_rule_for(t) or math.hypot(t.x - gx, t.z - gz) > GEYSER_PUSH_RADIUS + 20.0 or (t.is_falling and t.y < GEYSER_SAVE_DEPTH):
+        if not _new_rule_for(t, 'geyser') or math.hypot(t.x - gx, t.z - gz) > GEYSER_PUSH_RADIUS + 20.0 or (t.is_falling and t.y < GEYSER_SAVE_DEPTH):
             continue
         if not _air_push(t, water, dt, params, WATER_GRIP):
             continue
@@ -7032,7 +7032,7 @@ def geyser_step(fx_frame):
         near = False
         for s in range(active_player_count):
             b = beetles[s]
-            if b.active and not _new_rule_for(b) and (b.x - gx) ** 2 + (b.z - gz) ** 2 < (GEYSER_PUSH_RADIUS + 30.0) ** 2 \
+            if b.active and not _new_rule_for(b, 'geyser') and (b.x - gx) ** 2 + (b.z - gz) ** 2 < (GEYSER_PUSH_RADIUS + 30.0) ** 2 \
                     and b.y > GEYSER_BOTTOM - 4.0:
                 near = True
                 break
@@ -7044,7 +7044,7 @@ def geyser_step(fx_frame):
             for s in range(active_player_count):
                 b = beetles[s]
                 n = float(res[s, 0])   # float(): a float32 here turned the position float32 until respawn
-                if n < 1.0 or not b.active or id(b) in hit[1] or _new_rule_for(b):
+                if n < 1.0 or not b.active or id(b) in hit[1] or _new_rule_for(b, 'geyser'):
                     continue
                 if b.is_falling and b.y < GEYSER_SAVE_DEPTH:
                     continue   # past saving
@@ -7164,7 +7164,7 @@ def geyser_step(fx_frame):
                     geyser_diag['saves'] += 1
         # balls + bomb: center inside the column (stage launch: toward the far pad)
         for t in targets:
-            if t.horn_type != "ball" or not t.active or _new_rule_for(t):
+            if t.horn_type != "ball" or not t.active or _new_rule_for(t, 'geyser'):
                 continue
             if (GEYSER_FLING_DELAY <= val < GEYSER_FLING_DELAY + GEYSER_FLING_WINDOW and id(t) not in hit[1]
                     and (t.x - gx) ** 2 + (t.z - gz) ** 2 < GEYSER_PUSH_RADIUS ** 2 and GEYSER_BOTTOM < t.y < GEYSER_HEIGHT):
@@ -24825,7 +24825,12 @@ def _air_targets():
     return [t for t in hazard_targets() if t.active and id(t) not in hanging]
 
 
-def _new_rule_for(t):
+OLD_HAZARDS = ()   # hazards put back on their old rule: any of 'sandstorm', 'tornado', 'comet', 'laser', 'beam', 'geyser' (goes away with the old rules)
+
+
+def _new_rule_for(t, hazard):
+    if hazard in OLD_HAZARDS:
+        return False
     return _new_ball_on() if t.horn_type == "ball" else _new_hits_on()
 
 
@@ -24853,7 +24858,7 @@ def ufo_beam_air(x0, z0, vx, vz, dt, params):
         return np.stack((vx + dx * to_middle, up, vz + dz * to_middle), axis=1), np.clip((reach - d) / 3.0, 0.0, 1.0)
     held = 0
     for t in _air_targets():
-        if t.is_falling or math.hypot(t.x - x0, t.z - z0) > reach + 20.0 or not _new_rule_for(t):
+        if t.is_falling or math.hypot(t.x - x0, t.z - z0) > reach + 20.0 or not _new_rule_for(t, 'beam'):
             continue
         if _air_push(t, air, dt, params) and t.air_gap > 3.0 and math.hypot(t.x - x0, t.z - z0) < core:
             held += 1
@@ -24897,7 +24902,7 @@ def sandstorm_air(dx, dz, storm, wall, dt, params):
     air = SANDSTORM_AIR[0] * storm + SANDSTORM_AIR[1] * wall
     blow = np.array((dx * air, SANDSTORM_RISE * air, dz * air))
     for t in _air_targets():
-        if _new_rule_for(t) and not t.is_falling:
+        if _new_rule_for(t, 'sandstorm') and not t.is_falling:
             _air_push(t, lambda p: (blow, np.ones(len(p))), dt, params)
 
 
@@ -24916,7 +24921,7 @@ def tornado_air(x0, z0, dt, params):
         return (np.stack((ex * out - ez * whirl * near, up, ez * out + ex * whirl * near), axis=1),
                 np.clip((TORNADO_RADIUS - d) / 5.0, 0.0, 1.0))
     for t in _air_targets():
-        if _new_rule_for(t) and not t.is_falling and math.hypot(t.x - x0, t.z - z0) < TORNADO_RADIUS + 20.0:
+        if _new_rule_for(t, 'tornado') and not t.is_falling and math.hypot(t.x - x0, t.z - z0) < TORNADO_RADIUS + 20.0:
             _air_push(t, air, dt, params)
 
 
@@ -35615,7 +35620,7 @@ try:
             # Apply push/lift/tip to ALL beetles + all balls + the bomb
             tornado_air(tornado_x, tornado_z, PHYSICS_TIMESTEP, physics_params)
             for beetle in hazard_targets():
-                if beetle.active and not beetle.is_falling and not _new_rule_for(beetle):
+                if beetle.active and not beetle.is_falling and not _new_rule_for(beetle, 'tornado'):
                     dx_t = beetle.x - tornado_x
                     dz_t = beetle.z - tornado_z
                     dist_t = math.sqrt(dx_t * dx_t + dz_t * dz_t)
@@ -35724,7 +35729,7 @@ try:
             if sandstorm_force_intensity > 0.0:
                 sandstorm_air(wind_dx, wind_dz, sandstorm_force_intensity, _pulse, PHYSICS_TIMESTEP, physics_params)
                 for beetle in hazard_targets():
-                    if beetle.active and not beetle.is_falling and not _new_rule_for(beetle):
+                    if beetle.active and not beetle.is_falling and not _new_rule_for(beetle, 'sandstorm'):
                         # Ball gets 3x force (heavier, needs more push)
                         force_mult = 3.0 if beetle.horn_type == "ball" else 1.0
                         _hw = hazard_weight(beetle)
@@ -35781,7 +35786,7 @@ try:
                 spawn_portal_ring(ufo_x, 2.0 + RENDER_Y_OFFSET, ufo_z, 0.0, 1.0, 0.0,
                                   ufo_abduct_timer * 1.3, UFO_BEAM_RADIUS + 3.5, 16, 2,
                                   0.3, 1.0, 0.5, 0.0, 0.0)
-            if _new_hits_on():
+            if _new_hits_on() and 'beam' not in OLD_HAZARDS:
                 if ufo_abduct_state == 2:
                     ufo_x += ufo_abduct_dir[0] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
                     ufo_z += ufo_abduct_dir[1] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
@@ -36023,7 +36028,7 @@ try:
                 # the consumer previously read only slots 0/1)
                 for beetle, was_hit in [(beetles[_us], ufo_beam_hit[_us])
                                         for _us in range(active_player_count)]:
-                    if was_hit and beetle.active and not beetle.is_falling and _new_rule_for(beetle):
+                    if was_hit and beetle.active and not beetle.is_falling and _new_rule_for(beetle, 'laser'):
                         ufo_laser_hit(beetle, ufo_x, beam_head_y, ufo_z, cycle_count, physics_params)
                         spawn_spray_explosion(beetle.x, beetle.y + RENDER_Y_OFFSET, beetle.z, 0.2, 1.0, 0.3, 1.5)
                     elif was_hit and beetle.active and not beetle.is_falling:
@@ -36101,7 +36106,7 @@ try:
                         dx_b = _ub.x - ufo_x
                         dz_b = _ub.z - ufo_z
                         dist_b = math.sqrt(dx_b * dx_b + dz_b * dz_b)
-                        if dist_b < UFO_BEAM_RADIUS + _ub.radius and _new_rule_for(_ub):
+                        if dist_b < UFO_BEAM_RADIUS + _ub.radius and _new_rule_for(_ub, 'laser'):
                             ufo_laser_hit(_ub, ufo_x, beam_head_y, ufo_z, cycle_count, physics_params)
                             spawn_spray_explosion(_ub.x, _ub.y + RENDER_Y_OFFSET, _ub.z, 0.2, 1.0, 0.3, 1.5)
                         elif dist_b < UFO_BEAM_RADIUS + _ub.radius:
@@ -36417,7 +36422,7 @@ try:
                                                          wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
                                     spawn_spray_explosion(_bx + _px, hy + 1.0, _bz + _pz, 1.0, 0.6, 0.1, 1.0)
                                     spawn_spray_explosion(_bx - _px, hy + 3.0, _bz - _pz, 1.0, 0.4, 0.05, 1.0)
-                                    if _new_rule_for(beetle):
+                                    if _new_rule_for(beetle, 'comet'):
                                         comet_strike(beetle, hx, hy - RENDER_Y_OFFSET, hz, hvx, -COMET_FALL_SPEED, hvz, physics_params)
                                         continue
                                     mult = COMET_DIRECT_HIT_MULT
@@ -36481,7 +36486,7 @@ try:
                                                          MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
                                                          MINE_SHOVE_FORCE * COMET_BLAST_MULT,
                                                          wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
-                                        if _new_rule_for(_cb):
+                                        if _new_rule_for(_cb, 'comet'):
                                             comet_strike(_cb, cx, current_y - RENDER_Y_OFFSET, cz, hvx, -COMET_FALL_SPEED, hvz, physics_params)
                                             break
                                         dist = math.sqrt(dx * dx + dz * dz)

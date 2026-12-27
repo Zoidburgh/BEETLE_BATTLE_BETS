@@ -34,3 +34,22 @@ Only behind HIT SYSTEM / BALL SYSTEM = 1; the old code stays for 0 (removed late
 
 ## Checks per hazard (simulator, real game functions)
 All 8 types + ball + bomb, several distances and facings: distance, top speed, height, tilt, turn; outliers = far above their neighbours; nobody faster than the air; NaN / errors.
+
+## RESULT (built 2026-12-27, user tests next)
+Simulator, rhino, old -> new. Every hazard on its own commit.
+| Hazard | Commit | Old -> new | Numbers to tune (top of `beetle_physics.py` or near the function) |
+|---|---|---|---|
+| (shared air) | 382abb3, fbf07f6 | - | `AIR_GRIP` 6 (how hard air grabs), `AIR_ON_BALL` 0.5 |
+| Sandstorm | 834fc54 | one storm, standing: moved 31-37 -> 33-36, tilt 55-57 -> 20-33 | `SANDSTORM_AIR` (between walls, wall), `SANDSTORM_RISE` |
+| Tornado | 3f7adfa | tilt 76-93 -> 18-47, turned 600-980 -> 90-190 deg, ends 10-19 -> 5-25 away | `TORNADO_AIR` (whirl, suck, rise), `TORNADO_CORE`, `TORNADO_TOP` |
+| Comet | feda09b | direct hit moved 14-54 -> 27-42 | `COMET_WEIGHT`, `COMET_BLAST_MULT` |
+| UFO laser | 36bbd50 | moved about 20 -> 17-26, tilt 53-98 -> 9-29 | `UFO_LASER_POWER` (times a bomb right next to you) |
+| UFO beam | 0d5cbf6 | one victim -> everyone in it, also on the move | `UFO_BEAM_AIR` (toward the middle, up), `UFO_BEAM_REACH` |
+| Geyser | 1bb4eba | standing with horn over it: moved 22-28 -> 4-8, up 19-24 -> 8-14; falling: moved 21-44 -> 17-36, tumbling | `GEYSER_WATER` (up, toward the board), `WATER_GRIP` |
+
+Undo one: put its name in `OLD_HAZARDS` (near `_new_rule_for`), e.g. `OLD_HAZARDS = ('tornado',)`: exactly the old numbers again, checked for all six. `git revert` only goes
+cleanly for tornado and geyser (the others touch neighbouring lines).
+
+Real game: bot runs with every hazard on (all 8 types), no crash, no broken numbers.
+Not checked: how it feels; ball or bomb in hazards in the real game (only simulator; geysers are off while the BALL is on, as before); sloped arenas; board edges with wind; online (hazards use the old rule there).
+Landing wind: unchanged, still its own code (`_wind_push`); could move onto the shared air.
