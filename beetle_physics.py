@@ -3095,6 +3095,9 @@ UFO_LASER_POWER = 0.8            # new rule (HIT / BALL SYSTEM 1), instead of th
 UFO_ABDUCT_CHANCE = 0.6          # Per-cycle roll: 60% abduction / 40% laser zap (was 50/50)
 UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
 UFO_ABDUCT_LIFT = 350.0          # Tractor upward force (per-tick, / weight — heavies resist)
+# New rule, instead of pull / lift / hold height: the beam is a column of air. It keeps blowing while the saucer flies: whoever it comes across goes up too
+UFO_BEAM_AIR = (34.0, 52.0)      # how fast it moves toward the middle / up (up: less and less from halfway to the saucer, so heavy ones hang lower)
+UFO_BEAM_REACH = (9.0, 14.0)     # it lifts within the first of these from its middle, and sucks in along the floor out to the second
 UFO_ABDUCT_BEAM_TIME = 2.4       # Max beaming before the UFO gives up (a hercules can time it out)
 UFO_ABDUCT_CARRY_TIME = 2.0      # How long the saucer carries its victim
 UFO_ABDUCT_CARRY_DIST = 26.0     # Fixed carry distance (random direction only)
@@ -24770,6 +24773,37 @@ def _new_rule_for(t):
     return _new_ball_on() if t.horn_type == "ball" else _new_hits_on()
 
 
+def _ufo_carry_dir():
+    """A random way for the saucer to fly off that keeps it over the board (else toward the middle)."""
+    for _ in range(10):
+        a = random.uniform(0.0, 6.28318)
+        if math.hypot(ufo_x + math.cos(a) * UFO_ABDUCT_CARRY_DIST, ufo_z + math.sin(a) * UFO_ABDUCT_CARRY_DIST) < 34.0:
+            return math.cos(a), math.sin(a)
+    d = max(1.0, math.hypot(ufo_x, ufo_z))
+    return -ufo_x / d, -ufo_z / d
+
+
+def ufo_beam_air(x0, z0, vx, vz, dt, params):
+    """New rule: the tractor beam is a column of air under the saucer at (x0, z0) that moves along with it at (vx, vz). Returns how many
+    it holds up right now."""
+    pull, rise = UFO_BEAM_AIR
+    core, reach = UFO_BEAM_REACH
+
+    def air(p):
+        dx, dz = p[:, 0] - x0, p[:, 2] - z0
+        d = np.maximum(np.hypot(dx, dz), 0.01)
+        to_middle = -pull * np.minimum(1.0, d / 3.0) / d
+        up = rise * np.clip((core - d) / 3.0 + 1.0, 0.0, 1.0) * np.clip(2.0 * (1.0 - p[:, 1] / UFO_ALTITUDE), 0.0, 1.0)
+        return np.stack((vx + dx * to_middle, up, vz + dz * to_middle), axis=1), np.clip((reach - d) / 3.0, 0.0, 1.0)
+    held = 0
+    for t in _air_targets():
+        if t.is_falling or math.hypot(t.x - x0, t.z - z0) > reach + 20.0 or not _new_rule_for(t):
+            continue
+        if _air_push(t, air, dt, params) and t.air_gap > 3.0 and math.hypot(t.x - x0, t.z - z0) < core:
+            held += 1
+    return held
+
+
 def ufo_laser_hit(b, x, y, z, cycle, params):
     """New rule: the laser (y = how far down it has come) goes through b and bursts right under it: one bang per shot, like a bomb there."""
     under = max(0.5, b.y - (b.radius if b.horn_type == "ball" else 1.0))
@@ -35691,7 +35725,19 @@ try:
                 spawn_portal_ring(ufo_x, 2.0 + RENDER_Y_OFFSET, ufo_z, 0.0, 1.0, 0.0,
                                   ufo_abduct_timer * 1.3, UFO_BEAM_RADIUS + 3.5, 16, 2,
                                   0.3, 1.0, 0.5, 0.0, 0.0)
-            if ufo_abduct_state == 1:
+            if _new_hits_on():
+                if ufo_abduct_state == 2:
+                    ufo_x += ufo_abduct_dir[0] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
+                    ufo_z += ufo_abduct_dir[1] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
+                _held = ufo_beam_air(ufo_x, ufo_z, (ufo_x - ufo_prev_x) / PHYSICS_TIMESTEP, (ufo_z - ufo_prev_z) / PHYSICS_TIMESTEP,
+                                     PHYSICS_TIMESTEP, physics_params)
+                if ufo_abduct_state == 1 and _held:
+                    ufo_abduct_state = 2             # somebody is up: off it goes, still blowing
+                    ufo_abduct_timer = 0.0
+                    ufo_abduct_dir = _ufo_carry_dir()
+                elif ufo_abduct_timer > (UFO_ABDUCT_BEAM_TIME if ufo_abduct_state == 1 else UFO_ABDUCT_CARRY_TIME):
+                    end_ufo_abduction()              # the air stops: everyone falls where they are
+            elif ufo_abduct_state == 1:
                 # TRACTOR: saucer hovers; everything in the column gets pulled
                 # toward the axis and upward (/ weight — heavies resist).
                 # Whoever centers high enough first gets taken (bomb included)

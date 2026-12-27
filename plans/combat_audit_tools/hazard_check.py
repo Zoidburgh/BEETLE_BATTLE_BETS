@@ -132,3 +132,8 @@ if WHAT=='beam':
     for d in(0.,5.,9.,12.,15.):
         print('%.0f from the beam'%d)
         for n,m in THINGS: show(n,[run(WHAT,4.4,lambda r=r,a=a:m(r,d*math.cos(a),d*math.sin(a)),step,each) for r,a in((0.,0.),(1.6,0.),(3.1,0.))])
+    print('standing in its way while it flies on (starts 16 away, moves toward it; off its line by 0, 4, 8)')
+    def step(k,b):
+        if k==0: ufo_on(2,-16.,0.,2.6); N['ufo_abduct_dir']=(1.,0.)
+        return ['ufo']
+    for n,m in THINGS: show(n,[run(WHAT,3.6,lambda z=z:m(1.,0.,z),step,each) for z in(0.,4.,8.)])
