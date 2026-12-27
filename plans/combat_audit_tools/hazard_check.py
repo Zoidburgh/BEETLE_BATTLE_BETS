@@ -9,7 +9,7 @@ for t in re.findall(r"^(?:TORNADO|SANDSTORM|UFO|COMET|GEYSER|MINE|BOMB|SPAWN_WIN
     except Exception: pass
 N.setdefault('network_manager',None); P['HIT_SYSTEM']=P['BALL_SYSTEM']=1; P.setdefault('BALL_WEIGHT',.3); N['physics_params']=P; N['TERRAIN_ON']=False; N['note_touch']=lambda *a:None
 class Sim(N['simulation']):
-    ufo_dome_flash={}; HAZARD_REACH_LIVE=0.
+    num_debris={None:0}; ufo_dome_flash={}; HAZARD_REACH_LIVE=0.
     arena_hazard_scale=staticmethod(lambda:1.)
 class _F(float):
     def __getitem__(s,k): return float(s)
@@ -21,7 +21,7 @@ for g in('tornado','sandstorm','ufo','comet','ice','hole','bomb','mine','chain_m
 N.update(_physics_timing=collections.defaultdict(float),_t_hz_mark=0.,_hz_now=0.,hovering=[False]*4,assembling=[False]*4,blast_waves=[],comet_shove_effects=[],_is_net_guest=lambda:False,_is_net_host=lambda:False,floor_height_np=np.zeros((128,128),np.float32))
 def block(a,b): i=S.index(a); i=S.rindex('\n',0,i)+1; return compile(textwrap.dedent(S[i:S.rindex('\n',0,S.index(b,i))+1]),a,'exec')
 B={'tornado':block('# === ARENA TORNADO HAZARD','_hz_now = time.perf_counter(); _physics_timing[\'hz_tornado\']'),'sandstorm':block('# === ARENA SANDSTORM HAZARD','# === UFO ABDUCTION'),
-   'ufo':block('# === UFO ABDUCTION','# === ARENA ICE'),'shove':block('# === SUSTAINED SHOVE EFFECTS',"_hz_now = time.perf_counter(); _physics_timing['hz_comet']")}
+   'ufo':block('# === UFO ABDUCTION','# === ARENA ICE'),'comet':block('# === COMET RAIN HAZARD','# === SUSTAINED SHOVE EFFECTS'),'shove':block('# === SUSTAINED SHOVE EFFECTS',"_hz_now = time.perf_counter(); _physics_timing['hz_comet']")}
 def floorstep(b):   # flat floor, lowest DRAWN voxel (every type)
     low=math.floor(b.y)+N['_posed_voxels'](b)[1][:,1].min(); r=math.floor(b.y)-low; t=max(0.,r-getattr(b,'_fr',r)); b._fr=r; b.air_gap=max(0.,low-.5)
     if low<.5: b.y+=min(.5-low,1.2+t); b.vy=max(b.vy,0.); b.on_ground=True
@@ -79,10 +79,30 @@ if WHAT=='tornado':
         return step
     N.setdefault('tornado_x',0.); N.update(tornado_mode=True,tornado_time=3.,tornado_phase=0.,tornado_dust_timer=0.,hazard_targets=N['hazard_targets'])
     N['beetles']=[beetle('rhino',500.,500.,0.)]; N['active_player_count']=1; N['balls']=[]; N['bomb_ball']=Off(); exec(B['tornado'],N); TX,TZ=N['tornado_x'],N['tornado_z']
-    for lab,still in(('standing still tornado',True),('it passes over (moves as in the game)',False)):
+    for lab,still in(("standing still tornado",True),('it passes over (moves as in the game)',False)):
         print(lab)
         for n,m in THINGS:
             for d in((3.,10.,15.,20.) if still else (8.,)):
                 def each(k,b,o):
                     q=math.hypot(b.x-N['tornado_x'],b.z-N['tornado_z']); o['near']=min(o['near'],q); o['out']=q
                 show('%s at %.0f'%(n,d),[run(WHAT,5.,lambda r=r,i=i:m(r,TX-d*math.cos(i*1.6),TZ-d*math.sin(i*1.6)),mkstep(d,still),each) for i,r in enumerate((0.,1.6,3.1,4.7))])
+
+if WHAT=='comet':
+    N.update(MAX_COMET_CHECKS=16,_comet_batch_np=np.zeros((16,8),np.float32),comet_batch_data=Any(),check_comet_collision_batch=lambda n:None,comet_batch_hit=None,comet_rng=random.Random(1),comet_cycle_count=1,comet_landing_spots=[],comet_spawned_indices=[],comet_spawn_times=[],comet_spawn_order=[],comet_horiz_vels=[],comet_strip_angle=0.,comet_strip_cx=0.,comet_strip_cz=0.,shrink_radius=None,board_break_active=False)
+    def seen(_f):
+        h=np.zeros((16,4,4)); o=N['_comet_batch_np']
+        for r in range(16):
+            if o[r,1]<=0.: continue
+            for s_ in range(N['active_player_count']):
+                v=N['_placed_voxels'](N['beetles'][s_])+(0,33.,0); near=np.abs(v-o[r,:3]).max(1)<=3.5
+                if near.any(): q=v[near][0]; h[r,s_]=(1.,*q)
+        return h
+    N['read_small']=seen
+    def mkstep(dx,dz,fly):
+        def step(k,b):
+            if k==0: N.update(comet_mode=True,comet_time=4.,comet_current_cycle_len=9.,comet_dust_timer=0.,comet_impacts=[[b.x+dx-fly[0]*.6,b.z+dz-fly[1]*.6,.6,False,*fly]]); N['_comet_batch_np'][:]=0.
+            return ['comet']
+        return step
+    for lab,dx,dz in(('on its back',0.,0.),('on its front',12.,0.),('on its rear',-8.,0.),('its left side',0.,6.),('on the floor, 10 behind',-14.,0.),('on the floor, 10 beside',0.,14.)):
+        print(lab)
+        for n,m in THINGS: show(n,[run(WHAT,2.5,lambda:m(0.),mkstep(dx,dz,f)) for f in((9.,0.),(-9.,0.),(0.,9.))])

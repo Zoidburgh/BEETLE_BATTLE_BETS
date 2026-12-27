@@ -3169,6 +3169,8 @@ COMET_BEETLE_KICK = 22.0           # Sane one-shot beetle velocity + knockback w
                                    # 3750 push was speed-cap-clamped to walk speed before it
                                    # ever integrated — comet hits on beetles felt weak)
 COMET_BEETLE_POP = 5.0             # pending_lift launch quantum (beetle vertical channel)
+COMET_WEIGHT = 0.5                 # new rule (HIT / BALL SYSTEM 1), instead of the five above: how heavy it is (rhino = 1). It hits with its own
+                                   # flight, then its blast throws (COMET_BLAST_MULT)
 COMET_SHOVE_DURATION = 0.4         # Seconds of sustained push after impact
 COMET_SHOVE_FORCE = 600.0          # Per-frame push force during shove (like sandstorm style)
 COMET_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 8000 — lingering tip kept beetles turning after the visual hit; instant tip stays, same fix as UFO 2026-12-12)
@@ -24766,6 +24768,27 @@ def _new_rule_for(t):
     return _new_ball_on() if t.horn_type == "ball" else _new_hits_on()
 
 
+def comet_strike(b, x, y, z, vx, vy, vz, params):
+    """New rule: a comet flying at (vx, vy, vz) hits b at (x, y, z) and bursts there: one hit without bounce, its weight against
+    b's. The burst is right on b, so b gets it here at full strength wherever it was touched (the wave measures from b's middle:
+    a horn tip was out of its reach) and the wave that goes on to the others skips b."""
+    if blast_waves:
+        blast_waves[-1]['done'].add(id(b))
+    weight = _ball_facts(b, params)[0] if b.horn_type == "ball" else _hit_weight(b)
+    k = COMET_WEIGHT * weight / (COMET_WEIGHT + weight)
+    jx, jy, jz = (vx - b.vx) * k, (vy - b.vy) * k, (vz - b.vz) * k
+    if b.horn_type == "ball":
+        b.vx, b.vz = b.vx + jx / weight, b.vz + jz / weight
+        if not b.on_ground:                  # (lying on the floor: the floor takes the down part)
+            b.vy += jy / weight
+    else:
+        m = _ground_frame(b)
+        q = _hit_side(b, weight, x, y, z, 0.0, m)
+        _hit_apply(None, q, *(-p for p in _into(m, jx, jy, jz)), params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), params, boost=(0.0, 0.0))
+    d = max(0.5, math.sqrt((b.x - x) ** 2 + (b.y - y) ** 2 + (b.z - z) ** 2))
+    _blast_hit(b, x, y, z, 1.0, max(-1.0, min(1.0, (b.y - y + BOMB_RADIUS) / d)), COMET_BLAST_MULT * MINE_BLAST_PUSH / BOMB_BLAST_PUSH, params)
+
+
 def sandstorm_air(dx, dz, storm, wall, dt, params):
     """New rule: the storm is air that moves along (dx, dz) and off the floor. storm, wall = 0..1."""
     air = SANDSTORM_AIR[0] * storm + SANDSTORM_AIR[1] * wall
@@ -36273,6 +36296,9 @@ try:
                                                          wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
                                     spawn_spray_explosion(_bx + _px, hy + 1.0, _bz + _pz, 1.0, 0.6, 0.1, 1.0)
                                     spawn_spray_explosion(_bx - _px, hy + 3.0, _bz - _pz, 1.0, 0.4, 0.05, 1.0)
+                                    if _new_rule_for(beetle):
+                                        comet_strike(beetle, hx, hy - RENDER_Y_OFFSET, hz, hvx, -COMET_FALL_SPEED, hvz, physics_params)
+                                        continue
                                     mult = COMET_DIRECT_HIT_MULT
                                     _hw = hazard_weight(beetle)
                                     # Engine-language hit (see apply_comet_knockback):
@@ -36334,6 +36360,9 @@ try:
                                                          MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
                                                          MINE_SHOVE_FORCE * COMET_BLAST_MULT,
                                                          wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
+                                        if _new_rule_for(_cb):
+                                            comet_strike(_cb, cx, current_y - RENDER_Y_OFFSET, cz, hvx, -COMET_FALL_SPEED, hvz, physics_params)
+                                            break
                                         dist = math.sqrt(dx * dx + dz * dz)
                                         if dist > 0.5:
                                             dir_x, dir_z = dx / dist, dz / dist
