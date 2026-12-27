@@ -3030,12 +3030,12 @@ DOWNWASH_PUSH_FORCE = 135.0       # Outward nudge on enemy
 DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
-SPAWN_WIND = (168.0, 8.0)         # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
+SPAWN_WIND = (850.0, 8.0)         # New hit system: speed of the air at the landing spot (less farther out, averaged over the whole body), how fast it takes a rhino along
 SPAWN_WIND_REACH = 16.0           # how far out it blows, the dust rings stop there too (26 was too far out, user 2026-12-27)
 SPAWN_WIND_LEAD = 1.2             # ... it starts this long before the drop and builds up (user 2026-12-27)
 SPAWN_WIND_AFTER = 0.25           # ... and all of it, push and dust, is over this long after the beetle is let go (it does not feel its own wind)
 SPAWN_WIND_BLAST = 0.5            # the last part of it: the gust, then fading while the dust of the blast rolls out (that lives this long)
-SPAWN_WIND_LIFT = (0.5, 0.82, 3.0) # (careful: 0.88 tips them 30 - 50 deg) share of the push that gets under the side facing the spot, at most this share of the beetle's weight (over 1 it
+SPAWN_WIND_LIFT = (0.5, 0.9, 3.0) # share of the push that gets under the side facing the spot, at most this share of the beetle's weight (over 1 it
                                   # would float), how much of a plain push's tilt
 SPAWN_WIND_START = 0.95            # strength at the start (1 = just before the gust)
 SPAWN_WIND_GUST = 1.1             # (over 1 = feet slip, so it carries much farther) the gust that ends it: the biggest push
@@ -24592,19 +24592,17 @@ def _wind_push(b, x0, z0, strength, dt, params):
     if strength <= 0.0:
         return
     v = _placed_voxels(b, True)
-    d = np.hypot(v[:, 0] - x0, v[:, 2] - z0)
-    w = np.exp((d.min() - d) / 3.0)
-    x, z = float((w * v[:, 0]).sum() / w.sum()), float((w * v[:, 2]).sum() / w.sum())
-    near = float(d.min())
-    dx, dz = x - x0, z - z0
-    if math.hypot(dx, dz) < 3.0:             # the spot is under it: away from there, through its middle
-        x, z = b.x, b.z
-        dx, dz = x - x0, z - z0
-        if math.hypot(dx, dz) < 0.5:         # right on the spot: forward, the way its horn points (user 2026-12-21)
-            dx, dz = math.cos(b.rotation), math.sin(b.rotation)
+    w = np.maximum(0.0, 1.0 - np.hypot(v[:, 0] - x0, v[:, 2] - z0) / SPAWN_WIND_REACH)
+    caught = float(w.mean())                 # over the whole body: a horn tip in the middle catches only what a horn tip can (it used to
+    if caught <= 0.0:                        # be the nearest bit that counted: facing the spot = thrown 2 x as hard, user 2026-12-27)
+        return
+    x, z = float((w * v[:, 0]).sum() / w.sum()), float((w * v[:, 2]).sum() / w.sum())     # where it presses
+    dx, dz = b.x - x0, b.z - z0
+    if math.hypot(dx, dz) < 0.5:             # right on the spot: forward, the way its horn points (user 2026-12-21)
+        dx, dz = math.cos(b.rotation), math.sin(b.rotation)
     l = math.hypot(dx, dz)
     dx, dz = dx / l, dz / l
-    air = SPAWN_WIND[0] * strength * max(0.0, 1.0 - near / SPAWN_WIND_REACH)
+    air = SPAWN_WIND[0] * strength * caught
     push = SPAWN_WIND[1] * dt * (air - (b.vx * dx + b.vz * dz))
     if air <= 0.0 or push <= 0.0:
         return
