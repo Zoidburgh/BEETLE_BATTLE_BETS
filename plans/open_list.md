@@ -69,7 +69,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       ball's and bomb's too; no separate made-up tip / lift / shove amounts. Two kinds: BANGS (comet, UFO laser, geyser) = one push, reuse `_blast_hit` / `_drop_hit`; WINDS (tornado,
       sandstorm, UFO beam) = a steady push over time on the side that faces it. Measure each one first and keep about today's strength, then the user tunes.
 - [ ] LANDING WIND again (user 2026-12-27: "not terrible for now"): tune or rework it together with the other hazards, one kind of wind for all of them.
-- [ ] CHARGE + LIFT (user 2026-12-27: lifted ones land on the lifter's back too often, not pushed back enough), confirm in play: Throw Height now also strengthens the
+- [x] CHARGE + LIFT (user 2026-12-27: lifted ones land on the lifter's back too often, not pushed back enough), user: "working well for now": Throw Height now also strengthens the
       level part of a lift. Simulator (charge_lift_check.py): back speed 15 -> 23, height 4.2 -> 3.6. Landing on the back SOMETIMES is wanted.
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
@@ -94,8 +94,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 
 ## 5. TUNING, the user's big pass (still lots to do)
 Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short instructions, which slider does what, in which order, only the few that matter.
-- [ ] Main ones: Hit Strength (1.2), Throw Height (4.2), Lift Tip (11.3, user 2026-12-27 "finally got it right": how much a lift tips instead of throws), Bracing (0.85, same day).
-      User likes turning from hits: leave Turn Slip 0.99 / Bracing 0.85 / Lift Tip 11.3 / Spin unless they ask.
+- [ ] Main ones: Hit Strength (1.1), Throw Height (4.35), Lift Tip (13.6, both user 2026-12-27 "working well for now": how much a lift tips instead of throws), Bracing (0.85, same day).
+      User likes turning from hits: leave Turn Slip 0.99 / Bracing 0.85 / Lift Tip 13.6 / Spin unless they ask.
 - [ ] Per beetle type (weight, speed, horns): user does it, saved in `beetle_tuning.json`. Never overwrite it.
 - [ ] Ball after its rework: Ball Weight, Ball Bounce, Ball Lift.
 - [ ] Afterwards: fix the rest in code and drop the sliders nobody needs.
