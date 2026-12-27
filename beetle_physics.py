@@ -3032,11 +3032,14 @@ DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip 
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
 SPAWN_WIND = (110.0, 8.0)         # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
 SPAWN_WIND_REACH = 16.0           # how far out it blows, the dust rings stop there too (26 was too far out, user 2026-12-27)
-SPAWN_WIND_LEAD = 1.3             # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
+SPAWN_WIND_LEAD = 0.8             # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
+SPAWN_WIND_AFTER = 0.5            # ... and still blows this long after the beetle is let go (it does not feel its own wind)
+SPAWN_WIND_LIFT = (0.5, 0.7, 2.0) # share of the push that gets under the side facing the spot, at most this share of the beetle's weight (over 1 it
+                                  # would float), how much of a plain push's tilt
 SPAWN_WIND_START = 0.6            # strength at the start (1 = just before the gust)
-SPAWN_WIND_GUST = 1.1             # (over 1 = feet slip, so it carries much farther) the gust that ends it, right before the beetle is let go: the biggest push. No wind during the fall
-SPAWN_WIND_GUST_TIME = 0.15
-SPAWN_WIND_SLIP = 0.1            # seconds the feet slip after the gust, same rule as after a hard hit (0.7 there)
+SPAWN_WIND_GUST = 1.1             # (over 1 = feet slip, so it carries much farther) the gust that ends it: the biggest push
+SPAWN_WIND_GUST_TIME = 0.07
+SPAWN_WIND_SLIP = 0.05            # seconds the feet slip after the gust, same rule as after a hard hit (0.7 there)
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
 DOWNWASH_DUST_INTERVAL = 0.033    # ~30Hz spawn rate for continuous stream
 DOWNWASH_DUST_COUNT = 27          # Particles per burst (overlapping = continuous look)
@@ -3869,12 +3872,13 @@ class Beetle:
                 # a few frames — smooth, no snap-pop — and bleed velocity
                 # with it. Combat tilt never qualifies: any real torque puts
                 # angle or angular velocity outside the band
-                if abs(self.pitch - _slp) < 0.026 and abs(self.pitch_velocity) < 0.6:
+                _blown = physics_frame - getattr(self, 'wind_frame', -100) <= 1    # (wind lifts a side slowly: not stopped at the start)
+                if abs(self.pitch - _slp) < 0.026 and abs(self.pitch_velocity) < 0.6 and not _blown:
                     self.pitch = _slp + (self.pitch - _slp) * 0.7
                     self.pitch_velocity *= 0.5
                     if abs(self.pitch - _slp) < 0.002:
                         self.pitch = _slp
-                if abs(self.roll - _slr) < 0.026 and abs(self.roll_velocity) < 0.6:
+                if abs(self.roll - _slr) < 0.026 and abs(self.roll_velocity) < 0.6 and not _blown:
                     self.roll = _slr + (self.roll - _slr) * 0.7
                     self.roll_velocity *= 0.5
                     if abs(self.roll - _slr) < 0.002:
@@ -4018,6 +4022,8 @@ class Beetle:
         freely; the brake used to hold the nose up for over half a second."""
         if not getattr(self, 'hit_rock', False):
             return False
+        if physics_frame - getattr(self, 'wind_frame', -100) <= 1:     # the landing wind is under it (_wind_push)
+            return True
         if self.air_gap > 0.5 or self.vy - getattr(self, 'ground_vy', 0.0) > 0.0:
             return True
         _p = self.pitch - getattr(self, 'slope_pitch', 0.0)
@@ -6296,6 +6302,7 @@ downwash_x = [0.0, 0.0, 0.0, 0.0]
 downwash_z = [0.0, 0.0, 0.0, 0.0]
 downwash_dust_timer = [0.0, 0.0, 0.0, 0.0]
 downwash_fade_timer = [0.0, 0.0, 0.0, 0.0]
+spawn_wind = [[0.0, 0.0, 0.0] for _ in range(4)]     # new hit system: [seconds it still blows, since the last dust ring, strength]
 # ANCHORED DESCENT (2026-12-19, anti-camp): from the drop start until
 # touchdown the respawning beetle is pinned to its spawn spot horizontally
 # (x, z) and is an IMMOVABLE object in beetle collisions — a camper's hit is
@@ -18820,8 +18827,9 @@ def spawn_downwash_dust(pos_x: ti.f32, pos_z: ti.f32, strength: ti.f32):
             simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.3
 
 @ti.kernel
-def spawn_wind_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32, count: ti.i32, reach: ti.f32, speed: ti.f32, size: ti.f32, turn: ti.f32):
-    """One ring of dust that runs outward along the floor and is gone at reach (landing wind, new hit system)."""
+def spawn_wind_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32, count: ti.i32, reach: ti.f32, speed: ti.f32, size: ti.f32, rise: ti.f32, turn: ti.f32):
+    """One ring of dust that runs outward and is gone at reach (landing wind, new hit system). It opens into a curtain: some stay on the
+    floor, others go up as fast as rise."""
     for i in range(count):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
@@ -18831,7 +18839,7 @@ def spawn_wind_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32, count: ti.i32, reach: ti
             c, s = ti.cos(a), ti.sin(a)
             v = speed * (0.94 + ti.random() * 0.12)
             simulation.debris_pos[idx] = ti.math.vec3(cx + c * 3.0, cy, cz + s * 3.0)
-            simulation.debris_vel[idx] = ti.math.vec3(c * v, 1.0, s * v)
+            simulation.debris_vel[idx] = ti.math.vec3(c * v, 1.0 + ti.random() * rise, s * v)
             shade = 0.9 + ti.random() * 0.2
             simulation.debris_material[idx] = ti.math.vec3(0.62, 0.55, 0.47) * shade
             simulation.debris_glow[idx] = 1          # (keeps its color: such short-lived dust would be faded to white from the start)
@@ -24569,7 +24577,7 @@ def _hit_answer(q, dx, dy, dz, spin, tip, others=()):
 
 def _wind_push(b, x0, z0, strength, dt, params):
     """One step of the air that blows outward from the landing spot (x0, z0), on the new hit rule. It presses on the side of b that
-    faces the spot, so off its middle it turns b; all over that side, so no flip. Air only pushes what is slower than itself:
+    faces the spot and gets under it (thrown back up by the floor), so it turns and tilts b. Air only pushes what is slower than itself:
     it clears the spot without throwing anyone, and holds back whoever walks in. Heavy ones move less, the feet hold against it.
     It blows along the ground, below the one that comes back: that one falls and steers like any beetle in the air (user 2026-12-27:
     no pin, no slam, landing on somebody is fine)."""
@@ -24593,15 +24601,17 @@ def _wind_push(b, x0, z0, strength, dt, params):
     push = SPAWN_WIND[1] * dt * (air - (b.vx * dx + b.vz * dz))
     if air <= 0.0 or push <= 0.0:
         return
+    up = min(push * SPAWN_WIND_LIFT[0], SPAWN_WIND_LIFT[1] * _hit_weight(b) * params["GRAVITY"] * dt)
     m = _ground_frame(b)
     uy = _out_of(m, 0.0, _body_spread(b)[1], 0.0)[1]
     q = _hit_side(b, _hit_weight(b), x, b.y + uy, z, 0.0, m)
-    px, py, pz, turn, n, r = _hit_answer(q, *_into(m, dx * push, 0.0, dz * push), params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0))[:6]
+    px, py, pz, turn, n, r = _hit_answer(q, *_into(m, dx * push, up, dz * push), params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0) * SPAWN_WIND_LIFT[2])[:6]
     px, py, pz = _out_of(m, px, py, pz)
     b.vx += px
     b.vy += py
     b.vz += pz
     _add_tilt(b, m, turn, n * q[2] + r * q[3], r * q[2] - n * q[3])
+    b.hit_rock, b.wind_frame = True, physics_frame    # leans until wind and weight balance, then comes back level like after a hit
     got = b.vx * dx + b.vz * dz
     if strength > 1.0 and got > 6.0:         # the gust: blown off its feet, slides like after a hard hit (user 2026-12-27)
         live = getattr(b, 'knockback_timer', 0.0) > 0.0
@@ -24620,21 +24630,27 @@ def _hover_spawns():
 
 def _wind_starts(slot, x, z):
     downwash_active[slot] = True
-    downwash_strength[slot] = 0.0
+    spawn_wind[slot] = [SPAWN_WIND_LEAD + SPAWN_WIND_AFTER, 1.0, 0.0]     # (1: the first ring right away)
+    downwash_strength[slot] = DOWNWASH_MIN_STRENGTH
     downwash_x[slot], downwash_z[slot] = x, z
     downwash_dust_timer[slot] = downwash_fade_timer[slot] = 0.0
 
 
 def _spawn_wind_step(slot, dt):
     """New hit system: how strong the wind blows this step that clears the landing spot of slot. Builds up while the beetle still hangs up
-    there, ends in one gust, and is over when it is let go. The push and the dust both use this one number."""
-    if not (assembling[slot] or hovering[slot]):
+    there, goes on as it falls and ends in one gust just before it lands. The push and the dust both use this one number."""
+    w = spawn_wind[slot]
+    if assembling[slot] or hovering[slot]:
+        w[0] = (respawn_timers[slot] if assembling[slot] else HOVER_DURATION - hover_timer[slot]) + SPAWN_WIND_AFTER
+    else:
+        w[0] -= dt
+    left = w[0]
+    if left <= 0.0:
         downwash_active[slot] = False
         return 0.0
-    left = respawn_timers[slot] if assembling[slot] else HOVER_DURATION - hover_timer[slot]
     if left <= SPAWN_WIND_GUST_TIME:
         return SPAWN_WIND_GUST
-    p = 1.0 - (left - SPAWN_WIND_GUST_TIME) / (SPAWN_WIND_LEAD - SPAWN_WIND_GUST_TIME)
+    p = 1.0 - (left - SPAWN_WIND_GUST_TIME) / (SPAWN_WIND_LEAD + SPAWN_WIND_AFTER - SPAWN_WIND_GUST_TIME)
     return SPAWN_WIND_START + (1.0 - SPAWN_WIND_START) * min(1.0, max(0.0, p))
 
 
@@ -30952,7 +30968,7 @@ for _gs in range(4):
 boot_mark("  P2g geometry upload kernels x4")
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
-spawn_wind_ring(0.0, -100.0, 0.0, 1, 16.0, 45.0, 0.26, 0.0)
+spawn_wind_ring(0.0, -100.0, 0.0, 1, 16.0, 45.0, 0.26, 1.0, 0.0)
 spawn_tornado_dust(0.0, -100.0, 0.0)
 spawn_tornado_ground_dust(0.0, -100.0, 0.0, -1.0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 0, 0.62, 0.2, 1.0, 0.0, 0.0)
@@ -35184,15 +35200,16 @@ try:
                 # Rings of dust along the floor, out to where the wind ends: three slow ones while it builds up, one thick one for the
                 # gust (more and faster was too busy, user 2026-12-27)
                 _gust = _wind_now > 1.0
-                if downwash_strength[slot] == 0.0 or (_gust and downwash_strength[slot] <= 1.0):
-                    downwash_dust_timer[slot] = 1.0                 # (one right when the wind starts, one right with the gust)
-                downwash_strength[slot] = _wind_now
-                downwash_dust_timer[slot] += PHYSICS_TIMESTEP
-                if downwash_dust_timer[slot] >= (0.5 if _gust else 0.4):
-                    downwash_dust_timer[slot] = 0.0
+                _ring = spawn_wind[slot]
+                if _gust and _ring[2] <= 1.0:
+                    _ring[1] = 1.0                                  # (one right with the gust)
+                _ring[2] = _wind_now
+                _ring[1] += PHYSICS_TIMESTEP
+                if _ring[1] >= (0.5 if _gust else 0.4):
+                    _ring[1] = 0.0
                     spawn_wind_ring(downwash_x[slot], RENDER_Y_OFFSET + 0.9 + _spawn_ground(downwash_x[slot], downwash_z[slot]), downwash_z[slot],
-                                    72 if _gust else 32, SPAWN_WIND_REACH, 36.0 if _gust else 18.0 * _wind_now,
-                                    0.6 if _gust else 0.32, random.random() * TWO_PI)
+                                    110 if _gust else 48, SPAWN_WIND_REACH, 36.0 if _gust else 18.0 * _wind_now,
+                                    0.6 if _gust else 0.32, 20.0 if _gust else 8.0 * _wind_now, random.random() * TWO_PI)
                 _downwash_push_others(slot, _wind_now)
                 continue
             if downwash_fade_timer[slot] > 0:

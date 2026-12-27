@@ -12,7 +12,7 @@ def drop(tt,tv,d,ang,face,walk=0.,secs=1.6,show=False):
     for k in('horn_cross_sign_prev','horn_cross_prev_segs','_pair_tip_blend','horn_cross_fire_frame'):
         if k in N: N[k].clear()
     a=mk(tt,0.,0.,0.,5); v=mk(tv,d*math.cos(ang),d*math.sin(ang),face,6); a.y=16.5; a.on_ground=False; a.airborne_h=True; a.air_gap=99.
-    N['downwash_x'][0]=N['downwash_z'][0]=0.; N['beetles']=[a,v]; N['assembling']=[True]+[False]*3; N['downwash_active']=[False]*4; N['downwash_fade_timer']=[0.]*4; N['downwash_dust_timer']=[0.]*4; N['downwash_strength']=[0.]*4; N['_wind_starts'](0,0.,0.); N['active_player_count']=2; N['drop_anchor']=[None]*4; N['hovering']=[False]*4; LEAD=N.get('SPAWN_WIND_LEAD',0.); fade=0.; act=True; r=dict(tilt=0.,up=0.,ups=0,land=None,vhi=0.,vtilt=0.,vmove=0.,touch=0,why='',side=0.); low=a.y; x0,z0=v.x,v.z; first=None; tr=[]
+    N['downwash_x'][0]=N['downwash_z'][0]=0.; N['beetles']=[a,v]; N['assembling']=[True]+[False]*3; N['downwash_active']=[False]*4; N['downwash_fade_timer']=[0.]*4; N['downwash_dust_timer']=[0.]*4; N['downwash_strength']=[0.]*4; N['spawn_wind']=[[0.,0.,0.] for _ in range(4)]; N['_wind_starts'](0,0.,0.); N['active_player_count']=2; N['drop_anchor']=[None]*4; N['hovering']=[False]*4; LEAD=N.get('SPAWN_WIND_LEAD',0.); fade=0.; act=True; r=dict(tilt=0.,up=0.,ups=0,land=None,vhi=0.,vtilt=0.,vmove=0.,touch=0,why='',side=0.); low=a.y; x0,z0=v.x,v.z; first=None; tr=[]
     for s in range(-int(round(LEAD/DT)),int(secs/DT)):
         N['physics_frame']+=1
         if s==0: N['assembling'][0]=False; a.x=a.z=a.vx=a.vz=a.vy=0.; a.y=16.5; a.on_ground=False; a.airborne_h=True; a.air_gap=99.; N['drop_anchor'][0]=(0.,0.) if 'BP_SRC' in os.environ else None; r['clear']=float(np.hypot(*(N['_placed_voxels'](v)[:,[0,2]].T)).min())
