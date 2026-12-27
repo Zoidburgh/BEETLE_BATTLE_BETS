@@ -3032,8 +3032,9 @@ DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip 
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
 SPAWN_WIND = (168.0, 8.0)         # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
 SPAWN_WIND_REACH = 16.0           # how far out it blows, the dust rings stop there too (26 was too far out, user 2026-12-27)
-SPAWN_WIND_LEAD = 0.95            # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
-SPAWN_WIND_AFTER = 0.35           # (the last dust is gone 0.25 s after it lands, user 2026-12-27) ... and still blows this long after the beetle is let go (it does not feel its own wind)
+SPAWN_WIND_LEAD = 1.2             # ... it starts this long before the drop and builds up (user 2026-12-27)
+SPAWN_WIND_AFTER = 0.25           # ... and all of it, push and dust, is over this long after the beetle is let go (it does not feel its own wind)
+SPAWN_WIND_BLAST = 0.5            # the last part of it: the gust, then fading while the dust of the blast rolls out (that lives this long)
 SPAWN_WIND_LIFT = (0.5, 0.82, 3.0) # (careful: 0.88 tips them 30 - 50 deg) share of the push that gets under the side facing the spot, at most this share of the beetle's weight (over 1 it
                                   # would float), how much of a plain push's tilt
 SPAWN_WIND_START = 0.95            # strength at the start (1 = just before the gust)
@@ -24644,7 +24645,7 @@ def _wind_starts(slot, x, z):
 
 def _spawn_wind_step(slot, dt):
     """New hit system: how strong the wind blows this step that clears the landing spot of slot. Builds up while the beetle still hangs up
-    there, goes on as it falls and ends in one gust just before it lands. The push and the dust both use this one number."""
+    there, ends in one gust and fades out as it starts to fall. The push and the dust both use this one number."""
     w = spawn_wind[slot]
     if assembling[slot] or hovering[slot]:
         w[0] = (respawn_timers[slot] if assembling[slot] else HOVER_DURATION - hover_timer[slot]) + SPAWN_WIND_AFTER
@@ -24654,9 +24655,11 @@ def _spawn_wind_step(slot, dt):
     if left <= 0.0:
         downwash_active[slot] = False
         return 0.0
-    if left <= SPAWN_WIND_GUST_TIME:
-        return SPAWN_WIND_GUST
-    p = 1.0 - (left - SPAWN_WIND_GUST_TIME) / (SPAWN_WIND_LEAD + SPAWN_WIND_AFTER - SPAWN_WIND_GUST_TIME)
+    if left <= SPAWN_WIND_BLAST:
+        if left > SPAWN_WIND_BLAST - SPAWN_WIND_GUST_TIME:
+            return SPAWN_WIND_GUST
+        return left / SPAWN_WIND_BLAST
+    p = 1.0 - (left - SPAWN_WIND_BLAST) / (SPAWN_WIND_LEAD + SPAWN_WIND_AFTER - SPAWN_WIND_BLAST)
     return SPAWN_WIND_START + (1.0 - SPAWN_WIND_START) * min(1.0, max(0.0, p))
 
 
@@ -35211,7 +35214,7 @@ try:
                     _ring[1] = 1.0                                  # (one right with the gust)
                 _ring[2] = _wind_now
                 _ring[1] += PHYSICS_TIMESTEP
-                if _ring[1] >= (0.5 if _gust else 0.4):
+                if _ring[1] >= (0.5 if _gust else 0.32) and (_gust or _ring[0] > SPAWN_WIND_BLAST):     # (none after the blast)
                     _ring[1] = 0.0
                     _rx, _rz = downwash_x[slot], downwash_z[slot]
                     _ry = RENDER_Y_OFFSET + 0.9 + _spawn_ground(_rx, _rz)
@@ -35219,7 +35222,7 @@ try:
                         spawn_wind_ring(_rx, _ry, _rz, 440, SPAWN_WIND_REACH + 6.0, 40.0, 0.25, 6.0, random.random() * TWO_PI, 0.0, 0.0)
                         spawn_wind_ring(_rx, _ry, _rz, 340, SPAWN_WIND_REACH + 3.0, 32.0, 0.25, 13.0, random.random() * TWO_PI, 0.0, 0.0)
                     else:                    # the rings before it start small and grow (user 2026-12-27)
-                        _grow = 1.0 - _ring[0] / (SPAWN_WIND_LEAD + SPAWN_WIND_AFTER)
+                        _grow = 1.0 - (_ring[0] - SPAWN_WIND_BLAST) / (SPAWN_WIND_LEAD + SPAWN_WIND_AFTER - SPAWN_WIND_BLAST)
                         spawn_wind_ring(_rx, _ry, _rz, 80 + int(120 * _grow), SPAWN_WIND_REACH, 20.0 + 10.0 * _grow, 0.25,
                                         5.0 + 8.0 * _grow, _grow * 1.5, 0.45, 6.0)
                 _downwash_push_others(slot, _wind_now)
