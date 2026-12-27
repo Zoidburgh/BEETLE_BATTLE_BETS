@@ -3059,6 +3059,10 @@ TORNADO_TIP_STRENGTH = 5000.0     # Torque to tip beetles
 TORNADO_TIP_SHARE = 0.55          # with HAZARD_TIP on: the tip always points outward now and adds up while spinning; this gives the old amount of tilt
 TORNADO_SPIN_FORCE = 85.0         # Tangential swirl push on beetles (was 120 — suction tightened orbits, old value spun too fast)
 TORNADO_YAW_STRENGTH = 8.0        # Yaw spin (rotation) applied to beetles (was 12)
+# New rule (HIT / BALL SYSTEM 1), instead of the forces above: how fast the air moves in the funnel
+TORNADO_AIR = (45.0, 22.0, 60.0)  # round and round / inward down low, outward at the top / up in the middle
+TORNADO_CORE = 12.0               # the air only rises within this of the middle: a body half in there gets tipped over
+TORNADO_TOP = 14.0                # height where the air stops sucking in and starts blowing out: that throws them out
 TORNADO_SPIN_SPEED = 8.0          # Visual particle spin (rad/s)
 TORNADO_MOVE_SPEED = 0.18         # Lissajous path base speed multiplier
 TORNADO_BOUNDS = 36.0             # Full yin-yang coverage (outer 38 minus visual width)
@@ -24767,8 +24771,27 @@ def sandstorm_air(dx, dz, storm, wall, dt, params):
     air = SANDSTORM_AIR[0] * storm + SANDSTORM_AIR[1] * wall
     blow = np.array((dx * air, SANDSTORM_RISE * air, dz * air))
     for t in _air_targets():
-        if _new_rule_for(t):
+        if _new_rule_for(t) and not t.is_falling:
             _air_push(t, lambda p: (blow, np.ones(len(p))), dt, params)
+
+
+def tornado_air(x0, z0, dt, params):
+    """New rule: air that whirls around (x0, z0), sucks in near the floor, rises in the middle and blows out at the top."""
+    whirl, suck, rise = TORNADO_AIR
+
+    def air(p):
+        dx, dz = p[:, 0] - x0, p[:, 2] - z0
+        d = np.hypot(dx, dz)
+        ex, ez = dx / np.maximum(d, 0.5), dz / np.maximum(d, 0.5)
+        near = np.minimum(1.0, d / 3.0)                                       # (calm eye: nothing turns or sucks right in the middle)
+        high = np.clip((p[:, 1] - TORNADO_TOP) / 6.0 + 0.5, 0.0, 1.0)         # 0 down low .. 1 over the top
+        out = suck * near * (2.0 * high - 1.0)
+        up = rise * np.clip(1.5 * (1.0 - d / TORNADO_CORE), 0.0, 1.0) * np.clip((TORNADO_TOP + 10.0 - p[:, 1]) / 8.0, 0.0, 1.0)
+        return (np.stack((ex * out - ez * whirl * near, up, ez * out + ex * whirl * near), axis=1),
+                np.clip((TORNADO_RADIUS - d) / 5.0, 0.0, 1.0))
+    for t in _air_targets():
+        if _new_rule_for(t) and not t.is_falling and math.hypot(t.x - x0, t.z - z0) < TORNADO_RADIUS + 20.0:
+            _air_push(t, air, dt, params)
 
 
 def _hover_spawns():
@@ -35464,8 +35487,9 @@ try:
                 spawn_tornado_ground_dust(tornado_x, tornado_z, tornado_time, ground_spawn_y)
 
             # Apply push/lift/tip to ALL beetles + all balls + the bomb
+            tornado_air(tornado_x, tornado_z, PHYSICS_TIMESTEP, physics_params)
             for beetle in hazard_targets():
-                if beetle.active and not beetle.is_falling:
+                if beetle.active and not beetle.is_falling and not _new_rule_for(beetle):
                     dx_t = beetle.x - tornado_x
                     dz_t = beetle.z - tornado_z
                     dist_t = math.sqrt(dx_t * dx_t + dz_t * dz_t)
