@@ -77,6 +77,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       `eight_types_check.py`) 143 -> 76; height and landings on the back the same.
 - [ ] WEIGHT when charged (user 2026-12-27 tries "option 2"), confirm in play: Bracing counts the weight difference (`_hit_brace(against=)`): against a heavier one the feet slip more,
       against a lighter one less, same weight as before. Simulator: bombardier throws heavy ones 21 -> 15 voxels, rhino 15 -> 14. Too little? "Option 3" = the weight difference squared.
+- [ ] LEG TIPS CUT OFF (user 2026-12-27, flat ground, while turning), confirm in play: on a slight lean the drawn tilt (3 deg steps) rounded a standing foot into the floor's grid row,
+      and those voxels are left out. Now it is stamped one row up and drawn that much lower (`_stamp_row`). Simulator: 16% of the steps at a lean of 0.5-5 deg -> 0. Slopes: not done.
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
 ## 3. Checks we skipped (new hit system)

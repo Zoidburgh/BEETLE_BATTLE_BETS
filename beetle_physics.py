@@ -23986,6 +23986,31 @@ def _hit_glide_step(b, slot, before):
             g[i] *= HIT_GLIDE_MAX / m
 
 
+_feet_low = {}            # slot -> (its leg lists, their lowest voxels)
+
+
+def _stamp_row(slot, y, yaw, pitch, roll):
+    """Grid row a beetle is stamped at (its own height row, or one higher). The stamp leaves out every voxel whose cell holds floor.
+    The tilt is stamped in 3 deg steps, so on a slight lean a foot that stands ON the floor could round into the floor's row: the whole
+    leg tip was missing (user 2026-12-27). One row up it has a cell of its own; the renderer takes the row off again, so it is drawn
+    in the same place. Flat boards only: a slope has no single floor row."""
+    row = int(y + RENDER_Y_OFFSET)
+    geo = beetle_geo_lists[slot]
+    if TERRAIN_ON or geo is None or (pitch == 0.0 and roll == 0.0 and row > RENDER_Y_OFFSET):
+        return row
+    have = _feet_low.get(slot)
+    if have is None or have[0] is not geo[1]:
+        v = np.array([q[:3] for part in (geo[1], geo[2]) for leg in part for q in leg], dtype=float)
+        have = _feet_low[slot] = (geo[1], v[v[:, 1] <= v[:, 1].min() + 2.0])
+    x, h, z = have[1].T
+    c, s = math.cos(yaw), math.sin(yaw)
+    x, z = x * c - z * s, x * s + z * c
+    h = x * math.sin(pitch) + h * math.cos(pitch)
+    h = h * math.cos(roll) - z * math.sin(roll)
+    lowest = row + math.floor(float(h.min()) + 0.5 - 1e-4)       # (just past a half rounds down too)
+    return row + 1 if lowest <= RENDER_Y_OFFSET else row
+
+
 def _hit_glide_draw(alpha):
     """Upload the beetles' draw offsets WITH the glide, for renderer.render() only.
     Returns True if anything glides: the caller must then restore the plain offsets
@@ -38668,11 +38693,15 @@ try:
         # buzz that forced integer Y historically was fixed at the SOURCE
         # by the floor-rest vy clamp in update_physics — if rest-buzz ever
         # reappears, suspect a new path that moves y while grounded.
-        # Y fraction uses int() (not floor) to mirror the kernel's base_y.
+        # Y is measured from the row the kernel stamps at (_stamp_row).
         _by_f = render_y[slot] + RENDER_Y_OFFSET
+        _rot_q = round(render_rotation[slot] / 0.05) * 0.05
+        _pitch_q = round(render_pitch[slot] / 0.05) * 0.05
+        _roll_q = round(render_roll[slot] / 0.05) * 0.05
+        _row = _stamp_row(slot, render_y[slot], _rot_q, _pitch_q + b.body_pitch_offset, _roll_q)
         renderer.owner_frac_np[slot] = (
             render_x[slot] + 64.0 - math.floor(render_x[slot] + 64.0),
-            _by_f - int(_by_f),
+            _by_f - _row,
             render_z[slot] + 64.0 - math.floor(render_z[slot] + 64.0))
         # Rotation-residual smoothing: stamp at quantized angles (~2.9 deg
         # steps), glide the remainder in the extract — slow turns/tilts move
@@ -38681,20 +38710,17 @@ try:
         # shimmer); extract rotation order (yaw, pitch about Z, roll about X)
         # matches the place kernel exactly. Pivot Y = the kernel's base_y —
         # pitch/roll residuals rotate around the real body origin
-        _rot_q = round(render_rotation[slot] / 0.05) * 0.05
-        _pitch_q = round(render_pitch[slot] / 0.05) * 0.05
-        _roll_q = round(render_roll[slot] / 0.05) * 0.05
         renderer.owner_rot_residual_np[slot] = (
             render_rotation[slot] - _rot_q,
             render_pitch[slot] - _pitch_q,
             render_roll[slot] - _roll_q)
         renderer.owner_rot_pivot_np[slot] = (
             float(int(render_x[slot] + 64.0)) - 64.0,
-            float(int(_by_f)),
+            float(_row),
             float(int(render_z[slot] + 64.0)) - 64.0)
         renderer.owner_stamp_yaw_np[slot] = _rot_q  # body frame for the shell sheen
         place_beetle_kernels[slot](np.array([
-            render_x[slot], render_y[slot], render_z[slot],
+            render_x[slot], _row - RENDER_Y_OFFSET, render_z[slot],
             _rot_q, _pitch_q, _roll_q,
             render_horn_pitch[slot], render_horn_yaw[slot], render_tail_pitch[slot],
             b.horn_type_id, b.body_pitch_offset,
