@@ -3030,16 +3030,16 @@ DOWNWASH_PUSH_FORCE = 135.0       # Outward nudge on enemy
 DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
-SPAWN_WIND = (165.0, 8.0)         # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
+SPAWN_WIND = (240.0, 8.0)         # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
 SPAWN_WIND_REACH = 16.0           # how far out it blows, the dust rings stop there too (26 was too far out, user 2026-12-27)
 SPAWN_WIND_LEAD = 0.8             # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
 SPAWN_WIND_AFTER = 0.5            # ... and still blows this long after the beetle is let go (it does not feel its own wind)
-SPAWN_WIND_LIFT = (0.5, 0.77, 2.0) # (careful: 0.88 tips them 30 - 50 deg) share of the push that gets under the side facing the spot, at most this share of the beetle's weight (over 1 it
+SPAWN_WIND_LIFT = (0.5, 0.82, 3.0) # (careful: 0.88 tips them 30 - 50 deg) share of the push that gets under the side facing the spot, at most this share of the beetle's weight (over 1 it
                                   # would float), how much of a plain push's tilt
 SPAWN_WIND_START = 0.6            # strength at the start (1 = just before the gust)
 SPAWN_WIND_GUST = 1.1             # (over 1 = feet slip, so it carries much farther) the gust that ends it: the biggest push
 SPAWN_WIND_GUST_TIME = 0.07
-SPAWN_WIND_SLIP = 0.15            # seconds the feet slip after the gust, same rule as after a hard hit (0.7 there)
+SPAWN_WIND_SLIP = 0.35            # seconds the feet slip after the gust, same rule as after a hard hit (0.7 there)
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
 DOWNWASH_DUST_INTERVAL = 0.033    # ~30Hz spawn rate for continuous stream
 DOWNWASH_DUST_COUNT = 27          # Particles per burst (overlapping = continuous look)
