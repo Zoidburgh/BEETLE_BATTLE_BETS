@@ -24514,15 +24514,17 @@ def _footing(b):
     return float(ok.mean()), tuple(dict.fromkeys(out))
 
 
-def _hit_brace(b, own, total, params):
+def _hit_brace(b, own, total, params, against=1.0):
     """Share of a hit's kickback the ground takes for b. own = how much of the closing speed (total) is b's own doing:
     whoever drives into the other one has its legs behind it, whoever just stands there has not. No attacker label: two
-    chargers get half each. Nothing in the air, after being knocked (feet slip), and less when tipped (like walking)."""
+    chargers get half each. Nothing in the air, after being knocked (feet slip), and less when tipped (like walking).
+    against: how many times its own weight the other one is. Grip comes from its own weight: against a heavier one the feet slip
+    more, against a lighter one less (user 2026-12-27: weight hardly counted when charged)."""
     if own <= 0.0 or total <= 1e-6 or b.airborne_h or b.air_gap > 1.0 or getattr(b, 'knockback_timer', 0.0) > 0.0:
         return 0.0
     start = params.get("TILT_DRIVE_START", 0.2)
     grip = 1.0 - min(1.0, max(0.0, (_knock_tilt_frac(b) - start) / max(1e-6, 1.0 - start)))
-    return min(0.95, max(0.0, params.get("NEW_FOOTING", 0.7))) * grip * min(1.0, own / total) * _footing(b)[0]
+    return min(0.95, max(0.0, 1.0 - (1.0 - params.get("NEW_FOOTING", 0.7)) * against)) * grip * min(1.0, own / total) * _footing(b)[0]
 
 
 def _lift_boost(lifter, own_up, total, params):
@@ -25158,7 +25160,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
         on = 0
     own1 = max(0.0, -(u1[0] * nx + u1[1] * ny + u1[2] * nz))
     own2 = max(0.0, u2[0] * nx + u2[1] * ny + u2[2] * nz)
-    f1, f2 = _hit_brace(b1, own1, own1 + own2, params), _hit_brace(b2, own2, own1 + own2, params)
+    f1, f2 = _hit_brace(b1, own1, own1 + own2, params, m2 / m1), _hit_brace(b2, own2, own1 + own2, params, m1 / m2)
     s1, s2 = _hit_side(b1, m1, cx, cy, cz, f1, m), _hit_side(b2, m2, cx, cy, cz, f2, m)
 
     def give(dx, dy, dz):                    # how fast the two touching bits part, per unit of hit along (dx, dy, dz)
