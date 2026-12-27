@@ -88,8 +88,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 
 ## 5. TUNING, the user's big pass (still lots to do)
 Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short instructions, which slider does what, in which order, only the few that matter.
-- [ ] Main ones: Hit Strength (1.2), Throw Height (4.2), Lift Tip (7: how much a lift tips instead of throws), Bracing.
-      User likes turning from hits: leave Turn Slip 0.99 / Bracing 0.7 / Spin unless they ask.
+- [ ] Main ones: Hit Strength (1.2), Throw Height (4.2), Lift Tip (11.3, user 2026-12-27 "finally got it right": how much a lift tips instead of throws), Bracing (0.85, same day).
+      User likes turning from hits: leave Turn Slip 0.99 / Bracing 0.85 / Lift Tip 11.3 / Spin unless they ask.
 - [ ] Per beetle type (weight, speed, horns): user does it, saved in `beetle_tuning.json`. Never overwrite it.
 - [ ] Ball after its rework: Ball Weight, Ball Bounce, Ball Lift.
 - [ ] Afterwards: fix the rest in code and drop the sliders nobody needs.
