@@ -24627,6 +24627,39 @@ def _wind_push(b, x0, z0, strength, dt, params):
         b.turn_hold_time = 0.0
 
 
+SPAWN_APART = 22.0      # two that come back at about the same time land at least this far apart
+
+
+def _free_spawn(slot, sp):
+    """The spot sp (x, z, heading) for slot, or the nearest free one to the middle if another one is about to land there or just did (most
+    arenas bring players 1 and 2 back to exactly the same spot)."""
+    taken = [assembly_spawn[i][:2] for i in range(active_player_count) if i != slot and assembly_spawn[i] is not None]
+    taken += [(hover_target_x[i], hover_target_z[i]) for i in range(active_player_count) if i != slot and hovering[i]]
+    taken += [(beetles[i].x, beetles[i].z) for i in range(active_player_count)
+              if i != slot and beetles[i].active and not hovering[i] and spawn_immunity[i] > 0.0]
+
+    def room(x, z):
+        return min((math.hypot(x - tx, z - tz) for tx, tz in taken), default=1e9)
+
+    if room(sp[0], sp[1]) >= SPAWN_APART:
+        return sp
+    best = None
+    for r in (12.0, 16.0, 20.0, 24.0, 28.0, 32.0, 36.0, 40.0):
+        for k in range(16):
+            a = k * TWO_PI / 16.0
+            x, z = r * math.cos(a), r * math.sin(a)
+            i, j = int(x + 64.0), int(z + 64.0)
+            ground = floor_height_np[i - 6:i + 7, j - 6:j + 7]       # board all around, about level
+            if ground.min() < -100.0 or ground.max() - ground.min() > 4.0:
+                continue
+            free = min(room(x, z), SPAWN_APART)
+            if best is None or free > best[0] + 0.5:                 # (the first = the nearest to the middle)
+                best = (free, x, z)
+    if best is None or best[0] <= room(sp[0], sp[1]):
+        return sp
+    return best[1], best[2], math.atan2(-best[2], -best[1])          # facing the middle
+
+
 def _hover_spawns():
     """Arenas where one that comes back flies in from the middle first."""
     return (donut_mode or barbell_mode or figure8_mode or yinyang_mode or hourglass_mode or square_bridge_mode
@@ -34945,6 +34978,8 @@ try:
                     # standing there yet) — rotate 90 deg around center if a
                     # pending stash is too close
                     _sp = get_spawn_position(slot)
+                    if _new_hits_on():
+                        _sp = _free_spawn(slot, _sp)
                     for _os in range(active_player_count):
                         if _os != slot and assembly_spawn[_os] is not None:
                             _odx = _sp[0] - assembly_spawn[_os][0]
@@ -35156,7 +35191,8 @@ try:
                 dz_o = ob.z - downwash_z[slot]
                 dist_o = math.sqrt(dx_o * dx_o + dz_o * dz_o)
                 if _new_hits_on():
-                    if ob.active and not ob.is_falling and not hovering[other]:
+                    # (one that just came back itself does not feel it: in the air it has no grip and was blown off the board, user 2026-12-27)
+                    if ob.active and not ob.is_falling and not hovering[other] and spawn_immunity[other] <= 0.0:
                         _wind_push(ob, downwash_x[slot], downwash_z[slot], strength, PHYSICS_TIMESTEP, physics_params)
                     continue
                 if ob.active and not ob.is_falling and dist_o < DOWNWASH_RADIUS:

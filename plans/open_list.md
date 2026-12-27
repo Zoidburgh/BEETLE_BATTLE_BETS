@@ -42,6 +42,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       voxels: it tips, its low side reaches the floor, nothing stops the tipping there and it levers itself up. A floor that holds that side brought it to ~1, but changes ALL back
       landings (stays up there longer), so not in; only if the user still sees it. `spawn_drop_check.py`. Seen on the way: TRI-PAD's ghost forms at the landing spot, but the beetle
       then flies in from the middle (`_hover_arena` lacks it).
+- [ ] TWO COMING BACK at about the same time (user 2026-12-27: the 2nd one's wind blew the 1st off the board), confirm in play: one that just came back (3 s) does not feel another
+      landing wind, and the 2nd lands at least 22 away if there is room (`_free_spawn`; players 1 and 2 used to share the exact middle). Small arenas: 12 apart. Terrain arenas not checked.
 - [ ] On the scorpion's back, jumping through the tail (log 22:34): push-apart went UP first by up to 8 voxels, now only over bumps up to 1.5 (`_way_out`). Confirm in play.
 - [ ] Beetle shaking / thrown up to y 30 at a goal's upper corner (log 2026-12-26 17:23): fixed in `_down_a_goal` + `_bowl_lip`, confirm in play.
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).
