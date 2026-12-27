@@ -3811,7 +3811,7 @@ class Beetle:
             self.pitch_velocity *= ball_spin_retain
             self.roll_velocity *= ball_spin_retain
         elif (self.on_ground and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))
-              and not self._hit_rocking() and not _on_a_back(self)):
+              and not self._hit_rocking() and not _on_a_back(self) and not self._carried_by_air()):
             # Blend damping only when landing (vy < -1) and tilted — lets restoring slam beetle flat
             # Don't blend when on ground being tipped by hazards (vy >= -1)
             tilt = abs(self.pitch) + abs(self.roll)
@@ -3838,7 +3838,7 @@ class Beetle:
             # Light damping when airborne to allow dramatic tumbling (tunable via slider)
             airborne_damping = physics_params.get("AIRBORNE_DAMPING", 0.98)
             # (new hit rule: on the way UP nothing brakes it, the brake below stopped every lift at ~10 deg)
-            if (getattr(self, 'hit_rock', False) and not _on_a_back(self)
+            if (getattr(self, 'hit_rock', False) and not _on_a_back(self) and not self._carried_by_air()
                     and not (self.vy - getattr(self, 'ground_vy', 0.0) > 0.0 and _new_hits_on())):
                 # The leveling spring below needs its matching brake: just enough that a hit
                 # rocks the beetle ONCE and it comes back level without swinging past it
@@ -3851,7 +3851,7 @@ class Beetle:
 
         # Airborne restoring torque - gently pull beetle upright while falling
         # (Lying on another beetle nothing levels it: gravity tips it over the spot it rests on, see _low_end_on_floor)
-        if (not self.on_ground and self.horn_type != "ball" and not _on_a_back(self)
+        if (not self.on_ground and self.horn_type != "ball" and not _on_a_back(self) and not self._carried_by_air()
                 and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))):
             AIR_RESTORING = physics_params.get("AIR_RESTORING", 35.0)
             self.pitch_velocity -= self.pitch * AIR_RESTORING * dt
@@ -3864,7 +3864,7 @@ class Beetle:
         # (edge_death_retrospective bug 3), so the leveling springs + heavy
         # ground damping kept running mid-fall and pulled the tip back flat.
         # Over the void (no_floor_below) the beetle keeps its rotation.
-        if (self.horn_type != "ball" and not _on_a_back(self)
+        if (self.horn_type != "ball" and not _on_a_back(self) and not self._carried_by_air()
                 and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))):
             # TERRAIN: "level" = the ground's tilt under the beetle (0 on flat)
             _slp = getattr(self, 'slope_pitch', 0.0)
@@ -4029,6 +4029,10 @@ class Beetle:
             elif self.roll < -MAX_TILT_ANGLE and self.roll_velocity < 0.0:
                 self.roll_velocity = 0.0
         # When airborne, allow full 360° tumbling (no clamping)
+
+    def _carried_by_air(self):
+        """Off the floor and moving air has hold of it (_air_push): only the air turns it, nothing levels it until it is let go."""
+        return self.airborne_h and physics_frame - getattr(self, 'air_frame', -100) <= 1
 
     def _hit_rocking(self):
         """After a hit tipped it: True = no leg brake on the tilt this step. Off the floor there
@@ -24739,6 +24743,7 @@ def _air_push(b, air, dt, params, grip=AIR_GRIP):
     b.vz += pz
     _add_tilt(b, m, turn, n * c + t * s, t * c - n * s)
     b.hit_rock, b.wind_frame = True, physics_frame    # leans until air and weight balance, then comes back level like after a hit
+    b.air_frame = physics_frame
     b.air_carry = math.hypot(b.vx, b.vz)              # (the walking speed limit is about walking, see update_physics)
     over = b.vy - MAX_VERTICAL_VELOCITY
     if over > 0.0:                                    # (rising on air is no glitch launch)
