@@ -3032,8 +3032,8 @@ DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip 
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
 SPAWN_WIND = (168.0, 8.0)         # New hit system: speed of the air at the landing spot (less farther out), how fast it takes a rhino along
 SPAWN_WIND_REACH = 16.0           # how far out it blows, the dust rings stop there too (26 was too far out, user 2026-12-27)
-SPAWN_WIND_LEAD = 0.8             # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
-SPAWN_WIND_AFTER = 0.5            # ... and still blows this long after the beetle is let go (it does not feel its own wind)
+SPAWN_WIND_LEAD = 0.95            # ... it starts this long before the drop and builds up all the way (user 2026-12-27)
+SPAWN_WIND_AFTER = 0.35           # (the last dust is gone 0.25 s after it lands, user 2026-12-27) ... and still blows this long after the beetle is let go (it does not feel its own wind)
 SPAWN_WIND_LIFT = (0.5, 0.82, 3.0) # (careful: 0.88 tips them 30 - 50 deg) share of the push that gets under the side facing the spot, at most this share of the beetle's weight (over 1 it
                                   # would float), how much of a plain push's tilt
 SPAWN_WIND_START = 0.95            # strength at the start (1 = just before the gust)
@@ -18827,9 +18827,11 @@ def spawn_downwash_dust(pos_x: ti.f32, pos_z: ti.f32, strength: ti.f32):
             simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.3
 
 @ti.kernel
-def spawn_wind_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32, count: ti.i32, reach: ti.f32, speed: ti.f32, size: ti.f32, rise: ti.f32, turn: ti.f32):
+def spawn_wind_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32, count: ti.i32, reach: ti.f32, speed: ti.f32, size: ti.f32, rise: ti.f32, turn: ti.f32,
+                    swirl: ti.f32, waves: ti.f32):
     """One ring of dust that runs outward and is gone at reach (landing wind, new hit system). It opens into a curtain: some stay on the
-    floor, others go up as fast as rise."""
+    floor, others go up as fast as rise. Sharp front, soft tail. swirl = sideways share of the speed (turns like air under a
+    helicopter), waves = so many crests around the top (0 = even)."""
     for i in range(count):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
@@ -18837,9 +18839,13 @@ def spawn_wind_ring(cx: ti.f32, cy: ti.f32, cz: ti.f32, count: ti.i32, reach: ti
             ti.atomic_add(simulation.debris_active_count[None], 1)
             a = turn + (ti.cast(i, ti.f32) + (ti.random() - 0.5) * 0.5) * 6.2831853 / ti.cast(count, ti.f32)
             c, s = ti.cos(a), ti.sin(a)
-            v = speed * (0.94 + ti.random() * 0.12)
+            tail = ti.random()
+            v = speed * (1.0 - 0.25 * tail * tail)
+            top = rise * ti.random()
+            if waves > 0.5:
+                top = rise * (0.5 + 0.5 * ti.sin(a * waves)) * (0.6 + 0.4 * ti.random())
             simulation.debris_pos[idx] = ti.math.vec3(cx + c * 3.0, cy, cz + s * 3.0)
-            simulation.debris_vel[idx] = ti.math.vec3(c * v, 1.0 + ti.random() * rise, s * v)
+            simulation.debris_vel[idx] = ti.math.vec3((c - s * swirl) * v, 1.0 + top, (s + c * swirl) * v)
             shade = 0.9 + ti.random() * 0.2
             simulation.debris_material[idx] = ti.math.vec3(0.62, 0.55, 0.47) * shade
             simulation.debris_glow[idx] = 1          # (keeps its color: such short-lived dust would be faded to white from the start)
@@ -30968,7 +30974,7 @@ for _gs in range(4):
 boot_mark("  P2g geometry upload kernels x4")
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
-spawn_wind_ring(0.0, -100.0, 0.0, 1, 16.0, 45.0, 0.26, 1.0, 0.0)
+spawn_wind_ring(0.0, -100.0, 0.0, 1, 16.0, 45.0, 0.26, 1.0, 0.0, 0.0, 0.0)
 spawn_tornado_dust(0.0, -100.0, 0.0)
 spawn_tornado_ground_dust(0.0, -100.0, 0.0, -1.0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 0, 0.62, 0.2, 1.0, 0.0, 0.0)
@@ -35210,12 +35216,12 @@ try:
                     _rx, _rz = downwash_x[slot], downwash_z[slot]
                     _ry = RENDER_Y_OFFSET + 0.9 + _spawn_ground(_rx, _rz)
                     if _gust:                # the landing blast looks different: a wide one along the floor and a slower, a bit higher one behind it, both mostly outward
-                        spawn_wind_ring(_rx, _ry, _rz, 320, SPAWN_WIND_REACH + 6.0, 40.0, 0.25, 6.0, random.random() * TWO_PI)
-                        spawn_wind_ring(_rx, _ry, _rz, 240, SPAWN_WIND_REACH + 3.0, 32.0, 0.25, 13.0, random.random() * TWO_PI)
+                        spawn_wind_ring(_rx, _ry, _rz, 440, SPAWN_WIND_REACH + 6.0, 40.0, 0.25, 6.0, random.random() * TWO_PI, 0.0, 0.0)
+                        spawn_wind_ring(_rx, _ry, _rz, 340, SPAWN_WIND_REACH + 3.0, 32.0, 0.25, 13.0, random.random() * TWO_PI, 0.0, 0.0)
                     else:                    # the rings before it start small and grow (user 2026-12-27)
                         _grow = 1.0 - _ring[0] / (SPAWN_WIND_LEAD + SPAWN_WIND_AFTER)
-                        spawn_wind_ring(_rx, _ry, _rz, 36 + int(64 * _grow), SPAWN_WIND_REACH, 20.0 + 10.0 * _grow, 0.25,
-                                        2.0 + 8.0 * _grow, random.random() * TWO_PI)
+                        spawn_wind_ring(_rx, _ry, _rz, 80 + int(120 * _grow), SPAWN_WIND_REACH, 20.0 + 10.0 * _grow, 0.25,
+                                        5.0 + 8.0 * _grow, _grow * 1.5, 0.45, 6.0)
                 _downwash_push_others(slot, _wind_now)
                 continue
             if downwash_fade_timer[slot] > 0:
