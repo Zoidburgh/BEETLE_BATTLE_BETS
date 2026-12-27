@@ -35209,12 +35209,12 @@ try:
                     _ring[1] = 0.0
                     _rx, _rz = downwash_x[slot], downwash_z[slot]
                     _ry = RENDER_Y_OFFSET + 0.9 + _spawn_ground(_rx, _rz)
-                    if _gust:                # the landing blast looks different: a wide one along the floor and a high one behind it
-                        spawn_wind_ring(_rx, _ry, _rz, 280, SPAWN_WIND_REACH + 6.0, 38.0, 0.25, 10.0, random.random() * TWO_PI)
-                        spawn_wind_ring(_rx, _ry, _rz, 280, SPAWN_WIND_REACH, 24.0, 0.25, 34.0, random.random() * TWO_PI)
+                    if _gust:                # the landing blast looks different: a wide one along the floor and a slower, a bit higher one behind it, both mostly outward
+                        spawn_wind_ring(_rx, _ry, _rz, 320, SPAWN_WIND_REACH + 6.0, 40.0, 0.25, 6.0, random.random() * TWO_PI)
+                        spawn_wind_ring(_rx, _ry, _rz, 240, SPAWN_WIND_REACH + 3.0, 32.0, 0.25, 13.0, random.random() * TWO_PI)
                     else:                    # the rings before it start small and grow (user 2026-12-27)
                         _grow = 1.0 - _ring[0] / (SPAWN_WIND_LEAD + SPAWN_WIND_AFTER)
-                        spawn_wind_ring(_rx, _ry, _rz, 36 + int(64 * _grow), SPAWN_WIND_REACH, 10.0 + 9.0 * _grow, 0.25,
+                        spawn_wind_ring(_rx, _ry, _rz, 36 + int(64 * _grow), SPAWN_WIND_REACH, 20.0 + 10.0 * _grow, 0.25,
                                         2.0 + 8.0 * _grow, random.random() * TWO_PI)
                 _downwash_push_others(slot, _wind_now)
                 continue
