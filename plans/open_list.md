@@ -82,10 +82,12 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] BALL SYSTEM default back / decide before release, like HIT SYSTEM.
 
 ## 3. Checks we skipped (new hit system)
-- [ ] ALL 8 TYPES against each other, in real play: rhino, stag, hercules, scorpion, atlas, giraffe, spider, bombardier. Smoke test runs all 8 without
+- [ ] (simulator done 2026-12-27, `eight_types_check.py`: no dead hits, no sinking in) ALL 8 TYPES against each other, in real play: rhino, stag, hercules, scorpion, atlas, giraffe, spider, bombardier. Smoke test runs all 8 without
       errors, but most tuning fights used only a few. Look at: scorpion tail (counts as a horn, upside down), spider and bombardier bodies, stag claws.
-- [ ] 3-4 beetles at once: piles, and speed.
-- [ ] Moving fights on the real sloped arenas (only single hits on slopes were simulated; user: "feels pretty good").
+- [x] 3-4 beetles at once (simulator 2026-12-27, `pile_check.py`): fine, most inside each other 0.05 s, no harder hits than with 2. SPEED for the optimize step: 4 squeezed together cost
+      ~8 ms per step for the hits, 1% of steps 21 ms.
+- [ ] (simulator 2026-12-27, `slope_fights_check.py`, 7 of 8 arenas: throws and overlap like flat. OPEN: funnel not tested, the bots fall in the hole at once; after hard throws parts were up to
+      13 voxels in the ground on halfpipe, 9 koth, ~1% of the time: real or only the simulator? look in play) Moving fights on the real sloped arenas (only single hits on slopes were simulated; user: "feels pretty good").
 - [ ] Hazards + new hits: geysers, bomb, tornado, shrinking edge, broken board, moving hole.
 - [ ] FPS on the slower mini PC, with the new hits.
 
