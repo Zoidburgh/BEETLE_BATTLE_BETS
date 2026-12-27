@@ -3030,16 +3030,17 @@ DOWNWASH_PUSH_FORCE = 135.0       # Outward nudge on enemy
 DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
-SPAWN_WIND = (850.0, 8.0)         # New hit system: speed of the air at the landing spot (less farther out, averaged over the whole body), how fast it takes a rhino along
+SPAWN_WIND = (52.0, 60.0)         # New hit system: speed of the air (NOTHING it blows on gets faster than that), how fast it takes a rhino along (per s)
+SPAWN_WIND_EVEN = 0.5             # the air is equally fast out to this share of the reach, then fades: no sweet spot in the middle
 SPAWN_WIND_REACH = 16.0           # how far out it blows, the dust rings stop there too (26 was too far out, user 2026-12-27)
 SPAWN_WIND_LEAD = 1.2             # ... it starts this long before the drop and builds up (user 2026-12-27)
 SPAWN_WIND_AFTER = 0.25           # ... and all of it, push and dust, is over this long after the beetle is let go (it does not feel its own wind)
 SPAWN_WIND_BLAST = 0.5            # the last part of it: the gust, then fading while the dust of the blast rolls out (that lives this long)
-SPAWN_WIND_LIFT = (0.5, 0.9, 3.0) # share of the push that gets under the side facing the spot, at most this share of the beetle's weight (over 1 it
-                                  # would float), how much of a plain push's tilt
+SPAWN_WIND_LIFT = (2.5, 0.9, 6.0) # share of a beetle's weight the air carries on the side it gets under, at most (over 1 it would float), how much
+                                  # of a plain push's tilt
 SPAWN_WIND_START = 0.95            # strength at the start (1 = just before the gust)
 SPAWN_WIND_GUST = 1.1             # (over 1 = feet slip, so it carries much farther) the gust that ends it: the biggest push
-SPAWN_WIND_GUST_TIME = 0.07
+SPAWN_WIND_GUST_TIME = 0.12
 SPAWN_WIND_SLIP = 0.35            # seconds the feet slip after the gust, same rule as after a hard hit (0.7 there)
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
 DOWNWASH_DUST_INTERVAL = 0.033    # ~30Hz spawn rate for continuous stream
@@ -24588,11 +24589,12 @@ def _wind_push(b, x0, z0, strength, dt, params):
     it clears the spot without throwing anyone, and holds back whoever walks in. Heavy ones move less, the feet hold against it.
     It blows along the ground, below the one that comes back: that one falls and steers like any beetle in the air (user 2026-12-27:
     no pin, no slam, landing on somebody is fine)."""
-    strength *= 1.0 - min(1.0, max(0.0, b.air_gap) / 10.0)
+    gust = strength > 1.0                    # (asked before the height counts: leaning half a voxel up decided between a full slide and none)
+    strength *= 1.0 - min(1.0, max(0.0, b.air_gap) / 5.0)
     if strength <= 0.0:
         return
     v = _placed_voxels(b, True)
-    w = np.maximum(0.0, 1.0 - np.hypot(v[:, 0] - x0, v[:, 2] - z0) / SPAWN_WIND_REACH)
+    w = np.clip((1.0 - np.hypot(v[:, 0] - x0, v[:, 2] - z0) / SPAWN_WIND_REACH) / (1.0 - SPAWN_WIND_EVEN), 0.0, 1.0)
     caught = float(w.mean())                 # over the whole body: a horn tip in the middle catches only what a horn tip can (it used to
     if caught <= 0.0:                        # be the nearest bit that counted: facing the spot = thrown 2 x as hard, user 2026-12-27)
         return
@@ -24603,10 +24605,8 @@ def _wind_push(b, x0, z0, strength, dt, params):
     l = math.hypot(dx, dz)
     dx, dz = dx / l, dz / l
     air = SPAWN_WIND[0] * strength * caught
-    push = SPAWN_WIND[1] * dt * (air - (b.vx * dx + b.vz * dz))
-    if air <= 0.0 or push <= 0.0:
-        return
-    up = min(push * SPAWN_WIND_LIFT[0], SPAWN_WIND_LIFT[1] * _hit_weight(b) * params["GRAVITY"] * dt)
+    push = max(0.0, SPAWN_WIND[1] * dt * (air - (b.vx * dx + b.vz * dz)))
+    up = min(SPAWN_WIND_LIFT[1], SPAWN_WIND_LIFT[0] * strength * caught) * _hit_weight(b) * params["GRAVITY"] * dt
     m = _ground_frame(b)
     uy = _out_of(m, 0.0, _body_spread(b)[1], 0.0)[1]
     q = _hit_side(b, _hit_weight(b), x, b.y + uy, z, 0.0, m)
@@ -24618,7 +24618,7 @@ def _wind_push(b, x0, z0, strength, dt, params):
     _add_tilt(b, m, turn, n * q[2] + r * q[3], r * q[2] - n * q[3])
     b.hit_rock, b.wind_frame = True, physics_frame    # leans until wind and weight balance, then comes back level like after a hit
     got = b.vx * dx + b.vz * dz
-    if strength > 1.0 and got > 6.0:         # the gust: blown off its feet, slides like after a hard hit (user 2026-12-27)
+    if gust and got > 6.0:         # the gust: blown off its feet, slides like after a hard hit (user 2026-12-27)
         live = getattr(b, 'knockback_timer', 0.0) > 0.0
         b.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), got, getattr(b, 'knockback_cap_hit', 0.0) if live else 0.0)
         b.knockback_timer = max(getattr(b, 'knockback_timer', 0.0), SPAWN_WIND_SLIP)
@@ -35156,8 +35156,7 @@ try:
                 dz_o = ob.z - downwash_z[slot]
                 dist_o = math.sqrt(dx_o * dx_o + dz_o * dz_o)
                 if _new_hits_on():
-                    # (one that just came back itself does not feel it: in the air it has no grip and was blown off the board, user 2026-12-27)
-                    if ob.active and not ob.is_falling and not hovering[other] and spawn_immunity[other] <= 0.0:
+                    if ob.active and not ob.is_falling and not hovering[other]:
                         _wind_push(ob, downwash_x[slot], downwash_z[slot], strength, PHYSICS_TIMESTEP, physics_params)
                     continue
                 if ob.active and not ob.is_falling and dist_o < DOWNWASH_RADIUS:
