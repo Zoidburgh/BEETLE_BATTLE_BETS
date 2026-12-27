@@ -3790,8 +3790,13 @@ class Beetle:
             # new hit rule: feet that slip after a real hit (KNOCK SLIDE) or hang in the air cannot
             # stop the spin either; the normal grip ate 35% of it per step
             self.angular_velocity *= physics_params.get("NEW_TURN_SLIP", 0.99)
+        elif getattr(self, 'drop_slide', 0.0) > 0.0:
+            # venom / bombardier drops push the feet along: they hold a turn just as they hold that slide. With the full turning
+            # grip (35% per step) each drop needed a huge kick: top spin at once, then a dead stop (user 2026-12-27: too sudden)
+            self.angular_velocity *= FRICTION
         else:
             self.angular_velocity *= ANGULAR_FRICTION
+        self.drop_slide = max(0.0, getattr(self, 'drop_slide', 0.0) - dt)
 
         # Apply angular friction (pitch/roll) - different damping based on ground contact
         if self.horn_type == "ball":
@@ -5721,8 +5726,8 @@ def _tip_away(b, dir_x, dir_z, tip, k):
 
 
 # One drop that hits, new hit rule: speed it gives a rhino (along the shot, up), then how much more it tips / turns than a plain push there
-VENOM_DROP = (1.8, 2.25, 8.0, 13.0)   # (+50% user 2026-12-27)
-SPRAY_DROP = (2.4, 3.8, 0.1, 2.0)
+VENOM_DROP = (1.8, 2.25, 8.0, 3.3)   # (+50% user 2026-12-27)
+SPRAY_DROP = (2.4, 3.8, 0.1, 0.5)
 
 
 def _drop_hit(b, x, y, z, dir_x, dir_z, venom, params):
@@ -5744,6 +5749,7 @@ def _drop_hit(b, x, y, z, dir_x, dir_z, venom, params):
     k = tip * params.get("VENOM_TIP", 1.0)
     _add_tilt(b, m, w * spin, (n * q[2] + r * q[3]) * k, (r * q[2] - n * q[3]) * k)
     b.hit_rock = True                    # rocks back level like after a horn hit
+    b.drop_slide = VENOM_STAGGER_TIME    # (feet slide: see the turning grip in update_physics)
     # (no venom_stagger_timer: it raises the tilting speed limit, which brought the jerk back)
     live = getattr(b, 'knockback_timer', 0.0)
     b.knockback_cap_hit = max(cap, getattr(b, 'knockback_cap_hit', 0.0) if live > 0.0 else 0.0)

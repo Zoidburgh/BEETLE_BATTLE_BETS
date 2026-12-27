@@ -27,6 +27,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] Venom / bombardier smooth (user 2026-12-27: jerky on hit), confirm in play: with HIT SYSTEM on each drop is a small real push (`_drop_hit`, numbers VENOM_DROP / SPRAY_DROP), so the
       burst builds up. Weight counts now: a hercules tips far less from venom than a rhino (it was equal). Drops landing on the ground still use the old splash push (already smooth).
       `spray_feel_check.py`.
+- [ ] VENOM SPIN smoother (user 2026-12-27: still too sudden), confirm in play: while drops hit (+0.4 s) the feet hold a turn only as hard as they hold the slide (`drop_slide`, 12% per
+      step instead of 35%), and the drops' extra spin went from 13 x to 3.3 x (bombardier 2 x to 0.5 x). `venom_spin_check.py`.
 - [ ] Venom +50% (user 2026-12-27) and no more "too fresh to hit" rule for shots on beetles (19% of venom flew through a thin part point blank, now 0): confirm in play. `shot_hits_check.py`.
 - [ ] Shots on a BALL are on the ball's new hit math (2026-12-27), confirm in play: a drop has a little weight and its own speed and splats on the round surface (`_drop_on_ball`,
       weight from VENOM_DROP / SPRAY_DROP; splash = the same drops, weaker). Before: one venom drop = +39 speed, any weight, any spot, from 2 voxels away. `shot_ball_check.py`.
