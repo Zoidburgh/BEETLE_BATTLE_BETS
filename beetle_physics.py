@@ -3273,6 +3273,9 @@ GEYSER_FLING_UP = 101.2       # upward fling, fully in the water (55 -> 110 -> 8
 GEYSER_FLING_IN = 64.8        # fling back toward solid floor, fully in (24 -> 48 -> 72 -> 64.8: -10%, user 2026-12-21)
 GEYSER_FLING_TIP = 18.0       # one-shot tip on the wet end (partial dips: a horn over the hole) (9 -> 18)
 GEYSER_FLING_SPIN = 4.0       # rad/s tip on EVERY fling: the geyser side lifts -> ~45 deg as you fly back
+# New rule (HIT / BALL SYSTEM 1), instead of the four above + righting, tumble and late-power numbers: the jet is real water
+GEYSER_WATER = (80.0, 70.0)   # how fast the water goes: up / toward the board (or out to the side it is on, from a hole)
+WATER_GRIP = 35.0             # like AIR_GRIP: how fast water takes a rhino along (water is heavier than air)
 GEYSER_FULL_FRAC = 0.5        # (legacy; wetness is now measured by footprint, below)
 GEYSER_FULL_CELLS = 35.0      # outline cells (top-down) in the column that count as a FULL fling
 GEYSER_TIP_REF_LEVER = 10.0   # the wet-end kick uses only the DIRECTION of the wet part, at the strength
@@ -6922,6 +6925,57 @@ def _geyser_top(te):
     return GEYSER_HEIGHT      # no retract (user): the jet DISSIPATES at full height instead
 
 
+_geyser_flow_cache = {}
+
+
+def _geyser_flow(gi, gx, gz):
+    """Which way the water of this geyser spills, per cell around it: toward the nearest floor thick enough to land on, and over such
+    floor straight out from the middle. Off an edge all of it goes to the board, from a hole each side goes to its own rim."""
+    have = _geyser_flow_cache.get(gi)
+    if have is not None and have[0] is _geyser_solid_pts and have[1] == (gx, gz):
+        return have[2]
+    n = int(GEYSER_PUSH_RADIUS) + 2
+    i, k = np.meshgrid(np.arange(-n, n + 1), np.arange(-n, n + 1), indexing='ij')
+    out = np.stack((i, k), axis=-1).astype(float)
+    if _geyser_solid_pts is not None and len(_geyser_solid_pts):
+        near = _geyser_solid_pts[np.hypot(_geyser_solid_pts[:, 0] - gx, _geyser_solid_pts[:, 1] - gz) < 40.0]
+        if len(near):
+            to = near[None, None] - (out + (gx, gz))[:, :, None]
+            d = (to ** 2).sum(-1)
+            to = np.take_along_axis(to, d.argmin(-1)[:, :, None, None], axis=2)[:, :, 0]
+            out = np.where(d.min(-1)[:, :, None] > 1.0, to, out)
+    out /= np.maximum(np.hypot(out[..., 0], out[..., 1]), 0.5)[..., None]
+    _geyser_flow_cache[gi] = (_geyser_solid_pts, (gx, gz), out)
+    return out
+
+
+def geyser_water(gi, gx, gz, top, strength, dt, params):
+    """New rule: the jet is water shooting up and spilling toward the board. It carries whatever is in it: only the part that is in it,
+    so a horn over the hole gets kicked up and a falling beetle is mostly thrown back. Nothing turns anyone upright."""
+    flow = _geyser_flow(gi, gx, gz)
+    n = len(flow) // 2
+    up, over = GEYSER_WATER
+
+    def water(p):
+        i = np.clip(np.rint(p[:, 0] - gx).astype(int) + n, 0, 2 * n)
+        k = np.clip(np.rint(p[:, 2] - gz).astype(int) + n, 0, 2 * n)
+        side = flow[i, k] * over
+        wet = (np.hypot(p[:, 0] - gx, p[:, 2] - gz) < GEYSER_PUSH_RADIUS) & (p[:, 1] < top) & (p[:, 1] > GEYSER_BOTTOM)
+        return np.stack((side[:, 0], np.full(len(p), up), side[:, 1]), axis=1), wet * strength
+    for t in _air_targets():
+        if not _new_rule_for(t) or math.hypot(t.x - gx, t.z - gz) > GEYSER_PUSH_RADIUS + 20.0 or (t.is_falling and t.y < GEYSER_SAVE_DEPTH):
+            continue
+        if not _air_push(t, water, dt, params, WATER_GRIP):
+            continue
+        if t.horn_type != "ball" and t.vy > 0.0 and t.y < 0.0:      # on its way back up: the fall is over (book-keeping, see GEYSER_SAVE_GRACE)
+            s = _slot_of(t)
+            geyser_save_t[s] = GEYSER_SAVE_GRACE
+            edge_lip_time[s] = 0.0
+            if t.is_falling:
+                t.is_falling = False
+                geyser_diag['saves'] += 1
+
+
 def geyser_step(fx_frame):
     """Per physics step: column physics for erupting geysers; once per frame
     (fx_frame) the visuals for all of them in ONE launch."""
@@ -6972,11 +7026,13 @@ def geyser_step(fx_frame):
             _geyser_hit[gi] = hit
         if targets is None:
             targets = hazard_targets()
+        if val >= GEYSER_FLING_DELAY:
+            geyser_water(gi, gx, gz, top, 1.0 - _fade, PHYSICS_TIMESTEP, physics_params)
         # beetles: voxel-exact scan, only if one is anywhere near the column
         near = False
         for s in range(active_player_count):
             b = beetles[s]
-            if b.active and (b.x - gx) ** 2 + (b.z - gz) ** 2 < (GEYSER_PUSH_RADIUS + 30.0) ** 2 \
+            if b.active and not _new_rule_for(b) and (b.x - gx) ** 2 + (b.z - gz) ** 2 < (GEYSER_PUSH_RADIUS + 30.0) ** 2 \
                     and b.y > GEYSER_BOTTOM - 4.0:
                 near = True
                 break
@@ -6988,7 +7044,7 @@ def geyser_step(fx_frame):
             for s in range(active_player_count):
                 b = beetles[s]
                 n = float(res[s, 0])   # float(): a float32 here turned the position float32 until respawn
-                if n < 1.0 or not b.active or id(b) in hit[1]:
+                if n < 1.0 or not b.active or id(b) in hit[1] or _new_rule_for(b):
                     continue
                 if b.is_falling and b.y < GEYSER_SAVE_DEPTH:
                     continue   # past saving
@@ -7108,7 +7164,7 @@ def geyser_step(fx_frame):
                     geyser_diag['saves'] += 1
         # balls + bomb: center inside the column (stage launch: toward the far pad)
         for t in targets:
-            if t.horn_type != "ball" or not t.active:
+            if t.horn_type != "ball" or not t.active or _new_rule_for(t):
                 continue
             if (GEYSER_FLING_DELAY <= val < GEYSER_FLING_DELAY + GEYSER_FLING_WINDOW and id(t) not in hit[1]
                     and (t.x - gx) ** 2 + (t.z - gz) ** 2 < GEYSER_PUSH_RADIUS ** 2 and GEYSER_BOTTOM < t.y < GEYSER_HEIGHT):

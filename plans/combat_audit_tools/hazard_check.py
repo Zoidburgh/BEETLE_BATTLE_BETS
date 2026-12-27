@@ -1,5 +1,5 @@
 # HAZARDS on standing beetles, ball and bomb: runs the hazard blocks of the real main loop. BP_SRC=<source> to compare old / new. Run from repo root:
-#   python plans/combat_audit_tools/hazard_check.py sandstorm|tornado|laser|beam|comet [types]
+#   python plans/combat_audit_tools/hazard_check.py sandstorm|tornado|laser|beam|comet|geyser [types]
 import sys,os,re,textwrap,time as T0; ARGS=sys.argv[1:]; sys.argv=['x']
 exec(open('plans/combat_audit_tools/head_snap.py').read().split("def nose(")[0])
 class Off: active=False
@@ -51,7 +51,7 @@ def run(kind,secs,mk_,step,each=None,walk=None):
         N['tick_blast_waves'](DT); exec(B['shove'],N); ms=max(ms,(T0.perf_counter()-c)*1e3)
         a=0. if bl else math.degrees(math.acos(max(-1,min(1,math.cos(b.pitch)*math.cos(b.roll))))); sp=math.hypot(b.vx,b.vz); j=math.dist((b.vx,b.vy,b.vz),last); last=(b.vx,b.vy,b.vz)
         assert all(math.isfinite(q) for q in (b.x,b.y,b.z,b.vx,b.vy,b.vz,b.pitch,b.roll,b.rotation)),'NaN'
-        o['top']=max(o['top'],sp); o['high']=max(o['high'],b.air_gap); o['tilt']=max(o['tilt'],a); o['jump']=max(o['jump'],j); o['air']+=DT*(b.air_gap>1.2)
+        o['top']=max(o['top'],sp); o['high']=max(o['high'],b.air_gap if WHAT!='geyser' else 0.); o['tilt']=max(o['tilt'],a); o['jump']=max(o['jump'],j); o['air']+=DT*(b.air_gap>1.2)
         if each: each(k,b,o)
     o.update(moved=math.hypot(b.x-x0,b.z-z0),turn=math.degrees(b.rotation-r0),ms=ms); return o
 def show(lab,rs):
@@ -137,3 +137,41 @@ if WHAT=='beam':
         if k==0: ufo_on(2,-16.,0.,2.6); N['ufo_abduct_dir']=(1.,0.)
         return ['ufo']
     for n,m in THINGS: show(n,[run(WHAT,3.6,lambda z=z:m(1.,0.,z),step,each) for z in(0.,4.,8.)])
+
+if WHAT=='geyser':   # board = x < 20, geyser 6 off its edge at x 26. Falling / tipping over the lip itself is only roughly simulated here
+    LIP=20.; F=np.zeros((128,128),np.float32); F[int(LIP+64):]=-1000.; SO=np.array([(i-63.5,k-63.5) for i in range(int(LIP)+60) for k in range(4,124)],np.float32)
+    def solid(v): return v[:,0]<LIP
+    def floorstep(b):
+        v=N['_posed_voxels'](b)[1]+(b.x,math.floor(b.y),b.z); on=(v[:,0]<LIP)&(v[:,1]>-5.); low=v[on,1].min() if on.any() else 99.; b.no_floor_below=b.x>LIP
+        r=math.floor(b.y)-low; t=max(0.,r-getattr(b,'_fr',r)) if on.any() else 0.; b._fr=r; b.air_gap=max(0.,low-.5)
+        if low<.5 and b.x<=LIP+1: b.y+=min(.5-low,1.2+t); b.vy=max(b.vy,0.); b.on_ground=True
+        if b.airborne_h: b.airborne_h=b.air_gap>.8
+        elif b.air_gap>1.2: b.airborne_h=True
+        if b.y<-5. and not b.is_falling and N['geyser_save_t'][0]<=0.: b.is_falling=True
+        N['geyser_save_t'][0]-=DT
+    class Out:
+        def to_numpy(s): return Out.a
+    def scan(gx,gz,r,lo,hi):
+        Out.a=np.zeros((4,4))
+        for s_ in range(N['active_player_count']):
+            v=np.floor(N['_placed_voxels'](N['beetles'][s_])); w=(np.hypot(v[:,0]+.5-gx,v[:,2]+.5-gz)<=r)&(v[:,1]>=lo-33)&(v[:,1]<hi-33)
+            if w.any(): q=np.unique(v[w][:,[0,2]],axis=0)+.5; Out.a[s_]=(len(q),q[:,0].sum(),0,q[:,1].sum())
+    N.update(geyser_column_scan=scan,geyser_scan_out=Out(),floor_height_np=F,_geyser_floor_ref=F,_geyser_solid_pts=SO,geyser_spots=[(26.,0.,-1.,0.,False,None,0.)],geyser_mode=True,_geyser_ring_t=0.,_geyser_cycle_seen={},_geyser_fade_seen={},_geyser_hit={},geyser_diag=collections.defaultdict(int),geyser_save_t=[0.]*4,edge_lip_time=[0.]*4,physics_params=P)
+    B['geyser']=compile('geyser_step(False)','g','exec'); T0_=N['GEYSER_DORMANT']+N['GEYSER_BUILD']
+    def mkstep(w):
+        def step(k,b):
+            if k==0: N.update(geyser_time=T0_-w*DT,_geyser_hit={},_geyser_cycle_seen={}); N['geyser_save_t'][0]=0.; b.land=None
+            N['geyser_time']+=DT; return ['geyser']
+        return step
+    def each(k,b,o):
+        o['high']=max(o['high'],b.y-(5. if b.horn_type=='ball' else 1.)); o['x']=b.x; o['y']=b.y
+        if b.x<LIP and b.air_gap<1. and k>40: o['ok']=o.get('ok',0)or 1
+        o.setdefault('ok',0)
+    def at(m,r,x,y,z=0.,vy=0.,vx=0.,pit=0.):
+        def f():
+            b=m(r,x,z); b.y=y if b.horn_type!='ball' else y+4.; b.vy=vy; b.vx=vx; b.pitch=pit; b.on_ground=y>=1. and x<LIP; b.airborne_h=not b.on_ground; b.air_gap=0. if b.on_ground else 99.; b.no_floor_below=x>LIP; return b
+        return f
+    CASES=[('standing, horn over the water',lambda m:[at(m,0.,x,1.) for x in(8.,12.,16.)],6),('standing, rear over the water',lambda m:[at(m,3.14,x,1.) for x in(10.,13.,16.)],6),('tipping over the lip',lambda m:[at(m,0.,22.,0.,pit=-.6,vx=4.),at(m,3.14,22.,0.,pit=.6,vx=4.),at(m,1.57,22.,0.,vx=4.)],6),('falling in the water',lambda m:[at(m,r,x,-2.,z,-12.,2.,pit=.7) for r,x,z in((0.,25.,0.),(1.6,27.,3.),(3.1,24.,-3.),(4.7,30.,0.))],6)]
+    for lab,mk_,w in CASES:
+        print(lab)
+        for n,m in THINGS: show(n,[run(WHAT,2.2,f,mkstep(w),each) for f in mk_(m)])
