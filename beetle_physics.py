@@ -3091,8 +3091,8 @@ UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 450
 UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
 UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
 UFO_LASER_PRESS = 0.3            # coming down on top of somebody it presses with this share of that, the rest pushes sideways
-UFO_LASER_SPIN = 0.4             # so much of the turning that push would give
-UFO_LASER_BURST = (8.0, 73.0)   # new rule (HIT / BALL SYSTEM 1), instead of the forces here: the explosion: how far it reaches, speed it gives a rhino
+UFO_LASER_SPIN = 0.3             # so much of the turning that push would give
+UFO_LASER_BURST = (8.0, 97.5)   # new rule (HIT / BALL SYSTEM 1), instead of the forces here: the explosion: how far it reaches, speed it gives a rhino
 UFO_ABDUCT_CHANCE = 0.6          # Share of abductions: of every 5 attacks 3 are the beam and 2 the laser, see _ufo_beams (was 50/50)
 UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
 UFO_ABDUCT_LIFT = 350.0          # Tractor upward force (per-tick, / weight — heavies resist)
@@ -25150,15 +25150,15 @@ def _burst_shown(hazard):
     return hazard not in OLD_HAZARDS and (_new_hits_on() or _new_ball_on())
 
 
-def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=(0.0, 0.0), on_ball=0.4, sparks=1, tidy=0, look=None):
+def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=(0.0, 0.0), on_ball=0.4, sparks=1, tidy=0, look=None, by=None):
     """New rule: something explodes at (x, y, z), it was flying along flight (level). Everyone near gets ONE hit from it when the wave gets
-    there (_burst_step). shot: marks who got it (the laser stays on). rise: a big one on the floor is thrown back up by it, so much of
+    there (_burst_step). shot: marks who got it (the laser stays on): once per shot for each, by = who set this one off. rise: a big one on the floor is thrown back up by it, so much of
     the power on (beetles, balls), less and less up to 12 above it. sparks, tidy: its look, see spawn_burst. look: how far that goes (None = as far as it hits)."""
     floor = -1000.0
     if _floor_there(np.array([x]), np.array([z]))[0]:
         floor = float(terrain_sample(x, z)) if TERRAIN_ON else 0.0
     low = max(0.0, 1.0 - max(0.0, y - floor) / 12.0)
-    blast_waves.append(dict(burst=(x, y, z), reach=reach, power=power, hazard=hazard, shot=shot, flight=flight, t=0.0, got=set(),
+    blast_waves.append(dict(burst=(x, y, z), reach=reach, power=power, hazard=hazard, shot=shot, by=by, flight=flight, t=0.0, got=set(),
                             rise=(rise[0] * low, rise[1] * low), on_ball=on_ball))
     if _burst_shown(hazard):
         floor += RENDER_Y_OFFSET
@@ -25173,6 +25173,8 @@ def _burst_step(w, dt, params):
     for b in _air_targets():
         if id(b) in w['got'] or b.is_falling or not _new_rule_for(b, w['hazard']):
             continue
+        if w['shot'] is not None and getattr(b, 'ufo_zap_cycle', -1) == w['shot'] and b is not w['by']:
+            continue                                            # (the next one touched the beam: the first got all of it again)
         if math.dist((b.x, b.y, b.z), w['burst']) > w['reach'] + 30.0:
             continue
         skin = np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if b.horn_type == "ball" else _placed_voxels(b, True)
@@ -25228,7 +25230,9 @@ def _burst_hit(b, skin, d, spot, power, flight, params, rise=(0.0, 0.0), on_ball
     jx, jy, jz = _into(m, jx, jy, jz)
     q = _hit_side(b, weight, *at, 0.0, m)
     stands, slip = q[12], getattr(b, 'slip_timer', 0.0)
-    if stands:                                                  # its feet hold it back down at the floor: that tips it over (like in _air_push)
+    if beam:                                                    # it goes through the whole height of the body: the level push is at its middle,
+        q = q[:8] + (0.0,) + q[9:]                              # not up on the horn or tail. That threw some over their feet into the air, 3 times as far
+    elif stands:                                                # its feet hold it back down at the floor: that tips it over (like in _air_push)
         q = q[:8] + ((q[5] - float(skin[:, 1].min() - b.y)) * (1.0 - abs(up)),) + q[9:]      # (from on top it presses, that is no trip)
     _hit_apply(None, _on_its_feet(q), -jx, -jy, -jz, spin, tip, params, boost=(0.0, 0.0))
     if jy < 0.0:                                                # the feet on the other side come back up: the side that was hit stays down
@@ -25266,7 +25270,7 @@ def ufo_laser_hit(b, x, y, z, cycle):
     d = np.sqrt((skin[:, 0] - x) ** 2 + (skin[:, 1] - up) ** 2 + (skin[:, 2] - z) ** 2)
     near = np.exp(d.min() - d)
     laser_shot[0] = cycle
-    air_burst(x, float((near * up).sum() / near.sum()), z, *UFO_LASER_BURST, 'laser', cycle)
+    air_burst(x, float((near * up).sum() / near.sum()), z, *UFO_LASER_BURST, 'laser', cycle, by=b)
 
 
 laser_shot = [-1]   # the last shot that exploded already
