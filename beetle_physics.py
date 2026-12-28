@@ -18992,8 +18992,9 @@ def spawn_rotor_dust(mode: ti.i32, cx: ti.f32, cz: ti.f32, floor_y: ti.f32, midd
 
 @ti.kernel
 def stir_rotor_dust(mode: ti.i32, cx: ti.f32, cz: ti.f32, floor_y: ti.f32, middle: ti.f32, wide: ti.f32, high: ti.f32, roll: ti.f32,
-                    turn: ti.f32, left: ti.f32):
-    """One step of that roll: out along the floor, up at the rim, back in on top, and slowly around. Not all of it equally fast."""
+                    turn: ti.f32, dt: ti.f32, drain: ti.f32):
+    """One step of that roll: out along the floor, up at the rim, back in on top, and slowly around. Not all of it equally fast.
+    Each bit gets smaller and smaller in its last half second, down to nothing. drain: so much faster than normal it runs out."""
     for idx in range(ti.min(simulation.num_debris[None], simulation.MAX_DEBRIS_CHECK)):
         if simulation.debris_active[idx] == 1 and simulation.debris_vortex[idx] == mode:
             p = simulation.debris_pos[idx]
@@ -19008,7 +19009,11 @@ def stir_rotor_dust(mode: ti.i32, cx: ti.f32, cz: ti.f32, floor_y: ti.f32, middl
             a = ti.atan2(z, x) + turn * own
             x, z = cx + ti.cos(a) * r, cz + ti.sin(a) * r
             simulation.debris_pos[idx] = ti.math.vec3(x, _dust_floor(x, z, floor_y) + ti.max(0.0, high * (1.0 + v)), z)
-            simulation.debris_lifetime[idx] = ti.min(simulation.debris_lifetime[idx], left)
+            was = simulation.debris_lifetime[idx]
+            now = ti.max(0.0, was - dt * drain)
+            simulation.debris_lifetime[idx] = now
+            if now < 0.5:
+                simulation.debris_radius[idx] = ti.max(0.011, simulation.debris_radius[idx] * ti.max(0.0, now - dt) / ti.max(1e-4, ti.min(was, 0.5)))
 
 
 @ti.kernel
@@ -25334,7 +25339,7 @@ def _spawn_air_step(slot, dt):
         return min(1.0, w[0] / SPAWN_WIND_LEAD)                    # (builds up, full when it is let go)
     if w[1] is None:
         if not b.active or b.is_falling:
-            downwash_active[slot] = False
+            w[1] = 0.0                                              # (gone over the edge: no puff, the dust thins out)
             return 0.0
         downwash_x[slot], downwash_z[slot] = b.x, b.z
         if not b.on_ground and b.vy <= w[2]:                        # (falling only gets faster until something holds it)
@@ -25343,7 +25348,7 @@ def _spawn_air_step(slot, dt):
         w[1] = SPAWN_AIR_PUFF[1]
     w[1] -= dt
     if w[1] <= 0.0:
-        downwash_active[slot] = False
+        downwash_active[slot] = w[1] > SPAWN_AIR_PUFF[1] - ROTOR_DUST_OUT        # (no push any more, but its dust still floats)
         return 0.0
     return SPAWN_AIR_PUFF[0] * w[1] / SPAWN_AIR_PUFF[1]
 
@@ -25355,9 +25360,10 @@ def _spawn_air_top(slot):
     return beetles[slot].y
 
 
-ROTOR_DUST = (7.0, 6.0, 5.8)      # the dust it whips up rolls in a ring: that far from the middle, so wide to each side of that, half as high as it gets
+ROTOR_DUST = (7.0, 6.0, 4.5)      # the dust it whips up rolls in a ring: that far from the middle, so wide to each side of that, half as high as it gets
 ROTOR_DUST_MOVE = (4.0, 1.2, 0.95)  # it rolls over so fast, runs around so fast (radians per second), each bit is gone after so many seconds
-ROTOR_DUST_MANY = 850.0            # so many bits per second at full strength
+ROTOR_DUST_MANY = 450.0            # so many bits per second at full strength
+ROTOR_DUST_OUT = 0.6               # seconds after touchdown until the last of it has thinned out
 
 
 def _spawn_air_show(slot, strength, dt):
@@ -25369,21 +25375,22 @@ def _spawn_air_show(slot, strength, dt):
     floor = RENDER_Y_OFFSET + 0.6 + _spawn_ground(x, z)
     middle, wide, high = ROTOR_DUST
     roll, turn, life = ROTOR_DUST_MOVE
-    full = min(1.0, strength)
-    many, left = ROTOR_DUST_MANY * dt * full, 10.0
-    if w[1] is not None:
-        left = w[1] + 0.1
-        middle *= 1.0 + (SPAWN_AIR_PUFF[0] - 1.0) * (1.0 - (w[1] / SPAWN_AIR_PUFF[1]) ** 2)
-        roll *= 1.5
-        many = 0.0 if w[3] < 0.0 else 160.0
-        w[3] = -1.0 if w[3] < 0.0 or many else w[3]
+    full = min(1.0, strength) if w[1] is None else 1.0
+    many, drain = ROTOR_DUST_MANY * dt * full, 0.0
+    if w[1] is not None:                                     # touched down: it rolls out calmer and calmer and thins out bit by bit
+        past = min(1.0, (SPAWN_AIR_PUFF[1] - w[1]) / ROTOR_DUST_OUT)
+        middle *= 1.0 + (SPAWN_AIR_PUFF[0] - 1.0) * (1.0 - (1.0 - past) ** 2)
+        roll *= 1.3 - past
+        drain = life / ROTOR_DUST_OUT - 1.0
+        many = 0.0 if w[3] < 0.0 or strength <= 0.0 else 90.0
+        w[3] = -1.0
     else:
         middle *= 0.6 + 0.4 * full
         high *= 0.35 + 0.65 * full                           # (low at first, it billows up as the air gets stronger)
         w[3] += many
         many = int(w[3])
         w[3] -= many
-    stir_rotor_dust(10 + slot, x, z, floor, middle, wide, high, roll * (0.5 + 0.5 * full) * dt, turn * dt, left)
+    stir_rotor_dust(10 + slot, x, z, floor, middle, wide, high, roll * (0.5 + 0.5 * full) * dt, turn * dt, dt, drain)
     if many >= 1:
         spawn_rotor_dust(10 + slot, x, z, floor, middle, wide, high, int(many), life)
 
@@ -31749,7 +31756,7 @@ boot_mark("  P2g geometry upload kernels x4")
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
 spawn_rotor_dust(10, 0.0, 0.0, -100.0, 7.0, 6.0, 3.0, 1, 0.3)
-stir_rotor_dust(10, 0.0, 0.0, -100.0, 7.0, 6.0, 3.0, 0.0, 0.0, 0.1)
+stir_rotor_dust(10, 0.0, 0.0, -100.0, 7.0, 6.0, 3.0, 0.0, 0.0, 0.01, 0.0)
 spawn_tornado_dust(0.0, -100.0, 0.0)
 spawn_tornado_ground_dust(0.0, -100.0, 0.0, -1.0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 0, 0.62, 0.2, 1.0, 0.0, 0.0)
@@ -35979,6 +35986,7 @@ try:
                 _wind_now = _spawn_air_step(slot, PHYSICS_TIMESTEP)
                 if _wind_now > 0.0:
                     _spawn_air_push(slot, _wind_now, PHYSICS_TIMESTEP, physics_params)
+                if downwash_active[slot]:
                     _spawn_air_show(slot, _wind_now, PHYSICS_TIMESTEP)
                 continue
             if downwash_fade_timer[slot] > 0:
