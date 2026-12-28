@@ -6427,28 +6427,25 @@ chain_spawn_timer = 0.0
 mine_pulse_phase = 0.0
 mine_fuse_timer = 0.0
 _mine_next_chain = 1     # chain ids (0 = a single mine)
-mine_hit_flag = ti.field(ti.i32, shape=())
+mine_hit_flag = ti.field(ti.i32, shape=())    # (unused: take it out together with the next field change, that rebuilds every kernel)
 
 
-@ti.kernel
-def check_mine_contact(gx: ti.i32, gy: ti.i32, gz: ti.i32):
-    """True voxel-contact trigger: scan the mine's immediate neighborhood
-    (3 wide x 4 tall x 3 deep, excluding its own cell) for ANY beetle voxel or
-    ball/bomb voxel. Launched only when a Python precheck says something is
-    close, so idle mines cost nothing."""
-    mine_hit_flag[None] = 0
-    # Scan covers the 3x3 pad + one cell beyond on every side, floor to leg
-    # height — walking legs clip the trigger zone (center-only scan demanded
-    # the BODY be directly over the mine)
-    for dx, dy, dz in ti.ndrange((-2, 3), (-1, 4), (-2, 3)):
-        x = gx + dx
-        y = gy + dy
-        z = gz + dz
-        if 0 <= x < simulation.n_grid and 0 <= y < simulation.n_grid and 0 <= z < simulation.n_grid:
-            vt = simulation.voxel_type[x, y, z]
-            if vt != simulation.MINE and vt != simulation.MINE_CORE:
-                if simulation.is_beetle_voxel(vt) == 1 or simulation.is_ball_voxel(vt) == 1:
-                    mine_hit_flag[None] = 1
+def _touches_mine(t, m):
+    """True = a drawn voxel of t (horn, legs, tail, body; ball and bomb: their round surface) touches a voxel of mine m. Half a voxel
+    of room: so far the drawing can be off when it puts them on whole voxels."""
+    x, y, z = m['gx'] - 64.0, m['gy'] - RENDER_Y_OFFSET, m['gz'] - 64.0
+    if abs(t.x - x) > 30.0 or abs(t.y - y) > 30.0 or abs(t.z - z) > 30.0:
+        return False
+    cells = _mine_cells + (x, y, z)
+    if t.horn_type == "ball":
+        gap = np.maximum(np.abs(cells - (t.x, t.y, t.z)) - 0.5, 0.0)
+        return bool((gap ** 2).sum(1).min() < (t.radius + 0.5) ** 2)
+    v = _placed_voxels(t, True)
+    v = v[(np.abs(v - (x, y + 1.0, z)) < 2.5).all(1)]           # (the mine is 3 wide, 3 high)
+    return bool(len(v)) and bool((np.abs(v[:, None] - cells[None]) < 1.5).all(2).any())
+
+
+_mine_cells = np.array([c[:3] for c in MINE_SHAPE], dtype=float)
 
 
 # BOMB BLAST WAVE (2026-12-19): the push used to land on everyone in the
@@ -31630,7 +31627,6 @@ spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 0, 0.62, 0.2, 1.
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 1, 0.62, 0.2, 1.0, 0.0, 0.0)
 spawn_bomb_blast(0.0, -100.0, 0.0, 32.0)
 expire_buoyant_debris()
-check_mine_contact(64, 2, 64)  # Warm the landmine contact kernel (read-only scan)
 renderer.copy_voxels_to_small(0)  # Warm the particle small-tier copy kernel
 spawn_sandstorm_dust(1.0, 0.0, 1.0, 0.0, 1)
 boot_mark("  P2h downwash/tornado/portal/bomb/mine/sandstorm")
@@ -37154,50 +37150,18 @@ try:
                     continue
                 if _m['age'] < MINE_ARM_DELAY:
                     continue  # Still materializing: can't trigger
-                # Cheap Python proximity precheck; the true VOXEL-CONTACT
-                # kernel only launches when something is within 8 units.
-                # Grounded beetles ALSO get an analytic footprint check: their
-                # planted legs can't stamp into mine-owned cells (the overwrite
-                # guard blocks them), so legs standing on the pad were invisible
-                # to the voxel scan — stance circle touching the pad = boom
-                _near = False
-                _stepped = False
-                for _t in hazard_targets():
-                    if _t.active and not _t.is_falling:
-                        _md2 = (_t.x - _m['x']) ** 2 + (_t.z - _m['z']) ** 2
-                        if _md2 < 110.0:
-                            if _md2 < 64.0:
-                                _near = True
-                            if _t.horn_type != "ball" and _t.y < 4.0:
-                                # CAPSULE footprint along the body axis: the
-                                # beetle is ~11 long, so a pivot (A/D) sweeps
-                                # its nose/rear over mines its CENTER never
-                                # nears — the old center-circle missed those
-                                _ffx = math.cos(_t.rotation)
-                                _ffz = math.sin(_t.rotation)
-                                _ppx = _m['x'] - _t.x
-                                _ppz = _m['z'] - _t.z
-                                _tpj = max(-5.5, min(5.5, _ppx * _ffx + _ppz * _ffz))
-                                _sd2 = ((_ppx - _ffx * _tpj) ** 2
-                                        + (_ppz - _ffz * _tpj) ** 2)
-                                if _sd2 < 12.25:  # Within 3.5 of the body axis
-                                    _stepped = True
-                                    break
-                if _stepped:
+                _here = [_t for _t in _air_targets() if not _t.is_falling]
+                if any(_touches_mine(_t, _m) for _t in _here):
                     _mine_boom.append(_m)
-                elif _near:
-                    check_mine_contact(_m['gx'], _m['gy'], _m['gz'])
-                    if mine_hit_flag[None] == 1:
-                        _mine_boom.append(_m)
-                    else:
-                        # NERVOUS: something's close — the eye crackles red
-                        # sparks as a fairness tell (precheck already paid for)
-                        _m['spark_t'] = _m.get('spark_t', 0.0) + PHYSICS_TIMESTEP
-                        if _m['spark_t'] >= MINE_SPARK_INTERVAL:
-                            _m['spark_t'] = 0.0
-                            spawn_portal_ring(_m['x'], float(_m['gy'] + 1), _m['z'],
-                                              0.0, 1.0, 0.0, random.uniform(0.0, 6.28),
-                                              0.6, 3, 1, 1.0, 0.15, 0.08, 0.0, 0.0)
+                elif any((_t.x - _m['x']) ** 2 + (_t.z - _m['z']) ** 2 < 64.0 for _t in _here):
+                    # NERVOUS: something's close — the eye crackles red
+                    # sparks as a fairness tell
+                    _m['spark_t'] = _m.get('spark_t', 0.0) + PHYSICS_TIMESTEP
+                    if _m['spark_t'] >= MINE_SPARK_INTERVAL:
+                        _m['spark_t'] = 0.0
+                        spawn_portal_ring(_m['x'], float(_m['gy'] + 1), _m['z'],
+                                          0.0, 1.0, 0.0, random.uniform(0.0, 6.28),
+                                          0.6, 3, 1, 1.0, 0.15, 0.08, 0.0, 0.0)
             _t_hzm = time.perf_counter()
             for _m in _mine_boom:
                 if not _m.get('dead'):
