@@ -3030,7 +3030,7 @@ DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
 # New hit system: the cushion of air under a beetle that comes back. It clears the spot, it is not a weapon.
-SPAWN_AIR = (28.5, 15.0, 18.0)    # how fast it streams away (NOTHING it pushes gets faster than that), how far out: at the start, at full strength
+SPAWN_AIR = (38.0, 15.0, 18.0)    # how fast it streams away (NOTHING it pushes gets faster than that), how far out: at the start, at full strength
 SPAWN_AIR_GRIP = 30.0             # how fast it takes a rhino along (per second; AIR_GRIP is this for the weather)
 SPAWN_AIR_PUFF = (1.3, 0.25)      # the last puff, when the beetle touches down and squeezes it out: so much faster and farther, over after so many seconds
 SPAWN_WIND_LEAD = 1.2             # it starts this long before the beetle is let go (user 2026-12-27)
