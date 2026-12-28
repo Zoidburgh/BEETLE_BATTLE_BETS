@@ -21842,10 +21842,13 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
             j = j * times + one // 250
             step = j % 3
             if tidy == 1 and 96 <= i < 156:                     # fire: the inner step burns longest
-                far = reach * (0.86 - 0.2 * ti.cast(step, ti.f32))
+                far = reach * (0.94 - 0.13 * ti.cast(step, ti.f32))
                 life = 0.26 + 0.07 * ti.cast(step, ti.f32)
             elif tidy == 1 and i >= 190:                        # smoke: starts inside, nothing runs ahead of the shell
                 start *= 0.35
+                far = reach * 1.12                              # (the air slows it: it gets to about 0.9 and 0.65)
+                if i < 220:
+                    far = reach * 0.8
             elif tidy == 1 and 156 <= i < 190:                  # the second shell, close behind the first
                 far = reach * 0.93
                 life = far / wave * 1.25
