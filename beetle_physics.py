@@ -26093,7 +26093,8 @@ def _ball_on_ground(ball, nx, ny, nz, params):
         t = slide * (-min(grip * push, size / 3.5) / size)
         v = v + t
         w = w - _cross(n, t) * (2.5 / r)
-    v, w = _roll_drag(ball, v, w, n, push, params)
+    # (only what stays down rolls: a ball that bounces off again is gone at once. With the whole push two bounces ate all its level speed)
+    v, w = _roll_drag(ball, v, w, n, closing - back / max(bounce, 1e-6), params)
     ball.vx, ball.vy, ball.vz = (float(q) for q in v)
     _set_ball_spin(ball, w)
     if back > 0.0:
