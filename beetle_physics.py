@@ -6468,7 +6468,8 @@ def check_mine_contact(gx: ti.i32, gy: ti.i32, gz: ti.i32):
 # the expanding front reaches its CURRENT distance (front = radius x
 # t / BOMB_WAVE_TIME, matching spawn_bomb_blast's leading particles).
 BOMB_WAVE_TIME = 0.3
-BOMB_BURST = (32.4, 136.0)      # new rule, instead of the numbers above: how far it reaches (+ BURST_TOUCH), speed it gives a rhino
+BOMB_BURST = (24.0, 136.0)      # new rule, instead of the numbers above: how far it reaches (+ BURST_TOUCH), speed it gives a rhino
+BOMB_BURST_LOOK = 38.4          # how far its explosion is drawn: the thin outer edge goes past the hit
 BOMB_BURST_RISE = (0.18, 0.75)  # so much of that the floor throws back up when it explodes on it: beetles, balls
 BOMB_BURST_BALL = 0.27          # a ball gets this share of what a beetle gets (comet: 0.4)
 MINE_WAVE_TIME = 0.12   # mines: small blast, you're usually on top -> snappy wave
@@ -7518,7 +7519,7 @@ def explode_bomb():
                      BOMB_BLAST_TIP, BOMB_SHOVE_FORCE, edge_floor=BOMB_EDGE_FLOOR, new='bomb')
     # (from its underside: that is what lies on the floor or on somebody. From its middle, 5 up, it pressed everyone's legs down)
     air_burst(bx, by - bomb_ball.radius, bz, *BOMB_BURST, 'bomb', flight=(bomb_ball.vx, bomb_ball.vz),
-              rise=BOMB_BURST_RISE, on_ball=BOMB_BURST_BALL, sparks=2, tidy=1)
+              rise=BOMB_BURST_RISE, on_ball=BOMB_BURST_BALL, sparks=2, tidy=1, look=BOMB_BURST_LOOK)
     # The bomb's blast sets off mines in range (staggered chain) — and mines
     # launch the bomb right back WITHOUT touching its fuse (user call: the
     # bomb should fly from a mine, still burning, never skip to detonation)
@@ -25100,10 +25101,10 @@ def _burst_shown(hazard):
     return hazard not in OLD_HAZARDS and (_new_hits_on() or _new_ball_on())
 
 
-def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=(0.0, 0.0), on_ball=0.4, sparks=1, tidy=0):
+def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=(0.0, 0.0), on_ball=0.4, sparks=1, tidy=0, look=None):
     """New rule: something explodes at (x, y, z), it was flying along flight (level). Everyone near gets ONE hit from it when the wave gets
     there (_burst_step). shot: marks who got it (the laser stays on). rise: a big one on the floor is thrown back up by it, so much of
-    the power on (beetles, balls), less and less up to 12 above it. sparks, tidy: its look, see spawn_burst."""
+    the power on (beetles, balls), less and less up to 12 above it. sparks, tidy: its look, see spawn_burst. look: how far that goes (None = as far as it hits)."""
     floor = -1000.0
     if _floor_there(np.array([x]), np.array([z]))[0]:
         floor = float(terrain_sample(x, z)) if TERRAIN_ON else 0.0
@@ -25112,9 +25113,9 @@ def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=
                             rise=(rise[0] * low, rise[1] * low), on_ball=on_ball))
     if _burst_shown(hazard):
         floor += RENDER_Y_OFFSET
-        spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks, tidy)
+        spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, look or reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks, tidy)
         if tidy:
-            start_smoke_swirl(x, y + RENDER_Y_OFFSET, z, floor, reach + BURST_TOUCH)
+            start_smoke_swirl(x, y + RENDER_Y_OFFSET, z, floor, look or reach + BURST_TOUCH)
 
 
 def _burst_step(w, dt, params):
