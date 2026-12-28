@@ -25355,9 +25355,9 @@ def _spawn_air_top(slot):
     return beetles[slot].y
 
 
-ROTOR_DUST = (7.0, 6.0, 3.2)      # the dust it whips up rolls in a ring: that far from the middle, so wide to each side of that, half as high as it gets
-ROTOR_DUST_MOVE = (4.0, 1.2, 0.8)  # it rolls over so fast, runs around so fast (radians per second), each bit is gone after so many seconds
-ROTOR_DUST_MANY = 700.0            # so many bits per second at full strength
+ROTOR_DUST = (7.0, 6.0, 5.8)      # the dust it whips up rolls in a ring: that far from the middle, so wide to each side of that, half as high as it gets
+ROTOR_DUST_MOVE = (4.0, 1.2, 0.95)  # it rolls over so fast, runs around so fast (radians per second), each bit is gone after so many seconds
+ROTOR_DUST_MANY = 850.0            # so many bits per second at full strength
 
 
 def _spawn_air_show(slot, strength, dt):
@@ -25379,6 +25379,7 @@ def _spawn_air_show(slot, strength, dt):
         w[3] = -1.0 if w[3] < 0.0 or many else w[3]
     else:
         middle *= 0.6 + 0.4 * full
+        high *= 0.35 + 0.65 * full                           # (low at first, it billows up as the air gets stronger)
         w[3] += many
         many = int(w[3])
         w[3] -= many
