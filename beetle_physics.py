@@ -21769,26 +21769,35 @@ def spawn_fuse_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32,
 def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f32, wave: ti.f32, turn: ti.f32,
                 r: ti.f32, g: ti.f32, b: ti.f32):
     """An air_burst as you see it: a ball of sparks from the spot, evenly in ALL directions. The bright shell is the wave that hits:
-    same speed, same reach. Fire fills the ball behind it, a little smoke is gone about when the feet grip again. Nothing goes through
+    same speed, same reach. Behind it fire fills the ball, embers fly on and two layers of smoke drift out and fade. Nothing goes through
     the floor: right at it the lower half goes up instead, higher up it stops there (no floor below: floor_y far down)."""
-    for i in range(170):
+    for i in range(250):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1
             ti.atomic_add(simulation.debris_active_count[None], 1)
-            n, j = 96, i                                        # 96 shell, 48 fire, 26 smoke: each spread evenly over the ball
+            n, j = 96, i                                        # 96 shell, 60 fire, 34 embers, 30 + 30 smoke: each spread evenly over the ball
             far = reach * (0.94 + ti.random() * 0.12)
             life = far / wave
             start = 0.0
-            if i >= 144:
-                n, j = 26, i - 144
-                start = reach * (0.15 + ti.random() * 0.4)
-                far = start + reach * 0.2
-                life = 0.25 + ti.random() * 0.2
+            if i >= 220:                                        # outer smoke: thrown out by the wave
+                n, j = 30, i - 220
+                start = reach * (0.4 + ti.random() * 0.2)
+                far = start + reach * (0.35 + ti.random() * 0.2)
+                life = 0.5 + ti.random() * 0.35
+            elif i >= 190:                                      # inner smoke: hangs where it exploded
+                n, j = 30, i - 190
+                start = reach * (0.08 + ti.random() * 0.22)
+                far = start + reach * (0.15 + ti.random() * 0.2)
+                life = 0.6 + ti.random() * 0.4
+            elif i >= 156:                                      # embers
+                n, j = 34, i - 156
+                far = reach * (0.6 + ti.random() * 0.5)
+                life = 0.35 + ti.random() * 0.35
             elif i >= 96:
-                n, j = 48, i - 96
+                n, j = 60, i - 96
                 far = reach * (0.35 + ti.random() * 0.45)
-                life = 0.14 + ti.random() * 0.12
+                life = 0.2 + ti.random() * 0.2
             dy = 1.0 - (2.0 * ti.cast(j, ti.f32) + 1.0) / ti.cast(n, ti.f32)
             flat = ti.sqrt(ti.max(0.0, 1.0 - dy * dy))
             ang = ti.cast(j, ti.f32) * 2.39996 + turn
@@ -21800,7 +21809,10 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
                 else:
                     stop = high / -dy
                     start = ti.min(start, stop * 0.7)
-                    life = (stop - start) / speed
+                    if i < 156:
+                        life = (stop - start) / speed
+                    else:
+                        speed = (stop - start) / life
             way = ti.math.vec3(ti.cos(ang) * flat, dy, ti.sin(ang) * flat)
             simulation.debris_pos[idx] = ti.math.vec3(cx, cy, cz) + way * start
             simulation.debris_vel[idx] = way * speed
@@ -21809,10 +21821,15 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
             size = 0.32 + ti.random() * 0.12
             glow = 1
             move = 4                                            # straight on: no gravity, no drag
-            if i >= 144:
-                col = ti.math.vec3(0.14, 0.14, 0.14) + ti.math.vec3(r, g, b) * 0.08
+            if i >= 190:
+                grey = 0.14 + ti.random() * 0.1
+                col = ti.math.vec3(grey, grey, grey * 1.05) + ti.math.vec3(r, g, b) * 0.05
+                size = 0.34 + ti.random() * 0.16
                 glow = 0
                 move = 3
+            elif i >= 156:
+                size = 0.22 + ti.random() * 0.1
+                move = 0                                        # they fall
             elif i < 96 and i % 2 == 0:
                 col = ti.math.vec3(0.6, 0.6, 0.6) + ti.math.vec3(r, g, b) * 0.4      # white hot
             simulation.debris_material[idx] = col
