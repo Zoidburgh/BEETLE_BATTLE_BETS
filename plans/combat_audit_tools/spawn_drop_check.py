@@ -4,10 +4,10 @@ exec(open('plans/combat_audit_tools/hit_grid.py').read().split("if __name__=='__
 ns.setdefault('network_manager',None); P['HIT_SYSTEM']=1
 S=open(os.environ.get('BP_SRC','beetle_physics.py'),encoding='utf-8').read()
 i=S.index("        def _downwash_push_others(slot, strength):"); f=textwrap.dedent(S[i:S.index("        # ANCHORED DESCENT pin",i)])
-for l in re.findall(r"^(?:DOWNWASH_|SPAWN_WIND|DROP_ASIDE)\w* = [\d.(), ]+",S,re.M): exec(l,ns)
+for l in re.findall(r"^(?:DOWNWASH_|SPAWN_WIND|SPAWN_AIR|DROP_ASIDE)\w* = [\d.(), ]+",S,re.M): exec(l,ns)
 ns['physics_params']=P; exec(f,ns); ns['downwash_x']=[0.]*4; ns['downwash_z']=[0.]*4; N=ns
 i=S.index("                    _anc_i = drop_anchor[_bi] is not None"); PAIR=textwrap.dedent(S[i:S.index("                    _pair_hist = collision_stats",i)])
-PAIR=compile(PAIR,'pair','exec')
+PAIR=compile(PAIR,'pair','exec'); N['_new_rule_for']=lambda t,h:True; N['_spawn_ground']=lambda x,z:0.; N['hazard_targets']=lambda:N['beetles'][:]; N['_spawn_air_show']=lambda *a:None; N['_floor_there']=lambda x,z,immune=False:np.ones(len(x),bool)
 def drop(tt,tv,d,ang,face,walk=0.,secs=1.6,show=False):
     for k in('horn_cross_sign_prev','horn_cross_prev_segs','_pair_tip_blend','horn_cross_fire_frame'):
         if k in N: N[k].clear()
@@ -21,14 +21,14 @@ def drop(tt,tv,d,ang,face,walk=0.,secs=1.6,show=False):
         for q in(a,v): q.save_previous_state(); q.moment_of_inertia=q.pitch_inertia=q.roll_inertia=P['MOMENT_OF_INERTIA_FACTOR']*16*ST[q.horn_type_id]['weight']; q.turn_input_rate=0.
         if walk and not v.airborne_h: w=walk*120*ST[v.horn_type_id]['accel']/ST[v.horn_type_id]['weight']; v.apply_force(w*math.cos(v.rotation),w*math.sin(v.rotation),DT)
         for q in((a,v) if s>=0 else (v,)): q.rotation+=q.angular_velocity*DT; q.update_physics(DT); floorstep(q)
-        if s<0: w=N['_spawn_wind_step'](0,DT); N['_downwash_push_others'](0,w); r['vtilt']=max(r['vtilt'],math.degrees(math.hypot(v.pitch,v.roll))); r['vsp']=max(r.get('vsp',0.),math.hypot(v.vx,v.vz)); continue
+        if s<0: w=N['_spawn_air_step'](0,DT); N['_spawn_air_push'](0,w,DT,P); r['vtilt']=max(r['vtilt'],math.degrees(math.hypot(v.pitch,v.roll))); r['vsp']=max(r.get('vsp',0.),math.hypot(v.vx,v.vz)); continue
         an=N['drop_anchor']
         if an[0] is not None:
             if a.on_ground: an[0]=None
             else: a.x,a.z=an[0]; a.vx=a.vz=0.
         if N['downwash_active'][0]:
-            w=N['_spawn_wind_step'](0,DT); r['gap2']=float(np.hypot(v.x-a.x,v.z-a.z)) if w>1.5 and 'gap2' not in r else r.get('gap2',0.)
-            if w>0: N['_downwash_push_others'](0,w)
+            w=N['_spawn_air_step'](0,DT); r['gap2']=float(np.hypot(v.x-a.x,v.z-a.z)) if w>1.5 and 'gap2' not in r else r.get('gap2',0.)
+            if w>0: N['_spawn_air_push'](0,w,DT,P)
             r['vsp2']=max(r.get('vsp2',0.),math.hypot(v.vx,v.vz))
         y1=a.y; pk,sf,o=con(a,v); g=dict(N); vy0=a.vy
         N.update(_bi=0,_bj=1,_pi=0,_new_hits=True,_pair_results=[1 if pk is not None and len(pk) else 0],_cluster_np=[pk] if pk is not None and len(pk) else None,_surface_np=[sf] if sf is not None and len(sf) else None)
@@ -42,7 +42,7 @@ def drop(tt,tv,d,ang,face,walk=0.,secs=1.6,show=False):
     if show: print(tr[::4])
     return r
 if __name__=='__main__':
-    if ARGS: N['SPAWN_WIND']=tuple(float(q) for q in ARGS[0].split(',')); print('SPAWN_WIND',N['SPAWN_WIND'])
+    if ARGS: N['SPAWN_AIR']=tuple(float(q) for q in ARGS[0].split(',')); print('SPAWN_AIR',N['SPAWN_AIR'])
     q0=drop('rhino','rhino',40.,0.,0.); print('nobody near: lands after %.2f s, goes up again %.1f'%(q0['land'] or 9,q0['up']))
     for d in(0.,6.,12.):
         q=[drop(t,v,d,an,fc) for t,v in(('rhino','rhino'),('stag','hercules')) for an in((0.,2.) if d else(0.,)) for fc in(.3,1.9)]
