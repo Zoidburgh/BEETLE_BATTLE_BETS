@@ -3051,7 +3051,7 @@ TORNADO_TIP_SHARE = 0.55          # with HAZARD_TIP on: the tip always points ou
 TORNADO_SPIN_FORCE = 85.0         # Tangential swirl push on beetles (was 120 — suction tightened orbits, old value spun too fast)
 TORNADO_YAW_STRENGTH = 8.0        # Yaw spin (rotation) applied to beetles (was 12)
 # New rule (HIT / BALL SYSTEM 1), instead of the forces above: how fast the air moves in the funnel
-TORNADO_AIR = (35.0, 70.0, 120.0, 0.0)  # round and round / inward down low / up in the middle / outward at the top (the throw)
+TORNADO_AIR = (52.5, 125.0, 150.0, 0.0)  # round and round / inward down low / up in the middle / outward at the top (the throw)
 TORNADO_CORE = 12.0               # the air only rises within this of the middle: a body half in there gets tipped over
 TORNADO_TOP = 25.0                # height where the air stops sucking in and starts blowing out: that throws them out
 TORNADO_SPIN_SPEED = 8.0          # Visual particle spin (rad/s)
@@ -3067,7 +3067,7 @@ SANDSTORM_LIFT = 55.0             # Upward pop during gusts (55 -> 33 -> 40 -> 4
 SANDSTORM_TIP = 1440.0            # Tipping torque at strong gusts (2000 -> 800 -> 1000 -> 1200 -> 1440; tornado is 5000)
 SANDSTORM_YAW = 0.6               # Subtle yaw wobble from wind buffeting (was 1.5 before 2026-12-12 removal, re-added softer)
 # New rule (HIT / BALL SYSTEM 1), instead of the four above: how fast the air moves
-SANDSTORM_AIR = (12.0, 50.0)      # between the sand walls (at full storm) / while a wall crosses the board
+SANDSTORM_AIR = (12.0, 75.0)      # between the sand walls (at full storm) / while a wall crosses the board
 SANDSTORM_HUGS = 12.0             # slopes: this far above the ground the wind follows it only a third as much
 SANDSTORM_RISE = 0.7              # share of that it also blows upward, off the floor: gets under a body and tips it
 SANDSTORM_DUST_INTERVAL = 0.025   # ~40Hz spawn rate
@@ -3270,7 +3270,7 @@ GEYSER_FLING_IN = 64.8        # fling back toward solid floor, fully in (24 -> 4
 GEYSER_FLING_TIP = 18.0       # one-shot tip on the wet end (partial dips: a horn over the hole) (9 -> 18)
 GEYSER_FLING_SPIN = 4.0       # rad/s tip on EVERY fling: the geyser side lifts -> ~45 deg as you fly back
 # New rule (HIT / BALL SYSTEM 1), instead of the four above + righting, tumble and late-power numbers: the jet is real water
-GEYSER_WATER = (80.0, 70.0)   # how fast the water goes: up / toward the board (or out to the side it is on, from a hole)
+GEYSER_WATER = (104.0, 91.0)   # how fast the water goes: up / toward the board (or out to the side it is on, from a hole)
 WATER_GRIP = 35.0             # like AIR_GRIP: how fast water takes a rhino along (water is heavier than air)
 GEYSER_FULL_FRAC = 0.5        # (legacy; wetness is now measured by footprint, below)
 GEYSER_FULL_CELLS = 35.0      # outline cells (top-down) in the column that count as a FULL fling
