@@ -4006,6 +4006,8 @@ class Beetle:
         if self.horn_type != "ball":
             self.pitch += self.pitch_velocity * dt
             self.roll += self.roll_velocity * dt
+            if (abs(self.pitch) > 1.5 or abs(self.roll) > 1.5) and _new_hits_on():
+                self._shortest_tilt()
 
         # Ground tilt limit: BLOCKS further outward rotation, never snaps
         # (2026-07-17: the old position clamp TELEPORTED a beetle landing
@@ -4027,6 +4029,33 @@ class Beetle:
             elif self.roll < -MAX_TILT_ANGLE and self.roll_velocity < 0.0:
                 self.roll_velocity = 0.0
         # When airborne, allow full 360° tumbling (no clamping)
+
+    def _shortest_tilt(self):
+        """The same pose, said with the smallest tilt angles; nothing moves. After a tumble the angles went on counting: nose 180 +
+        side 180 IS back on its feet (facing the other way), nose -230 is nose +130. Leveling took them at their word and turned
+        it the long way round, against the edge that tipped it the right way: it bobbed at the rim (user 2026-12-28 'spazz')."""
+        flat_p, flat_r = getattr(self, 'slope_pitch', 0.0), getattr(self, 'slope_roll', 0.0)
+        best = None
+        for over in (False, True):       # over: half a turn of all three is the same pose, the nose then goes the other way
+            p, r = (math.pi - self.pitch, self.roll + math.pi) if over else (self.pitch, self.roll)
+            dp = -math.tau * round((p - flat_p) / math.tau)
+            dr = -math.tau * round((r - flat_r) / math.tau)
+            size = math.hypot(p + dp - flat_p, r + dr - flat_r)
+            if best is None or size < best[0] - 1e-6:
+                best = (size, over, dp, dr)
+        _size, over, dp, dr = best
+        if over:
+            self.rotation += math.pi
+            self.prev_rotation += math.pi
+            self.camera_lag = math.remainder(getattr(self, 'camera_lag', 0.0) - math.pi, math.tau)     # (see _camera_lag)
+            self.pitch, self.prev_pitch = math.pi - self.pitch, math.pi - self.prev_pitch
+            self.pitch_velocity = -self.pitch_velocity
+            made = getattr(self, '_edge_push', None)
+            if made is not None:
+                self._edge_push = (made[0], -made[1], made[2])
+            dr += math.pi
+        self.pitch, self.prev_pitch = self.pitch + dp, self.prev_pitch + dp
+        self.roll, self.prev_roll = self.roll + dr, self.prev_roll + dr
 
     def _carried_by_air(self):
         """Off the floor and moving air has hold of it (_air_push): only the air turns it, nothing levels it until it is let go."""
@@ -31405,6 +31434,15 @@ def _bank_vis_delta(slot_idx, dx, dy, dz, dyaw=0.0, dpitch=0.0, droll=0.0):
 vis_tilt_last = [[0.0, 0.0] for _ in range(4)]
 vis_tilt_init = [False, False, False, False]
 
+def _camera_lag(b, dt):
+    """How far the 3rd person camera still is from behind b. A beetle that tumbled over faces the other way (_shortest_tilt):
+    the camera stays where it is while it tumbles, and swings round once it is back on its feet."""
+    lag = getattr(b, 'camera_lag', 0.0)
+    if lag and math.cos(b.pitch) * math.cos(b.roll) > 0.7 and b.air_gap <= 1.0:
+        lag = b.camera_lag = lag * math.exp(-5.0 * dt) if abs(lag) > 0.002 else 0.0
+    return lag
+
+
 def _vis_pose(b):
     """(x, z, rotation) of a beetle AS DRAWN on a guest: the physics pose
     minus the still-gliding net-correction offset. The camera follows this
@@ -32597,6 +32635,7 @@ try:
                 spawn_x, spawn_z, spawn_rot = 0.0, 0.0, 0.0 if is_blue else math.pi
 
             # Position camera behind the spawn point
+            target_beetle.camera_lag = 0.0
             angle = spawn_rot + math.pi / 2
             target_x = spawn_x - math.sin(angle) * THIRD_PERSON_DISTANCE
             target_z = spawn_z + math.cos(angle) * THIRD_PERSON_DISTANCE
@@ -32623,7 +32662,7 @@ try:
             # Smoothly follow behind beetle (lerp, not instant) — the DRAWN
             # pose (net-correction glide included), not the raw physics pose
             _tvx, _tvz, _tvrot = _vis_pose(target_beetle)
-            angle = _tvrot + math.pi / 2  # Offset 90 deg to be behind
+            angle = _tvrot + _camera_lag(target_beetle, frame_dt) + math.pi / 2  # Offset 90 deg to be behind
             target_x = _tvx - math.sin(angle) * THIRD_PERSON_DISTANCE
             target_z = _tvz + math.cos(angle) * THIRD_PERSON_DISTANCE
 
