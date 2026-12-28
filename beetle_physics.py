@@ -3100,8 +3100,9 @@ UFO_BEAM_AIR = (34.0, 52.0)      # how fast it moves toward the middle / up (up:
 UFO_BEAM_REACH = (9.0, 14.0)     # it lifts within the first of these from its middle, and sucks in along the floor out to the second
 UFO_ABDUCT_BEAM_TIME = 2.4       # Max beaming before the UFO gives up (a hercules can time it out)
 UFO_ABDUCT_CARRY_TIME = 2.0      # How long the saucer carries its victim
-UFO_ABDUCT_CARRY_DIST = 26.0     # Fixed carry distance (random direction only)
-UFO_ABDUCT_CARRY_SPEED = UFO_ABDUCT_CARRY_DIST / UFO_ABDUCT_CARRY_TIME  # 13 u/s constant
+UFO_ABDUCT_CARRY_DIST = (4.0, 26.0)   # How far it carries: new every time, anything from the first to the second
+UFO_ABDUCT_CARRY_SPEED = UFO_ABDUCT_CARRY_DIST[1] / UFO_ABDUCT_CARRY_TIME  # Farthest carry: 13 u/s (ufo_abduct_dir is shorter than 1 for the others)
+UFO_RING_FADE = 0.25             # The beam's rings fade in its last quarter second and are gone when it lets go (as long as in expire_buoyant_debris)
 UFO_ABDUCT_HOLD_Y = 19.0         # Dangle height under the saucer (was 15 — beam lift carried
                                  # you past it and the spring yanked you back DOWN, a visible
                                  # dip; 19 holds you right under the dome where the lift peaks)
@@ -7561,7 +7562,7 @@ ufo_beam_needs_clear = False
 ufo_abduct_state = 0
 ufo_abduct_timer = 0.0
 ufo_abduct_victim = None
-ufo_abduct_dir = (1.0, 0.0)       # Fixed carry heading, chosen at capture
+ufo_abduct_dir = (1.0, 0.0)       # Carry heading, chosen at capture. Length = share of the farthest carry
 ufo_ring_phase = 0.0
 ufo_ring_prefilled = True  # False at abduction start -> fill the column once
 
@@ -8414,7 +8415,7 @@ def _new_hazard_seed():
 
 
 def _match_turn():
-    """Where the golden-angle walks of the saucer and the comet strip start in this match (turns)."""
+    """Where the golden-angle walk of the comet strip starts in this match (turns)."""
     return random.Random(hazard_seed + 5000).random()
 
 
@@ -25052,13 +25053,25 @@ def _new_rule_for(t, hazard):
 
 
 def _ufo_carry_dir():
-    """A random way for the saucer to fly off that keeps it over the board (else toward the middle)."""
-    for _ in range(10):
+    """Which way and how far the saucer flies off: a random distance in UFO_ABDUCT_CARRY_DIST and a random way that keeps it over the
+    board (else toward the middle). Always the same time, so a short carry is a slow one."""
+    near, far = UFO_ABDUCT_CARRY_DIST
+    dist = random.uniform(near, far)
+    part, edge = dist / far, UFO_ORBIT_BOUNDS * simulation.arena_hazard_scale()
+    for _ in range(20):
         a = random.uniform(0.0, 6.28318)
-        if math.hypot(ufo_x + math.cos(a) * UFO_ABDUCT_CARRY_DIST, ufo_z + math.sin(a) * UFO_ABDUCT_CARRY_DIST) < 34.0:
-            return math.cos(a), math.sin(a)
+        if math.hypot(ufo_x + math.cos(a) * dist, ufo_z + math.sin(a) * dist) < edge:
+            return math.cos(a) * part, math.sin(a) * part
     d = max(1.0, math.hypot(ufo_x, ufo_z))
-    return -ufo_x / d, -ufo_z / d
+    return -ufo_x / d * part, -ufo_z / d * part
+
+
+def _ufo_target(cycle):
+    """Where the saucer's attack number cycle comes down: a random spot, anywhere on the board alike, new every match, the same for host
+    and guest. (The golden-angle walk before favored the very middle and one ring around it, user 2026-12-28)"""
+    r = random.Random(hazard_seed + cycle * 7919 + 6000)
+    a, d = r.uniform(0.0, 6.28318), 0.85 * UFO_ORBIT_BOUNDS * simulation.arena_hazard_scale() * math.sqrt(r.random())
+    return math.cos(a) * d, math.sin(a) * d
 
 
 def ufo_beam_air(x0, z0, vx, vz, dt, params):
@@ -34506,8 +34519,9 @@ try:
             # toward the funnel, which reads as intentional
             # Buoyant delta: the saucer's movement this substep (abduction
             # rings translate with it; ufo_prev_x is set pre-move each substep)
-            _buoy_dx = (ufo_x - ufo_prev_x) if (ufo_mode and ufo_abduct_state != 0) else 0.0
-            _buoy_dz = (ufo_z - ufo_prev_z) if (ufo_mode and ufo_abduct_state != 0) else 0.0
+            # (also after a beam that was cut short: they fade under the saucer, not where it was)
+            _buoy_dx = (ufo_x - ufo_prev_x) if ufo_mode else 0.0
+            _buoy_dz = (ufo_z - ufo_prev_z) if ufo_mode else 0.0
             if smoke_swirl:
                 step_smoke_swirl(PHYSICS_TIMESTEP)
             if tornado_mode:
@@ -36139,8 +36153,12 @@ try:
                     spawn_portal_ring(ufo_x, 2.0 + RENDER_Y_OFFSET + 11.0 * _age, ufo_z, 0.0, 1.0, 0.0,
                                       _age * 1.3, max(0.8, UFO_BEAM_RADIUS + 3.5 - 3.6 * _age), 16, 3,
                                       0.3, 1.0, 0.5, _age, 0.0)
-            ufo_ring_phase += PHYSICS_TIMESTEP
-            if physics_iterations_this_frame == 0 and ufo_ring_phase >= 0.5:
+            _ring_off = (UFO_ABDUCT_BEAM_TIME if ufo_abduct_state == 1 else UFO_ABDUCT_CARRY_TIME) - UFO_RING_FADE
+            if ufo_abduct_timer - PHYSICS_TIMESTEP <= _ring_off < ufo_abduct_timer:
+                expire_buoyant_debris()          # gone by the time it lets go
+            if ufo_abduct_timer <= _ring_off:
+                ufo_ring_phase += PHYSICS_TIMESTEP
+            if physics_iterations_this_frame == 0 and ufo_ring_phase >= 0.5 and ufo_abduct_timer <= _ring_off:
                 ufo_ring_phase -= 0.5
                 # No velocity inherit: mode-2 rings are TRANSLATED with the
                 # saucer every substep (update_debris buoy delta) — inheriting
@@ -36155,6 +36173,8 @@ try:
                 _held = ufo_beam_air(ufo_x, ufo_z, (ufo_x - ufo_prev_x) / PHYSICS_TIMESTEP, (ufo_z - ufo_prev_z) / PHYSICS_TIMESTEP,
                                      PHYSICS_TIMESTEP, physics_params)
                 if ufo_abduct_state == 1 and _held:
+                    if ufo_abduct_timer > _ring_off:
+                        ufo_ring_prefilled = False   # (caught at the last moment, the rings were fading already: all of them again)
                     ufo_abduct_state = 2             # somebody is up: off it goes, still blowing
                     ufo_abduct_timer = 0.0
                     ufo_abduct_dir = _ufo_carry_dir()
@@ -36200,22 +36220,7 @@ try:
                             ufo_abduct_victim = _t
                             ufo_abduct_timer = 0.0
                             ufo_abduct_state = 2
-                            # CONSISTENT CARRY: fixed distance at fixed speed,
-                            # only the direction is random — pick one whose
-                            # endpoint stays in the disc (endpoint deliberately
-                            # NOT floor-validated: the drop can be cruel)
-                            ufo_abduct_dir = (1.0, 0.0)
-                            for _try in range(10):
-                                _da = random.uniform(0.0, 6.28318)
-                                _ex = ufo_x + math.cos(_da) * UFO_ABDUCT_CARRY_DIST
-                                _ez = ufo_z + math.sin(_da) * UFO_ABDUCT_CARRY_DIST
-                                if _ex * _ex + _ez * _ez < 34.0 * 34.0:
-                                    ufo_abduct_dir = (math.cos(_da), math.sin(_da))
-                                    break
-                            else:
-                                # Fallback: head toward center
-                                _cd = max(1.0, math.sqrt(ufo_x ** 2 + ufo_z ** 2))
-                                ufo_abduct_dir = (-ufo_x / _cd, -ufo_z / _cd)
+                            ufo_abduct_dir = _ufo_carry_dir()    # (the drop is not checked for floor: it can be cruel)
                             if _is_net_host():
                                 network_manager.send_hazard_event(NET_HZ_UFO_ABDUCT, struct.pack(
                                     '>Bffff', _ufo_victim_code(_t), ufo_abduct_dir[0], ufo_abduct_dir[1],
@@ -36289,16 +36294,11 @@ try:
             else:
                 simulation.ufo_dome_flash[None] = 1.0
 
-            # Deterministic target from cycle count (golden ratio distribution)
             # Computed early so cruise can fly toward it
-            golden = 1.6180339887
-            target_angle = (cycle_count * golden + _match_turn()) * 6.2832
-            # Orbit/target range follows the arena size (1.0 at today's sizes)
+            ufo_target_x, ufo_target_z = _ufo_target(cycle_count)
+            # Orbit range follows the arena size (1.0 at today's sizes)
             _ufo_hs = simulation.arena_hazard_scale()
             _ufo_ob = UFO_ORBIT_BOUNDS * _ufo_hs
-            target_radius = _ufo_ob * 0.6 * (0.5 + 0.5 * math.sin(cycle_count * golden * 2.3 + _match_turn() * 6.2832))
-            ufo_target_x = math.cos(target_angle) * target_radius
-            ufo_target_z = math.sin(target_angle) * target_radius
 
             ufo_prev_x = ufo_x
             ufo_prev_z = ufo_z

@@ -114,7 +114,7 @@ def beam_scan(x,z,head):
         v=N['_placed_voxels'](N['beetles'][s_]); N['ufo_beam_hit'][s_]=int(((np.abs(v[:,0]-x)<=3.5)&(np.abs(v[:,2]-z)<=3.5)&(v[:,1]>=int(head)-1)).any())
 N['check_ufo_beam_collision']=beam_scan
 if WHAT=='laser':
-    CYC=next(c for c in range(1,50) if not N['_ufo_beams'](c)); g=1.6180339887; MT=N['_match_turn'](); R=N['UFO_ORBIT_BOUNDS']*.6*(.5+.5*math.sin(CYC*g*2.3+MT*6.2832)); UX,UZ=math.cos((CYC*g+MT)*6.2832)*R,math.sin((CYC*g+MT)*6.2832)*R
+    CYC=next(c for c in range(1,50) if not N['_ufo_beams'](c)); UX,UZ=N['_ufo_target'](CYC)
     def mkstep(dx,dz):
         def step(k,b):
             if k==0: ufo_on(0,UX,UZ,CYC*4.+2.4)
