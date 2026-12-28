@@ -6468,7 +6468,7 @@ def check_mine_contact(gx: ti.i32, gy: ti.i32, gz: ti.i32):
 # the expanding front reaches its CURRENT distance (front = radius x
 # t / BOMB_WAVE_TIME, matching spawn_bomb_blast's leading particles).
 BOMB_WAVE_TIME = 0.3
-BOMB_BURST = (32.4, 105.0)      # new rule, instead of the numbers above: how far it reaches (+ BURST_TOUCH), speed it gives a rhino
+BOMB_BURST = (32.4, 136.0)      # new rule, instead of the numbers above: how far it reaches (+ BURST_TOUCH), speed it gives a rhino
 BOMB_BURST_RISE = (0.18, 0.75)  # so much of that the floor throws back up when it explodes on it: beetles, balls
 BOMB_BURST_BALL = 0.27          # a ball gets this share of what a beetle gets (comet: 0.4)
 MINE_WAVE_TIME = 0.12   # mines: small blast, you're usually on top -> snappy wave
@@ -7518,7 +7518,7 @@ def explode_bomb():
                      BOMB_BLAST_TIP, BOMB_SHOVE_FORCE, edge_floor=BOMB_EDGE_FLOOR, new='bomb')
     # (from its underside: that is what lies on the floor or on somebody. From its middle, 5 up, it pressed everyone's legs down)
     air_burst(bx, by - bomb_ball.radius, bz, *BOMB_BURST, 'bomb', flight=(bomb_ball.vx, bomb_ball.vz),
-              rise=BOMB_BURST_RISE, on_ball=BOMB_BURST_BALL, sparks=2)
+              rise=BOMB_BURST_RISE, on_ball=BOMB_BURST_BALL, sparks=2, tidy=1)
     # The bomb's blast sets off mines in range (staggered chain) — and mines
     # launch the bomb right back WITHOUT touching its fuse (user call: the
     # bomb should fly from a mine, still burning, never skip to detonation)
@@ -21804,11 +21804,13 @@ def spawn_fuse_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32,
 
 @ti.kernel
 def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f32, wave: ti.f32, turn: ti.f32,
-                r: ti.f32, g: ti.f32, b: ti.f32, times: ti.i32):
+                r: ti.f32, g: ti.f32, b: ti.f32, times: ti.i32, tidy: ti.i32):
     """An air_burst as you see it: a ball of sparks from the spot, evenly in ALL directions. The bright shell is the wave that hits:
     same speed, same reach. Behind it fire fills the ball, embers fly on and two layers of smoke drift out and fade. Nothing goes through
     the floor: right at it the lower half goes up instead, higher up it stops there (no floor below: floor_y far down). times: how many
-    times 250 sparks."""
+    times 250 sparks. tidy = 1 (the bomb): clean layers one after the other, a double shell, fire in three steps from yellow to red, even
+    smoke, no loose embers. (Each spark with its own reach, life and color looked messy at that size, user 2026-12-28)"""
+    loose = 1.0 - 0.8 * ti.cast(tidy, ti.f32)                   # how far each spark strays from the middle of its layer
     for one in range(250 * times):
         i = one % 250
         idx = ti.atomic_add(simulation.num_debris[None], 1)
@@ -21816,28 +21818,37 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
             simulation.debris_active[idx] = 1
             ti.atomic_add(simulation.debris_active_count[None], 1)
             n, j = 96, i                                        # 96 shell, 60 fire, 34 embers, 30 + 30 smoke: each spread evenly over the ball
-            far = reach * (0.94 + ti.random() * 0.12)
+            far = reach * (0.94 + (0.5 + (ti.random() - 0.5) * loose) * 0.12)
             life = far / wave
             start = 0.0
             if i >= 220:                                        # outer smoke: thrown out by the wave
                 n, j = 30, i - 220
-                start = reach * (0.35 + ti.random() * 0.2)
-                far = start + reach * (0.2 + ti.random() * 0.15)
-                life = 0.5 + ti.random() * 0.35
+                start = reach * (0.35 + (0.5 + (ti.random() - 0.5) * loose) * 0.2)
+                far = start + reach * (0.2 + (0.5 + (ti.random() - 0.5) * loose) * 0.15)
+                life = 0.5 + (0.5 + (ti.random() - 0.5) * loose) * 0.35
             elif i >= 190:                                      # inner smoke: hangs where it exploded
                 n, j = 30, i - 190
-                start = reach * (0.07 + ti.random() * 0.2)
-                far = start + reach * (0.11 + ti.random() * 0.14)
-                life = 0.6 + ti.random() * 0.4
+                start = reach * (0.07 + (0.5 + (ti.random() - 0.5) * loose) * 0.2)
+                far = start + reach * (0.11 + (0.5 + (ti.random() - 0.5) * loose) * 0.14)
+                life = 0.6 + (0.5 + (ti.random() - 0.5) * loose) * 0.4
             elif i >= 156:                                      # embers
                 n, j = 34, i - 156
-                far = reach * (0.7 + ti.random() * 0.4)
-                life = 0.35 + ti.random() * 0.35
+                far = reach * (0.7 + (0.5 + (ti.random() - 0.5) * loose) * 0.4)
+                life = 0.35 + (0.5 + (ti.random() - 0.5) * loose) * 0.35
             elif i >= 96:
                 n, j = 60, i - 96
-                far = reach * (0.5 + ti.random() * 0.5)
-                life = 0.2 + ti.random() * 0.2
+                far = reach * (0.5 + (0.5 + (ti.random() - 0.5) * loose) * 0.5)
+                life = 0.2 + (0.5 + (ti.random() - 0.5) * loose) * 0.2
             j = j * times + one // 250
+            step = j % 3
+            if tidy == 1 and 96 <= i < 156:                     # fire: the inner step burns longest
+                far = reach * (0.86 - 0.2 * ti.cast(step, ti.f32))
+                life = 0.26 + 0.07 * ti.cast(step, ti.f32)
+            elif tidy == 1 and i >= 190:                        # smoke: starts inside, nothing runs ahead of the shell
+                start *= 0.35
+            elif tidy == 1 and 156 <= i < 190:                  # the second shell, close behind the first
+                far = reach * 0.93
+                life = far / wave * 1.25
             dy = 1.0 - (2.0 * ti.cast(j, ti.f32) + 1.0) / ti.cast(n * times, ti.f32)
             flat = ti.sqrt(ti.max(0.0, 1.0 - dy * dy))
             ang = ti.cast(j, ti.f32) * 2.39996 + turn
@@ -21856,20 +21867,26 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
             way = ti.math.vec3(ti.cos(ang) * flat, dy, ti.sin(ang) * flat)
             simulation.debris_pos[idx] = ti.math.vec3(cx, cy, cz) + way * start
             simulation.debris_vel[idx] = way * speed
-            bright = 0.8 + ti.random() * 0.2
+            bright = 0.8 + (0.5 + (ti.random() - 0.5) * loose) * 0.2
             col = ti.math.vec3(r, g, b) * bright
-            size = 0.32 + ti.random() * 0.12
+            size = 0.32 + (0.5 + (ti.random() - 0.5) * loose) * 0.12
             glow = 1
             move = 4                                            # straight on: no gravity, no drag
             if i >= 190:
-                grey = 0.14 + ti.random() * 0.1
+                grey = 0.14 + (0.5 + (ti.random() - 0.5) * loose) * 0.1
                 col = ti.math.vec3(grey, grey, grey * 1.05) + ti.math.vec3(r, g, b) * 0.05
-                size = 0.34 + ti.random() * 0.16
+                size = 0.34 + (0.5 + (ti.random() - 0.5) * loose) * 0.16
                 glow = 0
                 move = 3
-            elif i >= 156:
-                size = 0.22 + ti.random() * 0.1
+            elif i >= 156 and tidy == 0:
+                size = 0.22 + (0.5 + (ti.random() - 0.5) * loose) * 0.1
                 move = 0                                        # they fall
+            elif tidy == 1 and 96 <= i < 156:                   # red outside, yellow inside
+                col = ti.math.vec3(r, g * (0.5 + 0.6 * ti.cast(step, ti.f32)), b) * bright
+                size = 0.4
+            elif tidy == 1 and i < 96:
+                col = ti.math.vec3(0.65, 0.65, 0.65) + ti.math.vec3(r, g, b) * 0.35      # white hot, all of it
+                size = 0.44
             elif i < 96 and i % 2 == 0:
                 col = ti.math.vec3(0.6, 0.6, 0.6) + ti.math.vec3(r, g, b) * 0.4      # white hot
             simulation.debris_material[idx] = col
@@ -25009,10 +25026,10 @@ def _burst_shown(hazard):
     return hazard not in OLD_HAZARDS and (_new_hits_on() or _new_ball_on())
 
 
-def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=(0.0, 0.0), on_ball=0.4, sparks=1):
+def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=(0.0, 0.0), on_ball=0.4, sparks=1, tidy=0):
     """New rule: something explodes at (x, y, z), it was flying along flight (level). Everyone near gets ONE hit from it when the wave gets
     there (_burst_step). shot: marks who got it (the laser stays on). rise: a big one on the floor is thrown back up by it, so much of
-    the power on (beetles, balls), less and less up to 12 above it. sparks: how many times 250 of them."""
+    the power on (beetles, balls), less and less up to 12 above it. sparks, tidy: its look, see spawn_burst."""
     floor = -1000.0
     if _floor_there(np.array([x]), np.array([z]))[0]:
         floor = float(terrain_sample(x, z)) if TERRAIN_ON else 0.0
@@ -25021,7 +25038,7 @@ def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=
                             rise=(rise[0] * low, rise[1] * low), on_ball=on_ball))
     if _burst_shown(hazard):
         floor += RENDER_Y_OFFSET
-        spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks)
+        spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks, tidy)
 
 
 def _burst_step(w, dt, params):
@@ -31557,7 +31574,7 @@ hole_center_z[None] = 0.0
 spawn_comet_body(0.0, -100.0, 0.0, 0.0, 0.0, 0.0)
 spawn_comet_impact(0.0, -100.0, 0.0, 1.0)
 spawn_comet_smoke(0.0, -100.0, 0.0, 18.0)   # warmup
-spawn_burst(0.0, -100.0, 0.0, -1000.0, 20.0, 200.0, 0.0, 1.0, 0.5, 0.1, 1)   # warmup
+spawn_burst(0.0, -100.0, 0.0, -1000.0, 20.0, 200.0, 0.0, 1.0, 0.5, 0.1, 1, 0)   # warmup
 spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 0)   # warmup: fuse dots
 spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 1)   # warmup: fuse spark
 simulation.chain_mine_mask[0, 0] = 0   # warmup: first Python write to the chain-mine mask
