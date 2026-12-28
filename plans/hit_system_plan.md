@@ -398,3 +398,4 @@ tail checked against its real motion (hangs down from above: strike = forward + 
   counts real turn + horn speed. Drop a ball rule only if the shared rule is at least as good in numbers and in play; keep
   the fun ones (loft, bounce) as ball settings. Beetle fights in ball matches change from G1 on: play one after each step.
 - **G4** Remove the old rules and sliders once the user is sure.
+- 2026-12-28 user: after a hit the feet should not slip equally for 0.7 s. Now: KNOCK_SLIDE right after the hit, then the grip comes back evenly over KNOCKBACK_GRACE (`slip_full` / `slip_left`). Rhino charging a standing rhino from behind or the front: 29 -> 20 and 21 -> 20 voxels in 1.5 s, side 23 -> 20. Explosions and the landing gust use the same rule: bomb slides about a third shorter. Spin after a hit still flat (Turn Slip).

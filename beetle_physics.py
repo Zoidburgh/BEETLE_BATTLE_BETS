@@ -3771,8 +3771,13 @@ class Beetle:
             # within ~1 voxel, however hard it was. A beetle that takes a real hit
             # loses its footing: for the knockback window, the speed it was given
             # ALONG THE HIT keeps sliding; sideways grip and its own steering
-            # against the slide work as always. Grinds and bumps never open it
-            _ksl = physics_params.get("KNOCK_SLIDE", 0.99)
+            # against the slide work as always. Grinds and bumps never open it.
+            # The feet find their grip again bit by bit: KNOCK_SLIDE right after the hit, normal grip at the end
+            # (it was equally slippery all the way, then full grip at once; user 2026-12-28)
+            _slip = getattr(self, 'slip_timer', 0.0)
+            if _slip > getattr(self, 'slip_left', 0.0):      # a new hit: loose again
+                self.slip_full = _slip
+            _ksl = linear_friction + (physics_params.get("KNOCK_SLIDE", 0.99) - linear_friction) * min(1.0, _slip / max(1e-6, getattr(self, 'slip_full', _slip)))
             # (slip_timer: set together with knock_dir, by real hits only. Venom, spray and hazards open the
             # knockback window too but have no knock_dir: they slid along whatever hit came last, 2 x as far)
             if (self.horn_type != "ball" and self.on_ground and _ksl > linear_friction
@@ -3969,7 +3974,7 @@ class Beetle:
             # steps. Timer set only by collision impulses > 6 u/s; normal
             # rules resume on expiry (or the window just runs out mid-air)
             _kt = getattr(self, 'knockback_timer', 0.0)
-            self.slip_timer = max(0.0, getattr(self, 'slip_timer', 0.0) - dt)
+            self.slip_timer = self.slip_left = max(0.0, getattr(self, 'slip_timer', 0.0) - dt)
             if _kt > 0.0:
                 self.knockback_timer = _kt - dt
                 # Per-hit ceiling (set at the impulse site): tracks the
@@ -31044,7 +31049,7 @@ physics_params = {
     "HIT_POP": 0.9,  # Real hits also throw the beetle UP: share of the sideways speed it got, more with the horn under it, less on top. 0 = old ram pop
     "HIT_POWER": 2.2,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
     "HIT_GLIDE": 0.6,  # PICTURE ONLY: share of an anti-clip pop still to glide after each step (0.6 = gone in ~4 steps), 0 = off
-    "KNOCK_SLIDE": 0.99,  # Speed kept per step along a real hit during the knockback window (lost footing). 0.88 = old ground grip
+    "KNOCK_SLIDE": 0.99,  # Speed kept per step along a real hit, right after it (lost footing); fades to the normal grip over KNOCKBACK_GRACE. 0.88 = old ground grip
     "HIT_GRIP": 0.5,  # Shell grip on glancing hits (friction share; only with HIT_DIRECTION > 0), 0 = ice
     "HIT_SPIN": 2.0,  # Spin from off-center hits: struck point gains at most this x the hit's speed. 1 = rigid body, 20 = old (no limit from the lever)
     "CROSSING_CONFIRM": 1.0,  # 1 = horn-crossing shove only when the drawn horns really met, 0 = old (centre lines crossing is enough)
