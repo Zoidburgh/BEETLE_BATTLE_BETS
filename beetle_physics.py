@@ -3114,8 +3114,8 @@ UFO_SHOVE_FORCE = 1500.0         # Per-frame push during shove (2000 -> 1000 -> 
 UFO_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 12500 — lingering tip kept the beetle turning after the visual hit ended; the instant beam tip stays)
 UFO_CRUISE_DURATION = 1.5
 UFO_TELEGRAPH_DURATION = 1.0
-UFO_FIRE_DURATION = 1.0
-UFO_COOLDOWN_DURATION = 0.5
+UFO_FIRE_DURATION = 0.4          # the laser: 40% of it shooting down, 20% there, 40% going out (was 1.0: a slow beam for an instant hit, user 2026-12-28)
+UFO_COOLDOWN_DURATION = 1.1      # (all four together = UFO_CYCLE_TOTAL)
 UFO_CYCLE_TOTAL = 4.0
 UFO_DUST_INTERVAL = 0.02         # Particle spawn rate
 
@@ -21812,7 +21812,7 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
     the floor: right at it the lower half goes up instead, higher up it stops there (no floor below: floor_y far down). times: how many
     times 250 sparks. tidy = 1 (the bomb): clean layers one after the other, a double shell, fire in three steps from yellow to red, even
     smoke, no loose embers. (Each spark with its own reach, life and color looked messy at that size, user 2026-12-28)
-    tint = 1: all of it in its own color, no white sparks, smoke with a hint of it, and all behind the shell twice as fast (the green laser). 0 = white hot, grey smoke"""
+    tint = 1: all of it in its own color, no white sparks, smoke with a hint of it (the green laser). 0 = white hot, grey smoke"""
     loose = 1.0 - 0.8 * ti.cast(tidy, ti.f32)                   # how far each spark strays from the middle of its layer
     for one in range(250 * times):
         i = one % 250
@@ -21842,8 +21842,6 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
                 n, j = 60, i - 96
                 far = reach * (0.5 + (0.5 + (ti.random() - 0.5) * loose) * 0.5)
                 life = 0.2 + (0.5 + (ti.random() - 0.5) * loose) * 0.2
-            if i >= 96:
-                life *= 1.0 - 0.5 * tint                        # (the laser: a short flash, over about when the hit is)
             j = j * times + one // 250
             step = j % 3
             if tidy == 1 and 96 <= i < 156:                     # fire: the inner step burns longest
@@ -21885,7 +21883,7 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
                 grey = 0.14 + (0.5 + (ti.random() - 0.5) * loose) * 0.1
                 col = ti.math.vec3(grey, grey, grey * 1.05) + ti.math.vec3(r, g, b) * (0.05 + 0.2 * tint)
                 size = 0.34 + (0.5 + (ti.random() - 0.5) * loose) * 0.16
-                glow = ti.cast(tint, ti.i32)                    # (1: keeps its color, dust fades to white in its last 0.4 s)
+                glow = 0
                 move = 3
             elif i >= 156 and tidy == 0:
                 size = 0.22 + (0.5 + (ti.random() - 0.5) * loose) * 0.1
