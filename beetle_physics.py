@@ -1387,7 +1387,7 @@ def _build_extract_boxes():
     if ufo_mode:
         _ui = int(ufo_render_x) + 64
         _uk = int(ufo_render_z) + 64
-        _uj = int(UFO_ALTITUDE + RENDER_Y_OFFSET)
+        _uj = int(_ufo_y(ufo_render_x, ufo_render_z) + RENDER_Y_OFFSET)
         boxes.append((_ui - 17, 30, _uk - 17, _ui + 18, _uj + 9, _uk + 18))
     # Ladybugs: referee (default on) + dev-spawned ones
     _lbs = []
@@ -6870,7 +6870,7 @@ def geyser_place():
     (2026-12-21): STAGE geysers from the arena table (always on, e.g. lily
     pad launches) + HAZARD geysers (GEYSERS toggle): void cells GEYSER_GAP
     from the floor, spread by farthest-point sampling AWAY from the stage ones.
-    Spot = (x, z, inward_x, inward_z, fixed, targets, phase)."""
+    Spot = (x, z, inward_x, inward_z, fixed, targets, phase, floor height)."""
     global geyser_spots, _geyser_floor_ref, _geyser_solid_pts
     _geyser_floor_ref = floor_height_np
     fl = floor_height_np > -500.0
@@ -6895,6 +6895,7 @@ def geyser_place():
         out.append((float(_fg['x']), float(_fg['z']), _fix, _fiz, True, _fg['targets'], _fg['phase']))
     if not geyser_mode:
         geyser_spots = out
+        _geyser_feet()
         return
     _g0, _g1 = int(GEYSER_GAP[0]), int(GEYSER_GAP[1])
     cand = ~fl & _bb_dilate(fl, _g1) & ~_bb_dilate(fl, _g0)
@@ -6911,6 +6912,7 @@ def geyser_place():
         pts = pts[_fd >= 2.0 * GEYSER_RADIUS + 4.0]
     if len(pts) == 0:
         geyser_spots = out
+        _geyser_feet()
         return
     rng = random.Random(hazard_seed * 7919 + len(pts) + geyser_epoch * 104729)
     # HOLES first: void enclosed by floor (not connected to the grid border).
@@ -6941,6 +6943,18 @@ def geyser_place():
         ix, iz = _inward(float(c[0]), float(c[1]))
         out.append((float(c[0]) - 64.0 + 0.5, float(c[1]) - 64.0 + 0.5, ix, iz, False, None, 0.0))
     geyser_spots = out
+    _geyser_feet()
+
+
+def _geyser_feet():
+    """Each geyser's floor: the ground at the rim next to it (0 on flat boards), added to its spot."""
+    for i, s in enumerate(geyser_spots):
+        foot = 0.0
+        if TERRAIN_ON:
+            c, k = np.nonzero(floor_height_np > -500.0)
+            d = np.hypot(c - 63.5 - s[0], k - 63.5 - s[1])
+            foot = float(floor_height_np[c, k][d < d.min() + 3.0].mean())
+        geyser_spots[i] = s[:7] + (foot,)
 
 
 def _geyser_phase(i):
@@ -6993,7 +7007,7 @@ def _geyser_flow(gi, gx, gz):
     return out
 
 
-def geyser_water(gi, gx, gz, top, strength, dt, params):
+def geyser_water(gi, gx, gz, foot, top, strength, dt, params):
     """New rule: the jet is water shooting up and spilling toward the board. It carries whatever is in it: only the part that is in it,
     so a horn over the hole gets kicked up and a falling beetle is mostly thrown back. Nothing turns anyone upright."""
     flow = _geyser_flow(gi, gx, gz)
@@ -7004,14 +7018,14 @@ def geyser_water(gi, gx, gz, top, strength, dt, params):
         i = np.clip(np.rint(p[:, 0] - gx).astype(int) + n, 0, 2 * n)
         k = np.clip(np.rint(p[:, 2] - gz).astype(int) + n, 0, 2 * n)
         side = flow[i, k] * over
-        wet = (np.hypot(p[:, 0] - gx, p[:, 2] - gz) < GEYSER_PUSH_RADIUS) & (p[:, 1] < top) & (p[:, 1] > GEYSER_BOTTOM)
+        wet = (np.hypot(p[:, 0] - gx, p[:, 2] - gz) < GEYSER_PUSH_RADIUS) & (p[:, 1] < foot + top) & (p[:, 1] > foot + GEYSER_BOTTOM)
         return np.stack((side[:, 0], np.full(len(p), up), side[:, 1]), axis=1), wet * strength
     for t in _air_targets():
         if not _new_rule_for(t, 'geyser') or math.hypot(t.x - gx, t.z - gz) > GEYSER_PUSH_RADIUS + 20.0 or (t.is_falling and t.y < GEYSER_SAVE_DEPTH):
             continue
         if not _air_push(t, water, dt, params, WATER_GRIP):
             continue
-        if t.horn_type != "ball" and t.vy > 0.0 and t.y < 0.0:      # on its way back up: the fall is over (book-keeping, see GEYSER_SAVE_GRACE)
+        if t.horn_type != "ball" and t.vy > 0.0 and t.y < foot:      # on its way back up: the fall is over (book-keeping, see GEYSER_SAVE_GRACE)
             s = _slot_of(t)
             geyser_save_t[s] = GEYSER_SAVE_GRACE
             edge_lip_time[s] = 0.0
@@ -7071,7 +7085,7 @@ def geyser_step(fx_frame):
         if targets is None:
             targets = hazard_targets()
         if val >= GEYSER_FLING_DELAY:
-            geyser_water(gi, gx, gz, top, 1.0 - _fade, PHYSICS_TIMESTEP, physics_params)
+            geyser_water(gi, gx, gz, _gsp[7], top, 1.0 - _fade, PHYSICS_TIMESTEP, physics_params)
         # beetles: voxel-exact scan, only if one is anywhere near the column
         near = False
         for s in range(active_player_count):
@@ -7222,6 +7236,8 @@ def geyser_step(fx_frame):
                 t.vx += _bpx * GEYSER_FLING_IN * _btp
                 t.vz += _bpz * GEYSER_FLING_IN * _btp
     if fx_rows:
+        _foot_of = {(_s[0], _s[1]): _s[7] for _s in geyser_spots}
+        fx_rows = [_q + (_foot_of[_q[0], _q[1]],) for _q in fx_rows]
         spawn_geyser_fx_batch(np.asarray(fx_rows, dtype=np.float32), len(fx_rows))
 
 
@@ -9740,6 +9756,45 @@ def _seat_beetles_on_terrain():
             b._slope_follow_prev = (b.pitch, b.roll)
 
 
+air_ground_np = None      # terrain arenas: the ground smoothed out, what the tornado stands on and the storm follows
+ufo_lift_np = None        # ... and how much higher than on a flat board the saucer flies
+UFO_CLEAR = 15.0          # hills under the saucer's edge stay this far below its usual height above the ground
+
+
+def _smooth_grounds(tg, ext):
+    """(air_ground_np, ufo_lift_np) from the ground and the ground carried on past the edge."""
+    real = tg[tg > -500.0]
+    g = np.clip(ext, real.min(), real.max()).astype(np.float32)
+
+    def blur(h, s):
+        n = int(3 * s)
+        w = np.exp(-0.5 * (np.arange(-n, n + 1) / s) ** 2)
+        w /= w.sum()
+        for _ in range(2):          # one way, then the other
+            h = np.stack([np.convolve(row, w, 'valid') for row in np.pad(h, ((0, 0), (n, n)), mode='edge')]).T
+        return h.astype(np.float32)
+    top = g
+    for a in (0, 1):                # the highest ground under the saucer (13 to each side)
+        p = np.pad(top, [(13, 13) if b == a else (0, 0) for b in (0, 1)], mode='edge')
+        top = np.lib.stride_tricks.sliding_window_view(p, 27, axis=a).max(axis=-1)
+    return blur(g, 4.0), blur(np.maximum(g, top - UFO_CLEAR), 4.0)
+
+
+def _smooth_at(m, x, z):
+    """One of those maps at a spot (0 on flat boards)."""
+    if m is None:
+        return 0.0
+    fx, fz = min(126.999, max(0.0, x + 63.5)), min(126.999, max(0.0, z + 63.5))
+    i, k = int(fx), int(fz)
+    tx, tz = fx - i, fz - k
+    return float((m[i, k] * (1.0 - tx) + m[i + 1, k] * tx) * (1.0 - tz) + (m[i, k + 1] * (1.0 - tx) + m[i + 1, k + 1] * tx) * tz)
+
+
+def _ufo_y(x, z):
+    """How high the saucer flies over a spot: as far above the ground as on a flat board."""
+    return UFO_ALTITUDE + _smooth_at(ufo_lift_np, x, z)
+
+
 def _spawn_ground(x, z):
     """Terrain ground height at a spawn point (0 on flat arenas): respawn drops
     and the assembly ghost start 16.5 above THIS, not above y = 0 (drain landings
@@ -9850,7 +9905,7 @@ def _arena_watch_tick(state_name):
 
 def build_floor_height_cache():
     """Build/rebuild the floor height cache (call after arena init or ball mode toggle)"""
-    global floor_cache_ball, bomb_landing_spots, floor_height_np, floor_height_ext_np
+    global floor_cache_ball, bomb_landing_spots, floor_height_np, floor_height_ext_np, air_ground_np, ufo_lift_np
     bomb_landing_spots = None  # Arena changed: bomb landing-spot list is stale
     global TERRAIN_ON
     build_floor_height_cache_kernel()
@@ -9884,8 +9939,10 @@ def build_floor_height_cache():
         floor_height_ext.from_numpy(floor_height_ext_np)
         renderer.set_terrain_smooth(TERRAIN_SMOOTH_DRAW)
         scan_extra_rows[None] = int(math.ceil(max(0.0, float(_tg[_tg > -500.0].max()))))   # combat scans reach the summit
+        air_ground_np, ufo_lift_np = _smooth_grounds(_tg, floor_height_ext_np)
     else:
         TERRAIN_ON = False
+        air_ground_np = ufo_lift_np = None
     renderer.set_terrain_mode(TERRAIN_ON)   # terrain floor mesh path
     if not TERRAIN_ON:
         scan_extra_rows[None] = 0
@@ -19115,10 +19172,10 @@ def spawn_downwash_landing_burst(pos_x: ti.f32, pos_z: ti.f32):
             simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.3
 
 @ti.kernel
-def spawn_tornado_dust(pos_x: ti.f32, pos_z: ti.f32, time_val: ti.f32):
+def spawn_tornado_dust(pos_x: ti.f32, pos_z: ti.f32, time_val: ti.f32, foot: ti.f32):
     """Spawn swirling funnel particles on the funnel wall surface.
     Tight at base, wider at top — particles hug the shell for a defined shape."""
-    floor_y = 33.5  # RENDER_Y_OFFSET + 0.5 (arena surface)
+    floor_y = 33.5 + foot  # RENDER_Y_OFFSET + 0.5 (arena surface) + the ground it stands on
     height = 35.0   # TORNADO_HEIGHT
 
     for i in range(35):  # TORNADO_DUST_COUNT
@@ -21699,7 +21756,7 @@ def geyser_column_scan(cx: ti.f32, cz: ti.f32, r: ti.f32, ybot: ti.i32, ytop: ti
 
 @ti.kernel
 def spawn_geyser_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32):
-    """All geyser visuals in one launch. rows: (x, z, r, mode, a, b).
+    """All geyser visuals in one launch. rows: (x, z, r, mode, a, b, c, floor height).
     mode 0 DORMANT: steady cyan ring at floor height (the column's exact
       width) + a slow steam wisp -> always readable.
     mode 1 BUILD (a = progress): ring brightens, white foam boils up harder.
@@ -21707,8 +21764,9 @@ def spawn_geyser_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i3
       the column up to its current top, a spray crown fanning off the top,
       mist at the base. Particles never leave the push zone except the crown
       droplets falling back down."""
-    floor_y = RENDER_Y_OFFSET + 0.3 + GEYSER_BASE_Y   # the spout's base (4 below the floor)
     for row in range(n):
+        foot = rows[row, 7]        # height of the floor next to it
+        floor_y = RENDER_Y_OFFSET + 0.3 + GEYSER_BASE_Y + foot   # the spout's base (below the floor)
         x = rows[row, 0]
         z = rows[row, 1]
         r = rows[row, 2]
@@ -21781,7 +21839,7 @@ def spawn_geyser_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i3
                     # and fades (floats, no fall-back) — the jet ends by
                     # dissipating, never by retracting
                     rr = ti.sqrt(ti.random()) * r * 0.8
-                    simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ang) * rr, a + RENDER_Y_OFFSET + 0.3 - ti.random() * 3.0,
+                    simulation.debris_pos[idx] = ti.math.vec3(x + ti.cos(ang) * rr, foot + a + RENDER_Y_OFFSET + 0.3 - ti.random() * 3.0,
                                                               z + ti.sin(ang) * rr)
                     hs = 6.0 + ti.random() * 10.0
                     simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * hs, 2.0 + ti.random() * 6.0, ti.sin(ang) * hs)
@@ -21806,7 +21864,7 @@ def spawn_geyser_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i3
                     simulation.debris_vortex[idx] = 3    # floats + slows, NO gravity fall-back
                     simulation.debris_lifetime[idx] = 0.25 + ti.random() * 0.15
                 else:
-                    top_y = RENDER_Y_OFFSET + 0.3 + a   # column top: measured from the FLOOR (unchanged)
+                    top_y = RENDER_Y_OFFSET + 0.3 + foot + a   # column top: measured from the FLOOR (unchanged)
                     if k >= ns + nc + nm:
                         # RISING FRONT: white foam head riding the column's CURRENT
                         # top = the physics push zone's top (they move together)
@@ -25165,12 +25223,13 @@ def ufo_beam_air(x0, z0, vx, vz, dt, params):
     it holds up right now."""
     pull, rise = UFO_BEAM_AIR
     core, reach = UFO_BEAM_REACH
+    foot = _smooth_at(ufo_lift_np, x0, z0)
 
     def air(p):
         dx, dz = p[:, 0] - x0, p[:, 2] - z0
         d = np.maximum(np.hypot(dx, dz), 0.01)
         to_middle = -pull * np.minimum(1.0, d / 3.0) / d
-        up = rise * np.clip((core - d) / 3.0 + 1.0, 0.0, 1.0) * np.clip(2.0 * (1.0 - p[:, 1] / UFO_ALTITUDE), 0.0, 1.0)
+        up = rise * np.clip((core - d) / 3.0 + 1.0, 0.0, 1.0) * np.clip(2.0 * (1.0 - (p[:, 1] - foot) / UFO_ALTITUDE), 0.0, 1.0)
         return np.stack((vx + dx * to_middle, up, vz + dz * to_middle), axis=1), np.clip((reach - d) / 3.0, 0.0, 1.0)
     held = 0
     for t in _air_targets():
@@ -25382,15 +25441,16 @@ def sandstorm_air(dx, dz, storm, wall, dt, params):
 def tornado_air(x0, z0, dt, params):
     """New rule: air that whirls around (x0, z0), sucks in near the floor, rises in the middle and blows out at the top."""
     whirl, suck, rise, throw = TORNADO_AIR
+    foot = _smooth_at(air_ground_np, x0, z0)      # it stands on the ground
 
     def air(p):
         dx, dz = p[:, 0] - x0, p[:, 2] - z0
         d = np.hypot(dx, dz)
         ex, ez = dx / np.maximum(d, 0.5), dz / np.maximum(d, 0.5)
         near = np.minimum(1.0, d / 3.0)                                       # (calm eye: nothing turns or sucks right in the middle)
-        high = np.clip((p[:, 1] - TORNADO_TOP) / 6.0 + 0.5, 0.0, 1.0)         # 0 down low .. 1 over the top
+        high = np.clip((p[:, 1] - foot - TORNADO_TOP) / 6.0 + 0.5, 0.0, 1.0)         # 0 down low .. 1 over the top
         out = near * (throw * np.maximum(0.0, 2.0 * high - 1.0) - suck * np.maximum(0.0, 1.0 - 2.0 * high))
-        up = rise * np.clip(1.5 * (1.0 - d / TORNADO_CORE), 0.0, 1.0) * np.clip((TORNADO_TOP + 10.0 - p[:, 1]) / 8.0, 0.0, 1.0)
+        up = rise * np.clip(1.5 * (1.0 - d / TORNADO_CORE), 0.0, 1.0) * np.clip((TORNADO_TOP + 10.0 + foot - p[:, 1]) / 8.0, 0.0, 1.0)
         return (np.stack((ex * out - ez * whirl * near, up, ez * out + ex * whirl * near), axis=1),
                 np.clip((TORNADO_RADIUS - d) / 5.0, 0.0, 1.0))
     for t in _air_targets():
@@ -31894,7 +31954,7 @@ spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
 spawn_rotor_dust(10, 0.0, 0.0, -100.0, 7.0, 6.0, 3.0, 1, 0.3)
 stir_rotor_dust(10, 0.0, 0.0, -100.0, 7.0, 6.0, 3.0, 0.0, 0.0, 0.01, 0.0)
-spawn_tornado_dust(0.0, -100.0, 0.0)
+spawn_tornado_dust(0.0, -100.0, 0.0, 0.0)
 spawn_tornado_ground_dust(0.0, -100.0, 0.0, -1.0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 0, 0.62, 0.2, 1.0, 0.0, 0.0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 1, 0.62, 0.2, 1.0, 0.0, 0.0)
@@ -31949,7 +32009,7 @@ spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2, -100.0]], dtype=
 simulation.chain_mine_mask[0, 0] = 0   # warmup: first Python write to the chain-mine mask
 geyser_column_scan(0.0, 0.0, 5.0, 0, 1)   # warmup: geyser column scan
 _ = geyser_scan_out.to_numpy()
-spawn_geyser_fx_batch(np.array([[0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32), 0)   # warmup (n=0: compiles, spawns nothing)
+spawn_geyser_fx_batch(np.array([[0.0, 0.0, 5.0, 0.0, 0.0, 0.0, 1.0, 0.0]], dtype=np.float32), 0)   # warmup (n=0: compiles, spawns nothing)
 check_comet_collision_batch(0)  # warm the batched comet kernels (perf_bigwins B)
 spawn_comet_fx_batch(0)
 spawn_comet_telegraph_batch(0, 4.0, 0.0)
@@ -35397,8 +35457,8 @@ try:
                         ufo_beam_needs_clear = False
                         print("UFO LASER HAZARD ENABLED (from host)")
                     else:
-                        clear_ufo_bounded(ufo_x, UFO_ALTITUDE, ufo_z)
-                        clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, UFO_ALTITUDE)
+                        clear_ufo_bounded(ufo_x, _ufo_y(ufo_x, ufo_z), ufo_z)
+                        clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, _ufo_y(ufo_target_x, ufo_target_z))
                         ufo_time = 0.0
                         ufo_phase = 0.0
                         ufo_x = 0.0
@@ -36203,7 +36263,7 @@ try:
             tornado_dust_timer += PHYSICS_TIMESTEP
             if tornado_dust_timer >= TORNADO_DUST_INTERVAL:
                 tornado_dust_timer -= TORNADO_DUST_INTERVAL
-                spawn_tornado_dust(tornado_x, tornado_z, tornado_time)
+                spawn_tornado_dust(tornado_x, tornado_z, tornado_time, _smooth_at(air_ground_np, tornado_x, tornado_z))
                 # Pre-check floor height on CPU (avoids 8 grid lookups in kernel)
                 grid_cx = int(tornado_x + simulation.n_grid / 2.0)
                 grid_cz = int(tornado_z + simulation.n_grid / 2.0)
@@ -36371,7 +36431,7 @@ try:
             if not ufo_ring_prefilled:
                 ufo_ring_prefilled = True
                 for _age in (0.5, 1.0, 1.5, 2.0):
-                    spawn_portal_ring(ufo_x, 2.0 + RENDER_Y_OFFSET + 11.0 * _age, ufo_z, 0.0, 1.0, 0.0,
+                    spawn_portal_ring(ufo_x, 2.0 + RENDER_Y_OFFSET + _spawn_ground(ufo_x, ufo_z) + 11.0 * _age, ufo_z, 0.0, 1.0, 0.0,
                                       _age * 1.3, max(0.8, UFO_BEAM_RADIUS + 3.5 - 3.6 * _age), 16, 3,
                                       0.3, 1.0, 0.5, _age, 0.0)
             _ring_off = (UFO_ABDUCT_BEAM_TIME if ufo_abduct_state == 1 else UFO_ABDUCT_CARRY_TIME) - UFO_RING_FADE
@@ -36384,7 +36444,7 @@ try:
                 # No velocity inherit: mode-2 rings are TRANSLATED with the
                 # saucer every substep (update_debris buoy delta) — inheriting
                 # as well would double-move them
-                spawn_portal_ring(ufo_x, 2.0 + RENDER_Y_OFFSET, ufo_z, 0.0, 1.0, 0.0,
+                spawn_portal_ring(ufo_x, 2.0 + RENDER_Y_OFFSET + _spawn_ground(ufo_x, ufo_z), ufo_z, 0.0, 1.0, 0.0,
                                   ufo_abduct_timer * 1.3, UFO_BEAM_RADIUS + 3.5, 16, 2,
                                   0.3, 1.0, 0.5, 0.0, 0.0)
             if _new_hits_on() and 'beam' not in OLD_HAZARDS:
@@ -36601,11 +36661,11 @@ try:
             _beam_g = _spawn_ground(ufo_x, ufo_z)     # the ground it shoots at (0 on flat boards)
             if (current_phase == 2 and ufo_abduct_state == 0
                     and (phase_progress < 0.6
-                         or (UFO_ALTITUDE - _beam_g) * (1.0 - min(1.0, (phase_progress - 0.6) * 2.5)) > 5.0)):
-                # Beam head Y matches visual: races down from UFO_ALTITUDE to floor
+                         or (_ufo_y(ufo_x, ufo_z) - _beam_g) * (1.0 - min(1.0, (phase_progress - 0.6) * 2.5)) > 5.0)):
+                # Beam head Y matches visual: races down from the saucer to the ground
                 # head_prog = min(1.0, phase_progress * 2.5) — reaches floor at 40%
                 head_prog = min(1.0, phase_progress * 2.5)
-                beam_head_y = _beam_g + (UFO_ALTITUDE - _beam_g) * (1.0 - head_prog)  # Y the beam has reached
+                beam_head_y = _beam_g + (_ufo_y(ufo_x, ufo_z) - _beam_g) * (1.0 - head_prog)  # Y the beam has reached
                 # Only check voxels from beam head down to floor (not above beam head)
                 # (old rule only. The new one looks for itself, at where they are now: these are the voxels of the last picture)
                 if not _new_hits_on():
@@ -39689,30 +39749,30 @@ try:
         # voxel-stepped, visibly choppy at abduction carry speeds
         renderer.owner_frac_np[9] = (
             ufo_render_x + simulation.n_grid / 2.0 - int(ufo_render_x + simulation.n_grid / 2.0),
-            0.0,
+            _ufo_y(ufo_render_x, ufo_render_z) + RENDER_Y_OFFSET - int(_ufo_y(ufo_render_x, ufo_render_z) + RENDER_Y_OFFSET),
             ufo_render_z + simulation.n_grid / 2.0 - int(ufo_render_z + simulation.n_grid / 2.0))
         renderer.owner_rot_residual_np[9] = (0.0, 0.0, 0.0)
 
         # Clear previous and current positions (skip if overlapping render pos)
-        clear_ufo_bounded(ufo_render_x, UFO_ALTITUDE, ufo_render_z)
+        clear_ufo_bounded(ufo_render_x, _ufo_y(ufo_render_x, ufo_render_z), ufo_render_z)
         if abs(ufo_prev_x - ufo_render_x) > 2.0 or abs(ufo_prev_z - ufo_render_z) > 2.0:
-            clear_ufo_bounded(ufo_prev_x, UFO_ALTITUDE, ufo_prev_z)
+            clear_ufo_bounded(ufo_prev_x, _ufo_y(ufo_prev_x, ufo_prev_z), ufo_prev_z)
         if abs(ufo_x - ufo_render_x) > 2.0 or abs(ufo_z - ufo_render_z) > 2.0:
-            clear_ufo_bounded(ufo_x, UFO_ALTITUDE, ufo_z)
+            clear_ufo_bounded(ufo_x, _ufo_y(ufo_x, ufo_z), ufo_z)
         # Place UFO at interpolated position
-        place_ufo_kernel(ufo_render_x, UFO_ALTITUDE, ufo_render_z, ufo_time)
+        place_ufo_kernel(ufo_render_x, _ufo_y(ufo_render_x, ufo_render_z), ufo_render_z, ufo_time)
 
         # Determine cycle phase for beam rendering
         cycle_pos = ufo_time % UFO_CYCLE_TOTAL
         # Only clear beam voxels if beam was recently rendered
         if ufo_beam_needs_clear:
-            clear_ufo_beam_bounded(ufo_render_x, ufo_render_z, UFO_ALTITUDE)
+            clear_ufo_beam_bounded(ufo_render_x, ufo_render_z, _ufo_y(ufo_render_x, ufo_render_z))
             if abs(ufo_prev_x - ufo_render_x) > 2.0 or abs(ufo_prev_z - ufo_render_z) > 2.0:
-                clear_ufo_beam_bounded(ufo_prev_x, ufo_prev_z, UFO_ALTITUDE)
+                clear_ufo_beam_bounded(ufo_prev_x, ufo_prev_z, _ufo_y(ufo_prev_x, ufo_prev_z))
             if abs(ufo_x - ufo_render_x) > 2.0 or abs(ufo_z - ufo_render_z) > 2.0:
-                clear_ufo_beam_bounded(ufo_x, ufo_z, UFO_ALTITUDE)
+                clear_ufo_beam_bounded(ufo_x, ufo_z, _ufo_y(ufo_x, ufo_z))
             if abs(ufo_target_x - ufo_render_x) > 2.0 or abs(ufo_target_z - ufo_render_z) > 2.0:
-                clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, UFO_ALTITUDE)
+                clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, _ufo_y(ufo_target_x, ufo_target_z))
         if ufo_abduct_state == 0 and \
            cycle_pos >= UFO_CRUISE_DURATION + UFO_TELEGRAPH_DURATION and \
            cycle_pos < UFO_CRUISE_DURATION + UFO_TELEGRAPH_DURATION + UFO_FIRE_DURATION:
@@ -39724,7 +39784,7 @@ try:
             head_prog = min(1.0, fire_progress * 2.5)  # Head reaches ground at 40% through fire
             tail_prog = max(0.0, (fire_progress - 0.6) * 2.5)  # Tail starts retracting at 60%
             spiral_phase = ufo_time * 15.0  # Fast spinning spiral
-            render_ufo_beam(ufo_render_x, UFO_ALTITUDE, ufo_render_z, _spawn_ground(ufo_render_x, ufo_render_z), head_prog, tail_prog, spiral_phase)
+            render_ufo_beam(ufo_render_x, _ufo_y(ufo_render_x, ufo_render_z), ufo_render_z, _spawn_ground(ufo_render_x, ufo_render_z), head_prog, tail_prog, spiral_phase)
             ufo_beam_needs_clear = True
         else:
             # After fire phase ends, one final clear already happened above; stop clearing
@@ -40586,8 +40646,8 @@ try:
                                 ufo_target_x = 0.0; ufo_target_z = 0.0; ufo_dust_timer = 0.0
                                 ufo_prev_x = 0.0; ufo_prev_z = 0.0; ufo_beam_needs_clear = False
                             else:
-                                clear_ufo_bounded(ufo_x, UFO_ALTITUDE, ufo_z)
-                                clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, UFO_ALTITUDE)
+                                clear_ufo_bounded(ufo_x, _ufo_y(ufo_x, ufo_z), ufo_z)
+                                clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, _ufo_y(ufo_target_x, ufo_target_z))
                                 ufo_time = 0.0; ufo_phase = 0.0; ufo_x = 0.0; ufo_z = 0.0
                                 ufo_target_x = 0.0; ufo_target_z = 0.0; ufo_dust_timer = 0.0
                                 ufo_prev_x = 0.0; ufo_prev_z = 0.0; ufo_beam_needs_clear = False
@@ -42345,8 +42405,8 @@ try:
                     print("UFO LASER HAZARD ENABLED - watch the skies!")
                 else:
                     # Clear UFO voxels when disabling
-                    clear_ufo_bounded(ufo_x, UFO_ALTITUDE, ufo_z)
-                    clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, UFO_ALTITUDE)
+                    clear_ufo_bounded(ufo_x, _ufo_y(ufo_x, ufo_z), ufo_z)
+                    clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, _ufo_y(ufo_target_x, ufo_target_z))
                     ufo_time = 0.0
                     ufo_phase = 0.0
                     ufo_x = 0.0

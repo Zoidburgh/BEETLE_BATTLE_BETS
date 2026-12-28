@@ -156,7 +156,7 @@ if WHAT=='geyser':   # board = x < 20, geyser 6 off its edge at x 26. Falling / 
         for s_ in range(N['active_player_count']):
             v=np.floor(N['_placed_voxels'](N['beetles'][s_])); w=(np.hypot(v[:,0]+.5-gx,v[:,2]+.5-gz)<=r)&(v[:,1]>=lo-33)&(v[:,1]<hi-33)
             if w.any(): q=np.unique(v[w][:,[0,2]],axis=0)+.5; Out.a[s_]=(len(q),q[:,0].sum(),0,q[:,1].sum())
-    N.update(geyser_column_scan=scan,geyser_scan_out=Out(),floor_height_np=F,_geyser_floor_ref=F,_geyser_solid_pts=SO,geyser_spots=[(26.,0.,-1.,0.,False,None,0.)],geyser_mode=True,_geyser_ring_t=0.,_geyser_cycle_seen={},_geyser_fade_seen={},_geyser_hit={},geyser_diag=collections.defaultdict(int),geyser_save_t=[0.]*4,edge_lip_time=[0.]*4,physics_params=P)
+    N.update(geyser_column_scan=scan,geyser_scan_out=Out(),floor_height_np=F,_geyser_floor_ref=F,_geyser_solid_pts=SO,geyser_spots=[(26.,0.,-1.,0.,False,None,0.,0.)],geyser_mode=True,_geyser_ring_t=0.,_geyser_cycle_seen={},_geyser_fade_seen={},_geyser_hit={},geyser_diag=collections.defaultdict(int),geyser_save_t=[0.]*4,edge_lip_time=[0.]*4,physics_params=P)
     B['geyser']=compile('geyser_step(False)','g','exec'); T0_=N['GEYSER_DORMANT']+N['GEYSER_BUILD']
     def mkstep(w):
         def step(k,b):
