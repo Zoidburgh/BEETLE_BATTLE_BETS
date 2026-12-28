@@ -3068,6 +3068,7 @@ SANDSTORM_TIP = 1440.0            # Tipping torque at strong gusts (2000 -> 800 
 SANDSTORM_YAW = 0.6               # Subtle yaw wobble from wind buffeting (was 1.5 before 2026-12-12 removal, re-added softer)
 # New rule (HIT / BALL SYSTEM 1), instead of the four above: how fast the air moves
 SANDSTORM_AIR = (12.0, 50.0)      # between the sand walls (at full storm) / while a wall crosses the board
+SANDSTORM_HUGS = 12.0             # slopes: this far above the ground the wind follows it only a third as much
 SANDSTORM_RISE = 0.7              # share of that it also blows upward, off the floor: gets under a body and tips it
 SANDSTORM_DUST_INTERVAL = 0.025   # ~40Hz spawn rate
 SANDSTORM_DUST_MAX = 7            # Max particles per spawn at peak
@@ -9809,6 +9810,15 @@ def _smooth_at(m, x, z):
     return float((m[i, k] * (1.0 - tx) + m[i + 1, k] * tx) * (1.0 - tz) + (m[i, k + 1] * (1.0 - tx) + m[i + 1, k + 1] * tx) * tz)
 
 
+def _smooth_many(x, z):
+    """air_ground_np at many spots (arrays)."""
+    fx, fz = np.clip(x + 63.5, 0.0, 126.999), np.clip(z + 63.5, 0.0, 126.999)
+    i, k = fx.astype(int), fz.astype(int)
+    tx, tz = fx - i, fz - k
+    m = air_ground_np
+    return (m[i, k] * (1.0 - tx) + m[i + 1, k] * tx) * (1.0 - tz) + (m[i, k + 1] * (1.0 - tx) + m[i + 1, k + 1] * tx) * tz
+
+
 def _ufo_y(x, z):
     """How high the saucer flies over a spot: as far above the ground as on a flat board."""
     return UFO_ALTITUDE + _smooth_at(ufo_lift_np, x, z)
@@ -14270,6 +14280,19 @@ def _ground_bilinear(x, z, beetle_part):
     if (any_floor and floor_height_cache[ci, ck] > -500.0) or over_rim:
         out = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
     return out
+
+@ti.func
+def _ground_carried_on(x, z):
+    """The ground at (x, z), over holes and past the edge as if it went on there."""
+    fx = ti.max(0.0, ti.min(126.999, x + 63.5))
+    fz = ti.max(0.0, ti.min(126.999, z + 63.5))
+    i = ti.cast(fx, ti.i32)
+    k = ti.cast(fz, ti.i32)
+    tx = fx - ti.cast(i, ti.f32)
+    tz = fz - ti.cast(k, ti.f32)
+    return ((floor_height_ext[i, k] * (1.0 - tx) + floor_height_ext[i + 1, k] * tx) * (1.0 - tz)
+            + (floor_height_ext[i, k + 1] * (1.0 - tx) + floor_height_ext[i + 1, k + 1] * tx) * tz)
+
 
 @ti.func
 def _open_now(x, z, immune):
@@ -18786,6 +18809,11 @@ def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
         if simulation.debris_vortex[idx] != 2 and simulation.debris_vortex[idx] != 4:
             simulation.debris_vel[idx] *= air_drag
 
+        if simulation.debris_vortex[idx] == 6:      # SAND on slopes: up and down with the ground it blows over
+            sp = simulation.debris_pos[idx]
+            sv = simulation.debris_vel[idx]
+            simulation.debris_pos[idx].y += (_ground_carried_on(sp.x + sv.x * dt + 0.5, sp.z + sv.z * dt + 0.5)
+                                             - _ground_carried_on(sp.x + 0.5, sp.z + 0.5))
         simulation.debris_pos[idx] += simulation.debris_vel[idx] * dt
 
         # TERRAIN (2026-12-23): falling particles LAND on the ground instead of
@@ -19627,6 +19655,9 @@ def spawn_sandstorm_dust(wind_dx: ti.f32, wind_dz: ti.f32, intensity: ti.f32, ti
             cb += (ti.random() - 0.5) * 0.03
             spawn_x = -wind_dx * spawn_dist + perp_x * spread
             spawn_z = -wind_dz * spawn_dist + perp_z * spread
+            if renderer.terrain_floor_mode[None] == 1:       # slopes: it blows along the ground
+                spawn_y += _ground_carried_on(spawn_x + 0.5, spawn_z + 0.5)
+                simulation.debris_vortex[idx] = 6
             simulation.debris_pos[idx] = ti.math.vec3(spawn_x, spawn_y, spawn_z)
             vx = (wind_dx + perp_x * dir_spread) * spd
             vz = (wind_dz + perp_z * dir_spread) * spd
@@ -25478,9 +25509,19 @@ def sandstorm_air(dx, dz, storm, wall, dt, params):
     """New rule: the storm is air that moves along (dx, dz) and off the floor. storm, wall = 0..1."""
     air = SANDSTORM_AIR[0] * storm + SANDSTORM_AIR[1] * wall
     blow = np.array((dx * air, SANDSTORM_RISE * air, dz * air))
+
+    def wind(p):
+        if air_ground_np is None:
+            return blow, np.ones(len(p))
+        # along the ground, just as fast: up the side it comes from, down the other. High above a hill it blows level again
+        d = 3.0
+        up = (_smooth_many(p[:, 0] + dx * d, p[:, 2] + dz * d) - _smooth_many(p[:, 0] - dx * d, p[:, 2] - dz * d)) / (2.0 * d)
+        up *= np.exp(-np.maximum(0.0, p[:, 1] - _smooth_many(p[:, 0], p[:, 2])) / SANDSTORM_HUGS)
+        along = air / np.sqrt(1.0 + up * up)
+        return np.stack((dx * along, up * along + SANDSTORM_RISE * air, dz * along), axis=1), np.ones(len(p))
     for t in _air_targets():
         if _new_rule_for(t, 'sandstorm') and not t.is_falling:
-            _air_push(t, lambda p: (blow, np.ones(len(p))), dt, params)
+            _air_push(t, wind, dt, params)
 
 
 def tornado_air(x0, z0, dt, params):
@@ -32027,6 +32068,9 @@ boot_mark("  P2i dust/floor/lowest-point/UFO")
 renderer.merge_interior_floor(simulation.voxel_type, 128, int(RENDER_Y_OFFSET))  # Merge floor kernel warmup
 renderer.merge_terrain_smooth(simulation.voxel_type, 128)  # smooth-terrain merge warmup (no terrain at boot = no quads)
 renderer.emit_terrain_rim(simulation.voxel_type, 128)      # smooth-terrain rim warmup
+_tc = renderer.terrain_col_top.to_numpy()
+renderer.mark_open_columns()                               # holes in sloped floors warmup
+renderer.terrain_col_top.from_numpy(_tc)
 renderer.merge_terrain_rects(simulation.voxel_type, 128)   # 2D merge warmup
 renderer.emit_terrain_underlay(simulation.voxel_type, 128)  # backing layer warmup
 simulation.update_ice_patches(0.0, 0.0, 0.0, 0.0, 16.0)  # Ice patches warmup
