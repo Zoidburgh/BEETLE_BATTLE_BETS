@@ -3260,7 +3260,7 @@ GEYSER_FALL = 0.35            # s the jet takes to DISSIPATE at the end (top bur
 GEYSER_JET_GUSH = 1.9         # jet density at the start of a pulse (x the base streak count) ...
 GEYSER_JET_DECAY = 0.16       # ...thinning out with this time constant (s): dense gush -> natural taper
 GEYSER_VISUAL_TRIM = 3.0      # drawn jet tops out this much BELOW the push zone's top (visual only)
-GEYSER_FLING_DELAY = 0.09     # s after the pulse starts before the fling (the streaks need a moment to
+GEYSER_FLING_DELAY = 0.13     # s after the pulse starts before the fling (the streaks need a moment to
                               # visibly fill the column — the fling used to land before the jet looked there)
 GEYSER_FLING_WINDOW = 0.18    # s (after the delay) in which you get flung: 0.12-0.30s = the dense part of the
                               # jet (user 2026-12-21; was 0.1). Still ONCE per pulse per beetle/ball
@@ -3270,8 +3270,8 @@ GEYSER_FLING_IN = 64.8        # fling back toward solid floor, fully in (24 -> 4
 GEYSER_FLING_TIP = 18.0       # one-shot tip on the wet end (partial dips: a horn over the hole) (9 -> 18)
 GEYSER_FLING_SPIN = 4.0       # rad/s tip on EVERY fling: the geyser side lifts -> ~45 deg as you fly back
 # New rule (HIT / BALL SYSTEM 1), instead of the four above + righting, tumble and late-power numbers: the jet is real water
-GEYSER_WATER = (104.0, 91.0)   # how fast the water goes: up / toward the board (or out to the side it is on, from a hole)
-WATER_GRIP = 35.0             # like AIR_GRIP: how fast water takes a rhino along (water is heavier than air)
+GEYSER_WATER = (95.0, 76.0)   # how fast the water goes: up / toward the board (or out to the side it is on, from a hole)
+WATER_GRIP = 65.0             # like AIR_GRIP: how fast water takes a rhino along (water is heavier than air)
 GEYSER_FULL_FRAC = 0.5        # (legacy; wetness is now measured by footprint, below)
 GEYSER_FULL_CELLS = 35.0      # outline cells (top-down) in the column that count as a FULL fling
 GEYSER_TIP_REF_LEVER = 10.0   # the wet-end kick uses only the DIRECTION of the wet part, at the strength
@@ -7086,7 +7086,9 @@ def geyser_step(fx_frame):
         if targets is None:
             targets = hazard_targets()
         if val >= GEYSER_FLING_DELAY:
-            geyser_water(gi, gx, gz, _gsp[7], top, 1.0 - _fade, PHYSICS_TIMESTEP, physics_params)
+            # as strong as it is thick (it is drawn that way too): the first gush hits, whoever stays in it rides thinner water
+            geyser_water(gi, gx, gz, _gsp[7], top, (1.0 - _fade) * math.exp(-(val - GEYSER_FLING_DELAY) / GEYSER_JET_DECAY),
+                         PHYSICS_TIMESTEP, physics_params)
         # beetles: voxel-exact scan, only if one is anywhere near the column
         near = False
         for s in range(active_player_count):
