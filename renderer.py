@@ -1186,19 +1186,26 @@ def sdf_snap_corner_cached(ci: ti.i32, ck: ti.i32) -> ti.math.vec2:
 def _shadow_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti.i32, terr: ti.i32, x: ti.f32, z: ti.f32) -> ti.i32:
     """1 = there is board to throw a shadow on at (x, z): not past the edge, in the moving hole or in a break."""
     on = 0
-    gi = ti.cast(ti.floor(x + n_grid / 2.0), ti.i32)
-    gk = ti.cast(ti.floor(z + n_grid / 2.0), ti.i32)
+    gi = ti.cast(ti.floor(x + n_grid / 2.0 + 0.5), ti.i32)      # (cell i is drawn from i - 64.5 to i - 63.5)
+    gk = ti.cast(ti.floor(z + n_grid / 2.0 + 0.5), ti.i32)
     if terr == 1:
-        ti_ = ti.cast(ti.floor(x + n_grid / 2.0 + 0.5), ti.i32)
-        tk_ = ti.cast(ti.floor(z + n_grid / 2.0 + 0.5), ti.i32)
-        if 0 <= ti_ < 128 and 0 <= tk_ < 128:
-            if terrain_h[ti_, tk_] > -500.0:
+        if 0 <= gi < 128 and 0 <= gk < 128:
+            if terrain_h[gi, gk] > -500.0:
                 on = 1
     elif 0 <= gi < n_grid and 0 <= gk < n_grid:
         for jj in ti.static(range(3)):      # (the floor can step up: the ice ring)
             vt = voxel_field[gi, floor_j + jj, gk]
             if vt == 2 or vt == 21:         # concrete, slippery
                 on = 1
+    # Along the edge the drawn outline decides, not the square cells: they stick out past a rounded edge (user 2026-12-29)
+    if arena_shape_mode[None] > 0 and 1 <= gi < 127 and 1 <= gk < 127:
+        fx = x + n_grid / 2.0 + 0.5 - float(gi)
+        fz = z + n_grid / 2.0 + 0.5 - float(gk)
+        a = 2 * gi - 1                      # (the outline's distance at the cell's 4 corners)
+        b = 2 * gk - 1
+        c0, c1, c2, c3 = sdf_cache[a, b], sdf_cache[a + 2, b], sdf_cache[a, b + 2], sdf_cache[a + 2, b + 2]
+        if ti.max(c0, c1, c2, c3) >= 0.0:   # not all inside: the outline passes here
+            on = ti.cast((c0 * (1.0 - fx) + c1 * fx) * (1.0 - fz) + (c2 * (1.0 - fx) + c3 * fx) * fz < 0.0, ti.i32)
     hp = hole_params[None]
     if hp[2] > 0.0:
         if (x - hp[0]) * (x - hp[0]) + (z - hp[1]) * (z - hp[1]) < hp[2] * hp[2]:
@@ -1278,7 +1285,7 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
         found = _shadow_floor(voxel_field, n_grid, floor_j, _terr_sh, cx, cz)
         if found == 0:
             nearest = radius * radius
-            off = n_grid / 2.0 + 0.5 * _terr_sh         # (where cell 0 begins)
+            off = n_grid / 2.0 + 0.5                    # (where cell 0 begins)
             r_c = ti.cast(ti.ceil(radius), ti.i32) + 1
             for gi, gk in ti.ndrange((ti.cast(cx + off, ti.i32) - r_c, ti.cast(cx + off, ti.i32) + r_c + 1),
                                      (ti.cast(cz + off, ti.i32) - r_c, ti.cast(cz + off, ti.i32) + r_c + 1)):
