@@ -6327,7 +6327,7 @@ downwash_x = [0.0, 0.0, 0.0, 0.0]
 downwash_z = [0.0, 0.0, 0.0, 0.0]
 downwash_dust_timer = [0.0, 0.0, 0.0, 0.0]
 downwash_fade_timer = [0.0, 0.0, 0.0, 0.0]
-spawn_wind = [[0.0, None, 1e9, 1.0] for _ in range(4)]     # new hit system: [seconds since it started, seconds left of the last puff (None = not yet), how fast it fell, since the last dust]
+spawn_wind = [[0.0, None, 1e9, 1.0] for _ in range(4)]     # new hit system: [seconds since it started, seconds left of the last puff (None = not yet), how fast it fell, dust still to draw (-1 = the puff is drawn)]
 # ANCHORED DESCENT (2026-12-19, anti-camp): from the drop start until
 # touchdown the respawning beetle is pinned to its spawn spot horizontally
 # (x, z) and is an IMMOVABLE object in beetle collisions — a camper's hit is
@@ -18596,7 +18596,7 @@ def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
         elif simulation.debris_vortex[idx] == 5:
             pass  # SWIRL (bomb): stir_smoke moves it
         elif simulation.debris_vortex[idx] >= 10:
-            pass  # AIR DOME under a beetle that comes back: stir_air_dome moves it
+            pass  # DUST under a beetle that comes back: stir_rotor_dust moves it
         elif simulation.debris_vortex[idx] == 2:
             # BUOYANT: no gravity, no pull — tractor-beam rings keep their slow
             # climb (gravity ate an 11 u/s rise in ~1.1s: rings stalled low).
@@ -18956,41 +18956,58 @@ def spawn_downwash_dust(pos_x: ti.f32, pos_z: ti.f32, strength: ti.f32):
                 color_r * color_var, color_g * color_var, color_b * color_var)
             simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.3
 
+@ti.func
+def _dust_floor(x, z, floor_y):
+    """Height (drawn) of the floor at a spot, floor_y where the board is flat or ends."""
+    y = floor_y
+    if renderer.terrain_floor_mode[None] == 1:
+        gh = _ground_bilinear(x + 0.5, z + 0.5, 0)
+        if gh > -500.0:
+            y = RENDER_Y_OFFSET + gh + 0.6
+    return y
+
+
 @ti.kernel
-def spawn_air_dome(mode: ti.i32, cx: ti.f32, cy: ti.f32, cz: ti.f32, reach: ti.f32, high: ti.f32, start: ti.f32, end: ti.f32, rings: ti.i32,
-                   count: ti.i32, turn: ti.f32, life: ti.f32, bright: ti.f32):
-    """Wind on the cushion of air under a beetle that comes back: rings of dust on a dome, from start to end (angle from its top).
-    Evenly spaced, 12 soft streams. stir_air_dome moves them along the dome; mode = 10 + whose dome it is."""
-    for i in range(rings * count):
+def spawn_rotor_dust(mode: ti.i32, cx: ti.f32, cz: ti.f32, floor_y: ti.f32, middle: ti.f32, wide: ti.f32, high: ti.f32, count: ti.i32, life: ti.f32):
+    """Dust that the air under a beetle that comes back whips off the floor, like under a landing helicopter. stir_rotor_dust rolls it
+    outward and up. mode = 10 + whose it is. The roll: a ring at middle from the center, wide to each side of that, high over the floor."""
+    for i in range(count):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1
             ti.atomic_add(simulation.debris_active_count[None], 1)
-            down = start + (end - start) * (ti.cast(i // count, ti.f32) + 0.5) / ti.cast(rings, ti.f32)
-            a = 6.2831853 * ti.cast(i % count, ti.f32) / ti.cast(count, ti.f32)
-            stream = 0.5 + 0.5 * ti.cos(a * 12.0)
-            a += turn
-            simulation.debris_pos[idx] = ti.math.vec3(cx + ti.cos(a) * ti.sin(down) * reach, cy + ti.cos(down) * high, cz + ti.sin(a) * ti.sin(down) * reach)
+            a = ti.random() * 6.2831853
+            size = 0.55 + 0.45 * ti.sqrt(ti.random())
+            at = 0.4 + 1.1 * ti.random()                 # (0 = inside, coming down; a quarter turn = on the floor, running out)
+            r = middle - ti.cos(at) * size * wide
+            x, z = cx + ti.cos(a) * r, cz + ti.sin(a) * r
+            simulation.debris_pos[idx] = ti.math.vec3(x, _dust_floor(x, z, floor_y) + ti.max(0.0, high * (1.0 - ti.sin(at) * size)), z)
             simulation.debris_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
-            simulation.debris_material[idx] = ti.math.vec3(0.80, 0.80, 0.78) * (0.6 + 0.4 * stream) * bright
-            simulation.debris_glow[idx] = 1
+            simulation.debris_material[idx] = ti.math.vec3(0.62, 0.55, 0.47) * (0.8 + 0.4 * ti.random())
+            simulation.debris_glow[idx] = 1              # (keeps its color)
             simulation.debris_vortex[idx] = mode
-            simulation.debris_radius[idx] = 0.2 + 0.12 * stream
-            simulation.debris_lifetime[idx] = life
+            simulation.debris_radius[idx] = 0.2 + 0.14 * ti.random()
+            simulation.debris_lifetime[idx] = life * (0.6 + 0.4 * ti.random())
 
 
 @ti.kernel
-def stir_air_dome(mode: ti.i32, ox: ti.f32, oy: ti.f32, oz: ti.f32, o_reach: ti.f32, o_high: ti.f32,
-                  cx: ti.f32, cy: ti.f32, cz: ti.f32, reach: ti.f32, high: ti.f32, down: ti.f32, turn: ti.f32, left: ti.f32):
-    """One step: the dome went from its old place and size to the new one, its dust with it, and that flows on down the curve and around.
-    left: none of it lives longer than this."""
+def stir_rotor_dust(mode: ti.i32, cx: ti.f32, cz: ti.f32, floor_y: ti.f32, middle: ti.f32, wide: ti.f32, high: ti.f32, roll: ti.f32,
+                    turn: ti.f32, left: ti.f32):
+    """One step of that roll: out along the floor, up at the rim, back in on top, and slowly around. Not all of it equally fast."""
     for idx in range(ti.min(simulation.num_debris[None], simulation.MAX_DEBRIS_CHECK)):
         if simulation.debris_active[idx] == 1 and simulation.debris_vortex[idx] == mode:
             p = simulation.debris_pos[idx]
-            x, y, z = (p.x - ox) / o_reach, (p.y - oy) / o_high, (p.z - oz) / o_reach
-            d = ti.min(ti.atan2(ti.sqrt(x * x + z * z), y) + down, 1.5707963)
-            a = ti.atan2(z, x) + turn
-            simulation.debris_pos[idx] = ti.math.vec3(cx + ti.cos(a) * ti.sin(d) * reach, cy + ti.cos(d) * high, cz + ti.sin(a) * ti.sin(d) * reach)
+            x, z = p.x - cx, p.z - cz
+            r = ti.sqrt(x * x + z * z)
+            own = ti.sin(ti.cast(idx, ti.f32) * 12.9898) * 43758.5453
+            own = 0.7 + 0.6 * (own - ti.floor(own))
+            u, v = (r - middle) / wide, (p.y - _dust_floor(p.x, p.z, floor_y)) / high - 1.0
+            c, s = ti.cos(roll * own), ti.sin(roll * own)
+            u, v = u * c - v * s, v * c + u * s
+            r = ti.max(0.3, middle + u * wide)
+            a = ti.atan2(z, x) + turn * own
+            x, z = cx + ti.cos(a) * r, cz + ti.sin(a) * r
+            simulation.debris_pos[idx] = ti.math.vec3(x, _dust_floor(x, z, floor_y) + ti.max(0.0, high * (1.0 + v)), z)
             simulation.debris_lifetime[idx] = ti.min(simulation.debris_lifetime[idx], left)
 
 
@@ -25301,7 +25318,6 @@ def _hover_spawns():
 
 def _wind_starts(slot, x, z):
     downwash_active[slot] = True
-    air_dome[slot] = None
     spawn_wind[slot] = [0.0, None, 1e9, 0.0]
     downwash_strength[slot] = DOWNWASH_MIN_STRENGTH
     downwash_x[slot], downwash_z[slot] = x, z
@@ -25339,38 +25355,36 @@ def _spawn_air_top(slot):
     return beetles[slot].y
 
 
-AIR_DOME = (0.35, 0.9, 0.7)     # the wind you see on it: starts so far from the top (angle, the belly covers that), seconds down to the floor, turns so fast
-air_dome = [None] * 4            # [x, y, z (drawn), reach, height] of each slot's dome
+ROTOR_DUST = (7.0, 6.0, 3.2)      # the dust it whips up rolls in a ring: that far from the middle, so wide to each side of that, half as high as it gets
+ROTOR_DUST_MOVE = (4.0, 1.2, 0.8)  # it rolls over so fast, runs around so fast (radians per second), each bit is gone after so many seconds
+ROTOR_DUST_MANY = 700.0            # so many bits per second at full strength
 
 
 def _spawn_air_show(slot, strength, dt):
-    """Draws the cushion of air: a dome from the belly to the floor, as wide as it pushes, wind running down it. The beetle presses it
-    flat as it comes down; the last puff rolls it out."""
+    """Draws the air under slot's beetle: like under a landing helicopter it whips dust off the floor, more and more as it gets
+    stronger. When the beetle touches down, the last puff rolls out."""
     w, x, z = spawn_wind[slot], downwash_x[slot], downwash_z[slot]
-    start, fall, turn = AIR_DOME
-    old = air_dome[slot]
-    if _floor_there(np.array([x]), np.array([z]))[0]:
-        floor = _spawn_ground(x, z)
-    elif old is None:
-        return
-    else:
-        floor = old[1] - RENDER_Y_OFFSET - 0.6
-    reach, left = SPAWN_AIR[1], 10.0
+    if not _floor_there(np.array([x]), np.array([z]))[0]:
+        return                                               # (nothing to whip up over a hole)
+    floor = RENDER_Y_OFFSET + 0.6 + _spawn_ground(x, z)
+    middle, wide, high = ROTOR_DUST
+    roll, turn, life = ROTOR_DUST_MOVE
+    full = min(1.0, strength)
+    many, left = ROTOR_DUST_MANY * dt * full, 10.0
     if w[1] is not None:
-        left = max(0.0, w[1])
-        reach *= 1.0 + (SPAWN_AIR_PUFF[0] - 1.0) * (1.0 - (left / SPAWN_AIR_PUFF[1]) ** 2)
-    now = air_dome[slot] = [x, RENDER_Y_OFFSET + 0.6 + floor, z, reach, max(3.5, _spawn_air_top(slot) - floor - 0.5)]
-    flow = (math.pi / 2.0 - start) / fall
-    if old is not None:
-        stir_air_dome(10 + slot, *old, *now, flow * dt, turn * dt, left)
-    if w[1] is None:
-        w[3] += dt
-        if w[3] >= 0.06:
-            w[3] = 0.0
-            spawn_air_dome(10 + slot, *now, start, start, 1, 48, 0.0, fall, 0.55 + 0.45 * strength)
-    elif old is not None and w[3] < 1.0:           # the puff: thicker near the floor
-        w[3] = 1.0
-        spawn_air_dome(10 + slot, *now, 0.9, math.pi / 2.0, 4, 72, 0.0, left, 1.0)
+        left = w[1] + 0.1
+        middle *= 1.0 + (SPAWN_AIR_PUFF[0] - 1.0) * (1.0 - (w[1] / SPAWN_AIR_PUFF[1]) ** 2)
+        roll *= 1.5
+        many = 0.0 if w[3] < 0.0 else 160.0
+        w[3] = -1.0 if w[3] < 0.0 or many else w[3]
+    else:
+        middle *= 0.6 + 0.4 * full
+        w[3] += many
+        many = int(w[3])
+        w[3] -= many
+    stir_rotor_dust(10 + slot, x, z, floor, middle, wide, high, roll * (0.5 + 0.5 * full) * dt, turn * dt, left)
+    if many >= 1:
+        spawn_rotor_dust(10 + slot, x, z, floor, middle, wide, high, int(many), life)
 
 
 def _spawn_air_push(slot, strength, dt, params):
@@ -31733,8 +31747,8 @@ for _gs in range(4):
 boot_mark("  P2g geometry upload kernels x4")
 spawn_downwash_dust(0.0, -100.0, 0.5)
 spawn_downwash_landing_burst(0.0, -100.0)
-spawn_air_dome(10, 0.0, -100.0, 0.0, 15.0, 10.0, 0.4, 0.4, 1, 1, 0.0, 0.3, 1.0)
-stir_air_dome(10, 0.0, -100.0, 0.0, 15.0, 10.0, 0.0, -100.0, 0.0, 15.0, 10.0, 0.0, 0.0, 0.1)
+spawn_rotor_dust(10, 0.0, 0.0, -100.0, 7.0, 6.0, 3.0, 1, 0.3)
+stir_rotor_dust(10, 0.0, 0.0, -100.0, 7.0, 6.0, 3.0, 0.0, 0.0, 0.1)
 spawn_tornado_dust(0.0, -100.0, 0.0)
 spawn_tornado_ground_dust(0.0, -100.0, 0.0, -1.0)
 spawn_portal_ring(0.0, -100.0, 0.0, 1.0, 0.0, 0.0, 0.0, 5.0, 1, 0, 0.62, 0.2, 1.0, 0.0, 0.0)
