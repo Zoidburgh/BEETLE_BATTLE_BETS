@@ -3051,7 +3051,7 @@ TORNADO_TIP_SHARE = 0.55          # with HAZARD_TIP on: the tip always points ou
 TORNADO_SPIN_FORCE = 85.0         # Tangential swirl push on beetles (was 120 — suction tightened orbits, old value spun too fast)
 TORNADO_YAW_STRENGTH = 8.0        # Yaw spin (rotation) applied to beetles (was 12)
 # New rule (HIT / BALL SYSTEM 1), instead of the forces above: how fast the air moves in the funnel
-TORNADO_AIR = (110.0, 120.0, 60.0, 17.0, 40.0)  # round and round / inward down low / up at the ground / up from 10 high on (slower = a longer ride = more turns) / outward at the top (the throw)
+TORNADO_AIR = (110.0, 120.0, 60.0, 17.0, 72.0)  # round and round / inward down low / up at the ground / up from 10 high on (slower = a longer ride = more turns) / outward at the top (the throw)
 TORNADO_GRIP = 20.0               # how fast it takes a rhino along (like AIR_GRIP): slow air with a firm grip = everyone rides it alike
 TORNADO_TOP = 22.0                # height where the air stops sucking in and starts blowing out: that throws them out
 TORNADO_SPIN_SPEED = 8.0          # Visual particle spin (rad/s)

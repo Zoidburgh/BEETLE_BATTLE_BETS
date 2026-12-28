@@ -67,6 +67,7 @@ Geyser "pretty good", bomb with ball fine for now (maybe tune later).
 - "Does not spin enough" -> `TORNADO_AIR` (110, 120, 35, 20), whirl a quarter at the top: turned about 200 -> 330 deg, thrown out the same.
 - "100% more spin on you" (2026-12-29) -> a longer ride, not faster air (that tilts them past 90 again and gives only +50%): lift 60 at the ground, 20 from 10 high on (new number in `TORNADO_AIR`), `TORNADO_TOP` 25. Rhino turns 330 -> 600 deg, ride 1.3 -> 2.1 s.
 - "Spits out too slowly, stronger push, lower" (2026-12-29) -> throw 20 -> 40 over 5 of height instead of 10, `TORNADO_TOP` 22, climb 20 -> 17 to keep the turns. Rhino: 1.4 -> 0.6 s up at the top, leaves at 27 -> 38 (44 was too strong), 6 lower.
+- "50% more power" -> throw 40 -> 72 (they leave about 40-50% faster; the number alone +50% gave +30%).
 - Comet sweet spot (between legs and floor): any touch, even a toe, gave the full burst (36-41 far), 2 voxels beside it 14-25. Now the burst counts the distance to every outer voxel: direct typical 16, at most 27.
 - Comet on the back felt like a mine under you: its burst used the mine rule (always up). Now it pushes every outer voxel away from the comet (`COMET_BURST`), from where the comet really is (the reported spot was a corner of the 7 wide box, up to 3 too deep). Floor hits unchanged.
   Open: a standing beetle hit dead center on the back barely reacts (the floor takes all of a push straight down, legs do not spring).
