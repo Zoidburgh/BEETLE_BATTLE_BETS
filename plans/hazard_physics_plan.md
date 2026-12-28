@@ -84,3 +84,4 @@ Geyser "pretty good", bomb with ball fine for now (maybe tune later).
 - User: the last layers stay too close in. Bomb: fire steps end at 0.94 / 0.81 / 0.68 of the reach (were 0.86 / 0.66 / 0.46), smoke at about 0.9 and 0.65 (were 0.6 and 0.3).
 - User: a satisfying 3D smoke swirl in the middle of the bomb, last to fade. `spawn_smoke_swirl` + `stir_smoke` (`SMOKE_SWIRL` = radius, seconds, roll, spin): 240 puffs in light and dark arms, moved by the flow of a smoke ring (up in the middle, out over the top, down outside) that also turns. Ends after about 2.3 s. Bomb only.
 - User: swirl rises too much, voxels too big, lasts too long. Now flat (`SMOKE_SWIRL_TALL` 0.5) and does not climb, puffs 0.32-0.44 (were 0.5-0.86), over after 0.95 s (rest of the blast: about 0.7), turns and rolls faster to still be seen.
+- User: swirl a bit wider, fade a bit earlier. `SMOKE_SWIRL` radius 15 -> 20 (same height), 0.95 -> 0.8 s.

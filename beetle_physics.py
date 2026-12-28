@@ -25071,8 +25071,8 @@ def ufo_beam_air(x0, z0, vx, vz, dt, params):
     return held
 
 
-SMOKE_SWIRL = (15.0, 0.95, 4.0, 9.0)    # smoke left in the middle of the bomb's explosion: radius, seconds, how fast it rolls over / turns at the start
-SMOKE_SWIRL_TALL = 0.5                  # so high compared with its width: it stays low
+SMOKE_SWIRL = (20.0, 0.8, 4.0, 9.0)    # smoke left in the middle of the bomb's explosion: radius, seconds, how fast it rolls over / turns at the start
+SMOKE_SWIRL_TALL = 0.4                  # so high compared with its width: it stays low
 smoke_swirl = None                      # [x, y, z (drawn), age, radius now, floor]
 
 
