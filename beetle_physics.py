@@ -3090,7 +3090,7 @@ UFO_BEAM_RADIUS = 6.0            # Effect radius on ground for physics falloff
 UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 4500, +50% 2026-12-15)
 UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
 UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
-UFO_LASER_BURST = (8.0, 65.0)   # new rule (HIT / BALL SYSTEM 1), instead of the forces here: the explosion: how far it reaches, speed it gives a rhino
+UFO_LASER_BURST = (8.0, 97.5)   # new rule (HIT / BALL SYSTEM 1), instead of the forces here: the explosion: how far it reaches, speed it gives a rhino
 UFO_ABDUCT_CHANCE = 0.6          # Share of abductions: of every 5 attacks 3 are the beam and 2 the laser, see _ufo_beams (was 50/50)
 UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
 UFO_ABDUCT_LIFT = 350.0          # Tractor upward force (per-tick, / weight — heavies resist)
@@ -21800,12 +21800,13 @@ def spawn_fuse_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32,
 
 @ti.kernel
 def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f32, wave: ti.f32, turn: ti.f32,
-                r: ti.f32, g: ti.f32, b: ti.f32, times: ti.i32, tidy: ti.i32):
+                r: ti.f32, g: ti.f32, b: ti.f32, times: ti.i32, tidy: ti.i32, tint: ti.f32):
     """An air_burst as you see it: a ball of sparks from the spot, evenly in ALL directions. The bright shell is the wave that hits:
     same speed, same reach. Behind it fire fills the ball, embers fly on and two layers of smoke drift out and fade. Nothing goes through
     the floor: right at it the lower half goes up instead, higher up it stops there (no floor below: floor_y far down). times: how many
     times 250 sparks. tidy = 1 (the bomb): clean layers one after the other, a double shell, fire in three steps from yellow to red, even
-    smoke, no loose embers. (Each spark with its own reach, life and color looked messy at that size, user 2026-12-28)"""
+    smoke, no loose embers. (Each spark with its own reach, life and color looked messy at that size, user 2026-12-28)
+    tint = 1: all of it in its own color, no white sparks, smoke with a hint of it (the green laser). 0 = white hot, grey smoke"""
     loose = 1.0 - 0.8 * ti.cast(tidy, ti.f32)                   # how far each spark strays from the middle of its layer
     for one in range(250 * times):
         i = one % 250
@@ -21874,7 +21875,7 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
             move = 4                                            # straight on: no gravity, no drag
             if i >= 190:
                 grey = 0.14 + (0.5 + (ti.random() - 0.5) * loose) * 0.1
-                col = ti.math.vec3(grey, grey, grey * 1.05) + ti.math.vec3(r, g, b) * 0.05
+                col = ti.math.vec3(grey, grey, grey * 1.05) + ti.math.vec3(r, g, b) * (0.05 + 0.2 * tint)
                 size = 0.34 + (0.5 + (ti.random() - 0.5) * loose) * 0.16
                 glow = 0
                 move = 3
@@ -21888,7 +21889,7 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
                 col = ti.math.vec3(0.65, 0.65, 0.65) + ti.math.vec3(r, g, b) * 0.35      # white hot, all of it
                 size = 0.44
             elif i < 96 and i % 2 == 0:
-                col = ti.math.vec3(0.6, 0.6, 0.6) + ti.math.vec3(r, g, b) * 0.4      # white hot
+                col = ti.math.vec3(0.6, 0.6, 0.6) * (1.0 - 0.6 * tint) + ti.math.vec3(r, g, b) * (0.4 + 0.6 * tint)      # white hot
             simulation.debris_material[idx] = col
             simulation.debris_radius[idx] = size
             simulation.debris_glow[idx] = glow
@@ -25127,7 +25128,7 @@ def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=
                             rise=(rise[0] * low, rise[1] * low), on_ball=on_ball))
     if _burst_shown(hazard):
         floor += RENDER_Y_OFFSET
-        spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, look or reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks, tidy)
+        spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, look or reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks, tidy, float(hazard == 'laser'))
         if tidy:
             start_smoke_swirl(x, y + RENDER_Y_OFFSET, z, floor, look or reach + BURST_TOUCH)
 
@@ -31675,7 +31676,7 @@ hole_center_z[None] = 0.0
 spawn_comet_body(0.0, -100.0, 0.0, 0.0, 0.0, 0.0)
 spawn_comet_impact(0.0, -100.0, 0.0, 1.0)
 spawn_comet_smoke(0.0, -100.0, 0.0, 18.0)   # warmup
-spawn_burst(0.0, -100.0, 0.0, -1000.0, 20.0, 200.0, 0.0, 1.0, 0.5, 0.1, 1, 0)   # warmup
+spawn_burst(0.0, -100.0, 0.0, -1000.0, 20.0, 200.0, 0.0, 1.0, 0.5, 0.1, 1, 0, 0.0)   # warmup
 spawn_smoke_swirl(0.0, -100.0, 0.0, 5.0, 1.5, 0.0, 0.1)   # warmup
 stir_smoke(0.0, 0.0, -100.0, 1.0, 0.0)   # warmup
 spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 0)   # warmup: fuse dots
