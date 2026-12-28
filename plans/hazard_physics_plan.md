@@ -66,3 +66,4 @@ Geyser "pretty good", bomb with ball fine for now (maybe tune later).
 - Laser: same burst as the comet (`_burst_hit`), where the beam first touches you: from the top down and away, sideways when you walk into it. `UFO_LASER_POWER` 230 (now in the unit of `COMET_BURST`), `UFO_LASER_REACH` 18.
 - Proposed, not decided: bomb and mines on `_burst_hit` too (a bomb bursting right above a rhino now shoves it 44-53 sideways as if it lay beside it), and springy legs (one number) so a push straight down gives a squash and a small hop.
 - Laser too weak -> `UFO_LASER_POWER` 0.8 -> 1.6.
+- Springy legs built (`LEG_SPRING`: speed, how much they swallow; 0.25): a hit that presses a standing beetle down squashes the legs, they push it up again. Mock fights at user values (45 each): out of control 23.3 -> 27.0 % of the time; more swallow = less hop. Not covered: landings, stance half over an edge. Next: bomb and mines on `_burst_hit`.

@@ -3560,6 +3560,8 @@ class Beetle:
 
     def update_physics(self, dt, on_ice=False):
         """Apply friction and update position"""
+        if getattr(self, 'legs', None) is not None:
+            _legs_step(self, dt)
         # === COLLISION COOLDOWN TIMERS ===
         # Decrement lift cooldown timer (prevents multi-frame lift application)
         if self.lift_cooldown > 0.0:
@@ -24980,6 +24982,52 @@ def _spawn_wind_step(slot, dt):
     return SPAWN_WIND_START + (1.0 - SPAWN_WIND_START) * min(1.0, max(0.0, p))
 
 
+# Legs are springs (new hit rule): how fast they work (a slam is given back after about 3 / this seconds), how much they swallow
+# (0 = all of it comes back, 1 = nothing). Resting weight and light pressing never beat gravity: no hop from those
+LEG_SPRING = (35.0, 0.25)
+
+
+def _press_legs(q, dy, others=()):
+    """A hit (dy, ground frame, with others at the same moment) presses a standing beetle into the floor: its legs take that up."""
+    b, m = q[0], q[1]
+    if not q[12]:
+        return
+    parts = [(q, dy)] + [(o, y * o[15] / q[15]) for o, _x, y, _z in others]
+    down = -sum(y for _o, y in parts) * q[15] / m               # (what presses up at the same time is taken off, as in _hit_answer)
+    if down <= 0.0:
+        return
+    size = sum(abs(y) for _o, y in parts)
+    f, k = (sum(o[i] * abs(y) for o, y in parts) / size for i in (4, 6))
+    (f0, k0), (f1, k1) = _feet(b)[0], _feet(b)[3]
+    f, k = max(f0, min(f1, f)), max(k0, min(k1, k))             # the feet push back: never from outside of them
+    x, v, had, f_, k_ = getattr(b, 'legs', None) or (physics_params["GRAVITY"] / LEG_SPRING[0] ** 2, 0.0, 0.0, f, k)
+    all_ = had + down
+    b.legs = (x, v + down, all_, (f_ * had + f * down) / all_, (k_ * had + k * down) / all_)
+
+
+def _legs_step(b, dt):
+    """The squashed legs of b push it up again. It hops if they still move when they are straight, from the feet that were pressed."""
+    x, v, all_, f, k = b.legs                                   # squashed by x, going down at v
+    if b.airborne_h or b.air_gap > 1.0 or b.is_falling or _on_a_back(b):
+        b.legs = None                                           # (in the air they just stretch)
+        return
+    fast, swallow = LEG_SPRING
+    g = physics_params["GRAVITY"]
+    for _ in range(4):
+        v += (g - fast * fast * x - 2.0 * swallow * fast * v) * dt / 4.0
+        x += v * dt / 4.0
+        if x <= 0.0:
+            break
+    if x > 0.0:
+        b.legs = None if abs(v) < 0.5 and abs(x - g / fast ** 2) < 0.02 else (x, v, all_, f, k)
+        return
+    b.legs = None
+    m, w, c, s = _ground_frame(b), _hit_weight(b), math.cos(b.rotation), math.sin(b.rotation)
+    ex, ey, ez = _out_of(m, f * c - k * s, 0.0, f * s + k * c)
+    _hit_apply(None, _hit_side(b, w, b.x + ex, b.y + ey, b.z + ez, 0.0, m), 0.0, v * w, 0.0,
+               physics_params.get("NEW_HIT_SPIN", 1.0), physics_params.get("NEW_HIT_TIP", 1.0), physics_params, boost=(0.0, 0.0))
+
+
 def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0), others=(), push=None):
     """Give both beetles their half of the hit (jx, jy, jz) (that way for the first, against it for the second; None = no
     beetle there: a ball, see ball_hit). boost: how much of Throw Height / Lift Tip each one gets, see _lift_boost.
@@ -24991,6 +25039,7 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
         b, c, s, m = q[0], q[2], q[3], q[16]
         px, py, pz, w, n, r = _hit_answer(q, sgn * jx, sgn * jy, sgn * jz, spin, tip, others)[:6]
         hard = py
+        _press_legs(q, sgn * jy, others)
         if bo > 0.0:                     # Throw Height: the up part of a lift, and its level part the more it goes up (a level push: nothing).
             lx, ly, lz = (px, py, pz) if push is None else _hit_answer(q, *(sgn * p for p in push), spin, tip, others)[:3]
             if ly > 0.0:                 # Only the up part popped them up steeply, and the charging lifter ran in under them
