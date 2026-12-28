@@ -4260,8 +4260,9 @@ def reset_match():
     global ufo_mode, ufo_time, ufo_phase, ufo_x, ufo_z, ufo_target_x, ufo_target_z, ufo_dust_timer, ufo_prev_x, ufo_prev_z
     global ice_mode, ice_time
     global hole_mode, hole_time, hole_x, hole_z
-    global ufo_order_seed
-    ufo_order_seed = random.SystemRandom().randrange(1 << 30)   # (the shape generators reset the plain one to fixed seeds)
+    global hazard_seed
+    if not (network_manager and network_manager.connected and (not network_manager.is_host or network_manager.has_real_guests())):
+        hazard_seed = _new_hazard_seed()         # (with a real guest: the host's, sent at the start)
     global comet_mode, comet_time, comet_cycle_count, comet_strip_angle, comet_strip_cx, comet_strip_cz, comet_impacts, comet_dust_timer, comet_spawned_indices, comet_landing_spots, comet_spawn_order, comet_spawn_times, comet_horiz_vels, comet_shove_effects, comet_current_cycle_len
     global board_break_mode, board_break_time, board_break_cycle_count, board_break_dust_timer, board_break_current_cycle_len, board_break_pattern_spots, board_break_edge_spots, board_break_active, board_break_edge_idx, board_break_saws_exploded
 
@@ -7561,16 +7562,12 @@ ufo_ring_phase = 0.0
 ufo_ring_prefilled = True  # False at abduction start -> fill the column once
 
 
-ufo_order_seed = random.SystemRandom().randrange(1 << 30)   # offline: new for every match (hazard_seed is always 42 there)
-
-
 def _ufo_beams(cycle):
     """Is attack number cycle the beam (else the laser)? Every 5 attacks have their fixed share of both, in an order that is
     new every match, the same for host and guest. (Rolled from the number alone, every match began with 6 beams: 26% lasers in the first 60.)"""
     beams = round(5 * UFO_ABDUCT_CHANCE)
     five = [True] * beams + [False] * (5 - beams)
-    seed = hazard_seed if network_manager and network_manager.connected else ufo_order_seed
-    random.Random(seed + (cycle // 5) * 7919 + 4000).shuffle(five)
+    random.Random(hazard_seed + (cycle // 5) * 7919 + 4000).shuffle(five)
     return five[cycle % 5]
 
 
@@ -8404,7 +8401,20 @@ def shrink_full_reset():
 
 # Shared hazard seed for deterministic networked hazard patterns
 # Set from network_manager.random_seed at match start; local play uses default
-hazard_seed = 42
+
+
+def _new_hazard_seed():
+    """What saucer, comets, board break and geysers do in a match comes from this one number. (Not from the plain random: the shape
+    generators reset that to fixed seeds. It was 42 in every offline match, so all of them went the same way.)"""
+    return random.SystemRandom().randrange(1 << 30)
+
+
+def _match_turn():
+    """Where the golden-angle walks of the saucer and the comet strip start in this match (turns)."""
+    return random.Random(hazard_seed + 5000).random()
+
+
+hazard_seed = _new_hazard_seed()
 comet_rng = random.Random(hazard_seed)
 board_break_rng = random.Random(hazard_seed)
 
@@ -36131,11 +36141,11 @@ try:
             # Deterministic target from cycle count (golden ratio distribution)
             # Computed early so cruise can fly toward it
             golden = 1.6180339887
-            target_angle = (cycle_count * golden) * 6.2832
+            target_angle = (cycle_count * golden + _match_turn()) * 6.2832
             # Orbit/target range follows the arena size (1.0 at today's sizes)
             _ufo_hs = simulation.arena_hazard_scale()
             _ufo_ob = UFO_ORBIT_BOUNDS * _ufo_hs
-            target_radius = _ufo_ob * 0.6 * (0.5 + 0.5 * math.sin(cycle_count * golden * 2.3))
+            target_radius = _ufo_ob * 0.6 * (0.5 + 0.5 * math.sin(cycle_count * golden * 2.3 + _match_turn() * 6.2832))
             ufo_target_x = math.cos(target_angle) * target_radius
             ufo_target_z = math.sin(target_angle) * target_radius
 
@@ -36392,8 +36402,8 @@ try:
                     comet_cycle_count += 1
                     comet_rng.seed(hazard_seed + comet_cycle_count)
                     golden = 1.6180339887
-                    comet_strip_angle = (comet_cycle_count * golden) * 6.2832
-                    wander_angle = comet_cycle_count * golden * 2.3
+                    comet_strip_angle = (comet_cycle_count * golden + _match_turn()) * 6.2832
+                    wander_angle = comet_cycle_count * golden * 2.3 + _match_turn() * 6.2832
                     # Comet field spread follows the arena size (1.0 at today's sizes)
                     _cm_hs = simulation.arena_hazard_scale()
                     wander_r = COMET_WANDER_RANGE * _cm_hs * 0.4 * (0.5 + 0.5 * math.sin(wander_angle))

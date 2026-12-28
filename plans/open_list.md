@@ -126,3 +126,4 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] SLOPES wait: the user is thinking about changing the hard limit on the slope angle first (2026-12-27). Then sandstorm, moving hole and the other hazards on slopes.
 - [ ] Terrain: hazards and bots on slopes (see terrain notes).
 - [ ] Speed work: `perf_testing.md`.
+- [ ] Before release: raise `PROTOCOL_VERSION`. Saucer order / spots and comet strips are worked out from the seed in a new way (2026-12-28), an old and a new version together would see different ones.

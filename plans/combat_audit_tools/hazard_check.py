@@ -18,7 +18,7 @@ N['_floor_there']=lambda x,z,immune=False: np.ones(len(np.atleast_1d(x)),bool); 
 for f in set(re.findall(r"\b(spawn_\w+|expire_buoyant_debris|_comet_diag_event|clear_mine_voxel)\(",S)):
     if f not in N or f in('spawn_mine',): N[f]=lambda *a,**k:None
 for g in('tornado','sandstorm','ufo','comet','ice','hole','bomb','mine','chain_mine','board_break','geyser'): N[g+'_mode']=False
-N.update(ufo_order_seed=0,_physics_timing=collections.defaultdict(float),_t_hz_mark=0.,_hz_now=0.,hovering=[False]*4,assembling=[False]*4,blast_waves=[],comet_shove_effects=[],_is_net_guest=lambda:False,_is_net_host=lambda:False,floor_height_np=np.zeros((128,128),np.float32))
+N.update(hazard_seed=42,_physics_timing=collections.defaultdict(float),_t_hz_mark=0.,_hz_now=0.,hovering=[False]*4,assembling=[False]*4,blast_waves=[],comet_shove_effects=[],_is_net_guest=lambda:False,_is_net_host=lambda:False,floor_height_np=np.zeros((128,128),np.float32))
 def block(a,b): i=S.index(a); i=S.rindex('\n',0,i)+1; return compile(textwrap.dedent(S[i:S.rindex('\n',0,S.index(b,i))+1]),a,'exec')
 B={'tornado':block('# === ARENA TORNADO HAZARD','_hz_now = time.perf_counter(); _physics_timing[\'hz_tornado\']'),'sandstorm':block('# === ARENA SANDSTORM HAZARD','# === UFO ABDUCTION'),
    'ufo':block('# === UFO ABDUCTION','# === ARENA ICE'),'comet':block('# === COMET RAIN HAZARD','# === SUSTAINED SHOVE EFFECTS'),'shove':block('# === SUSTAINED SHOVE EFFECTS',"_hz_now = time.perf_counter(); _physics_timing['hz_comet']")}
@@ -114,7 +114,7 @@ def beam_scan(x,z,head):
         v=N['_placed_voxels'](N['beetles'][s_]); N['ufo_beam_hit'][s_]=int(((np.abs(v[:,0]-x)<=3.5)&(np.abs(v[:,2]-z)<=3.5)&(v[:,1]>=int(head)-1)).any())
 N['check_ufo_beam_collision']=beam_scan
 if WHAT=='laser':
-    CYC=next(c for c in range(1,50) if not N['_ufo_beams'](c)); g=1.6180339887; R=N['UFO_ORBIT_BOUNDS']*.6*(.5+.5*math.sin(CYC*g*2.3)); UX,UZ=math.cos(CYC*g*6.2832)*R,math.sin(CYC*g*6.2832)*R
+    CYC=next(c for c in range(1,50) if not N['_ufo_beams'](c)); g=1.6180339887; MT=N['_match_turn'](); R=N['UFO_ORBIT_BOUNDS']*.6*(.5+.5*math.sin(CYC*g*2.3+MT*6.2832)); UX,UZ=math.cos((CYC*g+MT)*6.2832)*R,math.sin((CYC*g+MT)*6.2832)*R
     def mkstep(dx,dz):
         def step(k,b):
             if k==0: ufo_on(0,UX,UZ,CYC*4.+2.4)
