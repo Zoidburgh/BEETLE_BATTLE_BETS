@@ -9355,6 +9355,25 @@ def _fit_feet_plane(pts):
     return mh - gx * mx - gz * mz, gx, gz
 
 
+def _floor_gone(x, z, immune=False):
+    """Is the board missing at this spot right now: moving hole, shrunk edge, board break? (_floor_there for one spot. immune: the break
+    does not count for one that just came back.)"""
+    if hole_mode and not beetle_ball.active and (x - hole_x) ** 2 + (z - hole_z) ** 2 < HOLE_RADIUS * HOLE_RADIUS:
+        return True
+    broken = board_break_active and not beetle_ball.active and not immune
+    if shrink_radius is None and not broken:
+        return False
+    i, k = min(127, max(0, int(x + 64.0))), min(127, max(0, int(z + 64.0)))
+    return bool((shrink_radius is not None and shrink_mask_np[i, k]) or (broken and bb_mask_np[i, k]))
+
+
+def _foot_ground_now(b, x, z):
+    """_foot_ground, -1000 where the board is missing right now."""
+    if _floor_gone(x, z, spawn_immunity[_slot_of(b)] > 0):
+        return -1000.0
+    return _foot_ground(x, z)
+
+
 def _foot_ground(x, z):
     """Ground height under a foot. BALL BOWL: a foot over the rim rests on the wall as if it went on - the rim always
     holds a beetle (_bowl_lip). Counted as 'no ground', each foot crossing the edge changed the tilt by up to 18 deg
@@ -9380,13 +9399,13 @@ def terrain_support(b):
     give no support (the edge system owns falls).
     Returns (center_h, gx, gz, contact_y) or None."""
     hc = terrain_sample(b.x, b.z)
-    if hc < -500.0:
+    if hc < -500.0 or _floor_gone(b.x, b.z, spawn_immunity[_slot_of(b)] > 0):
         b._ts_ok = False
         return None
     struts = _leg_strut_capsules(b)
     offs = [(sg[3] - b.x, sg[5] - b.z) for sg in struts]
     belly = min(sg[1] for sg in struts) - b.y          # body underside above the feet
-    hs = [_foot_ground(b.x + ox, b.z + oz) for ox, oz in offs]
+    hs = [_foot_ground_now(b, b.x + ox, b.z + oz) for ox, oz in offs]
     real = [h > -500.0 for h in hs]
     if not any(real):
         b._ts_ok = False
@@ -9443,7 +9462,7 @@ def terrain_feet_tilt(b):
     pts = []
     for sg in _leg_strut_capsules(b):
         ox, oz = sg[3] - b.x, sg[5] - b.z
-        h = _foot_ground(b.x + ox, b.z + oz)
+        h = _foot_ground_now(b, b.x + ox, b.z + oz)
         if h > -500.0:
             pts.append((ox, oz, h))
     fit = _fit_feet_plane(pts)
@@ -9561,7 +9580,7 @@ def horn_terrain_contact(b, rest_y):
         fz = t2y * _sr + oz * _cr         # ... and sideways position
         if ox * ox + oz * oz < 9.0:
             continue                      # near the center: the body clearance owns it
-        surf = _foot_ground(b.x + t2x, b.z + fz)     # the ground where the horn REALLY is (over the bowl's rim: as for feet)
+        surf = _foot_ground_now(b, b.x + t2x, b.z + fz)     # the ground where the horn REALLY is (over the bowl's rim: as for feet)
         if surf < -100.0:
             continue
         surf += 0.5                       # surface top
@@ -14252,6 +14271,31 @@ def _ground_bilinear(x, z, beetle_part):
         out = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
     return out
 
+@ti.func
+def _open_now(x, z, immune):
+    """1 = the board is missing at (x, z) right now (moving hole, shrunk edge, board break; immune = 1: the break does not count)."""
+    ci = ti.max(0, ti.min(127, ti.cast(ti.floor(x + 64.0), ti.i32)))
+    ck = ti.max(0, ti.min(127, ti.cast(ti.floor(z + 64.0), ti.i32)))
+    gone = 0
+    m = shot_open[ci, ck]
+    if m > 1 or (m == 1 and immune == 0):
+        gone = 1
+    if hole_hazard_active[None] == 1:
+        dx, dz = x - hole_center_x[None], z - hole_center_z[None]
+        if dx * dx + dz * dz < HOLE_RADIUS * HOLE_RADIUS:
+            gone = 1
+    return gone
+
+
+@ti.func
+def _ground_now(x, z, immune):
+    """The ground under a part of a beetle, -1000 where the board is missing right now."""
+    h = _ground_bilinear(x, z, 1)
+    if _open_now(x, z, immune) == 1:
+        h = -1000.0
+    return h
+
+
 def make_lowest_point_batch_kernel():
     _g = [beetle_geo[_s] for _s in range(4)]
     _bsize = [g['body_cache_size'] for g in _g]
@@ -14272,11 +14316,12 @@ def make_lowest_point_batch_kernel():
     @ti.kernel
     def lowest_point_batch_k(a: ti.types.ndarray(), out: ti.types.ndarray()):
         """a = y, rotation, pitch, roll per slot (16), x, z per slot (8), horn type per slot (4),
-        need mask, terrain, horn-in-air mask. ONE array: 31 separate arguments cost more
+        need mask, terrain, horn-in-air mask, just-came-back mask. ONE array: 32 separate arguments cost more
         to hand over than the whole scan."""
         need_mask = int(a[28])
         terrain = int(a[29])
         horn_air = int(a[30])
+        immune_mask = int(a[31])
         for s in ti.static(range(4)):
             out[s, 0] = 9999.0
             out[s, 1] = 9999.0
@@ -14333,7 +14378,7 @@ def make_lowest_point_batch_kernel():
                             is_horn = False
                         gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
                         gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
-                        gh = _ground_bilinear(gx_, gz_, 1)
+                        gh = _ground_now(gx_, gz_, (immune_mask >> slot) & 1)
                         if gh > -500.0:
                             c_ = wy + final_y - gh
                             if not is_horn:
@@ -14361,7 +14406,7 @@ def make_lowest_point_batch_kernel():
                         if terrain == 1:
                             gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
                             gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
-                            gh = _ground_bilinear(gx_, gz_, 1)
+                            gh = _ground_now(gx_, gz_, (immune_mask >> slot) & 1)
                             if gh > -500.0:
                                 c_ = wy + final_y - gh
                                 if c_ < clear:
@@ -14386,7 +14431,7 @@ def make_lowest_point_batch_kernel():
                         if terrain == 1:
                             gx_ = wx + (temp_x * cos_pitch_body - temp_y * sin_pitch_body)
                             gz_ = wz + (temp2_y * sin_roll + temp2_z * cos_roll)
-                            gh = _ground_bilinear(gx_, gz_, 1)
+                            gh = _ground_now(gx_, gz_, (immune_mask >> slot) & 1)
                             if gh > -500.0:
                                 c_ = wy + final_y - gh
                                 if c_ < clear:
@@ -14403,9 +14448,9 @@ def make_lowest_point_batch_kernel():
 lowest_point_batch_kernel = make_lowest_point_batch_kernel()
 
 
-def lowest_point_batch(need_mask, pose, xz, horn_types, terrain, horn_air):
+def lowest_point_batch(need_mask, pose, xz, horn_types, terrain, horn_air, immune=0):
     out = np.empty((4, 4), dtype=np.float32)
-    lowest_point_batch_kernel(np.array([*pose, *xz, *horn_types, need_mask, terrain, horn_air], dtype=np.float32), out)
+    lowest_point_batch_kernel(np.array([*pose, *xz, *horn_types, need_mask, terrain, horn_air, immune], dtype=np.float32), out)
     return out.tolist()
 
 def make_place_beetle_kernel(slot):
@@ -18754,7 +18799,7 @@ def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
             # ground a particle sits on, as drawn, is the physics ground at +0.5
             # (unshifted, dust sank ~0.85 into a 1.7 slope rising toward +x/+z)
             gh = _ground_bilinear(pp.x + 0.5, pp.z + 0.5, 0)
-            if gh > -500.0:
+            if gh > -500.0 and _open_now(pp.x, pp.z, 0) == 0:      # (they fall through a hole)
                 ground_y = RENDER_Y_OFFSET + gh + 0.45
                 if pp.y < ground_y:
                     simulation.debris_pos[idx].y = ground_y
@@ -20098,7 +20143,7 @@ def spawn_spray_burst(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
 # SHOTS vs GROUND: venom, bombardier spray and webs land on the real floor (slopes, any
 # board shape) and fall through holes, the moving hole, and broken / shrunk away floor.
 spray_landed = ti.field(ti.i32, shape=simulation.MAX_SPRAY)   # 1 = reached the floor this step (bursts in the hit pass)
-shot_open = ti.field(ti.i32, shape=(128, 128))   # 1 = floor cell currently missing (board break, shrink)
+shot_open = ti.field(ti.i32, shape=(128, 128))   # floor cell currently missing: 1 = board break, 2 = shrink, 3 = both
 _shot_open_key = b''
 
 
@@ -20107,9 +20152,9 @@ def sync_shot_holes():
     global _shot_open_key
     m = None
     if board_break_active:
-        m = bb_mask_np > 0
+        m = (bb_mask_np > 0).astype(np.int32)
     if shrink_radius is not None:
-        m = (shrink_mask_np > 0) if m is None else m | (shrink_mask_np > 0)
+        m = (shrink_mask_np > 0) * np.int32(2) + (0 if m is None else m)
     key = b'' if m is None else m.tobytes()
     if key != _shot_open_key:
         _shot_open_key = key
@@ -20122,7 +20167,7 @@ def _shot_ground(x, z, terrain):
     ci = ti.max(0, ti.min(127, ti.cast(ti.floor(x + 64.0), ti.i32)))
     ck = ti.max(0, ti.min(127, ti.cast(ti.floor(z + 64.0), ti.i32)))
     h = floor_height_cache[ci, ck]
-    if h <= -100.0 or shot_open[ci, ck] == 1:
+    if h <= -100.0 or shot_open[ci, ck] != 0:
         h = -1000.0
     elif terrain == 1:
         h = _ground_bilinear(x, z, 0)
@@ -22567,7 +22612,7 @@ def generate_board_break_pattern(rng=None):
 @ti.kernel
 def spawn_board_break_telegraph(spot_x: ti.f32, spot_z: ti.f32, phase: ti.f32, life_cap: ti.f32):
     """Spawn a single tight warning particle at a board break edge spot — flashing red"""
-    floor_y = RENDER_Y_OFFSET + 0.5
+    floor_y = _dust_floor(spot_x, spot_z, RENDER_Y_OFFSET + 0.5)
     pulse = 0.5 + 0.5 * ti.sin(phase * 6.0)
     flash = 0.5 + 0.5 * ti.sin(phase * 14.0)
     idx = ti.atomic_add(simulation.num_debris[None], 1)
@@ -22597,7 +22642,7 @@ def spawn_board_break_telegraph(spot_x: ti.f32, spot_z: ti.f32, phase: ti.f32, l
 @ti.kernel
 def spawn_board_break_saw(spot_x: ti.f32, spot_z: ti.f32, dir_x: ti.f32, dir_z: ti.f32, phase: ti.f32):
     """Spawn a sawblade — semicircular arc poking up through floor, disc aligned with cut line"""
-    floor_y = RENDER_Y_OFFSET + 0.5
+    floor_y = _dust_floor(spot_x, spot_z, RENDER_Y_OFFSET + 0.5)
     blade_radius = 1.575
     num_arc = 14
     num_sparks = 4
@@ -22647,7 +22692,7 @@ def spawn_board_break_saw(spot_x: ti.f32, spot_z: ti.f32, dir_x: ti.f32, dir_z: 
             side = 1.0 if i < num_sparks / 2 else -1.0
             px = spot_x + dir_x * blade_radius * side + (ti.random() - 0.5) * 0.5
             pz = spot_z + dir_z * blade_radius * side + (ti.random() - 0.5) * 0.5
-            py = floor_y + ti.random() * 0.3
+            py = _dust_floor(px, pz, RENDER_Y_OFFSET + 0.5) + ti.random() * 0.3
             simulation.debris_pos[idx] = ti.math.vec3(px, py, pz)
             # Sparks spray outward (perpendicular to cut) + upward
             spark_str = 2.0 + ti.random() * 3.0
@@ -22667,7 +22712,7 @@ def spawn_board_break_saw(spot_x: ti.f32, spot_z: ti.f32, dir_x: ti.f32, dir_z: 
 @ti.kernel
 def spawn_board_break_vibrate(spot_x: ti.f32, spot_z: ti.f32, life_cap: ti.f32):
     """Spawn a small stone-colored particle vibrating on the floor surface"""
-    floor_y = RENDER_Y_OFFSET + 0.5
+    floor_y = _dust_floor(spot_x, spot_z, RENDER_Y_OFFSET + 0.5)
     idx = ti.atomic_add(simulation.num_debris[None], 1)
     if idx < simulation.MAX_DEBRIS:
         simulation.debris_active[idx] = 1
@@ -22704,11 +22749,11 @@ def spawn_rebuild_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i
     kind 1 = SEAM — a short-lived soft glow riding the growing edge (floor
     color blended toward white), like the edge sealing the board back.
     glow=1 on both: no dust grey-fade."""
-    top = RENDER_Y_OFFSET + 0.47          # floor mesh top surface
     rise = 0.55
     g = 10.0
     v_up = (rise + 0.5 * g * tile_t * tile_t) / tile_t
     for h in range(n):
+        top = _dust_floor(rows[h, 0], rows[h, 1], RENDER_Y_OFFSET + 0.5) - 0.03          # floor mesh top surface
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1
@@ -22738,7 +22783,7 @@ def spawn_rebuild_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i
 @ti.kernel
 def spawn_board_break_debris(spot_x: ti.f32, spot_z: ti.f32, upward: ti.f32):
     """Spawn stone debris burst at a board break edge — upward=1 for respawn, -1 for break"""
-    floor_y = RENDER_Y_OFFSET + 0.5
+    floor_y = _dust_floor(spot_x, spot_z, RENDER_Y_OFFSET + 0.5)
     for i in range(5):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
@@ -22760,7 +22805,7 @@ def spawn_board_break_debris(spot_x: ti.f32, spot_z: ti.f32, upward: ti.f32):
 @ti.kernel
 def spawn_board_break_saw_explode(spot_x: ti.f32, spot_z: ti.f32):
     """Explode a sawblade into a burst of red/orange shrapnel"""
-    floor_y = RENDER_Y_OFFSET + 0.5
+    floor_y = _dust_floor(spot_x, spot_z, RENDER_Y_OFFSET + 0.5)
     for i in range(20):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
@@ -37994,7 +38039,10 @@ try:
                 _ahit = math.hypot(_ab.pitch - _asf[0], _ab.roll - _asf[1]) if _asf is not None else 0.0
                 if not _ab.on_ground or _ahit > HORN_TERRAIN_MAX_TILT:
                     _lp_air |= 1 << _s
-            _lp_rows = lowest_point_batch(_lp_mask, _lp_args, _lp_xz, _lp_ht, 1 if TERRAIN_ON else 0, _lp_air)
+            if TERRAIN_ON:
+                sync_shot_holes()       # (what is missing of the board, for the ground under each part)
+            _lp_rows = lowest_point_batch(_lp_mask, _lp_args, _lp_xz, _lp_ht, 1 if TERRAIN_ON else 0, _lp_air,
+                                          sum(1 << _s for _s in range(4) if spawn_immunity[_s] > 0))
             for _s in _lp_slots:
                 _lp_vals[_s] = _lp_rows[_s][0]
                 if TERRAIN_ON and _lp_rows[_s][2] >= 0.0:

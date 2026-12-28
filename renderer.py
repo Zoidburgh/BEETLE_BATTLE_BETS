@@ -2138,6 +2138,55 @@ def emit_terrain_underlay(voxel_field: ti.template(), n_grid: ti.i32):
 
 
 @ti.kernel
+def mark_open_columns():
+    """terrain_col_top from the ground, -1 where the board is missing: past its edge, in the moving hole, in a break, shrunk away. So
+    all of the floor's drawing treats those as one more edge of the board (they were cut out as flat stairs, or not at all)."""
+    hp = hole_params[None]
+    for i, k in terrain_col_top:
+        h = terrain_h[i, k]
+        top = -1
+        if h > -500.0:
+            f = ti.floor(h)
+            up = h - f
+            r = ti.cast(f, ti.i32)
+            if up > 0.5 or (up == 0.5 and (r & 1) == 1):        # (halves to the even one, as numpy does)
+                r += 1
+            top = 33 + r
+            dx = float(i) - 64.0 - hp[0]
+            dz = float(k) - 64.0 - hp[1]
+            if hp[2] > 0.0 and dx * dx + dz * dz < hp[2] * hp[2]:
+                top = -1
+            if board_break_mask_active[None] == 1 and board_break_mask[i, k] != 0:
+                top = -1
+        terrain_col_top[i, k] = top
+
+
+@ti.func
+def _rim_sd(ci: ti.i32, ck: ti.i32) -> ti.f32:
+    """How far a cell corner is outside the board (negative = on it): the arena's outline, the moving hole's circle, and around broken
+    and shrunk away cells half the share of the 4 cells there that are missing."""
+    d = sdf_cache[ci, ck]
+    hp = hole_params[None]
+    if hp[2] > 0.0:
+        dx = ci * 0.5 - 64.0 - hp[0]
+        dz = ck * 0.5 - 64.0 - hp[1]
+        d = ti.max(d, hp[2] - ti.sqrt(dx * dx + dz * dz))
+    if board_break_mask_active[None] == 1:
+        broken = 0
+        missing = 0
+        for a, b in ti.static(ti.ndrange(2, 2)):
+            i = (ci - 1) // 2 + a
+            k = (ck - 1) // 2 + b
+            if board_break_mask[i, k] != 0:
+                broken = 1
+            if terrain_col_top[i, k] < 0:
+                missing += 1
+        if broken == 1:
+            d = ti.max(d, float(missing) * 0.25 - 0.5)
+    return d
+
+
+@ti.kernel
 def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
     """SMOOTH TERRAIN RIM (2026-12-23): every floor cell that is not fully interior,
     plus the empty cells next to the floor that the arena outline passes through,
@@ -2167,19 +2216,14 @@ def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
             skip = 1                      # fully interior: the merge kernel draws it
         if is_floor == 0 and nfloor == 0:
             skip = 1
-        if board_break_mask_active[None] == 1:
-            if board_break_mask[i, k] != 0 or board_break_mask[i - 1, k] != 0 or \
-                    board_break_mask[i + 1, k] != 0 or board_break_mask[i, k - 1] != 0 or \
-                    board_break_mask[i, k + 1] != 0:
-                skip = 1                  # board-break edges keep their own path
         if skip == 0:
             wx = float(i) - half_grid
             wz = float(k) - half_grid
             # corners in cell order v0(-x-z) v1(+x-z) v2(+x+z) v3(-x+z)
             cxs = ti.Vector([wx - HALF, wx + HALF, wx + HALF, wx - HALF])
             czs = ti.Vector([wz - HALF, wz - HALF, wz + HALF, wz + HALF])
-            sd = ti.Vector([sdf_cache[2 * i - 1, 2 * k - 1], sdf_cache[2 * i + 1, 2 * k - 1],
-                            sdf_cache[2 * i + 1, 2 * k + 1], sdf_cache[2 * i - 1, 2 * k + 1]])
+            sd = ti.Vector([_rim_sd(2 * i - 1, 2 * k - 1), _rim_sd(2 * i + 1, 2 * k - 1),
+                            _rim_sd(2 * i + 1, 2 * k + 1), _rim_sd(2 * i - 1, 2 * k + 1)])
             base_col = get_floor_color(CONCRETE, wx, wz)
             if is_floor == 1:
                 base_col = get_floor_color(voxel_field[i, top, k], wx, wz)
@@ -2754,6 +2798,8 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                         if board_break_mask[i, k + 1] != 0: bb_pz = 1
                         if bb_mx + bb_px + bb_mz + bb_pz > 0:
                             is_bb_edge = 1
+                if use_mesh_floor and terrain_floor_mode[None] == 1 and terrain_smooth[None] == 1:
+                    in_hole = 1    # smooth slopes: the merge and rim kernels draw all of the floor, its holes too
                 if in_hole:
                     pass  # Skip - floor voxel is inside the hole/break
                 elif is_hole_edge and use_mesh_floor:
@@ -3616,6 +3662,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     _t_merge0 = time.perf_counter()
     if use_mesh and not skip_floor:
         if terrain_smooth_py and _terrain_mode_py:
+            mark_open_columns()
             merge_terrain_smooth(voxel_field, n_grid)
             merge_terrain_rects(voxel_field, n_grid)
             emit_terrain_rim(voxel_field, n_grid)
