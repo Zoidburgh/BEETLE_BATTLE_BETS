@@ -6468,14 +6468,17 @@ def check_mine_contact(gx: ti.i32, gy: ti.i32, gz: ti.i32):
 # the expanding front reaches its CURRENT distance (front = radius x
 # t / BOMB_WAVE_TIME, matching spawn_bomb_blast's leading particles).
 BOMB_WAVE_TIME = 0.3
+BOMB_BURST = (32.4, 105.0)      # new rule, instead of the numbers above: how far it reaches (+ BURST_TOUCH), speed it gives a rhino
+BOMB_BURST_RISE = (0.18, 0.75)  # so much of that the floor throws back up when it explodes on it: beetles, balls
+BOMB_BURST_BALL = 0.27          # a ball gets this share of what a beetle gets (comet: 0.4)
 MINE_WAVE_TIME = 0.12   # mines: small blast, you're usually on top -> snappy wave
 blast_waves = []   # pending: dict(x, y, z, radius, args, edge_floor, t, done)
 
 
-def queue_blast_wave(bx, by, bz, radius, push, lift, pop, tip, shove, edge_floor=0.0, wave_time=None, comet=None):
+def queue_blast_wave(bx, by, bz, radius, push, lift, pop, tip, shove, edge_floor=0.0, wave_time=None, comet=None, new=None):
     blast_waves.append(dict(x=bx, y=by, z=bz, radius=radius,
                             args=(push, lift, pop, tip, shove), edge_floor=edge_floor,
-                            t=0.0, done=set(), wt=wave_time or BOMB_WAVE_TIME, comet=comet))
+                            t=0.0, done=set(), wt=wave_time or BOMB_WAVE_TIME, new='comet' if comet is not None else new))   # new: an air_burst hits who is on the new rule
     if comet is not None:                  # the new rule's comet: the same one explosion whatever it hit; the rest here is for the old rule
         air_burst(bx, by, bz, *COMET_BURST, 'comet', flight=comet)
 
@@ -6492,7 +6495,7 @@ def tick_blast_waves(dt):
         _w['t'] += dt
         _front = _w['radius'] * min(1.0, _w['t'] / _w['wt'])
         for _t in hazard_targets():
-            if id(_t) in _w['done'] or not _t.active or _t.is_falling or _w['comet'] is not None and _new_rule_for(_t, 'comet'):
+            if id(_t) in _w['done'] or not _t.active or _t.is_falling or _w['new'] and _new_rule_for(_t, _w['new']):
                 continue
             _dx = _t.x - _w['x']
             _dy = _t.y - _w['y']
@@ -7494,12 +7497,15 @@ def explode_bomb():
     by_render = by + RENDER_Y_OFFSET
     # Visuals: core flash + a true shockwave radiating FROM the center out to
     # the blast radius (ground ring wave + rising dome, white-hot front)
-    spawn_comet_impact(bx, by_render + 1.0, bz, 1.0)
-    spawn_spray_explosion(bx, by_render + 1.0, bz, 1.0, 0.45, 0.1, 1.0)
-    spawn_spray_explosion(bx, by_render + 4.0, bz, 1.0, 0.3, 0.05, 1.0)
+    # (new rule: the round burst of air_burst instead)
+    if not _burst_shown('bomb'):
+        spawn_comet_impact(bx, by_render + 1.0, bz, 1.0)
+        spawn_spray_explosion(bx, by_render + 1.0, bz, 1.0, 0.45, 0.1, 1.0)
+        spawn_spray_explosion(bx, by_render + 4.0, bz, 1.0, 0.3, 0.05, 1.0)
     # Visual wave 20% wider than the physics radius (2026-12-16: reads right
     # with the twice-buffed blast strength)
-    spawn_bomb_blast(bx, by_render, bz, BOMB_BLAST_RADIUS * BOMB_VISUAL_RATIO)
+    if not _burst_shown('bomb'):
+        spawn_bomb_blast(bx, by_render, bz, BOMB_BLAST_RADIUS * BOMB_VISUAL_RATIO)
     # Final fuse eruption: the tip blows its last sparks far and wide at the
     # moment of detonation (urgency past 1 = extra-fast, extra-far; the one
     # rope voxel this also appends lands in a buffer that resets pre-render)
@@ -7509,7 +7515,10 @@ def explode_bomb():
     # Wave: each target is hit when the visible ring reaches it (tick_blast_waves)
     queue_blast_wave(bx, by, bz, BOMB_BLAST_RADIUS * BOMB_VISUAL_RATIO,   # physics reaches the visual edge
                      BOMB_BLAST_PUSH, BOMB_BLAST_LIFT, BOMB_BLAST_POP,
-                     BOMB_BLAST_TIP, BOMB_SHOVE_FORCE, edge_floor=BOMB_EDGE_FLOOR)
+                     BOMB_BLAST_TIP, BOMB_SHOVE_FORCE, edge_floor=BOMB_EDGE_FLOOR, new='bomb')
+    # (from its underside: that is what lies on the floor or on somebody. From its middle, 5 up, it pressed everyone's legs down)
+    air_burst(bx, by - bomb_ball.radius, bz, *BOMB_BURST, 'bomb', flight=(bomb_ball.vx, bomb_ball.vz),
+              rise=BOMB_BURST_RISE, on_ball=BOMB_BURST_BALL, sparks=2)
     # The bomb's blast sets off mines in range (staggered chain) — and mines
     # launch the bomb right back WITHOUT touching its fuse (user call: the
     # bomb should fly from a mine, still burning, never skip to detonation)
@@ -21795,11 +21804,13 @@ def spawn_fuse_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32,
 
 @ti.kernel
 def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f32, wave: ti.f32, turn: ti.f32,
-                r: ti.f32, g: ti.f32, b: ti.f32):
+                r: ti.f32, g: ti.f32, b: ti.f32, times: ti.i32):
     """An air_burst as you see it: a ball of sparks from the spot, evenly in ALL directions. The bright shell is the wave that hits:
     same speed, same reach. Behind it fire fills the ball, embers fly on and two layers of smoke drift out and fade. Nothing goes through
-    the floor: right at it the lower half goes up instead, higher up it stops there (no floor below: floor_y far down)."""
-    for i in range(250):
+    the floor: right at it the lower half goes up instead, higher up it stops there (no floor below: floor_y far down). times: how many
+    times 250 sparks."""
+    for one in range(250 * times):
+        i = one % 250
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1
@@ -21826,7 +21837,8 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
                 n, j = 60, i - 96
                 far = reach * (0.5 + ti.random() * 0.5)
                 life = 0.2 + ti.random() * 0.2
-            dy = 1.0 - (2.0 * ti.cast(j, ti.f32) + 1.0) / ti.cast(n, ti.f32)
+            j = j * times + one // 250
+            dy = 1.0 - (2.0 * ti.cast(j, ti.f32) + 1.0) / ti.cast(n * times, ti.f32)
             flat = ti.sqrt(ti.max(0.0, 1.0 - dy * dy))
             ang = ti.cast(j, ti.f32) * 2.39996 + turn
             high = cy - floor_y
@@ -24989,7 +25001,7 @@ def ufo_beam_air(x0, z0, vx, vz, dt, params):
     return held
 
 
-BURST_COLOR = {'comet': (1.0, 0.45, 0.08), 'laser': (0.2, 1.0, 0.3)}
+BURST_COLOR = {'comet': (1.0, 0.45, 0.08), 'laser': (0.2, 1.0, 0.3), 'bomb': (1.0, 0.42, 0.08)}
 
 
 def _burst_shown(hazard):
@@ -24997,15 +25009,19 @@ def _burst_shown(hazard):
     return hazard not in OLD_HAZARDS and (_new_hits_on() or _new_ball_on())
 
 
-def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0)):
+def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=(0.0, 0.0), on_ball=0.4, sparks=1):
     """New rule: something explodes at (x, y, z), it was flying along flight (level). Everyone near gets ONE hit from it when the wave gets
-    there (_burst_step). shot: marks who got it (the laser stays on)."""
-    blast_waves.append(dict(burst=(x, y, z), reach=reach, power=power, hazard=hazard, shot=shot, flight=flight, t=0.0, got=set()))
+    there (_burst_step). shot: marks who got it (the laser stays on). rise: a big one on the floor is thrown back up by it, so much of
+    the power on (beetles, balls), less and less up to 12 above it. sparks: how many times 250 of them."""
+    floor = -1000.0
+    if _floor_there(np.array([x]), np.array([z]))[0]:
+        floor = float(terrain_sample(x, z)) if TERRAIN_ON else 0.0
+    low = max(0.0, 1.0 - max(0.0, y - floor) / 12.0)
+    blast_waves.append(dict(burst=(x, y, z), reach=reach, power=power, hazard=hazard, shot=shot, flight=flight, t=0.0, got=set(),
+                            rise=(rise[0] * low, rise[1] * low), on_ball=on_ball))
     if _burst_shown(hazard):
-        floor = -1000.0
-        if _floor_there(np.array([x]), np.array([z]))[0]:
-            floor = RENDER_Y_OFFSET + (float(terrain_sample(x, z)) if TERRAIN_ON else 0.0)
-        spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard])
+        floor += RENDER_Y_OFFSET
+        spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks)
 
 
 def _burst_step(w, dt, params):
@@ -25023,13 +25039,13 @@ def _burst_step(w, dt, params):
         w['got'].add(id(b))
         near = 1.0 - max(0.0, float(d.min()) - BURST_TOUCH) / w['reach']
         if near > 0.0:
-            _burst_hit(b, skin, d, w['burst'], w['power'] * near, w['flight'], params)
+            _burst_hit(b, skin, d, w['burst'], w['power'] * near, w['flight'], params, w['rise'], w['on_ball'])
             if w['shot'] is not None:
                 b.ufo_zap_cycle = w['shot']
     return w['t'] * BURST_WAVE < w['reach'] + BURST_TOUCH
 
 
-def _burst_hit(b, skin, d, spot, power, flight, params):
+def _burst_hit(b, skin, d, spot, power, flight, params, rise=(0.0, 0.0), on_ball=0.4):
     """An explosion at spot hits b (skin = its outer voxels, d = how far they are): one hit like from a horn. power = speed it gives a rhino.
     How hard depends only on how near it is, so there is no lucky and no dead spot. Down or up: from the side of the part it
     touches (on top of a horn: down, the nose dips). Level: to the middle of the body, right above or below that the way it was flying. The floor gives back BURST_BOUNCE of what is pressed into it."""
@@ -25043,9 +25059,9 @@ def _burst_hit(b, skin, d, spot, power, flight, params):
     fx, fz = (q / fly for q in flight) if fly > 0.1 else (-math.cos(b.rotation), -math.sin(b.rotation))
     dx, dz = dx / max(level, 1e-6) * own + fx * (1.0 - own), dz / max(level, 1e-6) * own + fz * (1.0 - own)
     side = power * (1.0 - 0.5 * abs(up)) / max(1e-6, math.hypot(dx, dz))
-    jx, jy, jz = dx * side, up * power, dz * side
+    jx, jy, jz = dx * side, (up + rise[ball] * (1.0 + min(0.0, up))) * power, dz * side      # (rise: not for what is below it)
     if ball:
-        k = 0.4 / _ball_facts(b, params)[0]                     # (a ball is small: 0.4 of a beetle's)
+        k = on_ball / _ball_facts(b, params)[0]                 # (a ball is small: only a share of a beetle's)
         b.vx, b.vy, b.vz = b.vx + jx * k, b.vy + jy * k, b.vz + jz * k      # (pressed onto the floor: it bounces off it)
         b.on_ground = False
         n = max(1e-6, math.sqrt(jx * jx + jy * jy + jz * jz))
@@ -31541,7 +31557,7 @@ hole_center_z[None] = 0.0
 spawn_comet_body(0.0, -100.0, 0.0, 0.0, 0.0, 0.0)
 spawn_comet_impact(0.0, -100.0, 0.0, 1.0)
 spawn_comet_smoke(0.0, -100.0, 0.0, 18.0)   # warmup
-spawn_burst(0.0, -100.0, 0.0, -1000.0, 20.0, 200.0, 0.0, 1.0, 0.5, 0.1)   # warmup
+spawn_burst(0.0, -100.0, 0.0, -1000.0, 20.0, 200.0, 0.0, 1.0, 0.5, 0.1, 1)   # warmup
 spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 0)   # warmup: fuse dots
 spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 1)   # warmup: fuse spark
 simulation.chain_mine_mask[0, 0] = 0   # warmup: first Python write to the chain-mine mask
