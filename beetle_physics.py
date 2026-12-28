@@ -3413,7 +3413,6 @@ class Beetle:
         self.feet_off = False  # Launched off the ground, not touched down yet
         self.airborne_h = False  # HYSTERETIC airborne flag (2026-07-20): latched version of air_gap~1.0 — leaves ground above AIR_GRACE_LIFT*(1+AIR_HYST), lands below *(1-AIR_HYST). Combat/feel gates read THIS, not bare air_gap, so a skimming beetle stops flipping six systems per substep
         self.air_no_traction = False  # True when popped up past AIR_GRACE_LIFT — drive nerfed, speed cap drops to base
-        self.air_speed_cut_done = False  # One-shot: 40% horizontal slow already applied this flight (re-arms on landing)
         self.visible = True  # Render visibility (ball hides during explosion; was only set dynamically — first no-goal ball loss crashed reading it)
         # Yaw rotation (spin around vertical axis)
         self.rotation = rotation
@@ -3788,22 +3787,6 @@ class Beetle:
                     _kadd = _kal * (_ksl / linear_friction - 1.0)
                     self.vx += _kdx * _kadd
                     self.vz += _kdz * _kadd
-
-            # One-shot airborne speed cut: the moment the beetle is clearly in
-            # the air (lowest point >= AIR_SLOW_LIFT voxels of daylight),
-            # horizontal speed drops by AIR_POP_SLOW. Fires once per flight;
-            # re-arms only after landing back inside the grace band, so
-            # bouncing around the threshold can't double-dip. Vertical launch
-            # height untouched. (AIR_SLOW_LIFT must stay > AIR_GRACE_LIFT or
-            # the re-arm hysteresis collapses.)
-            if self.air_gap >= physics_params.get("AIR_SLOW_LIFT", 1.5):
-                if not self.air_speed_cut_done and not getattr(self, 'slope_gap', False):
-                    keep = 1.0 - physics_params.get("AIR_POP_SLOW", 0.50)
-                    self.vx *= keep
-                    self.vz *= keep
-                    self.air_speed_cut_done = True
-            elif self.air_gap <= physics_params.get("AIR_GRACE_LIFT", 1.0):
-                self.air_speed_cut_done = False
 
         # Apply angular friction (yaw)
         # Ball uses lighter angular friction for better spin retention
@@ -30975,8 +30958,6 @@ physics_params = {
     "AIR_NUDGE_CAP": 8.25,  # Per-hit vertical impulse cap on AIRBORNE horn-contact recipients (natural mid-air nudges; 0 = old no-vertical behavior). User tune 2026-07-20: 5 -> 8.25 (aerial chain sprint)
     "AIR_GRACE_LIFT": 1.0,  # At/below this lift: full drive + board silk applies (small hops unchanged)
     "AIR_DEAD_LIFT": 2.5,  # At/above this lift: drive at the AIR_CONTROL floor until landing
-    "AIR_SLOW_LIFT": 1.5,  # Lift (daylight under leg tips) that triggers the one-shot speed cut
-    "AIR_POP_SLOW": 0.30,  # One-shot horizontal speed cut when crossing AIR_SLOW_LIFT (0.50→0.30 2026-07-17 — the ramping NERF_SPEED_CUT now covers gradual slowdown, the one-shot cliff can be gentler)
     "LEG_SPEED_LIMIT": 19.0,  # Drawing only: leg cycle speed levels off toward this when running fast (60 = old, no limit)
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
     "REAL_SHAPES": 2.0,  # Physics legs + horns measured from the drawn beetle. 0 = old, 1 = feet only, 2 = feet + horns
@@ -42988,8 +42969,6 @@ try:
             # (Air Nudge Cap moved to BEETLE TUNING's COMBAT FEEL section)
             physics_params["AIR_GRACE_LIFT"] = window.GUI.slider_float("Air Grace Lift", physics_params["AIR_GRACE_LIFT"], 0.5, 3.0)
             physics_params["AIR_DEAD_LIFT"] = window.GUI.slider_float("Air Dead Lift", physics_params["AIR_DEAD_LIFT"], 1.5, 7.0)
-            physics_params["AIR_SLOW_LIFT"] = window.GUI.slider_float("Air Slow Lift", physics_params["AIR_SLOW_LIFT"], 1.1, 5.0)
-            physics_params["AIR_POP_SLOW"] = window.GUI.slider_float("Air Pop Slow", physics_params["AIR_POP_SLOW"], 0.0, 0.8)
             physics_params["AIR_FRICTION"] = window.GUI.slider_float("Air Friction", physics_params["AIR_FRICTION"], 0.88, 1.0)
             physics_params["LEG_SPEED_LIMIT"] = window.GUI.slider_float("Leg Speed Limit (60 old)", physics_params.get("LEG_SPEED_LIMIT", 19.0), 12.0, 60.0)
             physics_params["SLOPE_SPEED"] = window.GUI.slider_float("Slope Speed / Hops (0 old)", physics_params.get("SLOPE_SPEED", 1.0), 0.0, 1.0)
