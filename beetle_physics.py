@@ -24760,6 +24760,7 @@ _ball_skin = [(i / d, j / d, k / d) for i in (-1, 0, 1) for j in (-1, 0, 1) for 
 BURST_WAVE = 200.0      # an explosion spreads this fast (voxels per second)
 BURST_TOUCH = 6.0       # this near is touching: the full hit (a comet is 7 wide)
 BURST_BOUNCE = 0.5      # how much of a push straight down the floor gives back
+BURST_SLIP = 0.3        # so long (seconds) the feet slip after it, then they grip again: a short sharp kick (a hit in a fight: 0.7)
 
 
 def _on_its_feet(q):
@@ -24939,7 +24940,7 @@ def _burst_hit(b, skin, d, spot, power, flight, params):
     spin, tip = params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0)
     jx, jy, jz = _into(m, jx, jy, jz)
     q = _hit_side(b, weight, *at, 0.0, m)
-    stands = q[12]
+    stands, slip = q[12], getattr(b, 'slip_timer', 0.0)
     if stands:                                                  # its feet hold it back down at the floor: that tips it over (like in _air_push)
         q = q[:8] + ((q[5] - float(skin[:, 1].min() - b.y)) * (1.0 - abs(up)),) + q[9:]      # (from on top it presses, that is no trip)
     _hit_apply(None, _on_its_feet(q), -jx, -jy, -jz, spin, tip, params, boost=(0.0, 0.0))
@@ -24949,6 +24950,7 @@ def _burst_hit(b, skin, d, spot, power, flight, params):
         back = -jy * BURST_BOUNCE
         ex, ey, ez = _out_of(m, f * q[2] - k * q[3], 0.0, f * q[3] + k * q[2])
         _hit_apply(None, _hit_side(b, weight, b.x + ex, b.y + ey, b.z + ez, 0.0, m), 0.0, -back, 0.0, spin, tip, params, boost=(0.0, 0.0))
+    b.slip_timer = min(getattr(b, 'slip_timer', 0.0), max(slip, BURST_SLIP))
     b.hit_rock = b.tipped_free = True
 
 
