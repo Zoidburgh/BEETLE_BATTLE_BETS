@@ -3090,6 +3090,7 @@ UFO_BEAM_RADIUS = 6.0            # Effect radius on ground for physics falloff
 UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 4500, +50% 2026-12-15)
 UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
 UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
+UFO_LASER_PRESS = 0.3            # coming down on top of somebody it presses with this share of that, the rest pushes sideways
 UFO_LASER_BURST = (8.0, 97.5)   # new rule (HIT / BALL SYSTEM 1), instead of the forces here: the explosion: how far it reaches, speed it gives a rhino
 UFO_ABDUCT_CHANCE = 0.6          # Share of abductions: of every 5 attacks 3 are the beam and 2 the laser, see _ufo_beams (was 50/50)
 UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
@@ -25142,28 +25143,39 @@ def _burst_step(w, dt, params):
         if math.dist((b.x, b.y, b.z), w['burst']) > w['reach'] + 30.0:
             continue
         skin = np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if b.horn_type == "ball" else _placed_voxels(b, True)
-        d = np.sqrt(((skin - w['burst']) ** 2).sum(1))
+        spot = np.array(w['burst'])
+        if w['hazard'] == 'laser':                              # the beam goes from there straight up to the saucer: all of it pushes
+            spot = np.stack((np.full(len(skin), spot[0]), np.maximum(skin[:, 1], spot[1]), np.full(len(skin), spot[2])), axis=1)
+        d = np.sqrt(((skin - spot) ** 2).sum(1))
         if d.min() > w['t'] * BURST_WAVE:
             continue
         w['got'].add(id(b))
         near = 1.0 - max(0.0, float(d.min()) - BURST_TOUCH) / w['reach']
         if near > 0.0:
-            _burst_hit(b, skin, d, w['burst'], w['power'] * near, w['flight'], params, w['rise'], w['on_ball'])
+            _burst_hit(b, skin, d, w['burst'], w['power'] * near, w['flight'], params, w['rise'], w['on_ball'], w['hazard'] == 'laser')
             if w['shot'] is not None:
                 b.ufo_zap_cycle = w['shot']
     return w['t'] * BURST_WAVE < w['reach'] + BURST_TOUCH
 
 
-def _burst_hit(b, skin, d, spot, power, flight, params, rise=(0.0, 0.0), on_ball=0.4):
+def _burst_hit(b, skin, d, spot, power, flight, params, rise=(0.0, 0.0), on_ball=0.4, beam=False):
     """An explosion at spot hits b (skin = its outer voxels, d = how far they are): one hit like from a horn. power = speed it gives a rhino.
     How hard depends only on how near it is, so there is no lucky and no dead spot. Down or up: from the side of the part it
-    touches (on top of a horn: down, the nose dips). Level: to the middle of the body, right above or below that the way it was flying. The floor gives back BURST_BOUNCE of what is pressed into it."""
+    touches (on top of a horn: down, the nose dips). Level: to the middle of the body, right above or below that the way it was flying. The floor gives back BURST_BOUNCE of what is pressed into it.
+    beam = the laser: a straight beam from spot up to the saucer, no explosion under it. It pushes the PART it touches away from the
+    beam, so a hit off the middle spins, and never up. Its tip presses down only a bit (UFO_LASER_PRESS)."""
     ball = b.horn_type == "ball"
     dx, dy, dz = (float(q) for q in ((b.x, b.y, b.z) if ball else skin.mean(0)) - np.array(spot))
     level = math.hypot(dx, dz)
     w = np.exp((d.min() - d) / 1.5)                             # what it touches, and from which side: +1 = from below, -1 = from on top
     at = [float(p) for p in (w[:, None] * skin).sum(0) / w.sum()]
     up = (at[1] - spot[1]) / max(0.5, math.dist(at, spot))
+    if beam:
+        up = min(0.0, up) * UFO_LASER_PRESS                     # (beside the beam: level. Under its tip: down)
+        if not ball:
+            w = np.exp((d.min() - d) / 3.0)                     # (the part around it, not one voxel)
+            dx, dz = (float(q) for q in (w[:, None] * (skin[:, (0, 2)] - (spot[0], spot[2]))).sum(0) / w.sum())
+            level = math.hypot(dx, dz) * 3.0                    # (all around the beam: no side to push to)
     own, fly = min(1.0, level / 3.0), math.hypot(*flight)
     fx, fz = (q / fly for q in flight) if fly > 0.1 else (-math.cos(b.rotation), -math.sin(b.rotation))
     dx, dz = dx / max(level, 1e-6) * own + fx * (1.0 - own), dz / max(level, 1e-6) * own + fz * (1.0 - own)
