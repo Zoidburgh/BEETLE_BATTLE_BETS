@@ -101,8 +101,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 
 ## 5. TUNING, the user's big pass (still lots to do)
 Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short instructions, which slider does what, in which order, only the few that matter.
-- [ ] Main ones: Hit Strength (1.1), Throw Height (4.35), Lift Tip (13.6, both user 2026-12-27 "working well for now": how much a lift tips instead of throws), Bracing (0.85, same day).
-      User likes turning from hits: leave Turn Slip 0.99 / Bracing 0.85 / Lift Tip 13.6 / Spin unless they ask.
+- [ ] Main ones: Hit Strength (1.1), Throw Height (4.35), Lift Tip (17, was 13.6; user 2026-12-28; both "working well for now": how much a lift tips instead of throws), Bracing (0.85, same day).
+      User likes turning from hits: leave Turn Slip 0.99 / Bracing 0.85 / Lift Tip 17 / Spin unless they ask.
 - [ ] Per beetle type (weight, speed, horns): user does it, saved in `beetle_tuning.json`. Never overwrite it.
 - [ ] Ball after its rework: Ball Weight, Ball Bounce, Ball Lift.
 - [ ] Afterwards: fix the rest in code and drop the sliders nobody needs.
@@ -127,3 +127,4 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] Terrain: hazards and bots on slopes (see terrain notes).
 - [ ] Speed work: `perf_testing.md`.
 - [ ] Before release: raise `PROTOCOL_VERSION`. Saucer order / spots and comet strips are worked out from the seed in a new way (2026-12-28), an old and a new version together would see different ones.
+- [ ] User 2026-12-28 felt rhino vs rhino sliding more than before; cause not found (hit rule and sliders unchanged since the push), fine for them after the fading slip. If it comes back: compare touches with / without the leg tip fix (`_stamp_row`, 0bf4d3d), a leaning beetle sits one grid row higher.
