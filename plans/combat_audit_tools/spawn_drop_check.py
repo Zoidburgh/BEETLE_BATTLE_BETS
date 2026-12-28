@@ -4,7 +4,7 @@ exec(open('plans/combat_audit_tools/hit_grid.py').read().split("if __name__=='__
 ns.setdefault('network_manager',None); P['HIT_SYSTEM']=1
 S=open(os.environ.get('BP_SRC','beetle_physics.py'),encoding='utf-8').read()
 i=S.index("        def _downwash_push_others(slot, strength):"); f=textwrap.dedent(S[i:S.index("        # ANCHORED DESCENT pin",i)])
-for l in re.findall(r"^(?:DOWNWASH_|SPAWN_WIND|SPAWN_AIR|DROP_ASIDE)\w* = [\d.(), ]+",S,re.M): exec(l,ns)
+for l in re.findall(r"^(?:DOWNWASH_|SPAWN_WIND|SPAWN_AIR|ROTOR_DUST|DROP_ASIDE)\w* = [\d.(), ]+",S,re.M): exec(l,ns)
 ns['physics_params']=P; import copy; ns['copy']=copy; ns.setdefault('spawn_rise',[0.]*4); ns.setdefault('spawn_under',[None]*4); exec(f,ns); ns['downwash_x']=[0.]*4; ns['downwash_z']=[0.]*4; N=ns
 i=S.index("                    _anc_i = drop_anchor[_bi] is not None"); PAIR=textwrap.dedent(S[i:S.index("                    _pair_hist = collision_stats",i)])
 PAIR=compile(PAIR,'pair','exec'); N['_new_rule_for']=lambda t,h:True; N['_spawn_ground']=lambda x,z:0.; N['hazard_targets']=lambda:N['beetles'][:]; N['_spawn_air_show']=lambda *a:None; N['assembly_spawn']=[None]*4; N['_floor_there']=lambda x,z,immune=False:np.ones(len(x),bool)
