@@ -1182,6 +1182,34 @@ def sdf_snap_corner_cached(ci: ti.i32, ck: ti.i32) -> ti.math.vec2:
         rz = wz - step_z
     return ti.math.vec2(rx, rz)
 
+@ti.func
+def _shadow_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti.i32, terr: ti.i32, x: ti.f32, z: ti.f32) -> ti.i32:
+    """1 = there is board to throw a shadow on at (x, z): not past the edge, in the moving hole or in a break."""
+    on = 0
+    gi = ti.cast(ti.floor(x + n_grid / 2.0), ti.i32)
+    gk = ti.cast(ti.floor(z + n_grid / 2.0), ti.i32)
+    if terr == 1:
+        ti_ = ti.cast(ti.floor(x + n_grid / 2.0 + 0.5), ti.i32)
+        tk_ = ti.cast(ti.floor(z + n_grid / 2.0 + 0.5), ti.i32)
+        if 0 <= ti_ < 128 and 0 <= tk_ < 128:
+            if terrain_h[ti_, tk_] > -500.0:
+                on = 1
+    elif 0 <= gi < n_grid and 0 <= gk < n_grid:
+        for jj in ti.static(range(3)):      # (the floor can step up: the ice ring)
+            vt = voxel_field[gi, floor_j + jj, gk]
+            if vt == 2 or vt == 21:         # concrete, slippery
+                on = 1
+    hp = hole_params[None]
+    if hp[2] > 0.0:
+        if (x - hp[0]) * (x - hp[0]) + (z - hp[1]) * (z - hp[1]) < hp[2] * hp[2]:
+            on = 0
+    if board_break_mask_active[None] == 1:
+        if 0 <= gi < 128 and 0 <= gk < 128:
+            if board_break_mask[gi, gk] != 0:
+                on = 0
+    return on
+
+
 @ti.kernel
 def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: ti.i32,
                        tverts: ti.template(), tnorms: ti.template(), tcols: ti.template(), vert_base: ti.i32):
@@ -1221,21 +1249,16 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
         shadow_color = ti.max(bc - drop, 0.0)
         up = ti.math.vec3(0.0, 1.0, 0.0)
 
-        # Check if center is on floor — if not, skip entire disc.
-        # The floor can step UP (the ice bowl ring sits +1 voxel), so scan a
-        # small vertical window and LIFT the disc onto the layer found —
-        # a single-layer check made shadows vanish on the raised ice
-        # Also skip if center is inside the moving hole
-        hp_s = hole_params[None]
+        # The floor can step UP (the ice bowl ring sits +1 voxel): scan a small
+        # vertical window and LIFT the disc onto the layer found
+        _terr_sh = ti.cast(terrain_floor_mode[None] == 1, ti.i32)
         ci = ti.cast(cx + n_grid / 2.0, ti.i32)
         ck = ti.cast(cz + n_grid / 2.0, ti.i32)
-        center_on_floor = 0
         c_lift = 0.0
         if 0 <= ci < n_grid and 0 <= ck < n_grid:
             for jj in ti.static(range(3)):
                 cvt = voxel_field[ci, floor_j + jj, ck]
                 if cvt == CONCRETE_T or cvt == SLIPPERY_T:
-                    center_on_floor = 1
                     c_lift = float(jj)
         # A straddling disc rides the HIGHER layer entirely: the triangle fan
         # sloping between per-vertex layers submerged into the step (only the
@@ -1249,101 +1272,75 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
                     rvt = voxel_field[rgi, floor_j + jj, rgk]
                     if (rvt == CONCRETE_T or rvt == SLIPPERY_T) and float(jj) > c_lift:
                         c_lift = float(jj)
-        center_pos = ti.math.vec3(cx, top_y + c_lift, cz)
-        # TERRAIN (2026-12-23): the disc DRAPES over the ground - every point at
-        # the ground height under it (the row-window search above only reached
-        # +2, so raised ground had no shadow, and a flat disc cut into slopes)
-        _terr_sh = terrain_floor_mode[None] == 1
-        if _terr_sh:
-            center_on_floor = 0
-            tci = ti.cast(ti.floor(cx + n_grid / 2.0 + 0.5), ti.i32)
-            tck = ti.cast(ti.floor(cz + n_grid / 2.0 + 0.5), ti.i32)
-            if 0 <= tci < 128 and 0 <= tck < 128:
-                if terrain_h[tci, tck] > -500.0:
-                    center_on_floor = 1
-            center_pos = ti.math.vec3(cx, _surface_y(cx, cz) + TERRAIN_SHADOW_LIFT, cz)
-        if hp_s[2] > 0.0:
-            sdx = cx - hp_s[0]
-            sdz = cz - hp_s[1]
-            if sdx * sdx + sdz * sdz < hp_s[2] * hp_s[2]:
-                center_on_floor = 0
-        if board_break_mask_active[None] == 1:
-            if 0 <= ci < 128 and 0 <= ck < 128:
-                if board_break_mask[ci, ck] != 0:
-                    center_on_floor = 0
+        # The disc is a fan from ONE spot on the board: its middle, or past an edge the board's nearest spot to that. (The whole
+        # shadow went out as soon as its middle was past the edge: half of it or nothing, user 2026-12-28)
+        ax, az = cx, cz
+        found = _shadow_floor(voxel_field, n_grid, floor_j, _terr_sh, cx, cz)
+        if found == 0:
+            nearest = radius * radius
+            off = n_grid / 2.0 + 0.5 * _terr_sh         # (where cell 0 begins)
+            r_c = ti.cast(ti.ceil(radius), ti.i32) + 1
+            for gi, gk in ti.ndrange((ti.cast(cx + off, ti.i32) - r_c, ti.cast(cx + off, ti.i32) + r_c + 1),
+                                     (ti.cast(cz + off, ti.i32) - r_c, ti.cast(cz + off, ti.i32) + r_c + 1)):
+                px = ti.math.clamp(cx, float(gi) - off + 0.02, float(gi) - off + 0.98)
+                pz = ti.math.clamp(cz, float(gk) - off + 0.02, float(gk) - off + 0.98)
+                far = (px - cx) * (px - cx) + (pz - cz) * (pz - cz)
+                if far < nearest:
+                    if _shadow_floor(voxel_field, n_grid, floor_j, _terr_sh, px, pz) == 1:
+                        nearest = far
+                        ax, az = px, pz
+                        found = 1
+        center_pos = ti.math.vec3(ax, top_y + c_lift, az)
+        # TERRAIN (2026-12-23): the disc DRAPES over the ground - every point at the ground height under it
+        if _terr_sh == 1:
+            center_pos[1] = _surface_y(ax, az) + TERRAIN_SHADOW_LIFT
 
         # Edge color: gradient falloff (subtler on sphere floor)
         edge_color = shadow_color * 0.7 + bc * 0.3
         if use_mesh_floor:
             edge_color = shadow_color * 0.5 + bc * 0.5
 
-        # Center vertex (darkest)
         tverts[base] = center_pos
         tnorms[base] = up
-        tcols[base] = shadow_color
+        tcols[base] = shadow_color + (edge_color - shadow_color) * ti.min(1.0, ti.math.length(ti.math.vec2(ax - cx, az - cz)) / radius)
 
-        # Rim — walk inward along radius until on floor (smooth edge clipping); the inner rings then divide the way to it evenly
+        # Rim: from that spot out to the circle, or to where the board ends on the way. The inner rings divide the way to it evenly
         for s in range(SHADOW_DISC_SEGMENTS):
             angle = PI2 * s / SHADOW_DISC_SEGMENTS
-            dx = ti.cos(angle)
-            dz = ti.sin(angle)
-
-            # Start at full radius, step inward until on floor (8 steps = ~1 voxel resolution)
-            placed = 0
-            rim = center_pos
-            if center_on_floor:
-                for step in range(9):  # 0=full radius, 8=center
-                    frac = 1.0 - step / 8.0
-                    vx = cx + radius * frac * dx
-                    vz = cz + radius * frac * dz
-                    gi = ti.cast(vx + n_grid / 2.0, ti.i32)
-                    gk = ti.cast(vz + n_grid / 2.0, ti.i32)
-                    if 0 <= gi < n_grid and 0 <= gk < n_grid:
-                        # Same stepped-floor window as the center check (the
-                        # whole disc rides c_lift, the disc's max layer)
-                        v_found = 0
-                        if _terr_sh:
-                            tgi = ti.cast(ti.floor(vx + n_grid / 2.0 + 0.5), ti.i32)
-                            tgk = ti.cast(ti.floor(vz + n_grid / 2.0 + 0.5), ti.i32)
-                            if 0 <= tgi < 128 and 0 <= tgk < 128:
-                                if terrain_h[tgi, tgk] > -500.0:
-                                    v_found = 1
+            tx = cx + radius * ti.cos(angle) - ax
+            tz = cz + radius * ti.sin(angle) - az
+            reach = 0.0
+            if found == 1:
+                way = ti.max(1e-4, ti.sqrt(tx * tx + tz * tz))
+                gap = 1.0                               # first spot past reach without board
+                for step in range(1, 33):
+                    f = float(step) / 32.0
+                    if _shadow_floor(voxel_field, n_grid, floor_j, _terr_sh, ax + tx * f, az + tz * f) == 1:
+                        reach = f
+                        gap = 1.0
+                    else:
+                        gap = ti.min(gap, f)
+                        if (f - reach) * way > 2.5:     # (the board's cells are jagged along an edge: a short gap is none. A real one: it ends)
+                            break
+                if reach < 1.0:
+                    for _ in range(4):                  # exactly to the edge
+                        f = 0.5 * (reach + gap)
+                        if _shadow_floor(voxel_field, n_grid, floor_j, _terr_sh, ax + tx * f, az + tz * f) == 1:
+                            reach = f
                         else:
-                            for jj in ti.static(range(3)):
-                                vt = voxel_field[gi, floor_j + jj, gk]
-                                if vt == CONCRETE_T or vt == SLIPPERY_T:
-                                    v_found = 1
-                        if v_found == 1:
-                            # Also check this point isn't inside the hole or board break
-                            in_hole_s = 0
-                            if hp_s[2] > 0.0:
-                                shx = vx - hp_s[0]
-                                shz = vz - hp_s[1]
-                                if shx * shx + shz * shz < hp_s[2] * hp_s[2]:
-                                    in_hole_s = 1
-                            if in_hole_s == 0 and board_break_mask_active[None] == 1:
-                                if 0 <= gi < 128 and 0 <= gk < 128:
-                                    if board_break_mask[gi, gk] != 0:
-                                        in_hole_s = 1
-                            if in_hole_s == 0:
-                                vy_s = top_y + c_lift
-                                if _terr_sh:
-                                    vy_s = _surface_y(vx, vz) + TERRAIN_SHADOW_LIFT
-                                rim = ti.math.vec3(vx, vy_s, vz)
-                                placed = 1
-                                break
-
+                            gap = f
             for ring in range(SHADOW_DISC_RINGS):
-                f = float(ring + 1) / float(SHADOW_DISC_RINGS)
-                p = center_pos + (rim - center_pos) * f
-                if _terr_sh and placed == 1:
+                f = reach * float(ring + 1) / float(SHADOW_DISC_RINGS)
+                p = center_pos + ti.math.vec3(tx * f, 0.0, tz * f)
+                if _terr_sh == 1 and reach > 0.0:
                     y_ground = _surface_y(p[0], p[2])
-                    if y_ground > -400.0:       # (over a gap in the floor: straight across)
+                    if y_ground > -400.0:               # (over a small gap: straight across)
                         p[1] = y_ground + TERRAIN_SHADOW_LIFT
                 vi = base + 1 + ring * SHADOW_DISC_SEGMENTS + s
                 tverts[vi] = p
                 tnorms[vi] = up
-                tcols[vi] = shadow_color + (edge_color - shadow_color) * f
+                # darkest right under it, lighter outward (a cut shadow is as dark at the cut as it would be without)
+                tcols[vi] = shadow_color + (edge_color - shadow_color) * ti.min(1.0, ti.math.length(ti.math.vec2(p[0] - cx, p[2] - cz)) / radius)
 
 _shadow_np = np.zeros((MAX_SHADOW_DISCS, 3), dtype=np.float32)
 
