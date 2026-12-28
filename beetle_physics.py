@@ -25233,8 +25233,8 @@ def _burst_hit(b, skin, d, spot, power, flight, params, rise=(0.0, 0.0), on_ball
     jx, jy, jz = _into(m, jx, jy, jz)
     q = _hit_side(b, weight, *at, 0.0, m)
     stands, slip = q[12], getattr(b, 'slip_timer', 0.0)
-    if beam:                                                    # it goes through the whole height of the body: the level push is at its middle,
-        q = q[:8] + (0.0,) + q[9:]                              # not up on the horn or tail. That threw some over their feet into the air, 3 times as far
+    if beam:                                                    # hit high up it tips over, and the legs on the far side bend under that
+        q = q[:14] + ((),) + q[15:]                             # (stiff ones pushed the body off the floor: hardly any tilt, but thrown 3 times as far)
     elif stands:                                                # its feet hold it back down at the floor: that tips it over (like in _air_push)
         q = q[:8] + ((q[5] - float(skin[:, 1].min() - b.y)) * (1.0 - abs(up)),) + q[9:]      # (from on top it presses, that is no trip)
     _hit_apply(None, _on_its_feet(q), -jx, -jy, -jz, spin, tip, params, boost=(0.0, 0.0))
