@@ -12,7 +12,7 @@ def ride(t,d,ang,face,mv):
         if r['up'] is not None and r['out'] is None and q>18.: r['out']=k*DT; r['oh']=b.air_gap; r['ov']=math.hypot(b.vx,b.vz); r['t_out']=r['tilt']
         if r['out'] and 'land' not in r and b.air_gap<.6: r['land']=math.hypot(b.x-x,b.z-z)
         b0[0]=b; return []
-    x,z=d*math.cos(ang)-mv,d*math.sin(ang); m=(lambda:ball_(x,z)) if t=='ball' else (lambda:beetle(t,x,z,face)); o=run('none',4.,m,step); r['turn']=abs(o['turn']); r['back']=0. if t=='ball' else math.cos(b0[0].pitch)*math.cos(b0[0].roll)<0.; return r
+    x,z=d*math.cos(ang)-mv,d*math.sin(ang); m=(lambda:ball_(x,z)) if t=='ball' else (lambda:beetle(t,x,z,face)); o=run('none',7.,m,step); r['turn']=abs(o['turn']); r['back']=0. if t=='ball' else math.cos(b0[0].pitch)*math.cos(b0[0].roll)<0.; return r
 def table(lab):
     print('==',lab); every=[]
     for t in TYPES+['ball']:
