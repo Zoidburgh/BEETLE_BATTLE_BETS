@@ -4050,6 +4050,10 @@ class Beetle:
             self.camera_lag = math.remainder(getattr(self, 'camera_lag', 0.0) - math.pi, math.tau)     # (see _camera_lag)
             self.pitch, self.prev_pitch = math.pi - self.pitch, math.pi - self.prev_pitch
             self.pitch_velocity = -self.pitch_velocity
+            slot = next((i for i, o in enumerate(beetles) if o is self), None)
+            if slot is not None:         # (the drawn tilt follows at a limited speed: from the same pose too)
+                shown = vis_tilt_last[slot]
+                shown[0], shown[1] = math.pi - shown[0], shown[1] + math.pi
             made = getattr(self, '_edge_push', None)
             if made is not None:
                 self._edge_push = (made[0], -made[1], made[2])
@@ -9465,6 +9469,14 @@ def horn_terrain_contact(b, rest_y):
         # At rest height the check reared a beetle up for a horn that touched nothing.
         # 1 voxel of slack keeps the small climbing bob out of it
         rest_y += max(0.0, b.y - rest_y - 1.0)
+    # REARING UP LIFTS IT TOO: it pivots on the feet at the far side. rest_y is where it stands with last step's rear-up, so that
+    # lift comes off here and counts again below for the new one. Left out, the horn was in the ground, reared up, was clear by the
+    # lift, dropped, was in the ground ...: a standing beetle shook every step (user 2026-12-28, horn next to a ball)
+    feet = [(sg[3] - b.x, sg[5] - b.z) for sg in _leg_strut_capsules(b)] if _one_rule else []
+
+    def pivot_lift(tilt_p, tilt_r):
+        return max((oz * tilt_r - ox * tilt_p for ox, oz in feet), default=0.0)
+    rest_y -= max(0.0, pivot_lift(*getattr(b, '_rear_off', (0.0, 0.0))))
     _ref = rest_y - b.y
     _hid = getattr(b, 'horn_type_id', 0)
     _hang = (HORN_UNDERSIDE_HANG.get(_hid, 2.5)                          # the horn's underside, not its middle
@@ -9555,6 +9567,10 @@ def horn_terrain_contact(b, rest_y):
         # the minimal EXTRA tilt (on top of the slope) that lifts every point that is too low
         rows.sort(reverse=True)
         need_p, need_r = _least_tilt([q[1:] for q in rows])
+        up = max(0.0, pivot_lift(need_p, need_r))        # the way it tips stays, the lift means it needs less of it
+        if up > 0.0:
+            less = max((pen / max(1e-9, jp * need_p + jr * need_r + up) for _a, jp, jr, pen in rows), default=1.0)
+            need_p, need_r = need_p * min(1.0, less), need_r * min(1.0, less)
         # CAP THE REAR-UP, not the total tilt (2026-12-23): capping slope + rear-up
         # at 28 deg pulled a beetle on a steeper slope BELOW the slope (front + horn
         # into the climb) and fired the horn wall straight up it
@@ -9593,7 +9609,7 @@ def horn_terrain_contact(b, rest_y):
     else:
         off_p = prev_p + (need_p - prev_p) * HORN_REAR_RELEASE
         off_r = prev_r + (need_r - prev_r) * HORN_REAR_RELEASE
-        if math.hypot(off_p, off_r) < 0.002:
+        if need_p == 0.0 and need_r == 0.0 and math.hypot(off_p, off_r) < 0.002:      # (one that is still needed stays, however small)
             off_p = off_r = 0.0
     b._rear_off = (off_p, off_r)
     b.slope_pitch, b.slope_roll = base_p + off_p, base_r + off_r

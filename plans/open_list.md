@@ -55,7 +55,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] Bowl rim steeper + a bit higher at the end, so it LOOKS like nobody can get out (built 2026-12-26: confirm look, camera, FPS - its floor needs the LARGE drawing tier now).
 - [ ] Beetles climbing the bowl's rim with leg tips over the edge (`_over_the_lip`): fights and big hits up there, look from the near side.
 - [ ] Pulsing at the bowl's rim (logs 2026-12-26 17:41): fixed in the simulator (`_foot_ground`, `rim_holds_r2`, `_over_the_lip`; check `bowl_pulse_check.py`), confirm in play. Left: small pulses for stag / spider charging at a slant.
-- [ ] Horn rear-up math ignores that a slope falls away as the body tips back (asks ~2x too much at 45 deg). Tried 2026-12-26: calmer in the bowl, slightly WORSE on the halfpipe, so not in. Check: `horn_slope_check.py`.
+- [ ] HORN JITTER of a standing beetle in the BALL BOWL (user 2026-12-28), FIXED, confirm in play: the horn check forgot that rearing up also lifts the beetle over its far feet, so it reared up, was clear, dropped, every step; and it zeroed small rear-ups that were still needed. All sloped arenas (`horn_terrain_contact`): nose kicks about halved (0.56 -> 0.25 a second, biggest 22 -> 10 deg), horn as clear of the ground as before. `ball_rest_check.py`, `horn_slope_check.py`. Left: 1 of 144, a ball pressed hard into the horn tip.
 - [ ] Ridge behind the bowl's goals (2026-12-26, `bowl_ridge_check.py`): confirm in play. To tune: `ridge_slope` (0.5; higher = you slide in sooner), `ridge_up`. Goals moved 2 in for it: more shots score than before (aimed test 66 -> 111 of 150).
 - [ ] Popping up on the goal ridge (user 2026-12-26): fixed in the simulator (lean over the hole in `terrain_support`, top of the ridge curved), confirm in play. Left: now and then one bump for hercules / scorpion / spider or when walking.
 
@@ -128,7 +128,7 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
       fields = one slow full rebuild.
 
 ## 8. Parked
-- [ ] SLOPES wait: the user is thinking about changing the hard limit on the slope angle first (2026-12-27). Then sandstorm, moving hole and the other hazards on slopes.
+- [ ] SLOPES: limit DECIDED 2026-12-28 (user: "our max is fine"): stays 2.5 per voxel (~68 deg), no walls. Next: what is still off on steep ground (horn rear-up, parts in the ground after hard throws), then sandstorm, moving hole and the other hazards on slopes.
 - [ ] Terrain: hazards and bots on slopes (see terrain notes).
 - [ ] Speed work: `perf_testing.md`.
 - [ ] Before release: raise `PROTOCOL_VERSION`. Saucer order / spots and comet strips are worked out from the seed in a new way (2026-12-28), an old and a new version together would see different ones.
