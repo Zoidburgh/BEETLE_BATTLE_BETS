@@ -2,7 +2,7 @@
 # somebody, the farthest it carries anyone. Flat ground. Run from repo root: spawn_air_check.py [beetle ...]   (SPEED=, REACH=, FULL=, GRIP=, PUFF= to try)
 import sys,os,textwrap; WHO_=sys.argv[1:] or ['rhino','hercules','spider']; sys.argv=['x','laser']
 exec(open('plans/combat_audit_tools/hazard_check.py',encoding='utf-8').read().split("def run(")[0])
-N['_spawn_ground']=lambda x,z:0.; N['hazard_targets']=lambda:N['beetles'][:]
+import copy; N['copy']=copy; N['assembly_spawn']=[None]*4; N['_spawn_ground']=lambda x,z:0.; N['hazard_targets']=lambda:N['beetles'][:]
 E_=os.environ.get; a_=N['SPAWN_AIR']; N['SPAWN_AIR']=(float(E_('SPEED',a_[0])),float(E_('REACH',a_[1])),float(E_('FULL',a_[2]))); N['SPAWN_AIR_GRIP']=float(E_('GRIP',N['SPAWN_AIR_GRIP'])); N['SPAWN_AIR_PUFF']=(float(E_('PUFF',N['SPAWN_AIR_PUFF'][0])),N['SPAWN_AIR_PUFF'][1])
 def solo(t,d,f,walk=0.,h=0.,vx=0.,secs=2.5,off=0.):
     """t stands d away facing f; walk: 1 = pushes on forward all the time; h: is in the air at first; -> numbers. The one that comes back is only a falling point here."""
