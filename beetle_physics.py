@@ -3067,7 +3067,7 @@ SANDSTORM_LIFT = 55.0             # Upward pop during gusts (55 -> 33 -> 40 -> 4
 SANDSTORM_TIP = 1440.0            # Tipping torque at strong gusts (2000 -> 800 -> 1000 -> 1200 -> 1440; tornado is 5000)
 SANDSTORM_YAW = 0.6               # Subtle yaw wobble from wind buffeting (was 1.5 before 2026-12-12 removal, re-added softer)
 # New rule (HIT / BALL SYSTEM 1), instead of the four above: how fast the air moves
-SANDSTORM_AIR = (12.0, 75.0)      # between the sand walls (at full storm) / while a wall crosses the board
+SANDSTORM_AIR = (8.4, 78.6)      # between the sand walls (at full storm) / while a wall crosses the board
 SANDSTORM_HUGS = 12.0             # slopes: this far above the ground the wind follows it only a third as much
 SANDSTORM_RISE = 0.7              # share of that it also blows upward, off the floor: gets under a body and tips it
 SANDSTORM_DUST_INTERVAL = 0.025   # ~40Hz spawn rate
