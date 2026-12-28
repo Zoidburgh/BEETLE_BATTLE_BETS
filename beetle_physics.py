@@ -3053,6 +3053,7 @@ TORNADO_YAW_STRENGTH = 8.0        # Yaw spin (rotation) applied to beetles (was 
 # New rule (HIT / BALL SYSTEM 1), instead of the forces above: how fast the air moves in the funnel
 TORNADO_AIR = (110.0, 120.0, 60.0, 17.0, 20.0)  # round and round / inward down low / up at the ground / up from 10 high on (slower = a longer ride = more turns) / outward at the top (the throw)
 TORNADO_GRIP = 20.0               # how fast it takes a rhino along (like AIR_GRIP): slow air with a firm grip = everyone rides it alike
+TORNADO_FOOT = 0.8                # how wide it is at the ground, compared with the top (a funnel): how near you must come to be sucked in
 TORNADO_TOP = 22.0                # height where the air stops sucking in and starts blowing out: that throws them out
 TORNADO_SPIN_SPEED = 8.0          # Visual particle spin (rad/s)
 TORNADO_MOVE_SPEED = 0.18         # Lissajous path base speed multiplier
@@ -25545,8 +25546,9 @@ def tornado_air(x0, z0, dt, params):
         out = throw * high / np.maximum(d, 3.0) - suck * (1.0 - high) * k     # (blows out from the very middle: nobody hangs up there)
         turn = whirl * (1.0 - 0.75 * high)                                    # (a quarter as fast at the top: it throws them too)
         up = (grab + (rise - grab) * np.clip((p[:, 1] - foot) / 10.0, 0.0, 1.0)) * np.clip((TORNADO_TOP + 14.0 + foot - p[:, 1]) / 10.0, 0.0, 1.0)
+        wide = TORNADO_FOOT + (1.0 - TORNADO_FOOT) * np.clip((p[:, 1] - foot) / TORNADO_TOP, 0.0, 1.0)
         return (np.stack((dx * out - dz * turn * k, up, dz * out + dx * turn * k), axis=1),
-                np.clip((TORNADO_RADIUS + 4.0 - d) / 8.0, 0.0, 1.0))
+                np.clip(((TORNADO_RADIUS + 4.0) * wide - d) / 8.0, 0.0, 1.0))
     for t in _air_targets():
         if _new_rule_for(t, 'tornado') and not t.is_falling and math.hypot(t.x - x0, t.z - z0) < TORNADO_RADIUS + 20.0:
             _air_push(t, air, dt, params, TORNADO_GRIP)
