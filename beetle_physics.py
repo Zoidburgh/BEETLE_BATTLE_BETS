@@ -3091,7 +3091,8 @@ UFO_BEAM_RADIUS = 6.0            # Effect radius on ground for physics falloff
 UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 4500, +50% 2026-12-15)
 UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
 UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
-UFO_LASER_POWER = 1.6            # new rule (HIT / BALL SYSTEM 1), instead of the forces here: one bang, times a bomb right next to you
+UFO_LASER_POWER = 230.0          # new rule (HIT / BALL SYSTEM 1), instead of the forces here: one bang where the beam touches you (same unit as COMET_BURST)
+UFO_LASER_REACH = 18.0           # how far from there its push reaches (the comet's too)
 UFO_ABDUCT_CHANCE = 0.6          # Per-cycle roll: 60% abduction / 40% laser zap (was 50/50)
 UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
 UFO_ABDUCT_LIFT = 350.0          # Tractor upward force (per-tick, / weight — heavies resist)
@@ -24866,41 +24867,55 @@ def ufo_beam_air(x0, z0, vx, vz, dt, params):
     return held
 
 
-def ufo_laser_hit(b, x, y, z, cycle, params):
-    """New rule: the laser (y = how far down it has come) goes through b and bursts right under it: one bang per shot, like a bomb there."""
-    under = max(0.5, b.y - (b.radius if b.horn_type == "ball" else 1.0))
-    if y > under or getattr(b, 'ufo_zap_cycle', -1) == cycle:
-        return
-    b.ufo_zap_cycle = cycle
-    y = under
-    d = max(0.5, math.sqrt((b.x - x) ** 2 + (b.y - y) ** 2 + (b.z - z) ** 2))
-    _blast_hit(b, x, y, z, 1.0, max(-1.0, min(1.0, (b.y - y + BOMB_RADIUS) / d)), 1.0, params, UFO_LASER_POWER)
+def _skin(b):
+    """Where the outside of b is (world): spots around a ball, the drawn outer voxels of a beetle."""
+    return np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if b.horn_type == "ball" else _placed_voxels(b, True)
 
 
-def comet_strike(b, x, y, z, vx, vy, vz, params):
-    """New rule: a comet flying at (vx, vy, vz) hits b at (x, y, z) and bursts there: one hit without bounce, its weight against
-    b's, together with the burst. That pushes every outer voxel away from the spot, less the farther it is: on the back it presses
-    down and away, beside the body it shoves sideways, a horn tip gets hardly anything. The wave that goes on to the others skips b."""
-    if blast_waves:
-        blast_waves[-1]['done'].add(id(b))
+def _burst_hit(b, x, y, z, reach, power, params, flight=(0.0, 0.0, 0.0)):
+    """Something bursts at (x, y, z) right at b: that pushes every outer voxel away from the spot, less the farther it is (nothing at
+    reach). From above it presses down and away, from the side it shoves sideways, from below it lifts; a horn tip gets hardly
+    anything. power = push on a rhino if all of it went one way. flight = push of the thing itself, in the same hit."""
     ball = b.horn_type == "ball"
     weight = _ball_facts(b, params)[0] if ball else _hit_weight(b)
-    k = COMET_WEIGHT * weight / (COMET_WEIGHT + weight)
-    skin = np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if ball else _placed_voxels(b, True)
+    skin = _skin(b)
     away = skin - (x, y, z)
     d = np.maximum(0.5, np.sqrt((away ** 2).sum(1)))
-    near = np.exp((d.min() - d) / 3.0)                          # (what it touches: the near side of the body)
-    burst = (away / d[:, None] * np.maximum(0.0, 1.0 - (d / COMET_BLAST_RADIUS) ** 2)[:, None]).mean(0) * COMET_BURST * (0.3 if ball else 1.0)      # (a ball is small: 0.3 of a beetle's, like in _blast_hit)
-    jx, jy, jz = (float(p) for p in np.array((vx - b.vx, vy - b.vy, vz - b.vz)) * k + burst)
+    burst = (away / d[:, None] * np.maximum(0.0, 1.0 - (d / reach) ** 2)[:, None]).mean(0) * power
+    jx, jy, jz = (float(p) for p in burst * (0.3 if ball else 1.0) + flight)      # (a ball is small: 0.3 of a beetle's, like in _blast_hit)
     if ball:
         b.vx, b.vy, b.vz = b.vx + jx / weight, b.vy + jy / weight, b.vz + jz / weight      # (pressed onto the floor: it bounces off it)
         b.on_ground = False
         n = max(1e-6, math.sqrt(jx * jx + jy * jy + jz * jz))
         _ball_squash(b, (jx / n, jy / n, jz / n), n / weight)
         return
+    near = np.exp((d.min() - d) / 3.0)                          # (it hits the near side of the body, not one voxel)
     m = _ground_frame(b)
     q = _hit_side(b, weight, *(float(p) for p in (near[:, None] * skin).sum(0) / near.sum()), 0.0, m)
     _hit_apply(None, q, *(-p for p in _into(m, jx, jy, jz)), params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), params, boost=(0.0, 0.0))
+
+
+def ufo_laser_hit(b, x, y, z, cycle, params):
+    """New rule: the laser is a beam from the saucer down to y. It bursts where it first touches b, one bang per shot: on top of who
+    it comes down on, at the side of who walks into it."""
+    if getattr(b, 'ufo_zap_cycle', -1) == cycle:
+        return
+    b.ufo_zap_cycle = cycle
+    skin = _skin(b)
+    up = np.maximum(skin[:, 1], y)                              # height on the beam closest to each voxel
+    d = np.sqrt((skin[:, 0] - x) ** 2 + (skin[:, 1] - up) ** 2 + (skin[:, 2] - z) ** 2)
+    near = np.exp(d.min() - d)
+    _burst_hit(b, x, float((near * up).sum() / near.sum()), z, UFO_LASER_REACH, UFO_LASER_POWER, params)
+
+
+def comet_strike(b, x, y, z, vx, vy, vz, params):
+    """New rule: a comet flying at (vx, vy, vz) hits b at (x, y, z) and bursts there: one hit without bounce, its weight against
+    b's, together with the burst (_burst_hit). The wave that goes on to the others skips b."""
+    if blast_waves:
+        blast_waves[-1]['done'].add(id(b))
+    weight = _ball_facts(b, params)[0] if b.horn_type == "ball" else _hit_weight(b)
+    k = COMET_WEIGHT * weight / (COMET_WEIGHT + weight)
+    _burst_hit(b, x, y, z, COMET_BLAST_RADIUS, COMET_BURST, params, ((vx - b.vx) * k, (vy - b.vy) * k, (vz - b.vz) * k))
 
 
 def sandstorm_air(dx, dz, storm, wall, dt, params):

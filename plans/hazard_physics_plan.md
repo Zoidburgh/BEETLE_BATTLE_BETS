@@ -62,5 +62,7 @@ Geyser "pretty good", bomb with ball fine for now (maybe tune later).
 - Then "about 25% more lift" -> (35, 70, 120, 0), `TORNADO_TOP` 20 -> 25. Averages: rhino 24 -> 30 high, hercules 22.5 -> 29; spin and distance about the same.
 - Comet sweet spot (between legs and floor): any touch, even a toe, gave the full burst (36-41 far), 2 voxels beside it 14-25. Now the burst counts the distance to every outer voxel: direct typical 16, at most 27.
 - Comet on the back felt like a mine under you: its burst used the mine rule (always up). Now it pushes every outer voxel away from the comet (`COMET_BURST`), from where the comet really is (the reported spot was a corner of the 7 wide box, up to 3 too deep). Floor hits unchanged.
-  Open: a standing beetle hit dead center on the back barely reacts (the floor takes all of a push straight down, legs do not spring). Laser from above still uses the bomb rule (throws up).
+  Open: a standing beetle hit dead center on the back barely reacts (the floor takes all of a push straight down, legs do not spring).
+- Laser: same burst as the comet (`_burst_hit`), where the beam first touches you: from the top down and away, sideways when you walk into it. `UFO_LASER_POWER` 230 (now in the unit of `COMET_BURST`), `UFO_LASER_REACH` 18.
+- Proposed, not decided: bomb and mines on `_burst_hit` too (a bomb bursting right above a rhino now shoves it 44-53 sideways as if it lay beside it), and springy legs (one number) so a push straight down gives a squash and a small hop.
 - Laser too weak -> `UFO_LASER_POWER` 0.8 -> 1.6.
