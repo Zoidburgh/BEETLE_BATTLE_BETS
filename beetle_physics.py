@@ -3031,6 +3031,7 @@ DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip 
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
 # New hit system: the cushion of air under a beetle that comes back. It clears the spot, it is not a weapon.
 SPAWN_AIR = (38.0, 15.0, 18.0)    # how fast it streams away (NOTHING it pushes gets faster than that), how far out: at the start, at full strength
+SPAWN_AIR_SLOWS = 8.0              # over the last so many voxels the air slows down to nothing: it sets down what it carried out, instead of flinging it on
 SPAWN_AIR_GRIP = 30.0             # how fast it takes a rhino along (per second; AIR_GRIP is this for the weather)
 SPAWN_AIR_PUFF = (1.3, 0.25)      # the last puff, when the beetle touches down and squeezes it out: so much faster and farther, over after so many seconds
 SPAWN_WIND_LEAD = 1.2             # it starts this long before the beetle is let go (user 2026-12-27)
@@ -25681,7 +25682,8 @@ def _spawn_air_show(slot, strength, dt):
 
 def _spawn_air_push(slot, strength, dt, params):
     """The cushion pushes everything under the beetle out from under it: each body the way its middle already is from there, at any
-    height below the beetle. The beetle itself does not feel it: it falls and steers like any other."""
+    height below the beetle. Only out from under it: toward its rim the air slows down, and what it carries with it (it was as fast
+    right up to the rim: who stood in the middle rode it longest and flew farthest, off the board, user 2026-12-29). The beetle itself does not feel it: it falls and steers like any other."""
     me = beetles[slot]
     x0, z0 = downwash_x[slot], downwash_z[slot]
     fast, reach = SPAWN_AIR[0], _spawn_air_reach(slot, strength)
@@ -25699,7 +25701,7 @@ def _spawn_air_push(slot, strength, dt, params):
 
         def air(p):
             out = np.hypot(p[:, 0] - x0, p[:, 2] - z0)
-            return np.broadcast_to(way, p.shape), np.clip((reach - out) / 4.0, 0.0, 1.0) * np.clip((top + 2.0 - p[:, 1]) / 3.0, 0.0, 1.0)
+            return way * np.clip((reach - out) / SPAWN_AIR_SLOWS, 0.0, 1.0)[:, None], np.clip((reach - out) / 4.0 + 1.0, 0.0, 1.0) * np.clip((top + 2.0 - p[:, 1]) / 3.0, 0.0, 1.0)
         _air_push(t, air, dt, params, SPAWN_AIR_GRIP)
 
 
