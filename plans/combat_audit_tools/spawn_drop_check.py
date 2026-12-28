@@ -1,4 +1,4 @@
-# RESPAWN DROP next to / onto a standing beetle: real wind + pin + hits. Does the dropping one go up again? BP_SRC=<source> to compare. Run from repo root.
+# RESPAWN DROP next to / onto a standing beetle: real wind + pin + hits. Does the dropping one go up again? BP_SRC=<source> to compare, PIN=1 = held on the spot as it once was. Run from repo root.
 import sys,re,textwrap,os; ARGS=sys.argv[1:]; sys.argv=['x','rhino']
 exec(open('plans/combat_audit_tools/hit_grid.py').read().split("if __name__=='__main__'")[0])
 ns.setdefault('network_manager',None); P['HIT_SYSTEM']=1
@@ -15,7 +15,7 @@ def drop(tt,tv,d,ang,face,walk=0.,secs=1.6,show=False):
     N['downwash_x'][0]=N['downwash_z'][0]=0.; N['beetles']=[a,v]; N['assembling']=[True]+[False]*3; N['downwash_active']=[False]*4; N['downwash_fade_timer']=[0.]*4; N['downwash_dust_timer']=[0.]*4; N['downwash_strength']=[0.]*4; N['spawn_wind']=[[0.,0.,0.] for _ in range(4)]; N['_wind_starts'](0,0.,0.); N['active_player_count']=2; N['drop_anchor']=[None]*4; N['hovering']=[False]*4; LEAD=N.get('SPAWN_WIND_LEAD',0.); fade=0.; act=True; r=dict(tilt=0.,up=0.,ups=0,land=None,vhi=0.,vtilt=0.,vmove=0.,touch=0,why='',side=0.); low=a.y; x0,z0=v.x,v.z; first=None; tr=[]
     for s in range(-int(round(LEAD/DT)),int(secs/DT)):
         N['physics_frame']+=1
-        if s==0: N['assembling'][0]=False; a.x=a.z=a.vx=a.vz=a.vy=0.; a.y=16.5+N['spawn_rise'][0]; a.on_ground=False; a.airborne_h=True; a.air_gap=99.; N['drop_anchor'][0]=(0.,0.) if 'BP_SRC' in os.environ else None; r['clear']=float(np.hypot(*(N['_placed_voxels'](v)[:,[0,2]].T)).min())
+        if s==0: N['assembling'][0]=False; a.x=a.z=a.vx=a.vz=a.vy=0.; a.y=16.5+N['spawn_rise'][0]; a.on_ground=False; a.airborne_h=True; a.air_gap=99.; N['drop_anchor'][0]=(0.,0.) if 'PIN' in os.environ else None; r['clear']=float(np.hypot(*(N['_placed_voxels'](v)[:,[0,2]].T)).min())
         N['respawn_timers']=[max(0.,-s*DT)]+[0.]*3
         if s<0: a.y=900.; a.x=500.; a.vy=0.
         for q in(a,v): q.save_previous_state(); q.moment_of_inertia=q.pitch_inertia=q.roll_inertia=P['MOMENT_OF_INERTIA_FACTOR']*16*ST[q.horn_type_id]['weight']; q.turn_input_rate=0.
