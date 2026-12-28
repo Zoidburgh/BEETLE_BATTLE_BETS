@@ -1,10 +1,10 @@
-# EXPLOSION (air_burst) at every spot around a beetle / ball, on the ground and in the air. A few seconds. Run from repo root. PUFF='(24.,140.)' WHOM='rhino ball'
+# EXPLOSION (air_burst) at every spot around a beetle / ball, on the ground and in the air. A few seconds. Run from repo root. PUFF='(14.,55.)' WHOM='rhino ball'
 import sys,os,statistics as st
 s=open('plans/combat_audit_tools/hazard_check.py').read(); i=s.index("if WHAT=='sandstorm':"); sys.argv=['x','comet','rhino']; exec(s[:i])
 N['_floor_there']=lambda x,z,immune=False: np.ones(len(x),bool)
 for kv in os.environ.get('SET','').split(';'):
     if kv: k,v=kv.split('='); N[k]=eval(v)
-SZ=eval(os.environ.get('PUFF','(24.,140.)'))
+SZ=eval(os.environ.get('PUFF','(14.,55.)'))
 def go(t,p,h=0.,ang=None):
     def mkb():
         b=ball_(0.,0.,t=='bomb') if t in('ball','bomb') else beetle(t,0.,0.,0.)
@@ -13,7 +13,7 @@ def go(t,p,h=0.,ang=None):
     d={}
     def step(k,b):
         if k==2: N['air_burst'](p[0],p[1],p[2],*SZ,'comet')
-        if k==14: d['v']=(b.vx,b.vy,b.vz); d['w']=(b.pitch_velocity,b.roll_velocity)
+        if k==12: d['v']=(b.vx,b.vy,b.vz); d['w']=(b.pitch_velocity,b.roll_velocity)
         d['min']=min(d.get('min',0),b.vy)
         return []
     o=run(WHAT,2.2,mkb,step); o['v']=d['v']; o['low']=d['min']; return o
