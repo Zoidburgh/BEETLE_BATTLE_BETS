@@ -10048,7 +10048,7 @@ def make_assembly_particle_kernel(slot):
 
     return assembly_particles
 
-def render_beetle_assembly_fast(slot, spawn_x, spawn_y, spawn_z, progress, rot=0.0):
+def render_beetle_assembly_fast(slot, spawn_x, spawn_y, spawn_z, progress, rot=0.0, rise=0.0):
     """Respawn assembly voxel rain (particle path — see
     make_assembly_particle_kernel). slot: 0-3 (True/False legacy map to
     blue/red). rot = spawn facing so the ghost forms pre-rotated. Caller must
@@ -10064,7 +10064,7 @@ def render_beetle_assembly_fast(slot, spawn_x, spawn_y, spawn_z, progress, rot=0
     # 0 and the ghost assembled leg-less)
     num_legs = int(beetle_geo[slot]['leg_end_idx'].to_numpy().max())
     num_tips = int(beetle_geo[slot]['leg_tip_end_idx'].to_numpy().max())
-    assembly_particle_kernels[slot](float(int(spawn_x)), float(int(spawn_y)),
+    assembly_particle_kernels[slot](float(int(spawn_x)), float(int(spawn_y)) + rise,
                                     float(int(spawn_z)), float(rot),
                                     float(progress), num_voxels, num_legs, num_tips)
 
@@ -25321,8 +25321,43 @@ def _hover_spawns():
             or square_mode or squiggle_mode or cut_square_mode or tripad_mode)
 
 
+SPAWN_RISE_SPEED = 14.0          # voxels per second, at most
+spawn_rise = [0.0] * 4           # how much higher than SPAWN_DROP_HEIGHT each slot's beetle floats right now
+spawn_under = [None] * 4         # its lowest voxel over each spot of the board (its height over its own middle)
+
+
+def _spawn_rise_step(slot, dt):
+    """A beetle that is still coming together can be walked through, and it turned solid with a horn inside: thrown out of it at once,
+    up to 4 voxels in one step. So it floats up on its cushion, smoothly, until nothing below is inside it any more, and stays
+    there (following every wiggle of a horn down again made it tremble). It never waits for anyone: the drop comes when it always comes."""
+    x0, z0 = downwash_x[slot], downwash_z[slot]
+    low = spawn_under[slot]
+    if low is None:
+        ghost = copy.copy(beetles[slot])
+        ghost.x, ghost.y, ghost.z, ghost.pitch, ghost.roll = x0, 0.0, z0, 0.0, 0.0
+        ghost.rotation = (hover_target_rot[slot] if hovering[slot] else
+                          assembly_spawn[slot][2] if assembly_spawn[slot] is not None else ghost.rotation)
+        v = _placed_voxels(ghost, True)
+        low = spawn_under[slot] = np.full((128, 128), np.inf)
+        for i in (0, 1):                                 # (a voxel reaches over two spots each way)
+            for k in (0, 1):
+                np.minimum.at(low, (np.clip(np.floor(v[:, 0]).astype(int) + 64 + i, 0, 127), np.clip(np.floor(v[:, 2]).astype(int) + 64 + k, 0, 127)), v[:, 1])
+    base = SPAWN_DROP_HEIGHT + _spawn_ground(x0, z0)
+    need = 0.0
+    for t in _air_targets():
+        if t is beetles[slot] or t.is_falling or t.y > base + spawn_rise[slot] or math.hypot(t.x - x0, t.z - z0) > 60.0:
+            continue                                     # (whoever is above it: no way up past that one)
+        v = np.array(_ball_skin) * t.radius + (t.x, t.y, t.z) if t.horn_type == "ball" else _placed_voxels(t, True)
+        for i in (0, 1):
+            for k in (0, 1):
+                under = low[np.clip(np.floor(v[:, 0]).astype(int) + 64 + i, 0, 127), np.clip(np.floor(v[:, 2]).astype(int) + 64 + k, 0, 127)]
+                need = max(need, float((v[:, 1] + 1.0 - base - under).max()))
+    spawn_rise[slot] += max(0.0, min(SPAWN_RISE_SPEED * dt, need - spawn_rise[slot]))
+
+
 def _wind_starts(slot, x, z):
     downwash_active[slot] = True
+    spawn_rise[slot], spawn_under[slot] = 0.0, None
     spawn_wind[slot] = [0.0, None, 1e9, 0.0]
     downwash_strength[slot] = DOWNWASH_MIN_STRENGTH
     downwash_x[slot], downwash_z[slot] = x, z
@@ -25336,6 +25371,7 @@ def _spawn_air_step(slot, dt):
     w, b = spawn_wind[slot], beetles[slot]
     w[0] += dt
     if assembling[slot] or hovering[slot]:
+        _spawn_rise_step(slot, dt)
         return min(1.0, w[0] / SPAWN_WIND_LEAD)                    # (builds up, full when it is let go)
     if w[1] is None:
         if not b.active or b.is_falling:
@@ -25363,7 +25399,7 @@ def _spawn_air_reach(slot, strength):
 def _spawn_air_top(slot):
     """How high the cushion of air under slot's beetle goes: up to where that is or waits."""
     if assembling[slot] or hovering[slot]:
-        return SPAWN_DROP_HEIGHT + _spawn_ground(downwash_x[slot], downwash_z[slot])
+        return SPAWN_DROP_HEIGHT + spawn_rise[slot] + _spawn_ground(downwash_x[slot], downwash_z[slot])
     return beetles[slot].y
 
 
@@ -35806,7 +35842,8 @@ try:
                     else:
                         # Normal mode - spawn directly
                         beetles[slot].x = spawn_x
-                        beetles[slot].y = 16.5 + _spawn_ground(spawn_x, spawn_z)  # Drop from above (terrain: above the ground there)
+                        beetles[slot].y = 16.5 + spawn_rise[slot] + _spawn_ground(spawn_x, spawn_z)  # Drop from above (terrain: above the ground there)
+                        spawn_rise[slot] = 0.0
                         beetles[slot].z = spawn_z
                         beetles[slot].vx = 0.0
                         beetles[slot].vy = 0.0
@@ -35868,7 +35905,7 @@ try:
                 # made hover-arena slams look sped up vs the direct-spawn drop)
                 _hdesc = max(0.0, (progress - 0.7) / 0.3)
                 _hdesc = _hdesc * _hdesc * (3.0 - 2.0 * _hdesc)
-                beetles[slot].y = HOVER_HEIGHT + (SPAWN_DROP_HEIGHT - HOVER_HEIGHT) * _hdesc
+                beetles[slot].y = HOVER_HEIGHT + (SPAWN_DROP_HEIGHT - HOVER_HEIGHT) * _hdesc + spawn_rise[slot]
 
                 # Goofy spinning - slow down and blend toward target rotation
                 spin_factor = 1.0 - smooth_progress
@@ -35894,7 +35931,8 @@ try:
                     # Now drop the beetle - rotation already blended, just finalize
                     beetles[slot].x = hover_target_x[slot]
                     beetles[slot].z = hover_target_z[slot]
-                    beetles[slot].y = SPAWN_DROP_HEIGHT  # same drop height as direct spawns (no snap)
+                    beetles[slot].y = SPAWN_DROP_HEIGHT + spawn_rise[slot]  # same drop height as direct spawns (no snap)
+                    spawn_rise[slot] = 0.0
                     beetles[slot].vy = 0.0
                     # Rotation is already at target from blending
                     beetles[slot].pitch = 0.0
@@ -39488,7 +39526,7 @@ try:
                 # facing the spawn rotation, at the exact 16.5 drop-in render
                 # height — seamless handoff (user-verified match)
                 _asx, _asz, _asrot = assembly_spawn[slot]
-                render_beetle_assembly_fast(slot, _asx, 16.5 + _spawn_ground(_asx, _asz) + RENDER_Y_OFFSET, _asz, progress, _asrot)
+                render_beetle_assembly_fast(slot, _asx, 16.5 + _spawn_ground(_asx, _asz) + RENDER_Y_OFFSET, _asz, progress, _asrot, spawn_rise[slot])
 
     # Render ball assembly animation (voxel rain effect) — per ball (MB4),
     # each ghost forms at ITS ball's own spawn point

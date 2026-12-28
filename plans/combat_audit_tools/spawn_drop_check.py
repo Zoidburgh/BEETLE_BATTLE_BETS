@@ -5,9 +5,9 @@ ns.setdefault('network_manager',None); P['HIT_SYSTEM']=1
 S=open(os.environ.get('BP_SRC','beetle_physics.py'),encoding='utf-8').read()
 i=S.index("        def _downwash_push_others(slot, strength):"); f=textwrap.dedent(S[i:S.index("        # ANCHORED DESCENT pin",i)])
 for l in re.findall(r"^(?:DOWNWASH_|SPAWN_WIND|SPAWN_AIR|DROP_ASIDE)\w* = [\d.(), ]+",S,re.M): exec(l,ns)
-ns['physics_params']=P; exec(f,ns); ns['downwash_x']=[0.]*4; ns['downwash_z']=[0.]*4; N=ns
+ns['physics_params']=P; import copy; ns['copy']=copy; ns.setdefault('spawn_rise',[0.]*4); ns.setdefault('spawn_under',[None]*4); exec(f,ns); ns['downwash_x']=[0.]*4; ns['downwash_z']=[0.]*4; N=ns
 i=S.index("                    _anc_i = drop_anchor[_bi] is not None"); PAIR=textwrap.dedent(S[i:S.index("                    _pair_hist = collision_stats",i)])
-PAIR=compile(PAIR,'pair','exec'); N['_new_rule_for']=lambda t,h:True; N['_spawn_ground']=lambda x,z:0.; N['hazard_targets']=lambda:N['beetles'][:]; N['_spawn_air_show']=lambda *a:None; N['_floor_there']=lambda x,z,immune=False:np.ones(len(x),bool)
+PAIR=compile(PAIR,'pair','exec'); N['_new_rule_for']=lambda t,h:True; N['_spawn_ground']=lambda x,z:0.; N['hazard_targets']=lambda:N['beetles'][:]; N['_spawn_air_show']=lambda *a:None; N['assembly_spawn']=[None]*4; N['_floor_there']=lambda x,z,immune=False:np.ones(len(x),bool)
 def drop(tt,tv,d,ang,face,walk=0.,secs=1.6,show=False):
     for k in('horn_cross_sign_prev','horn_cross_prev_segs','_pair_tip_blend','horn_cross_fire_frame'):
         if k in N: N[k].clear()
@@ -15,7 +15,7 @@ def drop(tt,tv,d,ang,face,walk=0.,secs=1.6,show=False):
     N['downwash_x'][0]=N['downwash_z'][0]=0.; N['beetles']=[a,v]; N['assembling']=[True]+[False]*3; N['downwash_active']=[False]*4; N['downwash_fade_timer']=[0.]*4; N['downwash_dust_timer']=[0.]*4; N['downwash_strength']=[0.]*4; N['spawn_wind']=[[0.,0.,0.] for _ in range(4)]; N['_wind_starts'](0,0.,0.); N['active_player_count']=2; N['drop_anchor']=[None]*4; N['hovering']=[False]*4; LEAD=N.get('SPAWN_WIND_LEAD',0.); fade=0.; act=True; r=dict(tilt=0.,up=0.,ups=0,land=None,vhi=0.,vtilt=0.,vmove=0.,touch=0,why='',side=0.); low=a.y; x0,z0=v.x,v.z; first=None; tr=[]
     for s in range(-int(round(LEAD/DT)),int(secs/DT)):
         N['physics_frame']+=1
-        if s==0: N['assembling'][0]=False; a.x=a.z=a.vx=a.vz=a.vy=0.; a.y=16.5; a.on_ground=False; a.airborne_h=True; a.air_gap=99.; N['drop_anchor'][0]=(0.,0.) if 'BP_SRC' in os.environ else None; r['clear']=float(np.hypot(*(N['_placed_voxels'](v)[:,[0,2]].T)).min())
+        if s==0: N['assembling'][0]=False; a.x=a.z=a.vx=a.vz=a.vy=0.; a.y=16.5+N['spawn_rise'][0]; a.on_ground=False; a.airborne_h=True; a.air_gap=99.; N['drop_anchor'][0]=(0.,0.) if 'BP_SRC' in os.environ else None; r['clear']=float(np.hypot(*(N['_placed_voxels'](v)[:,[0,2]].T)).min())
         N['respawn_timers']=[max(0.,-s*DT)]+[0.]*3
         if s<0: a.y=900.; a.x=500.; a.vy=0.
         for q in(a,v): q.save_previous_state(); q.moment_of_inertia=q.pitch_inertia=q.roll_inertia=P['MOMENT_OF_INERTIA_FACTOR']*16*ST[q.horn_type_id]['weight']; q.turn_input_rate=0.
