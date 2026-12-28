@@ -24915,16 +24915,18 @@ def _burst_step(w, dt, params):
 
 def _burst_hit(b, skin, d, spot, power, flight, params):
     """An explosion at spot hits b (skin = its outer voxels, d = how far they are): one hit like from a horn. power = speed it gives a rhino.
-    How hard depends only on how near it is, so there is no lucky and no dead spot. Which way: from there to the middle of the body, in 3D;
-    right above or below the middle: the way it was flying. The floor gives back BURST_BOUNCE of what is pressed into it."""
+    How hard depends only on how near it is, so there is no lucky and no dead spot. Down or up: from the side of the part it
+    touches (on top of a horn: down, the nose dips). Level: to the middle of the body, right above or below that the way it was flying. The floor gives back BURST_BOUNCE of what is pressed into it."""
     ball = b.horn_type == "ball"
     dx, dy, dz = (float(q) for q in ((b.x, b.y, b.z) if ball else skin.mean(0)) - np.array(spot))
     level = math.hypot(dx, dz)
-    up = dy / max(0.5, math.hypot(level, dy))                   # +1 = b is right above the explosion, -1 = right below
+    w = np.exp((d.min() - d) / 1.5)                             # what it touches, and from which side: +1 = from below, -1 = from on top
+    at = [float(p) for p in (w[:, None] * skin).sum(0) / w.sum()]
+    up = (at[1] - spot[1]) / max(0.5, math.dist(at, spot))
     own, fly = min(1.0, level / 3.0), math.hypot(*flight)
     fx, fz = (q / fly for q in flight) if fly > 0.1 else (-math.cos(b.rotation), -math.sin(b.rotation))
     dx, dz = dx / max(level, 1e-6) * own + fx * (1.0 - own), dz / max(level, 1e-6) * own + fz * (1.0 - own)
-    side = power * (1.0 - 0.2 * abs(up)) / max(1e-6, math.hypot(dx, dz))
+    side = power * (1.0 - 0.5 * abs(up)) / max(1e-6, math.hypot(dx, dz))
     jx, jy, jz = dx * side, up * power, dz * side
     if ball:
         k = 0.4 / _ball_facts(b, params)[0]                     # (a ball is small: 0.4 of a beetle's)
@@ -24933,20 +24935,18 @@ def _burst_hit(b, skin, d, spot, power, flight, params):
         n = max(1e-6, math.sqrt(jx * jx + jy * jy + jz * jz))
         _ball_squash(b, (jx / n, jy / n, jz / n), n * k)
         return
-    w = np.exp((d.min() - d) / 3.0)                             # (it hits the near side of the body, not one voxel)
-    at = [float(p) for p in (w[:, None] * skin).sum(0) / w.sum()]
     m, weight = _ground_frame(b), _hit_weight(b)
     spin, tip = params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0)
     jx, jy, jz = _into(m, jx, jy, jz)
     q = _hit_side(b, weight, *at, 0.0, m)
     stands = q[12]
     if stands:                                                  # its feet hold it back down at the floor: that tips it over (like in _air_push)
-        q = q[:8] + (q[5] - float(skin[:, 1].min() - b.y),) + q[9:]
+        q = q[:8] + ((q[5] - float(skin[:, 1].min() - b.y)) * (1.0 - abs(up)),) + q[9:]      # (from on top it presses, that is no trip)
     _hit_apply(None, _on_its_feet(q), -jx, -jy, -jz, spin, tip, params, boost=(0.0, 0.0))
-    if stands and jy < 0.0:                                     # back up from the feet nearest to the hit; a horn far out in front of them just dips
+    if stands and jy < 0.0:                                     # the feet on the other side come back up: the side that was hit stays down
         (f0, k0), (f1, k1) = _feet(b)[0], _feet(b)[3]
-        f, k = max(f0, min(f1, q[4])), max(k0, min(k1, q[6]))
-        back = -jy * BURST_BOUNCE * max(0.0, 1.0 - math.hypot(q[4] - f, q[6] - k) / 8.0)
+        f, k = max(f0, min(f1, f0 + f1 - q[4])), max(k0, min(k1, k0 + k1 - q[6]))
+        back = -jy * BURST_BOUNCE
         ex, ey, ez = _out_of(m, f * q[2] - k * q[3], 0.0, f * q[3] + k * q[2])
         _hit_apply(None, _hit_side(b, weight, b.x + ex, b.y + ey, b.z + ez, 0.0, m), 0.0, -back, 0.0, spin, tip, params, boost=(0.0, 0.0))
     b.hit_rock = b.tipped_free = True
