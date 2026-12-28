@@ -3090,6 +3090,7 @@ UFO_BEAM_RADIUS = 6.0            # Effect radius on ground for physics falloff
 UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 4500, +50% 2026-12-15)
 UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
 UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
+UFO_LASER_WIDE = 2.5             # how far the drawn beam reaches from its middle: that is where it touches
 UFO_LASER_PRESS = 0.3            # coming down on top of somebody it presses with this share of that, the rest pushes sideways
 UFO_LASER_SPIN = 0.3             # so much of the turning that push would give
 UFO_LASER_BURST = (8.0, 97.5)   # new rule (HIT / BALL SYSTEM 1), instead of the forces here: the explosion: how far it reaches, speed it gives a rhino
@@ -25150,19 +25151,20 @@ def _burst_shown(hazard):
     return hazard not in OLD_HAZARDS and (_new_hits_on() or _new_ball_on())
 
 
-def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=(0.0, 0.0), on_ball=0.4, sparks=1, tidy=0, look=None, by=None):
+def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=(0.0, 0.0), on_ball=0.4, sparks=1, tidy=0, look=None, show=None):
     """New rule: something explodes at (x, y, z), it was flying along flight (level). Everyone near gets ONE hit from it when the wave gets
-    there (_burst_step). shot: marks who got it (the laser stays on): once per shot for each, by = who set this one off. rise: a big one on the floor is thrown back up by it, so much of
+    there (_burst_step). shot: marks who got it (the laser stays on): one full hit per shot for each. show: where it is drawn (None = there). rise: a big one on the floor is thrown back up by it, so much of
     the power on (beetles, balls), less and less up to 12 above it. sparks, tidy: its look, see spawn_burst. look: how far that goes (None = as far as it hits)."""
     floor = -1000.0
     if _floor_there(np.array([x]), np.array([z]))[0]:
         floor = float(terrain_sample(x, z)) if TERRAIN_ON else 0.0
     low = max(0.0, 1.0 - max(0.0, y - floor) / 12.0)
-    blast_waves.append(dict(burst=(x, y, z), reach=reach, power=power, hazard=hazard, shot=shot, by=by, flight=flight, t=0.0, got=set(),
+    blast_waves.append(dict(burst=(x, y, z), reach=reach, power=power, hazard=hazard, shot=shot, flight=flight, t=0.0, got=set(),
                             rise=(rise[0] * low, rise[1] * low), on_ball=on_ball))
     if _burst_shown(hazard):
         floor += RENDER_Y_OFFSET
-        spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, look or reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks, tidy, float(hazard == 'laser'))
+        sx, sy, sz = show or (x, y, z)
+        spawn_burst(float(sx), float(sy + RENDER_Y_OFFSET), float(sz), floor, look or reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks, tidy, float(hazard == 'laser'))
         if tidy:
             start_smoke_swirl(x, y + RENDER_Y_OFFSET, z, floor, look or reach + BURST_TOUCH)
 
@@ -25173,8 +25175,6 @@ def _burst_step(w, dt, params):
     for b in _air_targets():
         if id(b) in w['got'] or b.is_falling or not _new_rule_for(b, w['hazard']):
             continue
-        if w['shot'] is not None and getattr(b, 'ufo_zap_cycle', -1) == w['shot'] and b is not w['by']:
-            continue                                            # (the next one touched the beam: the first got all of it again)
         if math.dist((b.x, b.y, b.z), w['burst']) > w['reach'] + 30.0:
             continue
         skin = np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if b.horn_type == "ball" else _placed_voxels(b, True)
@@ -25186,10 +25186,13 @@ def _burst_step(w, dt, params):
             continue
         w['got'].add(id(b))
         near = 1.0 - max(0.0, float(d.min()) - BURST_TOUCH) / w['reach']
+        if w['shot'] is not None:                               # one shot is one hit in all: who got a weak one from beside it gets the rest when it touches the beam
+            shot, had = getattr(b, 'ufo_zapped', (-1, 0.0))
+            had = had if shot == w['shot'] else 0.0
+            b.ufo_zapped = (w['shot'], max(had, near))
+            near -= had
         if near > 0.0:
             _burst_hit(b, skin, d, w['burst'], w['power'] * near, w['flight'], params, w['rise'], w['on_ball'], w['hazard'] == 'laser')
-            if w['shot'] is not None:
-                b.ufo_zap_cycle = w['shot']
     return w['t'] * BURST_WAVE < w['reach'] + BURST_TOUCH
 
 
@@ -25259,18 +25262,37 @@ def _slam_bounce(b, fall, params):
                params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), params, boost=(0.0, 0.0))
 
 
+def _laser_touch(b, x, y, z):
+    """Where the drawn beam (middle at x, z, down to y) touches b right now, None = nowhere."""
+    if b.horn_type == "ball":
+        dx, dz = x - b.x, z - b.z
+        level = math.hypot(dx, dz)
+        k = min(level, b.radius) / max(level, 1e-6)             # its nearest point to the beam, on top of it when the beam is over it
+        top = b.y + math.sqrt(max(0.0, b.radius ** 2 - (k * level) ** 2))
+        return (b.x + dx * k, max(top, y), b.z + dz * k) if level - b.radius < UFO_LASER_WIDE and top >= y else None
+    if math.hypot(b.x - x, b.z - z) > 30.0:
+        return None
+    skin = _placed_voxels(b, True)
+    level = np.hypot(skin[:, 0] - x, skin[:, 2] - z)
+    on = (level < UFO_LASER_WIDE + 0.5) & (skin[:, 1] >= y - 0.5)       # (a voxel is half a voxel thick around its middle)
+    if not on.any():
+        return None
+    near = np.exp(level[on].min() - level[on])
+    return tuple(float(q) for q in (near[:, None] * skin[on]).sum(0) / near.sum())
+
+
 def ufo_laser_hit(b, x, y, z, cycle):
-    """New rule: the laser is a beam from the saucer down to y. It explodes where it first touches b: on top of who it comes down on,
+    """New rule: the laser is a beam from the saucer down to y. It goes off where it first touches b: on top of who it comes down on,
     at the side of who walks into it. Once per shot for each."""
     if getattr(b, 'ufo_zap_cycle', -1) == cycle:
         return
+    at = _laser_touch(b, x, y, z)
+    if at is None:
+        return
     b.ufo_zap_cycle = cycle
-    skin = np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if b.horn_type == "ball" else _placed_voxels(b, True)
-    up = np.maximum(skin[:, 1], y)                              # height on the beam closest to each voxel
-    d = np.sqrt((skin[:, 0] - x) ** 2 + (skin[:, 1] - up) ** 2 + (skin[:, 2] - z) ** 2)
-    near = np.exp(d.min() - d)
     laser_shot[0] = cycle
-    air_burst(x, float((near * up).sum() / near.sum()), z, *UFO_LASER_BURST, 'laser', cycle, by=b)
+    air_burst(x, at[1], z, *UFO_LASER_BURST, 'laser', cycle, show=at)
+    blast_waves[-1]['t'] = UFO_LASER_WIDE / BURST_WAVE          # (it is there already: no way to go from the middle of the beam)
 
 
 laser_shot = [-1]   # the last shot that exploded already
@@ -36411,12 +36433,14 @@ try:
                 head_prog = min(1.0, phase_progress * 2.5)
                 beam_head_y = UFO_ALTITUDE * (1.0 - head_prog)  # Y above floor the beam has reached
                 # Only check voxels from beam head down to floor (not above beam head)
-                check_ufo_beam_collision(ufo_x, ufo_z, beam_head_y)
+                # (old rule only. The new one looks for itself, at where they are now: these are the voxels of the last picture)
+                if not _new_hits_on():
+                    check_ufo_beam_collision(ufo_x, ufo_z, beam_head_y)
 
                 # Apply continuous force to hit beetles (like wind but
                 # stronger) - EVERY slot (kernel fills ufo_beam_hit[4];
                 # the consumer previously read only slots 0/1)
-                for beetle, was_hit in [(beetles[_us], ufo_beam_hit[_us])
+                for beetle, was_hit in [(beetles[_us], _new_rule_for(beetles[_us], 'laser') or ufo_beam_hit[_us])
                                         for _us in range(active_player_count)]:
                     if was_hit and beetle.active and not beetle.is_falling and _new_rule_for(beetle, 'laser'):
                         ufo_laser_hit(beetle, ufo_x, beam_head_y, ufo_z, cycle_count)
@@ -36495,7 +36519,7 @@ try:
                         dx_b = _ub.x - ufo_x
                         dz_b = _ub.z - ufo_z
                         dist_b = math.sqrt(dx_b * dx_b + dz_b * dz_b)
-                        if dist_b < UFO_BEAM_RADIUS + _ub.radius and _new_rule_for(_ub, 'laser'):
+                        if _new_rule_for(_ub, 'laser'):
                             ufo_laser_hit(_ub, ufo_x, beam_head_y, ufo_z, cycle_count)
                         elif dist_b < UFO_BEAM_RADIUS + _ub.radius:
                             if dist_b > 0.5:
