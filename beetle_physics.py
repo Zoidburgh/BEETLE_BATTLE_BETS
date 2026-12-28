@@ -21903,7 +21903,7 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
 
 
 @ti.kernel
-def spawn_smoke_swirl(cx: ti.f32, cy: ti.f32, cz: ti.f32, size: ti.f32, turn: ti.f32, life: ti.f32):
+def spawn_smoke_swirl(cx: ti.f32, cy: ti.f32, cz: ti.f32, size: ti.f32, turn: ti.f32, life: ti.f32, tall: ti.f32):
     """The smoke left in the middle of the bomb's explosion: four arms, two light and two dark, in a ball of radius size. They stay
     where stir_smoke takes them. The outer ends fade first."""
     for i in range(240):
@@ -21918,24 +21918,25 @@ def spawn_smoke_swirl(cx: ti.f32, cy: ti.f32, cz: ti.f32, size: ti.f32, turn: ti
             up = ti.sin(along * 5.0 + ti.cast(arm, ti.f32) * 1.5708) * 0.5
             fat = 0.34                                          # an arm is this thick
             simulation.debris_pos[idx] = ti.math.vec3(cx, cy, cz) + size * ti.math.vec3(
-                ti.cos(ang) * out + (ti.random() - 0.5) * fat, up + (ti.random() - 0.5) * fat, ti.sin(ang) * out + (ti.random() - 0.5) * fat)
+                ti.cos(ang) * out + (ti.random() - 0.5) * fat, (up + (ti.random() - 0.5) * fat) * tall, ti.sin(ang) * out + (ti.random() - 0.5) * fat)
             simulation.debris_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
             grey = 0.15 + 0.17 * ti.cast(arm % 2, ti.f32) + ti.random() * 0.03
             simulation.debris_material[idx] = ti.math.vec3(grey, grey, grey * 1.05)
-            simulation.debris_radius[idx] = 0.62 + ti.random() * 0.24 - 0.12 * along
+            simulation.debris_radius[idx] = 0.32 + ti.random() * 0.12
             simulation.debris_glow[idx] = 0
             simulation.debris_vortex[idx] = 5
             simulation.debris_lifetime[idx] = life * (1.0 - 0.3 * along - 0.12 * ti.random())
 
 
 @ti.kernel
-def stir_smoke(cx: ti.f32, cy: ti.f32, cz: ti.f32, size: ti.f32, grow: ti.f32, rise: ti.f32, roll: ti.f32, spin: ti.f32):
+def stir_smoke(cx: ti.f32, cy: ti.f32, cz: ti.f32, size: ti.f32, grow: ti.f32, rise: ti.f32, roll: ti.f32, spin: ti.f32, tall: ti.f32):
     """One step of the swirl: a smoke ring's flow in a ball of radius size, up through the middle, out over the top, down outside and back
     in (roll), turning around the upright axis, faster inside (spin). Nothing leaves the ball. grow, rise: how the ball grows and climbs."""
     for idx in range(ti.min(simulation.num_debris[None], simulation.MAX_DEBRIS_CHECK)):
         if simulation.debris_active[idx] == 1 and simulation.debris_vortex[idx] == 5:
             c = ti.math.vec3(cx, cy, cz)
             p = (simulation.debris_pos[idx] - c) / size
+            p.y /= tall
             s = ti.max(1e-4, ti.sqrt(p.x * p.x + p.z * p.z))
             s1 = s + 0.5 * roll * s * p.y                       # (half a step first, else it drifts outward)
             h1 = p.y + 0.5 * roll * (1.0 - 2.0 * s * s - p.y * p.y)
@@ -21945,7 +21946,7 @@ def stir_smoke(cx: ti.f32, cy: ti.f32, cz: ti.f32, size: ti.f32, grow: ti.f32, r
             a = spin * (1.3 - 0.7 * s)
             x = (p.x * ti.cos(a) - p.z * ti.sin(a)) / s * s2 / far
             z = (p.x * ti.sin(a) + p.z * ti.cos(a)) / s * s2 / far
-            simulation.debris_pos[idx] = c + ti.math.vec3(0.0, rise, 0.0) + ti.math.vec3(x, h2 / far, z) * size * grow
+            simulation.debris_pos[idx] = c + ti.math.vec3(0.0, rise, 0.0) + ti.math.vec3(x, h2 / far * tall, z) * size * grow
 
 
 @ti.kernel
@@ -25070,29 +25071,30 @@ def ufo_beam_air(x0, z0, vx, vz, dt, params):
     return held
 
 
-SMOKE_SWIRL = (16.0, 2.4, 2.4, 6.5)     # smoke left in the middle of the bomb's explosion: radius, seconds, how fast it rolls over / turns at the start
-smoke_swirl = None                      # [x, y, z (drawn), age, radius now]
+SMOKE_SWIRL = (15.0, 0.95, 4.0, 9.0)    # smoke left in the middle of the bomb's explosion: radius, seconds, how fast it rolls over / turns at the start
+SMOKE_SWIRL_TALL = 0.5                  # so high compared with its width: it stays low
+smoke_swirl = None                      # [x, y, z (drawn), age, radius now, floor]
 
 
 def start_smoke_swirl(x, y, z, floor):
     global smoke_swirl
     r = SMOKE_SWIRL[0] * 0.35
-    smoke_swirl = [float(x), max(float(y), floor + r + 0.5), float(z), 0.0, r]
-    spawn_smoke_swirl(*smoke_swirl[:3], r, random.uniform(0.0, 6.28318), SMOKE_SWIRL[1])
+    smoke_swirl = [float(x), max(float(y), floor + r * SMOKE_SWIRL_TALL + 0.5), float(z), 0.0, r, floor]
+    spawn_smoke_swirl(*smoke_swirl[:3], r, random.uniform(0.0, 6.28318), SMOKE_SWIRL[1], SMOKE_SWIRL_TALL)
 
 
 def step_smoke_swirl(dt):
-    """It opens up fast, then slower, climbs so that it stays off the floor, and calms down."""
+    """It opens up fast, then slower, and calms down. It does not climb, only as much as it needs to stay off the floor."""
     global smoke_swirl
     w = smoke_swirl
     w[3] += dt
     if w[3] > SMOKE_SWIRL[1]:
         smoke_swirl = None
         return
-    r = SMOKE_SWIRL[0] * (1.0 - 0.65 * math.exp(-w[3] * 5.0))
+    r = SMOKE_SWIRL[0] * (1.0 - 0.65 * math.exp(-w[3] * 6.0))
     calm = math.exp(-w[3] * 0.8) * dt
-    rise = (r - w[4]) * 0.8 + 1.0 * dt
-    stir_smoke(w[0], w[1], w[2], w[4], r / w[4], rise, SMOKE_SWIRL[2] * calm, SMOKE_SWIRL[3] * calm)
+    rise = max(0.0, w[5] + r * SMOKE_SWIRL_TALL + 0.5 - w[1])
+    stir_smoke(w[0], w[1], w[2], w[4], r / w[4], rise, SMOKE_SWIRL[2] * calm, SMOKE_SWIRL[3] * calm, SMOKE_SWIRL_TALL)
     w[1], w[4] = w[1] + rise, r
 
 
@@ -31655,8 +31657,8 @@ spawn_comet_body(0.0, -100.0, 0.0, 0.0, 0.0, 0.0)
 spawn_comet_impact(0.0, -100.0, 0.0, 1.0)
 spawn_comet_smoke(0.0, -100.0, 0.0, 18.0)   # warmup
 spawn_burst(0.0, -100.0, 0.0, -1000.0, 20.0, 200.0, 0.0, 1.0, 0.5, 0.1, 1, 0)   # warmup
-spawn_smoke_swirl(0.0, -100.0, 0.0, 5.0, 0.0, 0.1)   # warmup
-stir_smoke(0.0, -100.0, 0.0, 5.0, 1.0, 0.0, 0.0, 0.0)   # warmup
+spawn_smoke_swirl(0.0, -100.0, 0.0, 5.0, 0.0, 0.1, 0.5)   # warmup
+stir_smoke(0.0, -100.0, 0.0, 5.0, 1.0, 0.0, 0.0, 0.0, 0.5)   # warmup
 spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 0)   # warmup: fuse dots
 spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 1)   # warmup: fuse spark
 simulation.chain_mine_mask[0, 0] = 0   # warmup: first Python write to the chain-mine mask
