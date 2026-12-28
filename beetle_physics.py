@@ -3173,7 +3173,7 @@ COMET_BEETLE_KICK = 22.0           # Sane one-shot beetle velocity + knockback w
                                    # 3750 push was speed-cap-clamped to walk speed before it
                                    # ever integrated — comet hits on beetles felt weak)
 COMET_BEETLE_POP = 5.0             # pending_lift launch quantum (beetle vertical channel)
-COMET_BURST = (14.0, 55.0)          # new rule (HIT / BALL SYSTEM 1), instead of the numbers above: the explosion: how far it reaches, speed it gives a rhino
+COMET_BURST = (14.0, 69.0)          # new rule (HIT / BALL SYSTEM 1), instead of the numbers above: the explosion: how far it reaches, speed it gives a rhino
 COMET_SHOVE_DURATION = 0.4         # Seconds of sustained push after impact
 COMET_SHOVE_FORCE = 600.0          # Per-frame push force during shove (like sandstorm style)
 COMET_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 8000 — lingering tip kept beetles turning after the visual hit; instant tip stays, same fix as UFO 2026-12-12)
@@ -21782,13 +21782,13 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
             start = 0.0
             if i >= 220:                                        # outer smoke: thrown out by the wave
                 n, j = 30, i - 220
-                start = reach * (0.4 + ti.random() * 0.2)
-                far = start + reach * (0.35 + ti.random() * 0.2)
+                start = reach * (0.25 + ti.random() * 0.15)
+                far = start + reach * (0.15 + ti.random() * 0.1)
                 life = 0.5 + ti.random() * 0.35
             elif i >= 190:                                      # inner smoke: hangs where it exploded
                 n, j = 30, i - 190
-                start = reach * (0.08 + ti.random() * 0.22)
-                far = start + reach * (0.15 + ti.random() * 0.2)
+                start = reach * (0.05 + ti.random() * 0.15)
+                far = start + reach * (0.08 + ti.random() * 0.1)
                 life = 0.6 + ti.random() * 0.4
             elif i >= 156:                                      # embers
                 n, j = 34, i - 156

@@ -1,10 +1,10 @@
-# EXPLOSION (air_burst) at every spot around a beetle / ball, on the ground and in the air. A few seconds. Run from repo root. PUFF='(14.,55.)' WHOM='rhino ball'
+# EXPLOSION (air_burst) at every spot around a beetle / ball, on the ground and in the air. A few seconds. Run from repo root. PUFF='(14.,69.)' WHOM='rhino ball'
 import sys,os,statistics as st
 s=open('plans/combat_audit_tools/hazard_check.py').read(); i=s.index("if WHAT=='sandstorm':"); sys.argv=['x','comet','rhino']; exec(s[:i])
 N['_floor_there']=lambda x,z,immune=False: np.ones(len(x),bool)
 for kv in os.environ.get('SET','').split(';'):
     if kv: k,v=kv.split('='); N[k]=eval(v)
-SZ=eval(os.environ.get('PUFF','(14.,55.)'))
+SZ=eval(os.environ.get('PUFF','(14.,69.)'))
 def go(t,p,h=0.,ang=None):
     def mkb():
         b=ball_(0.,0.,t=='bomb') if t in('ball','bomb') else beetle(t,0.,0.,0.)
