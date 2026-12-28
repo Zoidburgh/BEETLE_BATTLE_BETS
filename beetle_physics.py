@@ -6371,7 +6371,7 @@ downwash_x = [0.0, 0.0, 0.0, 0.0]
 downwash_z = [0.0, 0.0, 0.0, 0.0]
 downwash_dust_timer = [0.0, 0.0, 0.0, 0.0]
 downwash_fade_timer = [0.0, 0.0, 0.0, 0.0]
-spawn_wind = [[0.0, None, 1e9, 1.0] for _ in range(4)]     # new hit system: [seconds since it started, seconds left of the last puff (None = not yet), how fast it fell, dust still to draw (-1 = the puff is drawn)]
+spawn_wind = [[0.0, None, 1.0] for _ in range(4)]     # new hit system: [seconds since it started, seconds left of the last puff (None = not yet), dust still to draw (-1 = the puff is drawn)]
 # ANCHORED DESCENT (2026-12-19, anti-camp): from the drop start until
 # touchdown the respawning beetle is pinned to its spawn spot horizontally
 # (x, z) and is an IMMOVABLE object in beetle collisions — a camper's hit is
@@ -25599,7 +25599,7 @@ def _spawn_rise_step(slot, dt):
 def _wind_starts(slot, x, z):
     downwash_active[slot] = True
     spawn_rise[slot], spawn_under[slot] = 0.0, None
-    spawn_wind[slot] = [0.0, None, 1e9, 0.0]
+    spawn_wind[slot] = [0.0, None, 0.0]
     downwash_strength[slot] = DOWNWASH_MIN_STRENGTH
     downwash_x[slot], downwash_z[slot] = x, z
     downwash_dust_timer[slot] = downwash_fade_timer[slot] = 0.0
@@ -25607,8 +25607,8 @@ def _wind_starts(slot, x, z):
 
 def _spawn_air_step(slot, dt):
     """New hit system: how strong the cushion of air under slot's beetle is this step (push and dust both use this number; 0 = over).
-    It hangs under the beetle: first where that waits, then along with it as it drops and steers. When it touches down (floor, or
-    somebody's back), wherever that is, the air under it is squeezed out: the last puff."""
+    It hangs under the beetle: first where that waits, then along with it as it drops and steers. When it touches the board itself,
+    wherever that is, the air under it is squeezed out: the last puff. On somebody's back it blows on (user 2026-12-29)."""
     w, b = spawn_wind[slot], beetles[slot]
     w[0] += dt
     if assembling[slot] or hovering[slot]:
@@ -25619,8 +25619,7 @@ def _spawn_air_step(slot, dt):
             w[1] = 0.0                                              # (gone over the edge: no puff, the dust thins out)
             return 0.0
         downwash_x[slot], downwash_z[slot] = b.x, b.z
-        if not b.on_ground and b.vy <= w[2]:                        # (falling only gets faster until something holds it)
-            w[2] = b.vy
+        if not b.on_ground:                                         # (only the board sets that, never another beetle)
             return 1.0
         w[1] = SPAWN_AIR_PUFF[1]
     w[1] -= dt
@@ -25668,14 +25667,14 @@ def _spawn_air_show(slot, strength, dt):
         middle *= 1.0 + (SPAWN_AIR_PUFF[0] - 1.0) * (1.0 - (1.0 - past) ** 2)
         roll *= 1.3 - past
         drain = life / ROTOR_DUST_OUT - 1.0
-        many = 0.0 if w[3] < 0.0 or strength <= 0.0 else 90.0
-        w[3] = -1.0
+        many = 0.0 if w[2] < 0.0 or strength <= 0.0 else 90.0
+        w[2] = -1.0
     else:
         middle *= 0.6 + 0.4 * full
         high *= 0.35 + 0.65 * full                           # (low at first, it billows up as the air gets stronger)
-        w[3] += many
-        many = int(w[3])
-        w[3] -= many
+        w[2] += many
+        many = int(w[2])
+        w[2] -= many
     stir_rotor_dust(10 + slot, x, z, floor, middle, wide, high, roll * (0.5 + 0.5 * full) * dt, turn * dt, dt, drain)
     if many >= 1:
         spawn_rotor_dust(10 + slot, x, z, floor, middle, wide, high, int(many), life)
