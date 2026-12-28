@@ -21907,20 +21907,20 @@ def spawn_smoke_swirl(cx: ti.f32, cy: ti.f32, cz: ti.f32, size: ti.f32, down: ti
     """The smoke left in the middle of the bomb's explosion: ribbons that wind from the top around a ball of radius size, two light and two
     dark, and the same again around a smaller ball inside. down: how far around they go (half a turn = the whole ball, a quarter = the
     upper half, on the floor). stir_smoke turns them. The lower ends fade first, the top last."""
-    for i in range(288):
+    for i in range(480):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1
             ti.atomic_add(simulation.debris_active_count[None], 1)
-            n, j, r = 24, i, 1.0                                # 4 ribbons of 24 steps, 2 wide
-            if i >= 192:
-                n, j, r = 12, i - 192, 0.5
+            n, j, r = 40, i, 1.0                                # 4 ribbons of 40 steps, 2 wide
+            if i >= 320:
+                n, j, r = 20, i - 320, 0.5
             arm = j % 4
             along = (ti.cast(j // 8, ti.f32) + 0.5) / ti.cast(n, ti.f32)
             tilt = down * ti.sqrt(along)                        # (more room further down: evenly filled)
             if down > 1.6:
                 tilt = down * along
-            wide = (ti.cast((j // 4) % 2, ti.f32) - 0.5) * 0.11 / ti.max(0.25, ti.sin(tilt)) / r
+            wide = (ti.cast((j // 4) % 2, ti.f32) - 0.5) * 0.055 / ti.max(0.25, ti.sin(tilt)) / r
             ang = ti.cast(arm, ti.f32) * 1.5708 + tilt * 1.5 + wide + turn
             simulation.debris_pos[idx] = ti.math.vec3(cx, cy, cz) + size * r * ti.math.vec3(
                 ti.cos(ang) * ti.sin(tilt), ti.cos(tilt), ti.sin(ang) * ti.sin(tilt))
@@ -25065,16 +25065,17 @@ def ufo_beam_air(x0, z0, vx, vz, dt, params):
     return held
 
 
-SMOKE_SWIRL = (19.0, 0.8, 7.0)          # smoke left in the middle of the bomb's explosion: radius, seconds, how fast it turns at the start
-smoke_swirl = None                      # [x, y, z (drawn), age, radius now]
+SMOKE_SWIRL = (0.8, 7.0)                # the smoke that swirls in the bomb's explosion: seconds, how fast it turns at the start
+smoke_swirl = None                      # [x, y, z (drawn), age, radius now, radius at the end]
 
 
-def start_smoke_swirl(x, y, z, floor):
+def start_smoke_swirl(x, y, z, floor, reach):
+    """reach: it gets as big as the explosion hits."""
     global smoke_swirl
-    r = SMOKE_SWIRL[0] * 0.35
-    smoke_swirl = [float(x), float(y), float(z), 0.0, r]
-    down = math.acos(-max(0.0, min(1.0, (y - floor) / SMOKE_SWIRL[0])))      # a ball, cut off where the floor is
-    spawn_smoke_swirl(*smoke_swirl[:3], r, down, random.uniform(0.0, 6.28318), SMOKE_SWIRL[1])
+    r = reach * 0.05
+    smoke_swirl = [float(x), float(y), float(z), 0.0, r, reach]
+    down = math.acos(-max(0.0, min(1.0, (y - floor) / reach)))      # a ball, cut off where the floor is
+    spawn_smoke_swirl(*smoke_swirl[:3], r, down, random.uniform(0.0, 6.28318), SMOKE_SWIRL[0])
 
 
 def step_smoke_swirl(dt):
@@ -25082,11 +25083,11 @@ def step_smoke_swirl(dt):
     global smoke_swirl
     w = smoke_swirl
     w[3] += dt
-    if w[3] > SMOKE_SWIRL[1]:
+    if w[3] > SMOKE_SWIRL[0]:
         smoke_swirl = None
         return
-    r = SMOKE_SWIRL[0] * (1.0 - 0.65 * math.exp(-w[3] * 6.0))
-    stir_smoke(w[0], w[2], w[1], r / w[4], SMOKE_SWIRL[2] * math.exp(-w[3] * 0.8) * dt)
+    r = min(w[5] * (1.0 - 0.95 * math.exp(-w[3] * 6.0)), 0.9 * BURST_WAVE * w[3])      # (never ahead of the bright shell)
+    stir_smoke(w[0], w[2], w[1], r / w[4], SMOKE_SWIRL[1] * math.exp(-w[3] * 0.8) * dt)
     w[4] = r
 
 
@@ -25112,7 +25113,7 @@ def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=
         floor += RENDER_Y_OFFSET
         spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks, tidy)
         if tidy:
-            start_smoke_swirl(x, y + RENDER_Y_OFFSET, z, floor)
+            start_smoke_swirl(x, y + RENDER_Y_OFFSET, z, floor, reach + BURST_TOUCH)
 
 
 def _burst_step(w, dt, params):
