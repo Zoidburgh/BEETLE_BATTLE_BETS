@@ -111,8 +111,11 @@ SKY_DOME_VERTS = SKY_DOME_SEGS * SKY_DOME_RINGS  # 312 verts — upload cost is 
 # the separate scene.mesh call shadows used to pay (~2ms fixed on iGPUs).
 MAX_SHADOW_DISCS = 9  # 4 beetles + 3 balls (MB2) + ladybug + spare — 6 crashed the mesh draw with --balls 3 (7 discs > buffer)
 SHADOW_DISC_SEGMENTS = 32
-SHADOW_VERTS_PER_DISC = SHADOW_DISC_SEGMENTS + 1  # center + ring
-SHADOW_TRIS_PER_DISC = SHADOW_DISC_SEGMENTS
+# RINGS (user 2026-12-28): with only a rim the disc ran in straight lines up to 10 voxels long, and the ground came through where slopes
+# meet (up to 21% of a shadow hidden, dunes). 8 rings: 0-1%. Check: plans/combat_audit_tools/shadow_drape_check.py
+SHADOW_DISC_RINGS = 8
+SHADOW_VERTS_PER_DISC = SHADOW_DISC_SEGMENTS * SHADOW_DISC_RINGS + 1  # center + rings (inside first)
+SHADOW_TRIS_PER_DISC = SHADOW_DISC_SEGMENTS * (2 * SHADOW_DISC_RINGS - 1)
 MAX_SHADOW_VERTS = MAX_SHADOW_DISCS * SHADOW_VERTS_PER_DISC
 MAX_SHADOW_INDICES = MAX_SHADOW_DISCS * SHADOW_TRIS_PER_DISC * 3
 SHADOW_VERT_BASE = MAX_FLOOR_VERTS + SKY_DOME_VERTS
@@ -149,16 +152,21 @@ SKIRT_SHADE = 0.55
 num_shadow_discs = ti.field(dtype=ti.i32, shape=())
 shadow_disc_params = ti.Vector.field(3, dtype=ti.f32, shape=MAX_SHADOW_DISCS)  # [x, z, radius]
 
-# Pre-computed numpy index array for triangle fans, pre-shifted into the
-# shadow tail of the floor fields
-_shadow_indices_np = np.zeros(MAX_SHADOW_INDICES, dtype=np.int32)
+# Pre-computed numpy index array (a fan in the middle, bands between the rings),
+# pre-shifted into the shadow tail of the floor fields
+_shadow_tris = []
 for _d in range(MAX_SHADOW_DISCS):
     _center = SHADOW_VERT_BASE + _d * SHADOW_VERTS_PER_DISC
     for _s in range(SHADOW_DISC_SEGMENTS):
-        _ti_base = (_d * SHADOW_TRIS_PER_DISC + _s) * 3
-        _shadow_indices_np[_ti_base] = _center
-        _shadow_indices_np[_ti_base + 1] = _center + 1 + _s
-        _shadow_indices_np[_ti_base + 2] = _center + 1 + (_s + 1) % SHADOW_DISC_SEGMENTS
+        _s2 = (_s + 1) % SHADOW_DISC_SEGMENTS
+        _shadow_tris.append((_center, _center + 1 + _s, _center + 1 + _s2))
+        for _ri in range(SHADOW_DISC_RINGS - 1):
+            _in = _center + 1 + _ri * SHADOW_DISC_SEGMENTS
+            _out = _in + SHADOW_DISC_SEGMENTS
+            _shadow_tris.append((_in + _s, _out + _s, _out + _s2))
+            _shadow_tris.append((_in + _s, _out + _s2, _in + _s2))
+_shadow_indices_np = np.array(_shadow_tris, dtype=np.int32).reshape(-1)
+del _shadow_tris
 
 # === Sky dome mesh (BACKGROUND_ART_PLAN.md) ===
 # A low-poly sphere far behind the background voxels with a per-vertex
@@ -242,14 +250,7 @@ floor_small_colors = ti.Vector.field(3, dtype=ti.f32, shape=SMALL_TOTAL_MESH_VER
 # slice of the big floor index array is exact)
 _floor_indices_small_np = _floor_indices_np[:SMALL_FLOOR_QUADS * 6].copy()
 _dome_only_indices_small_np = (_dome_indices_np + SMALL_FLOOR_VERTS).astype(np.int32)
-_shadow_indices_small_np = np.zeros(MAX_SHADOW_INDICES, dtype=np.int32)
-for _d in range(MAX_SHADOW_DISCS):
-    _center = SHADOW_VERT_BASE_SMALL + _d * SHADOW_VERTS_PER_DISC
-    for _s in range(SHADOW_DISC_SEGMENTS):
-        _ti_base = (_d * SHADOW_TRIS_PER_DISC + _s) * 3
-        _shadow_indices_small_np[_ti_base] = _center
-        _shadow_indices_small_np[_ti_base + 1] = _center + 1 + _s
-        _shadow_indices_small_np[_ti_base + 2] = _center + 1 + (_s + 1) % SHADOW_DISC_SEGMENTS
+_shadow_indices_small_np = (_shadow_indices_np - SHADOW_VERT_BASE + SHADOW_VERT_BASE_SMALL).astype(np.int32)
 _dome_shadow_floor_indices_small_np = np.concatenate(
     [_dome_only_indices_small_np, _shadow_indices_small_np, _floor_indices_small_np])
 _shadow_floor_indices_small_np = np.concatenate(
@@ -1281,7 +1282,7 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
         tnorms[base] = up
         tcols[base] = shadow_color
 
-        # Ring vertices — walk inward along radius until on floor (smooth edge clipping)
+        # Rim — walk inward along radius until on floor (smooth edge clipping); the inner rings then divide the way to it evenly
         for s in range(SHADOW_DISC_SEGMENTS):
             angle = PI2 * s / SHADOW_DISC_SEGMENTS
             dx = ti.cos(angle)
@@ -1289,6 +1290,7 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
 
             # Start at full radius, step inward until on floor (8 steps = ~1 voxel resolution)
             placed = 0
+            rim = center_pos
             if center_on_floor:
                 for step in range(9):  # 0=full radius, 8=center
                     frac = 1.0 - step / 8.0
@@ -1327,14 +1329,21 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
                                 vy_s = top_y + c_lift
                                 if _terr_sh:
                                     vy_s = _surface_y(vx, vz) + TERRAIN_SHADOW_LIFT
-                                tverts[base + 1 + s] = ti.math.vec3(vx, vy_s, vz)
+                                rim = ti.math.vec3(vx, vy_s, vz)
                                 placed = 1
                                 break
 
-            if placed == 0:
-                tverts[base + 1 + s] = center_pos
-            tnorms[base + 1 + s] = up
-            tcols[base + 1 + s] = edge_color
+            for ring in range(SHADOW_DISC_RINGS):
+                f = float(ring + 1) / float(SHADOW_DISC_RINGS)
+                p = center_pos + (rim - center_pos) * f
+                if _terr_sh and placed == 1:
+                    y_ground = _surface_y(p[0], p[2])
+                    if y_ground > -400.0:       # (over a gap in the floor: straight across)
+                        p[1] = y_ground + TERRAIN_SHADOW_LIFT
+                vi = base + 1 + ring * SHADOW_DISC_SEGMENTS + s
+                tverts[vi] = p
+                tnorms[vi] = up
+                tcols[vi] = shadow_color + (edge_color - shadow_color) * f
 
 _shadow_np = np.zeros((MAX_SHADOW_DISCS, 3), dtype=np.float32)
 

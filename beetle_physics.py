@@ -6455,7 +6455,6 @@ chain_spawn_timer = 0.0
 mine_pulse_phase = 0.0
 mine_fuse_timer = 0.0
 _mine_next_chain = 1     # chain ids (0 = a single mine)
-mine_hit_flag = ti.field(ti.i32, shape=())    # (unused: take it out together with the next field change, that rebuilds every kernel)
 
 
 def _touches_mine(t, m):
@@ -31838,7 +31837,6 @@ for _wo in (4, 6, 7, 8):  # ball owner slots + bomb
     renderer.owner_squash_shift[_wo] = renderer.owner_squash_shift[_wo]
 simulation.bomb_pulse[None] = simulation.bomb_pulse[None]
 simulation.mine_pulse[None] = simulation.mine_pulse[None]
-mine_hit_flag[None] = mine_hit_flag[None]
 # First spray / spray hit / silk of a session still showed ~45ms one-off spikes
 # on the mini PC with every weapon KERNEL already warm — the Python-scope READ
 # accessors of the particle counters (reads and writes compile separately;
