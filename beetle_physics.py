@@ -1780,7 +1780,6 @@ IMPULSE_MULTIPLIER = 0.7  # Linear momentum transfer
 MOMENT_OF_INERTIA_FACTOR = 1.15  # Resistance to rotation
 ARENA_RADIUS = 32.0  # 25% smaller for closer combat
 MAX_VERTICAL_VELOCITY = 20.0  # Maximum upward velocity to prevent outlier launches
-AIR_RESISTANCE = 0.02  # Air drag coefficient for vertical movement
 
 # Horn control constants
 HORN_TILT_SPEED = 2.0  # Radians per second
@@ -3680,12 +3679,6 @@ class Beetle:
                 self.collision_spin_direction = 0
 
         # === GRAVITY SYSTEM (Phase 1) ===
-        # Air resistance (quadratic drag - lightweight calculation)
-        # Skip air resistance for ball to prevent "hanging" at arc peak
-        if abs(self.vy) > 1.0 and self.horn_type != "ball":
-            air_drag = self.vy * abs(self.vy) * AIR_RESISTANCE
-            self.vy -= air_drag * dt
-
         # Apply gravity (always on) - use global adjustable gravity
         self.vy -= physics_params["GRAVITY"] * dt
 
@@ -3978,6 +3971,10 @@ class Beetle:
                 if speed > backward_max:
                     self.vx = (self.vx / speed) * backward_max
                     self.vz = (self.vz / speed) * backward_max
+            # In the air there is nothing to walk on: it keeps the speed it has (air_carry), only its own steering cannot add to it
+            # over the walking limit. Down again the feet brake it from there, not at once (user 2026-12-28)
+            if self.airborne_h:
+                self.air_carry = math.hypot(self.vx, self.vz)
 
         # Clamp angular speeds (yaw, pitch, roll)
         if abs(self.angular_velocity) > MAX_ANGULAR_SPEED:
@@ -25345,7 +25342,7 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
         got = math.sqrt(px * px + pz * pz)
         if got > 6.0:                    # a real hit: it slides, and nothing cuts the speed it was given
             old = getattr(b, 'knockback_cap_hit', 0.0) if getattr(b, 'knockback_timer', 0.0) > 0.0 else 0.0
-            b.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), got * 0.95, old)
+            b.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), math.hypot(b.vx, b.vz), old)
             b.knockback_timer = params.get("KNOCKBACK_GRACE", 0.7)
             kx, _ky, kz = _out_of(m, px, 0.0, pz)
             kl = max(1e-6, math.hypot(kx, kz))
