@@ -17,7 +17,7 @@ def table(lab):
     print('==',lab); every=[]
     for t in TYPES+['ball']:
         R=[ride(t,d,a,a*2.3+d,mv) for d in (4.,9.,14.) for a in (0.,1.6,3.1,4.7) for mv in (0.,12.)]; every+=R; g=lambda k:np.array([q[k] for q in R if q.get(k) is not None],float); f=lambda k:'%4.1f (%4.1f-%4.1f)'%(np.median(g(k)),*np.percentile(g(k),[10,90])) if len(g(k)) else '  -  '
-        print('%-10s taken up %2d of %d, let out %2d | ride %s | top %s | tilt %s | rounds %s, body turned %s | out at %s, speed %s, lands %s'%(t,len(g('up')),len(R),len(g('out')),'%4.2f'%np.median([q['out']-q['up'] for q in R if q['out']]) if len(g('out')) else '-',f('high'),f('tilt'),f('rounds'),f('turn'),f('oh') if len(g('out')) else '-',f('ov') if len(g('out')) else '-',f('land')),flush=True)
+        print('%-10s taken up %2d of %d, let out %2d | off the ground after %s | ride %s | top %s | tilt %s | rounds %s, body turned %s | out at %s, speed %s, lands %s'%(t,len(g('up')),len(R),len(g('out')),f('up'),'%4.2f'%np.median([q['out']-q['up'] for q in R if q['out']]) if len(g('out')) else '-',f('high'),f('tilt'),f('rounds'),f('turn'),f('oh') if len(g('out')) else '-',f('ov') if len(g('out')) else '-',f('land')),flush=True)
 if __name__=='__main__':
     N.setdefault('air_ground_np',None); _V or table('as it is')
     for v in _V: exec(open(v).read(),N); table(v[-20:])
