@@ -6458,6 +6458,7 @@ BOMB_BURST = (24.0, 136.0)      # new rule, instead of the numbers above: how fa
 BOMB_BURST_LOOK = 38.4          # how far its explosion is drawn: the thin outer edge goes past the hit
 BOMB_BURST_RISE = (0.18, 0.75)  # so much of that the floor throws back up when it explodes on it: beetles, balls
 BOMB_BURST_BALL = 0.27          # a ball gets this share of what a beetle gets (comet: 0.4)
+MINE_REACH = (3.0, 13.0)        # new rule: full strength up to this far from the nearest part (touching it), nothing from there on (drawn: 17)
 MINE_WAVE_TIME = 0.12   # mines: small blast, you're usually on top -> snappy wave
 blast_waves = []   # pending: dict(x, y, z, radius, args, edge_floor, t, done)
 
@@ -6468,6 +6469,13 @@ def queue_blast_wave(bx, by, bz, radius, push, lift, pop, tip, shove, edge_floor
                             t=0.0, done=set(), wt=wave_time or BOMB_WAVE_TIME, new='comet' if comet is not None else new))   # new: an air_burst hits who is on the new rule
     if comet is not None:                  # the new rule's comet: the same one explosion whatever it hit; the rest here is for the old rule
         air_burst(bx, by, bz, *COMET_BURST, 'comet', flight=comet)
+
+
+def _nearest_part(t, x, y, z):
+    """How far (x, y, z) is from the nearest drawn voxel of t (ball, bomb: from its surface)."""
+    if t.horn_type == "ball":
+        return max(0.0, math.dist((t.x, t.y, t.z), (x, y, z)) - t.radius)
+    return math.sqrt(float(((_placed_voxels(t, True) - (x, y, z)) ** 2).sum(1).min()))
 
 
 def tick_blast_waves(dt):
@@ -6484,10 +6492,8 @@ def tick_blast_waves(dt):
         for _t in hazard_targets():
             if id(_t) in _w['done'] or not _t.active or _t.is_falling or _w['new'] and _new_rule_for(_t, _w['new']):
                 continue
-            _dx = _t.x - _w['x']
-            _dy = _t.y - _w['y']
-            _dz = _t.z - _w['z']
-            if _dx * _dx + _dy * _dy + _dz * _dz <= _front * _front:
+            _far = math.dist((_t.x, _t.y, _t.z), (_w['x'], _w['y'], _w['z']))
+            if _far <= _front or _far <= _front + 30.0 and _new_rule_for(_t, 'mine') and _nearest_part(_t, _w['x'], _w['y'], _w['z']) <= _front:
                 _w['done'].add(id(_t))
                 apply_radial_blast(_w['x'], _w['y'], _w['z'], _w['radius'], *_w['args'],
                                    edge_floor=_w['edge_floor'], only=_t)
@@ -6498,7 +6504,8 @@ def tick_blast_waves(dt):
 # A blast on the new hit rule, right at the bomb: push away and up (speed of a rhino), and how much of a plain push's tipping / turning
 BLAST_HIT = (78.0, 32.0, 1.0, 0.5)      # (as far and as much tilt as the old blast, plans/combat_audit_tools/blast_check.py)
 BLAST_BALL = (60.0, 50.0)      # the same for a ball of weight 0.3
-BOMB_POWER, MINE_POWER = 1.3, 2.0       # times all of that, on everything (user 2026-12-27: bomb +30%, mines +100%)
+BOMB_POWER, MINE_POWER = 1.3, 1.6       # times all of that, on everything (user 2026-12-27: bomb +30%, mines +100%; mines 2.0 -> 1.6 when they
+                                        # began to count from the nearest part, MINE_REACH: about as hard as before when you drive into one)
 
 
 def _blast_hit(b, bx, by, bz, f, vert, size, params, power=None):
@@ -6542,7 +6549,10 @@ def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove, edge_flo
         ddz = _t.z - bz
         ddy = _t.y - by
         _d = math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
-        if _d > radius:
+        _new = _new_rule_for(_t, 'mine')                        # (the bomb has its own way there: air_burst)
+        if _new:
+            _part = max(0.0, _nearest_part(_t, bx, by, bz) - MINE_REACH[0]) / (MINE_REACH[1] - MINE_REACH[0])
+        if _part >= 1.0 if _new else _d > radius:
             continue
         # edge_floor: minimum strength at the blast edge (bomb 0.3: the outer
         # ring of the visual used to do ~nothing; mines keep 0 = unchanged)
@@ -6552,7 +6562,8 @@ def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove, edge_flo
             dir_x, dir_z = ddx / _dh, ddz / _dh
         else:
             dir_x, dir_z = math.cos(_t.rotation), math.sin(_t.rotation)
-        if _new_hits_on() if _t.horn_type != "ball" else _new_ball_on():
+        if _new:
+            falloff = 1.0 - _part * _part
             # (above or below it: seen from the ground the bomb lies on, not from its middle, that pressed everyone down)
             _blast_hit(_t, bx, by, bz, falloff, max(-1.0, min(1.0, (ddy + BOMB_RADIUS) / max(_d, 0.5))), push / BOMB_BLAST_PUSH, physics_params)
             continue
