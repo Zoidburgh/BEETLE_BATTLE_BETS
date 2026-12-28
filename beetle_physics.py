@@ -3260,7 +3260,7 @@ GEYSER_FALL = 0.35            # s the jet takes to DISSIPATE at the end (top bur
 GEYSER_JET_GUSH = 1.9         # jet density at the start of a pulse (x the base streak count) ...
 GEYSER_JET_DECAY = 0.16       # ...thinning out with this time constant (s): dense gush -> natural taper
 GEYSER_VISUAL_TRIM = 3.0      # drawn jet tops out this much BELOW the push zone's top (visual only)
-GEYSER_FLING_DELAY = 0.13     # s after the pulse starts before the fling (the streaks need a moment to
+GEYSER_FLING_DELAY = 0.11     # s after the pulse starts before the fling (the streaks need a moment to
                               # visibly fill the column — the fling used to land before the jet looked there)
 GEYSER_FLING_WINDOW = 0.18    # s (after the delay) in which you get flung: 0.12-0.30s = the dense part of the
                               # jet (user 2026-12-21; was 0.1). Still ONCE per pulse per beetle/ball
