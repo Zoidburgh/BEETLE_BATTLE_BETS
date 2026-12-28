@@ -87,3 +87,4 @@ Geyser "pretty good", bomb with ball fine for now (maybe tune later).
 - User: swirl a bit wider, fade a bit earlier. `SMOKE_SWIRL` radius 15 -> 20 (same height), 0.95 -> 0.8 s.
 - User: swirl more organized and really spherical. Smoke ring flow is out: now 4 ribbons (light / dark) wind from the top around a ball of radius 19, 4 more around a half as big one inside, all turning together (`spawn_smoke_swirl`, `stir_smoke`, `SMOKE_SWIRL` = radius, seconds, spin). On the floor the upper half, in the air the whole ball. No random scatter, 288 puffs, 0.8 s, fades from the lower ends to the top.
 - User: the swirl must open up as far as the blast hits. Its size is the reach of the explosion now (38.4 for the bomb, follows `BOMB_BURST`), never ahead of the shell; 480 puffs so the ribbons stay closed. `SMOKE_SWIRL` = seconds, spin.
+- User: too far out, back to just a bit wider than before (19). Swirl = 0.62 of the reach = 24 (third number of `SMOKE_SWIRL`), 360 puffs.
