@@ -3173,8 +3173,9 @@ COMET_BEETLE_KICK = 22.0           # Sane one-shot beetle velocity + knockback w
                                    # 3750 push was speed-cap-clamped to walk speed before it
                                    # ever integrated — comet hits on beetles felt weak)
 COMET_BEETLE_POP = 5.0             # pending_lift launch quantum (beetle vertical channel)
+COMET_BURST = 115.0                # new rule: how hard its burst pushes whoever it hits (rhino = 1), away from the spot it hit
 COMET_WEIGHT = 0.5                 # new rule (HIT / BALL SYSTEM 1), instead of the five above: how heavy it is (rhino = 1). It hits with its own
-                                   # flight, then its blast throws (COMET_BLAST_MULT)
+                                   # flight and its burst (COMET_BURST); those it did not touch get the blast (COMET_BLAST_MULT)
 COMET_SHOVE_DURATION = 0.4         # Seconds of sustained push after impact
 COMET_SHOVE_FORCE = 600.0          # Per-frame push force during shove (like sandstorm style)
 COMET_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 8000 — lingering tip kept beetles turning after the visual hit; instant tip stays, same fix as UFO 2026-12-12)
@@ -24878,25 +24879,28 @@ def ufo_laser_hit(b, x, y, z, cycle, params):
 
 def comet_strike(b, x, y, z, vx, vy, vz, params):
     """New rule: a comet flying at (vx, vy, vz) hits b at (x, y, z) and bursts there: one hit without bounce, its weight against
-    b's. The burst is as strong as it reaches b's whole body (every outer voxel by its own distance): touching a toe is hardly
-    more than just missing it, on the back is most, and a horn tip still gets some. The wave that goes on to the others skips b."""
+    b's, together with the burst. That pushes every outer voxel away from the spot, less the farther it is: on the back it presses
+    down and away, beside the body it shoves sideways, a horn tip gets hardly anything. The wave that goes on to the others skips b."""
     if blast_waves:
         blast_waves[-1]['done'].add(id(b))
-    weight = _ball_facts(b, params)[0] if b.horn_type == "ball" else _hit_weight(b)
+    ball = b.horn_type == "ball"
+    weight = _ball_facts(b, params)[0] if ball else _hit_weight(b)
     k = COMET_WEIGHT * weight / (COMET_WEIGHT + weight)
-    jx, jy, jz = (vx - b.vx) * k, (vy - b.vy) * k, (vz - b.vz) * k
-    if b.horn_type == "ball":
-        b.vx, b.vz = b.vx + jx / weight, b.vz + jz / weight
-        if not b.on_ground:                  # (lying on the floor: the floor takes the down part)
-            b.vy += jy / weight
-    else:
-        m = _ground_frame(b)
-        q = _hit_side(b, weight, x, y, z, 0.0, m)
-        _hit_apply(None, q, *(-p for p in _into(m, jx, jy, jz)), params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), params, boost=(0.0, 0.0))
-    d = max(0.5, math.sqrt((b.x - x) ** 2 + (b.y - y) ** 2 + (b.z - z) ** 2))
-    skin = np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if b.horn_type == "ball" else _placed_voxels(b, True)
-    near = float(np.maximum(0.0, 1.0 - ((skin - (x, y, z)) ** 2).sum(1) / COMET_BLAST_RADIUS ** 2).mean())
-    _blast_hit(b, x, y, z, near, max(-1.0, min(1.0, (b.y - y + BOMB_RADIUS) / d)), COMET_BLAST_MULT * MINE_BLAST_PUSH / BOMB_BLAST_PUSH, params)
+    skin = np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if ball else _placed_voxels(b, True)
+    away = skin - (x, y, z)
+    d = np.maximum(0.5, np.sqrt((away ** 2).sum(1)))
+    near = np.exp((d.min() - d) / 3.0)                          # (what it touches: the near side of the body)
+    burst = (away / d[:, None] * np.maximum(0.0, 1.0 - (d / COMET_BLAST_RADIUS) ** 2)[:, None]).mean(0) * COMET_BURST * (0.3 if ball else 1.0)      # (a ball is small: 0.3 of a beetle's, like in _blast_hit)
+    jx, jy, jz = (float(p) for p in np.array((vx - b.vx, vy - b.vy, vz - b.vz)) * k + burst)
+    if ball:
+        b.vx, b.vy, b.vz = b.vx + jx / weight, b.vy + jy / weight, b.vz + jz / weight      # (pressed onto the floor: it bounces off it)
+        b.on_ground = False
+        n = max(1e-6, math.sqrt(jx * jx + jy * jy + jz * jz))
+        _ball_squash(b, (jx / n, jy / n, jz / n), n / weight)
+        return
+    m = _ground_frame(b)
+    q = _hit_side(b, weight, *(float(p) for p in (near[:, None] * skin).sum(0) / near.sum()), 0.0, m)
+    _hit_apply(None, q, *(-p for p in _into(m, jx, jy, jz)), params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), params, boost=(0.0, 0.0))
 
 
 def sandstorm_air(dx, dz, storm, wall, dt, params):
@@ -36393,6 +36397,9 @@ try:
                             for beetle, was_hit, hit_pos in _comet_slots:
                                 if was_hit and beetle.active and not beetle.is_falling:
                                     hx, hy, hz = float(hit_pos[0]), float(hit_pos[1]), float(hit_pos[2])
+                                    _own = _new_rule_for(beetle, 'comet')
+                                    if _own:      # it bursts where the comet is, seen and felt (hit_pos = a corner of the 7 wide box around it, inside the body)
+                                        hx, hy, hz = float(cx), float(current_y), float(cz)
                                     # Push direction: comet's incoming horizontal direction
                                     hspd = math.sqrt(hvx * hvx + hvz * hvz)
                                     if hspd > 0.1:
@@ -36406,8 +36413,8 @@ try:
                                     # struck side instead of buried in the voxels.
                                     # Spray pair split +-2.5 perpendicular to the
                                     # approach -> composite blast ~30% wider
-                                    _bx = hx - dir_x * 3.0
-                                    _bz = hz - dir_z * 3.0
+                                    _bx = hx - dir_x * (0.0 if _own else 3.0)
+                                    _bz = hz - dir_z * (0.0 if _own else 3.0)
                                     _px, _pz = -dir_z * 2.5, dir_x * 2.5
                                     spawn_comet_impact(_bx, hy + 1.0, _bz, COMET_VISUAL_SCALE)
                                     spawn_comet_smoke(_bx, hy + 1.0, _bz, float(COMET_BLAST_RADIUS))
@@ -36424,7 +36431,7 @@ try:
                                                          wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
                                     spawn_spray_explosion(_bx + _px, hy + 1.0, _bz + _pz, 1.0, 0.6, 0.1, 1.0)
                                     spawn_spray_explosion(_bx - _px, hy + 3.0, _bz - _pz, 1.0, 0.4, 0.05, 1.0)
-                                    if _new_rule_for(beetle, 'comet'):
+                                    if _own:
                                         comet_strike(beetle, hx, hy - RENDER_Y_OFFSET, hz, hvx, -COMET_FALL_SPEED, hvz, physics_params)
                                         continue
                                     mult = COMET_DIRECT_HIT_MULT
