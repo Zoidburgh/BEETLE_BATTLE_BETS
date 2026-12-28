@@ -3091,6 +3091,7 @@ UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 450
 UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
 UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
 UFO_LASER_PRESS = 0.3            # coming down on top of somebody it presses with this share of that, the rest pushes sideways
+UFO_LASER_SPIN = 0.4             # so much of the turning that push would give
 UFO_LASER_BURST = (8.0, 97.5)   # new rule (HIT / BALL SYSTEM 1), instead of the forces here: the explosion: how far it reaches, speed it gives a rhino
 UFO_ABDUCT_CHANCE = 0.6          # Share of abductions: of every 5 attacks 3 are the beam and 2 the laser, see _ufo_beams (was 50/50)
 UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
@@ -3102,6 +3103,7 @@ UFO_ABDUCT_BEAM_TIME = 2.4       # Max beaming before the UFO gives up (a hercul
 UFO_ABDUCT_CARRY_TIME = 2.0      # How long the saucer carries its victim
 UFO_ABDUCT_CARRY_DIST = (4.0, 26.0)   # How far it carries: new every time, anything from the first to the second
 UFO_ABDUCT_CARRY_SPEED = UFO_ABDUCT_CARRY_DIST[1] / UFO_ABDUCT_CARRY_TIME  # Farthest carry: 13 u/s (ufo_abduct_dir is shorter than 1 for the others)
+UFO_CARRY_TURN = (0.6, 40.0, 150.0)   # So many of the carries are a smooth turn, by this many degrees (from, to), left or right
 UFO_RING_FADE = 0.25             # The beam's rings fade in its last quarter second and are gone when it lets go (as long as in expire_buoyant_debris)
 UFO_ABDUCT_HOLD_Y = 19.0         # Dangle height under the saucer (was 15 — beam lift carried
                                  # you past it and the spring yanked you back DOWN, a visible
@@ -7563,6 +7565,7 @@ ufo_abduct_state = 0
 ufo_abduct_timer = 0.0
 ufo_abduct_victim = None
 ufo_abduct_dir = (1.0, 0.0)       # Carry heading, chosen at capture. Length = share of the farthest carry
+ufo_carry_turn = 0.0              # how far this carry turns in all (radians, 0 = straight)
 ufo_ring_phase = 0.0
 ufo_ring_prefilled = True  # False at abduction start -> fill the column once
 
@@ -25052,18 +25055,35 @@ def _new_rule_for(t, hazard):
     return _new_ball_on() if t.horn_type == "ball" else _new_hits_on()
 
 
-def _ufo_carry_dir():
-    """Which way and how far the saucer flies off: a random distance in UFO_ABDUCT_CARRY_DIST and a random way that keeps it over the
-    board (else toward the middle). Always the same time, so a short carry is a slow one."""
+def _ufo_carry_dir(turn=0.0):
+    """Which way and how far the saucer flies off, turning by turn (radians) on the way: a random distance in UFO_ABDUCT_CARRY_DIST and
+    a random way that keeps it over the board (else toward the middle). Always the same time, so a short carry is a slow one."""
     near, far = UFO_ABDUCT_CARRY_DIST
     dist = random.uniform(near, far)
     part, edge = dist / far, UFO_ORBIT_BOUNDS * simulation.arena_hazard_scale()
     for _ in range(20):
         a = random.uniform(0.0, 6.28318)
-        if math.hypot(ufo_x + math.cos(a) * dist, ufo_z + math.sin(a) * dist) < edge:
+        x, z, over = ufo_x, ufo_z, True
+        for k in range(10):                                     # (the way it flies, see _ufo_turned)
+            h = a + turn * 0.5 * (1.0 - math.cos(math.pi * (k + 0.5) / 10.0))
+            x, z = x + math.cos(h) * dist / 10.0, z + math.sin(h) * dist / 10.0
+            over = over and math.hypot(x, z) < edge
+        if over:
             return math.cos(a) * part, math.sin(a) * part
     d = max(1.0, math.hypot(ufo_x, ufo_z))
     return -ufo_x / d * part, -ufo_z / d * part
+
+
+def _ufo_new_turn():
+    """How far the next carry turns (radians), 0 = it flies straight."""
+    share, least, most = UFO_CARRY_TURN
+    return math.radians(random.uniform(least, most)) * random.choice((-1.0, 1.0)) if random.random() < share else 0.0
+
+
+def _ufo_turned(way, turn, t, dt):
+    """The carry's heading one step on: it swings into the turn and out of it again, no kinks."""
+    a = turn * 0.5 * math.pi / UFO_ABDUCT_CARRY_TIME * math.sin(math.pi * min(1.0, t / UFO_ABDUCT_CARRY_TIME)) * dt
+    return way[0] * math.cos(a) - way[1] * math.sin(a), way[0] * math.sin(a) + way[1] * math.cos(a)
 
 
 def _ufo_target(cycle):
@@ -25203,6 +25223,8 @@ def _burst_hit(b, skin, d, spot, power, flight, params, rise=(0.0, 0.0), on_ball
         return
     m, weight = _ground_frame(b), _hit_weight(b)
     spin, tip = params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0)
+    if beam:
+        spin *= UFO_LASER_SPIN
     jx, jy, jz = _into(m, jx, jy, jz)
     q = _hit_side(b, weight, *at, 0.0, m)
     stands, slip = q[12], getattr(b, 'slip_timer', 0.0)
@@ -36168,6 +36190,7 @@ try:
                                   0.3, 1.0, 0.5, 0.0, 0.0)
             if _new_hits_on() and 'beam' not in OLD_HAZARDS:
                 if ufo_abduct_state == 2:
+                    ufo_abduct_dir = _ufo_turned(ufo_abduct_dir, ufo_carry_turn, ufo_abduct_timer, PHYSICS_TIMESTEP)
                     ufo_x += ufo_abduct_dir[0] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
                     ufo_z += ufo_abduct_dir[1] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
                 _held = ufo_beam_air(ufo_x, ufo_z, (ufo_x - ufo_prev_x) / PHYSICS_TIMESTEP, (ufo_z - ufo_prev_z) / PHYSICS_TIMESTEP,
@@ -36177,7 +36200,8 @@ try:
                         ufo_ring_prefilled = False   # (caught at the last moment, the rings were fading already: all of them again)
                     ufo_abduct_state = 2             # somebody is up: off it goes, still blowing
                     ufo_abduct_timer = 0.0
-                    ufo_abduct_dir = _ufo_carry_dir()
+                    ufo_carry_turn = _ufo_new_turn()
+                    ufo_abduct_dir = _ufo_carry_dir(ufo_carry_turn)
                 elif ufo_abduct_timer > (UFO_ABDUCT_BEAM_TIME if ufo_abduct_state == 1 else UFO_ABDUCT_CARRY_TIME):
                     end_ufo_abduction()              # the air stops: everyone falls where they are
             elif ufo_abduct_state == 1:
