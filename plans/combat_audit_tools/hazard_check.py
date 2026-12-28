@@ -14,7 +14,7 @@ class Sim(N['simulation']):
 class _F(float):
     def __getitem__(s,k): return float(s)
 N['generate_beetle_geometry'](horn_type='giraffe'); _pv=N['generate_beetle_geometry']._giraffe_pivot; N['beetle_geo']=[dict(giraffe_pivot_x=_F(_pv[0]),giraffe_pivot_y=_F(_pv[1]))]*4
-N['simulation']=Sim; N['PHYSICS_TIMESTEP']=DT; N['physics_iterations_this_frame']=0
+N['_floor_there']=lambda x,z,immune=False: np.ones(len(np.atleast_1d(x)),bool); N['simulation']=Sim; N['PHYSICS_TIMESTEP']=DT; N['physics_iterations_this_frame']=0
 for f in set(re.findall(r"\b(spawn_\w+|expire_buoyant_debris|_comet_diag_event|clear_mine_voxel)\(",S)):
     if f not in N or f in('spawn_mine',): N[f]=lambda *a,**k:None
 for g in('tornado','sandstorm','ufo','comet','ice','hole','bomb','mine','chain_mine','board_break','geyser'): N[g+'_mode']=False

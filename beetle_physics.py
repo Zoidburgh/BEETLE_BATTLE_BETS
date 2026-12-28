@@ -3091,8 +3091,7 @@ UFO_BEAM_RADIUS = 6.0            # Effect radius on ground for physics falloff
 UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 4500, +50% 2026-12-15)
 UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
 UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
-UFO_LASER_POWER = 230.0          # new rule (HIT / BALL SYSTEM 1), instead of the forces here: one bang where the beam touches you (same unit as COMET_BURST)
-UFO_LASER_REACH = 18.0           # how far from there its push reaches (the comet's too)
+UFO_LASER_BURST = (24.0, 140.0)  # new rule (HIT / BALL SYSTEM 1), instead of the forces here: the explosion: how far it reaches, how fast its air is
 UFO_ABDUCT_CHANCE = 0.6          # Per-cycle roll: 60% abduction / 40% laser zap (was 50/50)
 UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
 UFO_ABDUCT_LIFT = 350.0          # Tractor upward force (per-tick, / weight — heavies resist)
@@ -3174,9 +3173,7 @@ COMET_BEETLE_KICK = 22.0           # Sane one-shot beetle velocity + knockback w
                                    # 3750 push was speed-cap-clamped to walk speed before it
                                    # ever integrated — comet hits on beetles felt weak)
 COMET_BEETLE_POP = 5.0             # pending_lift launch quantum (beetle vertical channel)
-COMET_BURST = 115.0                # new rule: how hard its burst pushes whoever it hits (rhino = 1), away from the spot it hit
-COMET_WEIGHT = 0.5                 # new rule (HIT / BALL SYSTEM 1), instead of the five above: how heavy it is (rhino = 1). It hits with its own
-                                   # flight and its burst (COMET_BURST); those it did not touch get the blast (COMET_BLAST_MULT)
+COMET_BURST = (24.0, 140.0)         # new rule (HIT / BALL SYSTEM 1), instead of the numbers above: the explosion: how far it reaches, how fast its air is
 COMET_SHOVE_DURATION = 0.4         # Seconds of sustained push after impact
 COMET_SHOVE_FORCE = 600.0          # Per-frame push force during shove (like sandstorm style)
 COMET_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 8000 — lingering tip kept beetles turning after the visual hit; instant tip stays, same fix as UFO 2026-12-12)
@@ -6464,10 +6461,12 @@ MINE_WAVE_TIME = 0.12   # mines: small blast, you're usually on top -> snappy wa
 blast_waves = []   # pending: dict(x, y, z, radius, args, edge_floor, t, done)
 
 
-def queue_blast_wave(bx, by, bz, radius, push, lift, pop, tip, shove, edge_floor=0.0, wave_time=None):
+def queue_blast_wave(bx, by, bz, radius, push, lift, pop, tip, shove, edge_floor=0.0, wave_time=None, comet=False):
     blast_waves.append(dict(x=bx, y=by, z=bz, radius=radius,
                             args=(push, lift, pop, tip, shove), edge_floor=edge_floor,
-                            t=0.0, done=set(), wt=wave_time or BOMB_WAVE_TIME))
+                            t=0.0, done=set(), wt=wave_time or BOMB_WAVE_TIME, comet=comet))
+    if comet:                              # the new rule's comet: the same one explosion whatever it hit; the rest here is for the old rule
+        air_burst(bx, by, bz, *COMET_BURST, 'comet')
 
 
 def tick_blast_waves(dt):
@@ -6475,10 +6474,14 @@ def tick_blast_waves(dt):
     if not blast_waves:
         return
     for _w in list(blast_waves):
+        if 'burst' in _w:                  # (new rule)
+            if not _burst_step(_w, dt, physics_params):
+                blast_waves.remove(_w)
+            continue
         _w['t'] += dt
         _front = _w['radius'] * min(1.0, _w['t'] / _w['wt'])
         for _t in hazard_targets():
-            if id(_t) in _w['done'] or not _t.active or _t.is_falling:
+            if id(_t) in _w['done'] or not _t.active or _t.is_falling or _w['comet'] and _new_rule_for(_t, 'comet'):
                 continue
             _dx = _t.x - _w['x']
             _dy = _t.y - _w['y']
@@ -24744,16 +24747,20 @@ def _wind_push(b, x0, z0, strength, dt, params):
 # ---- MOVING AIR AND WATER on the new rule: sandstorm, tornado, UFO beam, geyser. (The landing wind keeps its own _wind_push for now.)
 AIR_GRIP = 6.0          # how fast moving air takes a rhino along (share of the speed difference per second). The same air everywhere:
                         # a hazard only says how fast its air moves where. To carry a beetle it must rise faster than 112 * weight / AIR_GRIP
+# An explosion is a puff of the same kind: shorter and denser. How big and how fast: COMET_BURST, UFO_LASER_BURST
+BURST_WAVE = 200.0      # how fast it spreads (voxels per second)
+BURST_TIME = 0.04        # how long the air blows at one spot
+BURST_GRIP = 60.0       # like AIR_GRIP: a shock wave is dense, it takes a body along almost at once
 AIR_ON_BALL = 0.5       # a ball of radius 5 shows the air half as much of itself as a beetle (bigger ball: more, by area)
 _ball_skin = [(i / d, j / d, k / d) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)       # 26 spots around a ball of radius 1
               for d in ((i * i + j * j + k * k) ** 0.5,) if d]
 
 
-def _air_push(b, air, dt, params, grip=AIR_GRIP):
+def _air_push(b, air, dt, params, grip=AIR_GRIP, slides=True):
     """One step of moving air (or water) on a beetle or a ball. air(points) -> (its speed at each point, how much of it is there 0..1).
     Every outer voxel is taken along by the air AT THAT VOXEL, compared with how fast that voxel itself moves: so nothing gets faster
     than the air, a whirl turns what is in it, a horn alone in it pulls only like a horn, and the air also slows down what flies
-    into it. The side the air comes from catches most (the rest is in its lee). Weight and feet count as with any hit, and feet that hold
+    into it. slides = False: sliding feet still hold on to the floor (as long as an explosion blows). The side the air comes from catches most (the rest is in its lee). Weight and feet count as with any hit, and feet that hold
     the body back do so down at the floor: that is what tips it over. True = it caught something."""
     ball = b.horn_type == "ball"
     if ball:
@@ -24793,7 +24800,7 @@ def _air_push(b, air, dt, params, grip=AIR_GRIP):
     m = _ground_frame(b)
     base = _hit_side(b, weight, b.x, b.y, b.z, 0.0, m)
     c, s = base[2], base[3]
-    from_feet = not b.airborne_h and b.air_gap <= 1.0 and getattr(b, 'slip_timer', 0.0) <= 0.0
+    from_feet = not b.airborne_h and b.air_gap <= 1.0 and (not slides or getattr(b, 'slip_timer', 0.0) <= 0.0)
     middle = float(r[:, 1].min()) if from_feet else _body_spread(b)[1]       # (height a level push turns it about)
     parts = []
     front, left = r[:, 0] * c + r[:, 2] * s > base[13], r[:, 2] * c - r[:, 0] * s > 0.0
@@ -24867,55 +24874,78 @@ def ufo_beam_air(x0, z0, vx, vz, dt, params):
     return held
 
 
-def _skin(b):
-    """Where the outside of b is (world): spots around a ball, the drawn outer voxels of a beetle."""
-    return np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if b.horn_type == "ball" else _placed_voxels(b, True)
+def air_burst(x, y, z, size, speed, hazard, shot=None):
+    """New rule: something explodes at (x, y, z): a short puff of very fast air that spreads from there, and its echo off the floor. It
+    pushes everyone it reaches (_burst_step), the one it touched like all others. shot: marks who got it (the laser stays on)."""
+    here = float(terrain_sample(x, z)) if TERRAIN_ON else 0.0
+    floor = here if here > -100.0 and bool(_floor_there(np.array([x]), np.array([z]))[0]) else None
+    blast_waves.append(dict(burst=(x, y, z), floor=floor, size=size, speed=speed, hazard=hazard, shot=shot, t=0.0, got={}))
 
 
-def _burst_hit(b, x, y, z, reach, power, params, flight=(0.0, 0.0, 0.0)):
-    """Something bursts at (x, y, z) right at b: that pushes every outer voxel away from the spot, less the farther it is (nothing at
-    reach). From above it presses down and away, from the side it shoves sideways, from below it lifts; a horn tip gets hardly
-    anything. power = push on a rhino if all of it went one way. flight = push of the thing itself, in the same hit."""
-    ball = b.horn_type == "ball"
-    weight = _ball_facts(b, params)[0] if ball else _hit_weight(b)
-    skin = _skin(b)
-    away = skin - (x, y, z)
-    d = np.maximum(0.5, np.sqrt((away ** 2).sum(1)))
-    burst = (away / d[:, None] * np.maximum(0.0, 1.0 - (d / reach) ** 2)[:, None]).mean(0) * power
-    jx, jy, jz = (float(p) for p in burst * (0.3 if ball else 1.0) + flight)      # (a ball is small: 0.3 of a beetle's, like in _blast_hit)
-    if ball:
-        b.vx, b.vy, b.vz = b.vx + jx / weight, b.vy + jy / weight, b.vz + jz / weight      # (pressed onto the floor: it bounces off it)
-        b.on_ground = False
-        n = max(1e-6, math.sqrt(jx * jx + jy * jy + jz * jz))
-        _ball_squash(b, (jx / n, jy / n, jz / n), n / weight)
-        return
-    near = np.exp((d.min() - d) / 3.0)                          # (it hits the near side of the body, not one voxel)
-    m = _ground_frame(b)
-    q = _hit_side(b, weight, *(float(p) for p in (near[:, None] * skin).sum(0) / near.sum()), 0.0, m)
-    _hit_apply(None, q, *(-p for p in _into(m, jx, jy, jz)), params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), params, boost=(0.0, 0.0))
+def _burst_step(w, dt, params):
+    """One step of an air_burst. At every spot the air starts to move when the wave gets there, away from the spot it comes from, slower
+    the farther out, and dies down within BURST_TIME. The echo is the same puff from as deep under the floor as the real one is above:
+    first pressed down, then lifted; right at the floor both are one. False = it is over."""
+    w['t'] += dt
+    t, size, speed = w['t'], w['size'], w['speed']
+    x, y, z = w['burst']
+    spots = [(x, y, z)] + ([(x, 2.0 * w['floor'] - y, z)] if w['floor'] is not None else [])
+
+    def air(p):
+        blow, there = np.zeros((len(p), 3)), np.zeros(len(p))
+        for spot in spots:
+            away = p - spot
+            d = np.maximum(0.5, np.sqrt((away ** 2).sum(1)))
+            since = t - d / BURST_WAVE
+            on = np.where(since >= 0.0, np.clip(1.0 - since / BURST_TIME, 0.0, 1.0), 0.0) * (d < size)
+            blow += away * (on * speed * np.maximum(0.0, 1.0 - (d / size) ** 2) / d)[:, None]
+            there = np.maximum(there, on)
+        return blow / np.maximum(there, 1e-6)[:, None], there
+    for b in _air_targets():
+        if b.is_falling or not _new_rule_for(b, w['hazard']) or math.dist((b.x, b.y, b.z), (x, y, z)) > size + 20.0:
+            continue
+        v0 = (b.vx, b.vy, b.vz)
+        if not _air_push(b, air, dt, params, BURST_GRIP, slides=False):
+            continue
+        got = w['got'].setdefault(id(b), [0.0, 0.0, 0.0])
+        for i, (now, was) in enumerate(zip((b.vx, b.vy, b.vz), v0)):
+            got[i] += now - was
+        if b.horn_type == "ball":
+            b.on_ground = b.on_ground and got[1] <= 0.0
+        elif math.hypot(got[0], got[2]) > 6.0:                  # blown off its feet: slides like after any hard hit (_hit_apply)
+            side = math.hypot(got[0], got[2])
+            live = getattr(b, 'knockback_timer', 0.0) > 0.0
+            b.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), side * 0.95, getattr(b, 'knockback_cap_hit', 0.0) if live else 0.0)
+            b.knockback_timer = b.slip_timer = params.get("KNOCKBACK_GRACE", 0.7)
+            b.knock_dir = (got[0] / side, got[2] / side)
+            b.turn_hold_time = 0.0
+        if w['shot'] is not None and math.hypot(*got) > 6.0:
+            b.ufo_zap_cycle = w['shot']
+    return t < 2.0 * size / BURST_WAVE + BURST_TIME
 
 
-def ufo_laser_hit(b, x, y, z, cycle, params):
-    """New rule: the laser is a beam from the saucer down to y. It bursts where it first touches b, one bang per shot: on top of who
-    it comes down on, at the side of who walks into it."""
+def ufo_laser_hit(b, x, y, z, cycle):
+    """New rule: the laser is a beam from the saucer down to y. It explodes where it first touches b: on top of who it comes down on,
+    at the side of who walks into it. Once per shot for each."""
     if getattr(b, 'ufo_zap_cycle', -1) == cycle:
         return
     b.ufo_zap_cycle = cycle
-    skin = _skin(b)
+    skin = np.array(_ball_skin) * b.radius + (b.x, b.y, b.z) if b.horn_type == "ball" else _placed_voxels(b, True)
     up = np.maximum(skin[:, 1], y)                              # height on the beam closest to each voxel
     d = np.sqrt((skin[:, 0] - x) ** 2 + (skin[:, 1] - up) ** 2 + (skin[:, 2] - z) ** 2)
     near = np.exp(d.min() - d)
-    _burst_hit(b, x, float((near * up).sum() / near.sum()), z, UFO_LASER_REACH, UFO_LASER_POWER, params)
+    laser_shot[0] = cycle
+    air_burst(x, float((near * up).sum() / near.sum()), z, *UFO_LASER_BURST, 'laser', cycle)
 
 
-def comet_strike(b, x, y, z, vx, vy, vz, params):
-    """New rule: a comet flying at (vx, vy, vz) hits b at (x, y, z) and bursts there: one hit without bounce, its weight against
-    b's, together with the burst (_burst_hit). The wave that goes on to the others skips b."""
-    if blast_waves:
-        blast_waves[-1]['done'].add(id(b))
-    weight = _ball_facts(b, params)[0] if b.horn_type == "ball" else _hit_weight(b)
-    k = COMET_WEIGHT * weight / (COMET_WEIGHT + weight)
-    _burst_hit(b, x, y, z, COMET_BLAST_RADIUS, COMET_BURST, params, ((vx - b.vx) * k, (vy - b.vy) * k, (vz - b.vz) * k))
+laser_shot = [-1]   # the last shot that exploded already
+
+
+def ufo_laser_floor(x, z, cycle):
+    """New rule: the laser reached the floor and touched nobody on the way: it explodes there."""
+    if laser_shot[0] != cycle:
+        laser_shot[0] = cycle
+        air_burst(x, 0.5 + (max(-50.0, float(terrain_sample(x, z))) if TERRAIN_ON else 0.0), z, *UFO_LASER_BURST, 'laser', cycle)
 
 
 def sandstorm_air(dx, dz, storm, wall, dt, params):
@@ -36050,7 +36080,7 @@ try:
                 for beetle, was_hit in [(beetles[_us], ufo_beam_hit[_us])
                                         for _us in range(active_player_count)]:
                     if was_hit and beetle.active and not beetle.is_falling and _new_rule_for(beetle, 'laser'):
-                        ufo_laser_hit(beetle, ufo_x, beam_head_y, ufo_z, cycle_count, physics_params)
+                        ufo_laser_hit(beetle, ufo_x, beam_head_y, ufo_z, cycle_count)
                         spawn_spray_explosion(beetle.x, beetle.y + RENDER_Y_OFFSET, beetle.z, 0.2, 1.0, 0.3, 1.5)
                     elif was_hit and beetle.active and not beetle.is_falling:
                         dx_b = beetle.x - ufo_x
@@ -36128,7 +36158,7 @@ try:
                         dz_b = _ub.z - ufo_z
                         dist_b = math.sqrt(dx_b * dx_b + dz_b * dz_b)
                         if dist_b < UFO_BEAM_RADIUS + _ub.radius and _new_rule_for(_ub, 'laser'):
-                            ufo_laser_hit(_ub, ufo_x, beam_head_y, ufo_z, cycle_count, physics_params)
+                            ufo_laser_hit(_ub, ufo_x, beam_head_y, ufo_z, cycle_count)
                             spawn_spray_explosion(_ub.x, _ub.y + RENDER_Y_OFFSET, _ub.z, 0.2, 1.0, 0.3, 1.5)
                         elif dist_b < UFO_BEAM_RADIUS + _ub.radius:
                             if dist_b > 0.5:
@@ -36155,6 +36185,8 @@ try:
                                 existing_shove[3] = UFO_SHOVE_DURATION
                             else:
                                 comet_shove_effects.append([_ub, dir_x, dir_z, UFO_SHOVE_DURATION, UFO_SHOVE_FORCE * 3.0, UFO_SHOVE_TIP])
+                if head_prog >= 1.0:
+                    ufo_laser_floor(ufo_x, ufo_z, cycle_count)
 
         _hz_now = time.perf_counter(); _physics_timing['hz_ufo'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
 
@@ -36443,11 +36475,10 @@ try:
                                                          MINE_BLAST_PUSH * COMET_BLAST_MULT, MINE_BLAST_LIFT * COMET_BLAST_MULT,
                                                          MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
                                                          MINE_SHOVE_FORCE * COMET_BLAST_MULT,
-                                                         wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
+                                                         wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS, comet=True)
                                     spawn_spray_explosion(_bx + _px, hy + 1.0, _bz + _pz, 1.0, 0.6, 0.1, 1.0)
                                     spawn_spray_explosion(_bx - _px, hy + 3.0, _bz - _pz, 1.0, 0.4, 0.05, 1.0)
                                     if _own:
-                                        comet_strike(beetle, hx, hy - RENDER_Y_OFFSET, hz, hvx, -COMET_FALL_SPEED, hvz, physics_params)
                                         continue
                                     mult = COMET_DIRECT_HIT_MULT
                                     _hw = hazard_weight(beetle)
@@ -36509,9 +36540,8 @@ try:
                                                          MINE_BLAST_PUSH * COMET_BLAST_MULT, MINE_BLAST_LIFT * COMET_BLAST_MULT,
                                                          MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
                                                          MINE_SHOVE_FORCE * COMET_BLAST_MULT,
-                                                         wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
+                                                         wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS, comet=True)
                                         if _new_rule_for(_cb, 'comet'):
-                                            comet_strike(_cb, cx, current_y - RENDER_Y_OFFSET, cz, hvx, -COMET_FALL_SPEED, hvz, physics_params)
                                             break
                                         dist = math.sqrt(dx * dx + dz * dz)
                                         if dist > 0.5:
@@ -36614,7 +36644,7 @@ try:
                                              MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
                                              MINE_SHOVE_FORCE * COMET_BLAST_MULT,
                                              # same SPREAD SPEED as a mine's wave (radius / time)
-                                             wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS)
+                                             wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS, comet=True)
 
                 # ONE fx launch for every flagged row (airborne trails +
                 # hole-fallers) — launch-only, no readback
