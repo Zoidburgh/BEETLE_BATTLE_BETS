@@ -3092,7 +3092,7 @@ UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 450
 UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
 UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
 UFO_LASER_BURST = (8.0, 65.0)   # new rule (HIT / BALL SYSTEM 1), instead of the forces here: the explosion: how far it reaches, speed it gives a rhino
-UFO_ABDUCT_CHANCE = 0.6          # Per-cycle roll: 60% abduction / 40% laser zap (was 50/50)
+UFO_ABDUCT_CHANCE = 0.6          # Share of abductions: of every 5 attacks 3 are the beam and 2 the laser, see _ufo_beams (was 50/50)
 UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
 UFO_ABDUCT_LIFT = 350.0          # Tractor upward force (per-tick, / weight — heavies resist)
 # New rule, instead of pull / lift / hold height: the beam is a column of air. It keeps blowing while the saucer flies: whoever it comes across goes up too
@@ -4260,6 +4260,8 @@ def reset_match():
     global ufo_mode, ufo_time, ufo_phase, ufo_x, ufo_z, ufo_target_x, ufo_target_z, ufo_dust_timer, ufo_prev_x, ufo_prev_z
     global ice_mode, ice_time
     global hole_mode, hole_time, hole_x, hole_z
+    global ufo_order_seed
+    ufo_order_seed = random.SystemRandom().randrange(1 << 30)   # (the shape generators reset the plain one to fixed seeds)
     global comet_mode, comet_time, comet_cycle_count, comet_strip_angle, comet_strip_cx, comet_strip_cz, comet_impacts, comet_dust_timer, comet_spawned_indices, comet_landing_spots, comet_spawn_order, comet_spawn_times, comet_horiz_vels, comet_shove_effects, comet_current_cycle_len
     global board_break_mode, board_break_time, board_break_cycle_count, board_break_dust_timer, board_break_current_cycle_len, board_break_pattern_spots, board_break_edge_spots, board_break_active, board_break_edge_idx, board_break_saws_exploded
 
@@ -7557,6 +7559,19 @@ ufo_abduct_victim = None
 ufo_abduct_dir = (1.0, 0.0)       # Fixed carry heading, chosen at capture
 ufo_ring_phase = 0.0
 ufo_ring_prefilled = True  # False at abduction start -> fill the column once
+
+
+ufo_order_seed = random.SystemRandom().randrange(1 << 30)   # offline: new for every match (hazard_seed is always 42 there)
+
+
+def _ufo_beams(cycle):
+    """Is attack number cycle the beam (else the laser)? Every 5 attacks have their fixed share of both, in an order that is
+    new every match, the same for host and guest. (Rolled from the number alone, every match began with 6 beams: 26% lasers in the first 60.)"""
+    beams = round(5 * UFO_ABDUCT_CHANCE)
+    five = [True] * beams + [False] * (5 - beams)
+    seed = hazard_seed if network_manager and network_manager.connected else ufo_order_seed
+    random.Random(seed + (cycle // 5) * 7919 + 4000).shuffle(five)
+    return five[cycle % 5]
 
 
 def end_ufo_abduction():
@@ -36184,11 +36199,11 @@ try:
             else:
                 ufo_dust_timer = 0.0
 
-            # ABDUCTION ROLL (50/50 per cycle, deterministic from cycle count):
+            # ABDUCTION (_ufo_beams):
             # this cycle's "fire" becomes a tractor beam instead of the laser.
             # The abduction block above takes over from the next substep
             if (current_phase == 2 and ufo_abduct_state == 0
-                    and random.Random(cycle_count * 7919 + 13).random() < UFO_ABDUCT_CHANCE):
+                    and _ufo_beams(cycle_count)):
                 ufo_abduct_state = 1
                 ufo_abduct_timer = 0.0
                 ufo_abduct_victim = None

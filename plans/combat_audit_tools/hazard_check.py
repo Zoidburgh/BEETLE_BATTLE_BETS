@@ -18,7 +18,7 @@ N['_floor_there']=lambda x,z,immune=False: np.ones(len(np.atleast_1d(x)),bool); 
 for f in set(re.findall(r"\b(spawn_\w+|expire_buoyant_debris|_comet_diag_event|clear_mine_voxel)\(",S)):
     if f not in N or f in('spawn_mine',): N[f]=lambda *a,**k:None
 for g in('tornado','sandstorm','ufo','comet','ice','hole','bomb','mine','chain_mine','board_break','geyser'): N[g+'_mode']=False
-N.update(_physics_timing=collections.defaultdict(float),_t_hz_mark=0.,_hz_now=0.,hovering=[False]*4,assembling=[False]*4,blast_waves=[],comet_shove_effects=[],_is_net_guest=lambda:False,_is_net_host=lambda:False,floor_height_np=np.zeros((128,128),np.float32))
+N.update(ufo_order_seed=0,_physics_timing=collections.defaultdict(float),_t_hz_mark=0.,_hz_now=0.,hovering=[False]*4,assembling=[False]*4,blast_waves=[],comet_shove_effects=[],_is_net_guest=lambda:False,_is_net_host=lambda:False,floor_height_np=np.zeros((128,128),np.float32))
 def block(a,b): i=S.index(a); i=S.rindex('\n',0,i)+1; return compile(textwrap.dedent(S[i:S.rindex('\n',0,S.index(b,i))+1]),a,'exec')
 B={'tornado':block('# === ARENA TORNADO HAZARD','_hz_now = time.perf_counter(); _physics_timing[\'hz_tornado\']'),'sandstorm':block('# === ARENA SANDSTORM HAZARD','# === UFO ABDUCTION'),
    'ufo':block('# === UFO ABDUCTION','# === ARENA ICE'),'comet':block('# === COMET RAIN HAZARD','# === SUSTAINED SHOVE EFFECTS'),'shove':block('# === SUSTAINED SHOVE EFFECTS',"_hz_now = time.perf_counter(); _physics_timing['hz_comet']")}
