@@ -3173,6 +3173,7 @@ COMET_BEETLE_KICK = 22.0           # Sane one-shot beetle velocity + knockback w
                                    # 3750 push was speed-cap-clamped to walk speed before it
                                    # ever integrated — comet hits on beetles felt weak)
 COMET_BEETLE_POP = 5.0             # pending_lift launch quantum (beetle vertical channel)
+COMET_WEIGHT = 1.0                 # new rule: how heavy the rock is (rhino = 1): it slams down what it lands on, then explodes
 COMET_BURST = (24.0, 140.0)         # new rule (HIT / BALL SYSTEM 1), instead of the numbers above: the explosion: how far it reaches, how fast its air is
 COMET_SHOVE_DURATION = 0.4         # Seconds of sustained push after impact
 COMET_SHOVE_FORCE = 600.0          # Per-frame push force during shove (like sandstorm style)
@@ -4059,6 +4060,11 @@ class Beetle:
             return True
         _p = self.pitch - getattr(self, 'slope_pitch', 0.0)
         _r = self.roll - getattr(self, 'slope_roll', 0.0)
+        # Tipped by a comet or an explosion: over the feet on one side, the others are in the air and brake nothing until it is level again
+        if getattr(self, 'tipped_free', False):
+            if _p * _p + _r * _r > 0.0036 or self.pitch_velocity ** 2 + self.roll_velocity ** 2 > 0.04:
+                return True
+            self.tipped_free = False
         if _p * _p + _r * _r < 0.0036:   # level again (3.4 deg)
             self.hit_rock = False
             return False
@@ -24756,6 +24762,12 @@ _ball_skin = [(i / d, j / d, k / d) for i in (-1, 0, 1) for j in (-1, 0, 1) for 
               for d in ((i * i + j * j + k * k) ** 0.5,) if d]
 
 
+def _on_its_feet(q):
+    """For what comes from outside (air, a comet), q = its _hit_side: the floor takes a push straight down only at the feet. On the horn in
+    front of them it dips the nose. (In a fight the beetle holds against that: the floor takes all of it, see _hit_answer)"""
+    return q[:12] + (False,) + q[13:]
+
+
 def _air_push(b, air, dt, params, grip=AIR_GRIP, slides=True):
     """One step of moving air (or water) on a beetle or a ball. air(points) -> (its speed at each point, how much of it is there 0..1).
     Every outer voxel is taken along by the air AT THAT VOXEL, compared with how fast that voxel itself moves: so nothing gets faster
@@ -24798,7 +24810,7 @@ def _air_push(b, air, dt, params, grip=AIR_GRIP, slides=True):
     f = rel * (share * k * (1.0 - lee / max(1.0, float(np.abs(lee).max()))))[:, None]
     # Front / back x left / right: four pushes at the same moment, each where its part of the body is
     m = _ground_frame(b)
-    base = _hit_side(b, weight, b.x, b.y, b.z, 0.0, m)
+    base = _on_its_feet(_hit_side(b, weight, b.x, b.y, b.z, 0.0, m))
     c, s = base[2], base[3]
     from_feet = not b.airborne_h and b.air_gap <= 1.0 and (not slides or getattr(b, 'slip_timer', 0.0) <= 0.0)
     middle = float(r[:, 1].min()) if from_feet else _body_spread(b)[1]       # (height a level push turns it about)
@@ -24919,9 +24931,29 @@ def _burst_step(w, dt, params):
             b.knockback_timer = b.slip_timer = params.get("KNOCKBACK_GRACE", 0.7)
             b.knock_dir = (got[0] / side, got[2] / side)
             b.turn_hold_time = 0.0
+            b.tipped_free = True
         if w['shot'] is not None and math.hypot(*got) > 6.0:
             b.ufo_zap_cycle = w['shot']
     return t < 2.0 * size / BURST_WAVE + BURST_TIME
+
+
+def comet_hit(b, x, y, z, vx, vy, vz, params):
+    """New rule: the rock itself, flying at (vx, vy, vz), hits b at (x, y, z) before it explodes: one hit without bounce, its weight against b's."""
+    if b.horn_type == "ball":
+        weight = _ball_facts(b, params)[0]
+        k = COMET_WEIGHT / (COMET_WEIGHT + weight)
+        b.vx, b.vy, b.vz = b.vx + (vx - b.vx) * k, b.vy + (vy - b.vy) * k, b.vz + (vz - b.vz) * k
+        b.on_ground = False                                     # (pressed onto the floor: it bounces off it)
+        return
+    v = _placed_voxels(b, True)
+    d = np.sqrt(((v - (x, y, z)) ** 2).sum(1))
+    w = np.exp(d.min() - d)                                     # (the spot it touches)
+    m, weight = _ground_frame(b), _hit_weight(b)
+    k = COMET_WEIGHT * weight / (COMET_WEIGHT + weight)
+    q = _on_its_feet(_hit_side(b, weight, *(float(p) for p in (w[:, None] * v).sum(0) / w.sum()), 0.0, m))
+    _hit_apply(None, q, *(-p for p in _into(m, (vx - b.vx) * k, (vy - b.vy) * k, (vz - b.vz) * k)),
+               params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), params, boost=(0.0, 0.0))
+    b.hit_rock = b.tipped_free = True
 
 
 def ufo_laser_hit(b, x, y, z, cycle):
@@ -36479,6 +36511,7 @@ try:
                                     spawn_spray_explosion(_bx + _px, hy + 1.0, _bz + _pz, 1.0, 0.6, 0.1, 1.0)
                                     spawn_spray_explosion(_bx - _px, hy + 3.0, _bz - _pz, 1.0, 0.4, 0.05, 1.0)
                                     if _own:
+                                        comet_hit(beetle, hx, hy - RENDER_Y_OFFSET, hz, hvx, -COMET_FALL_SPEED, hvz, physics_params)
                                         continue
                                     mult = COMET_DIRECT_HIT_MULT
                                     _hw = hazard_weight(beetle)
@@ -36542,6 +36575,7 @@ try:
                                                          MINE_SHOVE_FORCE * COMET_BLAST_MULT,
                                                          wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS, comet=True)
                                         if _new_rule_for(_cb, 'comet'):
+                                            comet_hit(_cb, cx, current_y - RENDER_Y_OFFSET, cz, hvx, -COMET_FALL_SPEED, hvz, physics_params)
                                             break
                                         dist = math.sqrt(dx * dx + dz * dz)
                                         if dist > 0.5:
