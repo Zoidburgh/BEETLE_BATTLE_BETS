@@ -21766,6 +21766,63 @@ def spawn_fuse_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32,
 
 
 @ti.kernel
+def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f32, wave: ti.f32, turn: ti.f32,
+                r: ti.f32, g: ti.f32, b: ti.f32):
+    """An air_burst as you see it: a ball of sparks from the spot, evenly in ALL directions. The bright shell is the wave that hits:
+    same speed, same reach. Fire fills the ball behind it, a little smoke is gone about when the feet grip again. Nothing goes through
+    the floor: right at it the lower half goes up instead, higher up it stops there (no floor below: floor_y far down)."""
+    for i in range(170):
+        idx = ti.atomic_add(simulation.num_debris[None], 1)
+        if idx < simulation.MAX_DEBRIS:
+            simulation.debris_active[idx] = 1
+            ti.atomic_add(simulation.debris_active_count[None], 1)
+            n, j = 96, i                                        # 96 shell, 48 fire, 26 smoke: each spread evenly over the ball
+            far = reach * (0.94 + ti.random() * 0.12)
+            life = far / wave
+            start = 0.0
+            if i >= 144:
+                n, j = 26, i - 144
+                start = reach * (0.15 + ti.random() * 0.4)
+                far = start + reach * 0.2
+                life = 0.25 + ti.random() * 0.2
+            elif i >= 96:
+                n, j = 48, i - 96
+                far = reach * (0.35 + ti.random() * 0.45)
+                life = 0.14 + ti.random() * 0.12
+            dy = 1.0 - (2.0 * ti.cast(j, ti.f32) + 1.0) / ti.cast(n, ti.f32)
+            flat = ti.sqrt(ti.max(0.0, 1.0 - dy * dy))
+            ang = ti.cast(j, ti.f32) * 2.39996 + turn
+            high = cy - floor_y
+            speed = (far - start) / life
+            if -dy * far > high:
+                if high < 3.0:
+                    dy = -dy
+                else:
+                    stop = high / -dy
+                    start = ti.min(start, stop * 0.7)
+                    life = (stop - start) / speed
+            way = ti.math.vec3(ti.cos(ang) * flat, dy, ti.sin(ang) * flat)
+            simulation.debris_pos[idx] = ti.math.vec3(cx, cy, cz) + way * start
+            simulation.debris_vel[idx] = way * speed
+            bright = 0.8 + ti.random() * 0.2
+            col = ti.math.vec3(r, g, b) * bright
+            size = 0.32 + ti.random() * 0.12
+            glow = 1
+            move = 4                                            # straight on: no gravity, no drag
+            if i >= 144:
+                col = ti.math.vec3(0.14, 0.14, 0.14) + ti.math.vec3(r, g, b) * 0.08
+                glow = 0
+                move = 3
+            elif i < 96 and i % 2 == 0:
+                col = ti.math.vec3(0.6, 0.6, 0.6) + ti.math.vec3(r, g, b) * 0.4      # white hot
+            simulation.debris_material[idx] = col
+            simulation.debris_radius[idx] = size
+            simulation.debris_glow[idx] = glow
+            simulation.debris_vortex[idx] = move
+            simulation.debris_lifetime[idx] = life
+
+
+@ti.kernel
 def spawn_comet_smoke(cx: ti.f32, cy: ti.f32, cz: ti.f32, blast_r: ti.f32):
     """A bit of smoke for a comet impact: the bomb/mine smoke puffs (dark,
     not glow-flagged -> the renderer's grey-fade dissolves them), scaled to
@@ -24887,10 +24944,23 @@ def ufo_beam_air(x0, z0, vx, vz, dt, params):
     return held
 
 
+BURST_COLOR = {'comet': (1.0, 0.45, 0.08), 'laser': (0.2, 1.0, 0.3)}
+
+
+def _burst_shown(hazard):
+    """True = air_burst draws this explosion (else the old rule's effects do)."""
+    return hazard not in OLD_HAZARDS and (_new_hits_on() or _new_ball_on())
+
+
 def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0)):
     """New rule: something explodes at (x, y, z), it was flying along flight (level). Everyone near gets ONE hit from it when the wave gets
     there (_burst_step). shot: marks who got it (the laser stays on)."""
     blast_waves.append(dict(burst=(x, y, z), reach=reach, power=power, hazard=hazard, shot=shot, flight=flight, t=0.0, got=set()))
+    if _burst_shown(hazard):
+        floor = -1000.0
+        if _floor_there(np.array([x]), np.array([z]))[0]:
+            floor = RENDER_Y_OFFSET + (float(terrain_sample(x, z)) if TERRAIN_ON else 0.0)
+        spawn_burst(float(x), float(y + RENDER_Y_OFFSET), float(z), floor, reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard])
 
 
 def _burst_step(w, dt, params):
@@ -31412,6 +31482,7 @@ hole_center_z[None] = 0.0
 spawn_comet_body(0.0, -100.0, 0.0, 0.0, 0.0, 0.0)
 spawn_comet_impact(0.0, -100.0, 0.0, 1.0)
 spawn_comet_smoke(0.0, -100.0, 0.0, 18.0)   # warmup
+spawn_burst(0.0, -100.0, 0.0, -1000.0, 20.0, 200.0, 0.0, 1.0, 0.5, 0.1)   # warmup
 spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 0)   # warmup: fuse dots
 spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 1)   # warmup: fuse spark
 simulation.chain_mine_mask[0, 0] = 0   # warmup: first Python write to the chain-mine mask
@@ -36111,7 +36182,6 @@ try:
                                         for _us in range(active_player_count)]:
                     if was_hit and beetle.active and not beetle.is_falling and _new_rule_for(beetle, 'laser'):
                         ufo_laser_hit(beetle, ufo_x, beam_head_y, ufo_z, cycle_count)
-                        spawn_spray_explosion(beetle.x, beetle.y + RENDER_Y_OFFSET, beetle.z, 0.2, 1.0, 0.3, 1.5)
                     elif was_hit and beetle.active and not beetle.is_falling:
                         dx_b = beetle.x - ufo_x
                         dz_b = beetle.z - ufo_z
@@ -36189,7 +36259,6 @@ try:
                         dist_b = math.sqrt(dx_b * dx_b + dz_b * dz_b)
                         if dist_b < UFO_BEAM_RADIUS + _ub.radius and _new_rule_for(_ub, 'laser'):
                             ufo_laser_hit(_ub, ufo_x, beam_head_y, ufo_z, cycle_count)
-                            spawn_spray_explosion(_ub.x, _ub.y + RENDER_Y_OFFSET, _ub.z, 0.2, 1.0, 0.3, 1.5)
                         elif dist_b < UFO_BEAM_RADIUS + _ub.radius:
                             if dist_b > 0.5:
                                 dir_x = dx_b / dist_b
@@ -36493,8 +36562,11 @@ try:
                                     _bx = hx - dir_x * (0.0 if _own else 3.0)
                                     _bz = hz - dir_z * (0.0 if _own else 3.0)
                                     _px, _pz = -dir_z * 2.5, dir_x * 2.5
-                                    spawn_comet_impact(_bx, hy + 1.0, _bz, COMET_VISUAL_SCALE)
-                                    spawn_comet_smoke(_bx, hy + 1.0, _bz, float(COMET_BLAST_RADIUS))
+                                    if not _burst_shown('comet'):
+                                        spawn_comet_impact(_bx, hy + 1.0, _bz, COMET_VISUAL_SCALE)
+                                        spawn_comet_smoke(_bx, hy + 1.0, _bz, float(COMET_BLAST_RADIUS))
+                                        spawn_spray_explosion(_bx + _px, hy + 1.0, _bz + _pz, 1.0, 0.6, 0.1, 1.0)
+                                        spawn_spray_explosion(_bx - _px, hy + 3.0, _bz - _pz, 1.0, 0.4, 0.05, 1.0)
                                     # A direct hit ALSO sets off the normal comet blast
                                     # (perf-log diag 2026-12-20: 13/27 comets ended on a
                                     # horn/leg and nobody nearby got blasted). The struck
@@ -36506,8 +36578,6 @@ try:
                                                          MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
                                                          MINE_SHOVE_FORCE * COMET_BLAST_MULT,
                                                          wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS, comet=(hvx, hvz))
-                                    spawn_spray_explosion(_bx + _px, hy + 1.0, _bz + _pz, 1.0, 0.6, 0.1, 1.0)
-                                    spawn_spray_explosion(_bx - _px, hy + 3.0, _bz - _pz, 1.0, 0.4, 0.05, 1.0)
                                     if _own:
                                         continue
                                     mult = COMET_DIRECT_HIT_MULT
@@ -36564,8 +36634,9 @@ try:
                                         hit_beetle = True
                                         impact[3] = True
                                         _comet_diag_event('ball_hit', cx, cz)   # TEMP comet diag
-                                        spawn_comet_impact(float(cx), float(current_y), float(cz), COMET_VISUAL_SCALE)
-                                        spawn_comet_smoke(float(cx), float(current_y), float(cz), float(COMET_BLAST_RADIUS))
+                                        if not _burst_shown('comet'):
+                                            spawn_comet_impact(float(cx), float(current_y), float(cz), COMET_VISUAL_SCALE)
+                                            spawn_comet_smoke(float(cx), float(current_y), float(cz), float(COMET_BLAST_RADIUS))
                                         queue_blast_wave(cx, current_y - RENDER_Y_OFFSET, cz, COMET_BLAST_RADIUS,
                                                          MINE_BLAST_PUSH * COMET_BLAST_MULT, MINE_BLAST_LIFT * COMET_BLAST_MULT,
                                                          MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
@@ -36664,8 +36735,9 @@ try:
                         else:
                             impact[3] = True
                             _cd_b0 = int(simulation.num_debris[None])   # TEMP comet diag
-                            spawn_comet_impact(float(cx), float(RENDER_Y_OFFSET + 0.5), float(cz), COMET_VISUAL_SCALE)
-                            spawn_comet_smoke(float(cx), float(RENDER_Y_OFFSET + 0.5), float(cz), float(COMET_BLAST_RADIUS))
+                            if not _burst_shown('comet'):
+                                spawn_comet_impact(float(cx), float(RENDER_Y_OFFSET + 0.5), float(cz), COMET_VISUAL_SCALE)
+                                spawn_comet_smoke(float(cx), float(RENDER_Y_OFFSET + 0.5), float(cz), float(COMET_BLAST_RADIUS))
                             _comet_diag_event('floor', cx, cz, _cd_b0, int(simulation.num_debris[None]))
                             # Mine-style blast (2026-12-20): same forces + snappy wave as a
                             # landmine, radius = the comet explosion's VISUAL reach (~15)
