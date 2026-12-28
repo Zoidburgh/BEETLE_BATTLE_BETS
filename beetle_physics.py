@@ -4057,6 +4057,7 @@ class Beetle:
             self.tipped_free = False
         if _p * _p + _r * _r < 0.0036:   # level again (3.4 deg)
             self.hit_rock = False
+            self.lift_extra = None
             return False
         return _p * self.pitch_velocity + _r * self.roll_velocity < 0.0
 
@@ -24640,14 +24641,39 @@ def _joint_speed(joints, x, y, z):
     return u, v, w, x, y, z
 
 
-def _surface_speed(b, x, y, z):
+def _lift_extra(b):
+    """Shares (0..1) of b's speed east, up, south, nose tilt and side tilt that only Throw Height / Lift Tip made, or None. They are there
+    so that a lift looks like one; the lifter never put that much in. See _driving_in. Over once it is level again."""
+    return getattr(b, 'lift_extra', None) if getattr(b, 'hit_rock', False) else None
+
+
+def _note_lift_extra(b, had, was, extra):
+    """After a hit: b had these shares at the speeds was, and extra is what Throw Height / Lift Tip added now."""
+    now = (b.vx, b.vy, b.vz, b.pitch_velocity, b.roll_velocity)
+    b.lift_extra = tuple(min(1.0, max(0.0, (h * o + e) / v)) if abs(v) > 1e-6 else 0.0
+                         for h, o, e, v in zip(had or (0.0,) * 5, was, extra, now))
+
+
+def _driving_in(m, b, x, y, z, u, dx, dy, dz):
+    """Speed of b's bit at (x, y, z) for a hit on the one that is toward (dx, dy, dz); u = its _speed_in. What Throw Height / Lift Tip
+    added does not drive it into others: a flipped beetle's body kicked the lifter and everyone around up with 4 to 17 times what the
+    lift gave it (user 2026-12-28: 'everyone goes up at once'). Moving away it counts, or the horn would lift it again every step."""
+    if _lift_extra(b) is None:
+        return u
+    w = _speed_in(m, b, x, y, z, True)
+    return w if (w[0] - u[0]) * dx + (w[1] - u[1]) * dy + (w[2] - u[2]) * dz < 0.0 else u
+
+
+def _surface_speed(b, x, y, z, calm=False):
     """How fast the bit of beetle b DRAWN at (x, y, z) moves: (east, up, south, name of the part).
     Walking / sliding + the player's turn + spin + tilting + the horn, claw, tail or aim it belongs to. No speed limits here:
     every rate is already limited where it is set. The turn comes from the input code (turn_input_rate), not from
-    comparing rotations: a respawn or a network correction is not a swing."""
+    comparing rotations: a respawn or a network correction is not a swing. calm: without what _lift_extra says."""
     fall, nose, side = _made_up_speed(b)
+    e = _lift_extra(b) if calm else None
+    ke, ku, ks, kn, kr = (1.0,) * 5 if e is None else (1.0 - q for q in e)
     body = (('y', b.rotation, getattr(b, 'turn_input_rate', 0.0) + b.angular_velocity),
-            ('z', b.pitch, b.pitch_velocity - nose), ('x', b.roll, b.roll_velocity - side))
+            ('z', b.pitch, (b.pitch_velocity - nose) * kn), ('x', b.roll, (b.roll_velocity - side) * kr))
     dx, dy, dz = x - b.x, y - b.y, z - b.z
     u, v, w, lx, ly, lz = _joint_speed(body, dx, dy, dz)
     name, best, pu, pv, pw = 'body', 1e9, 0.0, 0.0, 0.0
@@ -24663,12 +24689,12 @@ def _surface_speed(b, x, y, z):
         for axis, angle, _r in body:
             pu, pv, pw = _turn_about(axis, angle, pu, pv, pw)
     # (its real speed, climbing included: two beetles meeting on a slope close in along the slope)
-    return b.vx + u + pu, b.vy - fall + v + pv, b.vz + w + pw, name, pv, pu, pw   # pu, pv, pw = the horn / tail / aim alone
+    return b.vx * ke + u + pu, (b.vy - fall) * ku + v + pv, b.vz * ks + w + pw, name, pv, pu, pw   # pu, pv, pw = the horn / tail / aim alone
 
 
-def _speed_in(m, b, x, y, z):
+def _speed_in(m, b, x, y, z, calm=False):
     """_surface_speed in the ground frame: (3 speeds, part name, the part's own speed away from the ground)."""
-    q = _surface_speed(b, x, y, z)
+    q = _surface_speed(b, x, y, z, calm)
     return _into(m, *q[:3]) + (q[3], _into(m, q[5], q[4], q[6])[1])
 
 
@@ -25278,6 +25304,7 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
         b, c, s, m = q[0], q[2], q[3], q[16]
         px, py, pz, w, n, r = _hit_answer(q, sgn * jx, sgn * jy, sgn * jz, spin, tip, others)[:6]
         hard = py
+        had, was, plain = _lift_extra(b), (b.vx, b.vy, b.vz, b.pitch_velocity, b.roll_velocity), (px, py, pz)
         if bo > 0.0:                     # Throw Height: the up part of a lift, and its level part the more it goes up (a level push: nothing).
             lx, ly, lz = (px, py, pz) if push is None else _hit_answer(q, *(sgn * p for p in push), spin, tip, others)[:3]
             if ly > 0.0:                 # Only the up part popped them up steeply, and the charging lifter ran in under them
@@ -25306,6 +25333,12 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
         k = 1.0 + (lift_tip - 1.0) * bo
         n, r = n * k, r * k
         _add_tilt(b, m, w, n * c + r * s, r * c - n * s)    # nose / side tilt -> the frame's axes
+        if had is not None or bo > 0.0:
+            more = 1.0 - 1.0 / k if k > 1.0 else 0.0
+            _note_lift_extra(b, had, was, _out_of(m, px - plain[0], py - plain[1], pz - plain[2])
+                             + ((n * c + r * s) * more, (r * c - n * s) * more))
+        else:
+            b.lift_extra = None
         got = math.sqrt(px * px + pz * pz)
         if got > 6.0:                    # a real hit: it slides, and nothing cuts the speed it was given
             old = getattr(b, 'knockback_cap_hit', 0.0) if getattr(b, 'knockback_timer', 0.0) > 0.0 else 0.0
@@ -25786,6 +25819,10 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
         hold = params.get("NEW_HOOK", 1.0) * min(1.0, max(press / 2.0, float(surface[7]) / 0.2, 0.0))
         hold *= min(1.0, max(0.0, (0.9 + ny * up) / 0.3))   # lying on top: no hold, a top edge still catches
     if up != 0.0 and hold > 0.0:
+        if up > 0.0:
+            u2 = _driving_in(m, b2, cx, cy, cz, u2, 0.0, 1.0, 0.0)
+        else:
+            u1 = _driving_in(m, b1, cx, cy, cz, u1, 0.0, 1.0, 0.0)
         rise = (u2[1] - u1[1]) * up
         if rise > 0.0:
             jy = up * hold * rise / give(0.0, up, 0.0)
@@ -25807,6 +25844,8 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     dirs = [(nx, ny, nz)] + ([_into(m, *(float(q) for q in way[0]))] if way is not None else [])
     for nx, ny, nz in dirs:
         u1, u2 = _speed_in(m, b1, cx, cy, cz), _speed_in(m, b2, cx, cy, cz)
+        u1 = _driving_in(m, b1, cx, cy, cz, u1, -nx, -ny, -nz)
+        u2 = _driving_in(m, b2, cx, cy, cz, u2, nx, ny, nz)
         rx, ry, rz = u1[0] - u2[0], u1[1] - u2[1], u1[2] - u2[2]
         closing = -(rx * nx + ry * ny + rz * nz)
         own1 = max(0.0, -(u1[0] * nx + u1[1] * ny + u1[2] * nz))
