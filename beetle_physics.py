@@ -3051,7 +3051,7 @@ TORNADO_TIP_SHARE = 0.55          # with HAZARD_TIP on: the tip always points ou
 TORNADO_SPIN_FORCE = 85.0         # Tangential swirl push on beetles (was 120 — suction tightened orbits, old value spun too fast)
 TORNADO_YAW_STRENGTH = 8.0        # Yaw spin (rotation) applied to beetles (was 12)
 # New rule (HIT / BALL SYSTEM 1), instead of the forces above: how fast the air moves in the funnel
-TORNADO_AIR = (110.0, 120.0, 60.0, 17.0, 26.0)  # round and round / inward down low / up at the ground / up from 10 high on (slower = a longer ride = more turns) / outward at the top (the throw)
+TORNADO_AIR = (110.0, 120.0, 60.0, 17.0, 20.0)  # round and round / inward down low / up at the ground / up from 10 high on (slower = a longer ride = more turns) / outward at the top (the throw)
 TORNADO_GRIP = 20.0               # how fast it takes a rhino along (like AIR_GRIP): slow air with a firm grip = everyone rides it alike
 TORNADO_TOP = 22.0                # height where the air stops sucking in and starts blowing out: that throws them out
 TORNADO_SPIN_SPEED = 8.0          # Visual particle spin (rad/s)
@@ -25543,7 +25543,7 @@ def tornado_air(x0, z0, dt, params):
         k = 1.0 / np.maximum(d, TORNADO_RADIUS)                               # (0 in the middle, full speed at the edge)
         high = np.clip((p[:, 1] - foot - TORNADO_TOP) / 5.0 + 0.5, 0.0, 1.0)         # 0 down low .. 1 over the top (a short way: one kick, no long drift out)
         out = throw * high / np.maximum(d, 3.0) - suck * (1.0 - high) * k     # (blows out from the very middle: nobody hangs up there)
-        turn = whirl * (1.0 - 0.9 * high)                                     # (a tenth as fast at the top: it throws them too)
+        turn = whirl * (1.0 - 0.75 * high)                                    # (a quarter as fast at the top: it throws them too)
         up = (grab + (rise - grab) * np.clip((p[:, 1] - foot) / 10.0, 0.0, 1.0)) * np.clip((TORNADO_TOP + 14.0 + foot - p[:, 1]) / 10.0, 0.0, 1.0)
         return (np.stack((dx * out - dz * turn * k, up, dz * out + dx * turn * k), axis=1),
                 np.clip((TORNADO_RADIUS + 4.0 - d) / 8.0, 0.0, 1.0))

@@ -70,6 +70,7 @@ Geyser "pretty good", bomb with ball fine for now (maybe tune later).
 - "50% more power" -> throw 40 -> 72 (they leave about 40-50% faster; the number alone +50% gave +30%).
 - "Throwing me too far" -> throw 72 -> 52 (between 40 = not powerful enough and 72 = too far).
 - "50% weaker" -> throw 52 -> 26 and whirl a tenth at the top (was a quarter): rhino leaves at 45 -> 23, lands 49 -> 36 away.
+- "Cut too much spin at the top" -> whirl a quarter at the top again, throw 26 -> 20 so they land as far as before: turns 68 -> 108 deg up there (rhino), leaves at 23 -> 28. A tighter whirl at the top did not help.
 - Comet sweet spot (between legs and floor): any touch, even a toe, gave the full burst (36-41 far), 2 voxels beside it 14-25. Now the burst counts the distance to every outer voxel: direct typical 16, at most 27.
 - Comet on the back felt like a mine under you: its burst used the mine rule (always up). Now it pushes every outer voxel away from the comet (`COMET_BURST`), from where the comet really is (the reported spot was a corner of the 7 wide box, up to 3 too deep). Floor hits unchanged.
   Open: a standing beetle hit dead center on the back barely reacts (the floor takes all of a push straight down, legs do not spring).
