@@ -21801,15 +21801,10 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
     same speed, same reach. Behind it fire fills the ball, embers fly on and two layers of smoke drift out and fade. Nothing goes through
     the floor: right at it the lower half goes up instead, higher up it stops there (no floor below: floor_y far down). times: how many
     times 250 sparks. tidy = 1 (the bomb): clean layers one after the other, a double shell, fire in three steps from yellow to red, even
-    smoke, no loose embers, 400 more sparks in the two shells, brighter and bigger. (Each spark with its own reach, life and color looked messy at that size, user 2026-12-28)"""
+    smoke, no loose embers. (Each spark with its own reach, life and color looked messy at that size, user 2026-12-28)"""
     loose = 1.0 - 0.8 * ti.cast(tidy, ti.f32)                   # how far each spark strays from the middle of its layer
-    for one in range(250 * times + 400 * tidy):
+    for one in range(250 * times):
         i = one % 250
-        more = one - 250 * times                                # 0 and up: the bomb's extra sparks, 240 in the first shell, 160 in the second
-        if more >= 0:
-            i = 0
-            if more >= 240:
-                i = 156
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1
@@ -21836,14 +21831,7 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
                 n, j = 60, i - 96
                 far = reach * (0.5 + (0.5 + (ti.random() - 0.5) * loose) * 0.5)
                 life = 0.2 + (0.5 + (ti.random() - 0.5) * loose) * 0.2
-            total = n * times
             j = j * times + one // 250
-            if more >= 0:
-                j = total + more % 240
-            if i < 96:
-                total += 240 * tidy
-            elif 156 <= i < 190:
-                total += 160 * tidy
             step = j % 3
             if tidy == 1 and 96 <= i < 156:                     # fire: the inner step burns longest
                 far = reach * (0.94 - 0.13 * ti.cast(step, ti.f32))
@@ -21857,7 +21845,7 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
             elif tidy == 1 and 156 <= i < 190:                  # the second shell, close behind the first
                 far = reach * 0.93
                 life = far / wave * 1.25
-            dy = 1.0 - (2.0 * ti.cast(j, ti.f32) + 1.0) / ti.cast(total, ti.f32)
+            dy = 1.0 - (2.0 * ti.cast(j, ti.f32) + 1.0) / ti.cast(n * times, ti.f32)
             flat = ti.sqrt(ti.max(0.0, 1.0 - dy * dy))
             ang = ti.cast(j, ti.f32) * 2.39996 + turn
             high = cy - floor_y
@@ -21892,15 +21880,9 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
             elif tidy == 1 and 96 <= i < 156:                   # red outside, yellow inside
                 col = ti.math.vec3(r, g * (0.5 + 0.6 * ti.cast(step, ti.f32)), b) * bright
                 size = 0.4
-                if step == 0:                                   # the outer fire
-                    col *= 1.5
-                    size = 0.5
             elif tidy == 1 and i < 96:
-                col = (ti.math.vec3(0.65, 0.65, 0.65) + ti.math.vec3(r, g, b) * 0.35) * 1.6      # white hot, all of it (over 1: the light on it is dimmer)
-                size = 0.6                                      # (drawn at half of it and less: it shrinks in its last 0.4 s)
-            elif tidy == 1 and i < 190:                         # the second shell
-                col *= 1.6
-                size = 0.55
+                col = ti.math.vec3(0.65, 0.65, 0.65) + ti.math.vec3(r, g, b) * 0.35      # white hot, all of it
+                size = 0.44
             elif i < 96 and i % 2 == 0:
                 col = ti.math.vec3(0.6, 0.6, 0.6) + ti.math.vec3(r, g, b) * 0.4      # white hot
             simulation.debris_material[idx] = col
