@@ -6628,7 +6628,7 @@ def spawn_mine():
     global bomb_landing_spots, _mine_next_id
     if bomb_landing_spots is None:
         bomb_landing_spots = _build_bomb_landing_spots()
-    _mspots = _spots_on_remaining_floor(bomb_landing_spots)
+    _mspots = _mine_spots(_spots_on_remaining_floor(bomb_landing_spots))
     if not _mspots:
         return
     for _try in range(25):
@@ -6673,7 +6673,7 @@ def spawn_mine_chain(n):
     global bomb_landing_spots, _mine_next_id, _mine_next_chain
     if bomb_landing_spots is None:
         bomb_landing_spots = _build_bomb_landing_spots()
-    _sp = _spots_on_remaining_floor(bomb_landing_spots)
+    _sp = _mine_spots(_spots_on_remaining_floor(bomb_landing_spots))
     if not _sp:
         return
     P = np.asarray(_sp, dtype=np.float32)
@@ -6770,7 +6770,7 @@ def _mine_fuse_fx(_m):
         _n = _mine_by_id(_lid)
         if _n is None or _n.get('dead') or _n is _m:
             continue
-        rows.append((_m['x'], float(_m['gy']) + 1.5, _m['z'], _n['x'], _n['z'], MINE_CHAIN_DELAY))
+        rows.append((_m['x'], float(_m['gy']) + 1.5, _m['z'], _n['x'], _n['z'], MINE_CHAIN_DELAY, float(_n['gy']) + 1.5))
     if rows:
         spawn_fuse_fx_batch(np.asarray(rows, dtype=np.float32), len(rows), 1)
 
@@ -7265,7 +7265,7 @@ def detonate_mine(_m):
     _my_render = float(_m['gy'])
     spawn_bomb_blast(_m['x'], _my_render, _m['z'], MINE_BLAST_RADIUS)
     spawn_spray_explosion(_m['x'], _my_render + 1.0, _m['z'], 1.0, 0.45, 0.1, 1.0)
-    queue_blast_wave(_m['x'], 0.5, _m['z'], MINE_BLAST_RADIUS,   # wave, like the bomb (snappy)
+    queue_blast_wave(_m['x'], _my_render - RENDER_Y_OFFSET - 0.5, _m['z'], MINE_BLAST_RADIUS,   # wave, like the bomb (snappy)
                      MINE_BLAST_PUSH, MINE_BLAST_LIFT, MINE_BLAST_POP,
                      MINE_BLAST_TIP, MINE_SHOVE_FORCE, wave_time=MINE_WAVE_TIME)
     # Chain: arm a short fuse on other live mines inside the blast radius.
@@ -7313,6 +7313,17 @@ def _build_bomb_landing_spots():
             for _i, _k in zip(_ii, _kk)]
 
 
+def _mine_spots(spots):
+    """Where a mine can lie: not on a steep side (it is flat, half of it would be in the ground), unless there is nothing else."""
+    if not TERRAIN_ON or not spots:
+        return spots
+    p = np.asarray(spots, dtype=np.float32)
+    i, k = (p[:, 0] + 64.0).astype(int), (p[:, 1] + 64.0).astype(int)
+    around = np.stack([floor_height_np[i + a, k + b] for a in (-1, 0, 1) for b in (-1, 0, 1)])
+    flat = around.max(axis=0) - around.min(axis=0) <= 2.0      # (across the 3 cells it covers)
+    return [s for s, f in zip(spots, flat) if f] or spots
+
+
 def _spots_on_remaining_floor(spots):
     """Landing spots minus any cell the shrinking edge has removed (with the
     bomb/mine footprint margin of 4 — same probes the spot list was built with)."""
@@ -7353,7 +7364,6 @@ def begin_bomb_portal():
         _pr = min(_pr, simulation.HAZARD_REACH_LIVE + 10.0)
     bomb_portal_x = math.cos(_a) * _pr
     bomb_portal_z = math.sin(_a) * _pr
-    bomb_portal_y = BOMB_PORTAL_HEIGHT
     # Landing spot from the arena's precomputed valid-cell list (guaranteed
     # floor under the bomb's whole footprint on ANY board shape)
     if bomb_landing_spots is None:
@@ -7366,6 +7376,9 @@ def begin_bomb_portal():
         _tz += random.uniform(-0.5, 0.5)
     else:
         _tx, _tz = 0.0, 0.0  # Degenerate arena: aim center
+    # as high above the ground as on a flat board: above what is around the ring and above where the bomb lands
+    _tg = _spawn_ground(_tx, _tz)
+    bomb_portal_y = BOMB_PORTAL_HEIGHT + max(_tg, _ground_top_near(bomb_portal_x, bomb_portal_z, 10))
     # Solve the lob from portal center to target (~44 u/s, vy lands at rest height)
     g_eff = _ball_gravity(bomb_ball, physics_params)
     _ddx = _tx - bomb_portal_x
@@ -7377,7 +7390,7 @@ def begin_bomb_portal():
     # sagging through the ring's lower rim
     # (BOMB_LAUNCH_VY was made for 1.8 x gravity: with less the same arc needs less speed)
     bomb_portal_vy = BOMB_LAUNCH_VY * math.sqrt(g_eff / (physics_params["GRAVITY"] * physics_params["BALL_GRAVITY_MULTIPLIER"]))
-    _drop = bomb_portal_y - _bomb_radius()  # net fall from portal to rest
+    _drop = bomb_portal_y - _tg - _bomb_radius()  # net fall from portal to rest
     _T = (bomb_portal_vy + math.sqrt(bomb_portal_vy * bomb_portal_vy + 2.0 * g_eff * _drop)) / g_eff
     bomb_portal_vx = _ddx / _T
     bomb_portal_vz = _ddz / _T
@@ -9735,6 +9748,16 @@ def _spawn_ground(x, z):
         return 0.0
     g = terrain_sample(x, z)
     return float(g) if g > -100.0 else 0.0
+
+
+def _ground_top_near(x, z, r):
+    """Highest ground within r of a spot (0 on flat boards and where there is none)."""
+    if not TERRAIN_ON:
+        return 0.0
+    i, k = int(x + 64.0), int(z + 64.0)
+    h = floor_height_np[max(0, i - r):max(0, i + r + 1), max(0, k - r):max(0, k + r + 1)]
+    h = h[h > -500.0]
+    return float(h.max()) if h.size else 0.0
 
 
 def _dust_ground(x, z):
@@ -21263,12 +21286,12 @@ def clear_ufo_beam_bounded(target_x: ti.f32, target_z: ti.f32, ufo_y: ti.f32):
                         simulation.voxel_type[gx, dy, gz] = simulation.EMPTY
 
 @ti.kernel
-def render_ufo_beam(beam_x: ti.f32, ufo_y: ti.f32, beam_z: ti.f32,
+def render_ufo_beam(beam_x: ti.f32, ufo_y: ti.f32, beam_z: ti.f32, ground: ti.f32,
                     head_progress: ti.f32, tail_progress: ti.f32,
                     spiral_phase: ti.f32):
     """Render traveling laser beam from UFO down to ground with spiral effect.
     head_progress/tail_progress: 0=at UFO, 1=at ground. Head leads, tail follows."""
-    beam_height = ufo_y  # Total height in voxels
+    beam_height = ufo_y - ground  # Total height in voxels, down to the ground under it
     num_points = int(beam_height * 1.5)
     cx = beam_x + simulation.n_grid / 2.0
     cz = beam_z + simulation.n_grid / 2.0
@@ -21391,7 +21414,7 @@ def spawn_ufo_telegraph(target_x: ti.f32, target_z: ti.f32, phase: ti.f32):
             r = ring_radius * (0.8 + 0.4 * ti.random())
             spawn_x = target_x + ti.cos(angle) * r
             spawn_z = target_z + ti.sin(angle) * r
-            spawn_y = floor_y + ti.random() * 1.0
+            spawn_y = _dust_floor(spawn_x, spawn_z, floor_y) + ti.random() * 1.0
             simulation.debris_pos[idx] = ti.math.vec3(spawn_x, spawn_y, spawn_z)
             vx = -ti.cos(angle) * 3.0 + (ti.random() - 0.5) * 2.0
             vz = -ti.sin(angle) * 3.0 + (ti.random() - 0.5) * 2.0
@@ -21418,7 +21441,7 @@ def spawn_ufo_beam_impact(target_x: ti.f32, target_z: ti.f32, phase: ti.f32):
             r = ring_radius * (0.8 + 0.4 * ti.random())
             spawn_x = target_x + ti.cos(angle) * r
             spawn_z = target_z + ti.sin(angle) * r
-            spawn_y = floor_y + ti.random() * 2.0
+            spawn_y = _dust_floor(spawn_x, spawn_z, floor_y) + ti.random() * 2.0
             simulation.debris_pos[idx] = ti.math.vec3(spawn_x, spawn_y, spawn_z)
             vx = -ti.cos(angle) * 5.0 + (ti.random() - 0.5) * 3.0
             vz = -ti.sin(angle) * 5.0 + (ti.random() - 0.5) * 3.0
@@ -21443,7 +21466,7 @@ def spawn_ufo_beam_sparks(target_x: ti.f32, target_z: ti.f32, time_val: ti.f32):
             speed = 10.0 + ti.random() * 20.0
             spawn_x = target_x + (ti.random() - 0.5) * 3.0
             spawn_z = target_z + (ti.random() - 0.5) * 3.0
-            spawn_y = floor_y + ti.random() * 1.0
+            spawn_y = _dust_floor(spawn_x, spawn_z, floor_y) + ti.random() * 1.0
             simulation.debris_pos[idx] = ti.math.vec3(spawn_x, spawn_y, spawn_z)
             vx = ti.cos(angle) * speed
             vz = ti.sin(angle) * speed
@@ -21476,7 +21499,7 @@ def _comet_telegraph_fx(spot_x, spot_z, radius, phase):
             r = radius * (0.8 + 0.4 * ti.random())
             px = spot_x + ti.cos(angle) * r
             pz = spot_z + ti.sin(angle) * r
-            spawn_y = floor_y + ti.random() * 0.8
+            spawn_y = _dust_floor(px, pz, floor_y) + ti.random() * 0.8
             simulation.debris_pos[idx] = ti.math.vec3(px, spawn_y, pz)
             vx = (ti.random() - 0.5) * 1.5
             vz = (ti.random() - 0.5) * 1.5
@@ -21839,7 +21862,7 @@ def spawn_geyser_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i3
 @ti.kernel
 def spawn_fuse_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32, mode: ti.i32):
     """CHAIN MINE fuse visuals, one launch for all links. rows: (x0, y, z0,
-    x1, z1, life). mode 0 = dotted fuse line (dim amber dots that sit still
+    x1, z1, life, y at the far end). mode 0 = dotted fuse line (dim amber dots that sit still
     for `life`); mode 1 = SPARK (bright head + 2 trailing sparks) travelling
     x0->x1 in exactly `life` seconds (= the chain delay: arrives as the next
     mine goes off)."""
@@ -21850,6 +21873,7 @@ def spawn_fuse_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32,
         x1 = rows[r, 3]
         z1 = rows[r, 4]
         life = rows[r, 5]
+        y1 = rows[r, 6]
         cnt = 7 if mode == 0 else 3
         for k in range(cnt):
             idx = ti.atomic_add(simulation.num_debris[None], 1)
@@ -21860,7 +21884,9 @@ def spawn_fuse_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32,
                 simulation.debris_vortex[idx] = 4
                 if mode == 0:
                     t = (ti.cast(k, ti.f32) + 0.5) / 7.0
-                    simulation.debris_pos[idx] = ti.math.vec3(x0 + (x1 - x0) * t, y, z0 + (z1 - z0) * t)
+                    fx = x0 + (x1 - x0) * t
+                    fz = z0 + (z1 - z0) * t
+                    simulation.debris_pos[idx] = ti.math.vec3(fx, _dust_floor(fx, fz, y - 0.4) + 0.4, fz)
                     simulation.debris_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
                     simulation.debris_material[idx] = ti.math.vec3(0.85, 0.45, 0.08)
                     simulation.debris_radius[idx] = 0.16
@@ -21868,12 +21894,12 @@ def spawn_fuse_fx_batch(rows: ti.types.ndarray(dtype=ti.f32, ndim=2), n: ti.i32,
                 else:
                     lag = ti.cast(k, ti.f32) * 0.025         # head, then two trailing sparks
                     simulation.debris_pos[idx] = ti.math.vec3(x0, y, z0)
-                    simulation.debris_vel[idx] = ti.math.vec3((x1 - x0) / life, 0.0, (z1 - z0) / life)
+                    simulation.debris_vel[idx] = ti.math.vec3((x1 - x0) / life, (y1 - y) / life, (z1 - z0) / life)
                     simulation.debris_material[idx] = ti.math.vec3(1.0, 0.85 - 0.2 * ti.cast(k, ti.f32), 0.35)
                     simulation.debris_radius[idx] = 0.32 - 0.07 * ti.cast(k, ti.f32)
                     simulation.debris_lifetime[idx] = ti.max(0.02, life - lag)
                     # trailing sparks start a beat later -> place them behind the head
-                    simulation.debris_pos[idx] = ti.math.vec3(x0 - (x1 - x0) * lag / life, y, z0 - (z1 - z0) * lag / life)
+                    simulation.debris_pos[idx] = ti.math.vec3(x0 - (x1 - x0) * lag / life, y - (y1 - y) * lag / life, z0 - (z1 - z0) * lag / life)
 
 
 @ti.kernel
@@ -31886,7 +31912,7 @@ lowest_point_batch(0, [0.0] * 16, [0.0] * 8, [0] * 4, 0, 0)
 clear_ufo_bounded(0.0, -100.0, 0.0)
 place_ufo_kernel(0.0, -100.0, 0.0, 0.0)
 clear_ufo_beam_bounded(0.0, 0.0, 30.0)
-render_ufo_beam(0.0, 30.0, 0.0, 1.0, 0.0, 0.0)
+render_ufo_beam(0.0, 30.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 check_ufo_beam_collision(0.0, 0.0, 30.0)
 clear_ufo_beam_bounded(0.0, 0.0, 30.0)  # Clean up beam voxels (arena floor clear no longer wipes full grid)
 spawn_ufo_telegraph(0.0, -100.0, 0.0)
@@ -31918,8 +31944,8 @@ spawn_comet_smoke(0.0, -100.0, 0.0, 18.0)   # warmup
 spawn_burst(0.0, -100.0, 0.0, -1000.0, 20.0, 200.0, 0.0, 1.0, 0.5, 0.1, 1, 0, 0.0)   # warmup
 spawn_smoke_swirl(0.0, -100.0, 0.0, 5.0, 1.5, 0.0, 0.1)   # warmup
 stir_smoke(0.0, 0.0, -100.0, 1.0, 0.0)   # warmup
-spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 0)   # warmup: fuse dots
-spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2]], dtype=np.float32), 1, 1)   # warmup: fuse spark
+spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2, -100.0]], dtype=np.float32), 1, 0)   # warmup: fuse dots
+spawn_fuse_fx_batch(np.array([[0.0, -100.0, 0.0, 1.0, 0.0, 0.2, -100.0]], dtype=np.float32), 1, 1)   # warmup: fuse spark
 simulation.chain_mine_mask[0, 0] = 0   # warmup: first Python write to the chain-mine mask
 geyser_column_scan(0.0, 0.0, 5.0, 0, 1)   # warmup: geyser column scan
 _ = geyser_scan_out.to_numpy()
@@ -36572,13 +36598,14 @@ try:
             # AND stays live through the retraction while the sinking beam top is still
             # above beetle height — the old 0.6 cutoff left the visible retracting beam
             # a harmless ghost for its last 0.4s)
+            _beam_g = _spawn_ground(ufo_x, ufo_z)     # the ground it shoots at (0 on flat boards)
             if (current_phase == 2 and ufo_abduct_state == 0
                     and (phase_progress < 0.6
-                         or UFO_ALTITUDE * (1.0 - min(1.0, (phase_progress - 0.6) * 2.5)) > 5.0)):
+                         or (UFO_ALTITUDE - _beam_g) * (1.0 - min(1.0, (phase_progress - 0.6) * 2.5)) > 5.0)):
                 # Beam head Y matches visual: races down from UFO_ALTITUDE to floor
                 # head_prog = min(1.0, phase_progress * 2.5) — reaches floor at 40%
                 head_prog = min(1.0, phase_progress * 2.5)
-                beam_head_y = UFO_ALTITUDE * (1.0 - head_prog)  # Y above floor the beam has reached
+                beam_head_y = _beam_g + (UFO_ALTITUDE - _beam_g) * (1.0 - head_prog)  # Y the beam has reached
                 # Only check voxels from beam head down to floor (not above beam head)
                 # (old rule only. The new one looks for itself, at where they are now: these are the voxels of the last picture)
                 if not _new_hits_on():
@@ -36881,15 +36908,16 @@ try:
                         land_x, land_z = comet_landing_spots[spot_idx]
                         hvx, hvz = comet_horiz_vels[spot_idx]
                         floor_y = RENDER_Y_OFFSET + 0.5
-                        spawn_y = floor_y + COMET_SPAWN_HEIGHT
+                        _lg = _spawn_ground(land_x, land_z)     # it falls to the ground THERE (0 on flat boards)
+                        spawn_y = floor_y + _lg + COMET_SPAWN_HEIGHT
                         fall_time = COMET_SPAWN_HEIGHT / COMET_FALL_SPEED
                         # Offset spawn so comet arrives at landing spot
                         spawn_x = land_x - hvx * fall_time
                         spawn_z = land_z - hvz * fall_time
                         spawn_comet_body(float(spawn_x), float(spawn_y), float(spawn_z),
                                          float(hvx), float(-COMET_FALL_SPEED), float(hvz))
-                        # Track current position + velocities: [cur_x, cur_z, time_left, hit, vx, vz]
-                        comet_impacts.append([spawn_x, spawn_z, fall_time, False, hvx, hvz])
+                        # Track current position + velocities: [cur_x, cur_z, time_left, hit, vx, vz, ground it falls to]
+                        comet_impacts.append([spawn_x, spawn_z, fall_time, False, hvx, hvz, _lg])
 
             # Update falling comets — runs during rain AND cooldown so comets
             # spawned late in the rain phase still reach the floor and explode
@@ -36905,11 +36933,16 @@ try:
                     impact[2] -= PHYSICS_TIMESTEP
                     impact[0] += impact[4] * PHYSICS_TIMESTEP
                     impact[1] += impact[5] * PHYSICS_TIMESTEP
+                    if TERRAIN_ON and impact[2] > 0:
+                        # it comes in at a slant: rising ground can be in the way before the spot it aims at
+                        _hg = float(terrain_sample(impact[0], impact[1]))
+                        if _hg > -500.0 and impact[6] + impact[2] * COMET_FALL_SPEED <= _hg:
+                            impact[6], impact[2] = _hg, 0.0
                     if impact[2] > 0 and len(_cc_row_of) < MAX_COMET_CHECKS:
                         _ri = len(_cc_row_of)
                         _cc_row_of[_ci] = _ri
                         _comet_batch_np[_ri, 0] = impact[0]
-                        _comet_batch_np[_ri, 1] = (RENDER_Y_OFFSET + 0.5) + impact[2] * COMET_FALL_SPEED
+                        _comet_batch_np[_ri, 1] = (RENDER_Y_OFFSET + 0.5) + impact[6] + impact[2] * COMET_FALL_SPEED
                         _comet_batch_np[_ri, 2] = impact[1]
                         _comet_batch_np[_ri, 3] = impact[4]
                         _comet_batch_np[_ri, 4] = -COMET_FALL_SPEED
@@ -36929,7 +36962,7 @@ try:
                     if impact[3]:
                         continue
                     hvx, hvz = impact[4], impact[5]
-                    current_y = (RENDER_Y_OFFSET + 0.5) + impact[2] * COMET_FALL_SPEED
+                    current_y = (RENDER_Y_OFFSET + 0.5) + impact[6] + impact[2] * COMET_FALL_SPEED
                     cx, cz = impact[0], impact[1]
 
                     # Check direct beetle hit — voxel-perfect collision (like UFO beam)
@@ -37069,7 +37102,7 @@ try:
                         # Still falling — spawn trail at current height
                         # Skip visuals if over any hole and near floor (avoid fake explosion look)
                         over_hole = False
-                        if current_y < RENDER_Y_OFFSET + 5.0:
+                        if current_y < RENDER_Y_OFFSET + impact[6] + 5.0:
                             # Check moving hole hazard
                             if hole_mode and not beetle_ball.active:
                                 hdx = cx - hole_x
@@ -37111,7 +37144,7 @@ try:
                             else:
                                 in_hole = True   # off the grid = no floor (used to count as floor
                                                  # and blast beetles near the edge on big arenas)
-                        if in_hole and len(impact) < 7:   # TEMP comet diag: log once per comet
+                        if in_hole and len(impact) < 8:   # TEMP comet diag: log once per comet
                             impact.append(True)
                             _gx2, _gz2 = int(cx + 64.0), int(cz + 64.0)
                             if hole_mode and not beetle_ball.active and (cx - hole_x) ** 2 + (cz - hole_z) ** 2 < HOLE_RADIUS * HOLE_RADIUS:
@@ -37145,12 +37178,12 @@ try:
                             impact[3] = True
                             _cd_b0 = int(simulation.num_debris[None])   # TEMP comet diag
                             if not _burst_shown('comet'):
-                                spawn_comet_impact(float(cx), float(RENDER_Y_OFFSET + 0.5), float(cz), COMET_VISUAL_SCALE)
-                                spawn_comet_smoke(float(cx), float(RENDER_Y_OFFSET + 0.5), float(cz), float(COMET_BLAST_RADIUS))
+                                spawn_comet_impact(float(cx), float(RENDER_Y_OFFSET + 0.5 + _spawn_ground(cx, cz)), float(cz), COMET_VISUAL_SCALE)
+                                spawn_comet_smoke(float(cx), float(RENDER_Y_OFFSET + 0.5 + _spawn_ground(cx, cz)), float(cz), float(COMET_BLAST_RADIUS))
                             _comet_diag_event('floor', cx, cz, _cd_b0, int(simulation.num_debris[None]))
                             # Mine-style blast (2026-12-20): same forces + snappy wave as a
                             # landmine, radius = the comet explosion's VISUAL reach (~15)
-                            queue_blast_wave(cx, 0.5, cz, COMET_BLAST_RADIUS,
+                            queue_blast_wave(cx, 0.5 + _spawn_ground(cx, cz), cz, COMET_BLAST_RADIUS,
                                              MINE_BLAST_PUSH * COMET_BLAST_MULT, MINE_BLAST_LIFT * COMET_BLAST_MULT,
                                              MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
                                              MINE_SHOVE_FORCE * COMET_BLAST_MULT,
@@ -37346,7 +37379,7 @@ try:
                                     _fn = _mine_by_id(_lid)
                                     if _fn is not None and not _fn.get('dead'):
                                         _frows.append((_fm['x'], float(_fm['gy']) + 0.4, _fm['z'],
-                                                       _fn['x'], _fn['z'], MINE_FUSE_DOT_INTERVAL + 0.08))
+                                                       _fn['x'], _fn['z'], MINE_FUSE_DOT_INTERVAL + 0.08, float(_fn['gy']) + 0.4))
                     if _frows:
                         spawn_fuse_fx_batch(np.asarray(_frows, dtype=np.float32), len(_frows), 0)
             _mine_boom = []
@@ -39691,7 +39724,7 @@ try:
             head_prog = min(1.0, fire_progress * 2.5)  # Head reaches ground at 40% through fire
             tail_prog = max(0.0, (fire_progress - 0.6) * 2.5)  # Tail starts retracting at 60%
             spiral_phase = ufo_time * 15.0  # Fast spinning spiral
-            render_ufo_beam(ufo_render_x, UFO_ALTITUDE, ufo_render_z, head_prog, tail_prog, spiral_phase)
+            render_ufo_beam(ufo_render_x, UFO_ALTITUDE, ufo_render_z, _spawn_ground(ufo_render_x, ufo_render_z), head_prog, tail_prog, spiral_phase)
             ufo_beam_needs_clear = True
         else:
             # After fire phase ends, one final clear already happened above; stop clearing
