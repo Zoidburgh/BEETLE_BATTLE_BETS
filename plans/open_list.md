@@ -101,7 +101,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 
 ## 5. TUNING, the user's big pass (still lots to do)
 Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short instructions, which slider does what, in which order, only the few that matter.
-- [ ] Main ones: Hit Strength (1.1), Throw Height (4.35), Lift Tip (17, was 13.6; user 2026-12-28; both "working well for now": how much a lift tips instead of throws), Bracing (0.85, same day).
+- [ ] Main ones: Hit Strength (0.67, was 1.1; user 2026-12-28, after the air brake was removed), Throw Height (4.35), Lift Tip (17, was 13.6; user 2026-12-28; both "working well for now": how much a lift tips instead of throws), Bracing (0.85, same day).
       User likes turning from hits: leave Turn Slip 0.99 / Bracing 0.85 / Lift Tip 17 / Spin unless they ask.
 - [ ] Per beetle type (weight, speed, horns): user does it, saved in `beetle_tuning.json`. Never overwrite it.
 - [ ] Ball after its rework: Ball Weight, Ball Bounce, Ball Lift.
@@ -128,3 +128,4 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] Speed work: `perf_testing.md`.
 - [ ] Before release: raise `PROTOCOL_VERSION`. Saucer order / spots and comet strips are worked out from the seed in a new way (2026-12-28), an old and a new version together would see different ones.
 - [ ] User 2026-12-28 felt rhino vs rhino sliding more than before; cause not found (hit rule and sliders unchanged since the push), fine for them after the fading slip. If it comes back: compare touches with / without the leg tip fix (`_stamp_row`, 0bf4d3d), a leaning beetle sits one grid row higher.
+- [ ] EDGE SPAZZ (user 2026-12-28, tip_trace.csv slot 0 frames 2115-2295): a rhino lying past its side (100-130 deg) on the edge bobbed up and down about twice a second for ~2 s. Each round: the edge pull drags it down (-20 to -70 in 10 steps, about 5 x gravity), the rim stops it dead (`+rimland`, vy = 0), it counts as standing again and comes up 3-4 voxels while it turns back, then loses the floor again. Not fixed; what lifts it between the rows is not in the trace. Real fix = the edge and the floor agree on one rule for it (decide with the user), not another special case.

@@ -31006,7 +31006,7 @@ physics_params = {
     "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
     "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
-    "NEW_HIT_STRENGTH": 1.1,  # new rule: size of the whole hit, 1 = pure physics
+    "NEW_HIT_STRENGTH": 0.67,  # new rule: size of the whole hit, 1 = pure physics
     "NEW_FOOTING": 0.85,      # new rule: share of your own hit's kickback the ground takes while you stand (0 = none)
     "NEW_SWING_SLOW": 1.0,    # new rule: how much hitting something slows your horn and turn (0 = not at all)
     "NEW_HIT_SPIN": 1.0,      # new rule: how much off-center hits turn
