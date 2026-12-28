@@ -3678,6 +3678,8 @@ class Beetle:
         # === GRAVITY SYSTEM (Phase 1) ===
         # Apply gravity (always on) - use global adjustable gravity
         self.vy -= physics_params["GRAVITY"] * dt
+        if self.airborne_h and self.horn_type != "ball" and _new_hits_on() and not self._carried_by_air():
+            _air_drag(self, _hit_weight(self), dt)
 
         # FLOOR REST CLAMP (root fix, measured via --balltrace): grounded
         # beetles used to FREE-FALL between cache-amortized floor checks
@@ -24951,6 +24953,16 @@ def _on_its_feet(q):
     return q[:12] + (False,) + q[13:]
 
 
+AIR_DRAG = 0.005        # how thick the still air is: something of weight 1 loses this x speed x speed per second. So a normal hit hardly
+                        # notices, a throw that goes too far does (user 2026-12-28)
+
+
+def _air_drag(b, weight, dt):
+    """Flying through still air, any direction alike: the faster, the more it holds back. (Moving air: _air_push does it.)"""
+    k = 1.0 / (1.0 + AIR_DRAG * math.sqrt(b.vx ** 2 + b.vy ** 2 + b.vz ** 2) * dt / weight)
+    b.vx, b.vy, b.vz = b.vx * k, b.vy * k, b.vz * k
+
+
 def _air_push(b, air, dt, params, grip=AIR_GRIP):
     """One step of moving air (or water) on a beetle or a ball. air(points) -> (its speed at each point, how much of it is there 0..1).
     Every outer voxel is taken along by the air AT THAT VOXEL, compared with how fast that voxel itself moves: so nothing gets faster
@@ -24985,6 +24997,7 @@ def _air_push(b, air, dt, params, grip=AIR_GRIP):
     if ball:
         f = rel * (share * k)[:, None]
         jx, jy, jz = (float(q) for q in f.sum(0))
+        b.air_frame = physics_frame
         b.vx, b.vy, b.vz = b.vx + jx / weight, b.vy + jy / weight, b.vz + jz / weight
         _set_ball_spin(b, np.array(_ball_spin(b)) + np.cross(r, f).sum(0) / (0.4 * weight * b.radius ** 2))
         return True
@@ -26212,8 +26225,10 @@ def _bounce_back(closing, bounce, params):
 
 
 def _ball_fly(ball, dt, params):
-    """New ball rule, one step of moving: gravity and its own speed and spin, nothing else. All braking comes from touching."""
+    """New ball rule, one step of moving: gravity, a little drag in the air, its own speed and spin. All other braking comes from touching."""
     ball.vy -= params["GRAVITY"] * dt
+    if not ball.on_ground and physics_frame - getattr(ball, 'air_frame', -100) > 1:
+        _air_drag(ball, 1.0, dt)         # (as much as a rhino, not by its own weight: that would be 3 x as much, like a beach ball)
     speed = math.sqrt(ball.vx ** 2 + ball.vy ** 2 + ball.vz ** 2)
     if speed > BALL_TOP_SPEED:
         k = BALL_TOP_SPEED / speed
