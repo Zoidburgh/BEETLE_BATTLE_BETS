@@ -59,5 +59,6 @@ Geyser "pretty good", bomb with ball fine for now (maybe tune later).
 - Tornado too calm -> `TORNADO_AIR` (45, 22, 60) -> (50, 52, 85). Faster whirl alone made it calmer (threw them out before they turned or rose): suction holds them in, then they rise.
 - Then "less throw, more lift" -> (25, 40, 110, 10), `TORNADO_TOP` 14 -> 16. The outward wind at the top was the suction number turned round; it is now its own 4th number (the throw). Rhino passing over: moved 29-42 -> 15-24, up to 21.5 high every time (was 4-18).
 - Then "more lift, a bit more spin" -> (35, 70, 105, 0), `TORNADO_TOP` 16 -> 20. More rise or swirl alone does not spin them more (out of the top sooner); more suction holds them in. Averages, rhino: height 19.5 -> 24, turned 117 -> 186 deg, moved 17.5 -> 16.7.
+- Then "about 25% more lift" -> (35, 70, 120, 0), `TORNADO_TOP` 20 -> 25. Averages: rhino 24 -> 30 high, hercules 22.5 -> 29; spin and distance about the same.
 - Comet sweet spot (between legs and floor): any touch, even a toe, gave the full burst (36-41 far), 2 voxels beside it 14-25. Now the burst counts the distance to every outer voxel: direct typical 16, at most 27.
 - Laser too weak -> `UFO_LASER_POWER` 0.8 -> 1.6.
