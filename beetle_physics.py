@@ -3805,7 +3805,7 @@ class Beetle:
             ball_spin_retain = physics_params.get("BALL_ANGULAR_FRICTION", 0.98)
             self.pitch_velocity *= ball_spin_retain
             self.roll_velocity *= ball_spin_retain
-        elif (self.on_ground and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))
+        elif (self.on_ground and not self._falls_tipped()
               and not self._hit_rocking() and not _on_a_back(self)):
             # Blend damping only when landing (vy < -1) and tilted — lets restoring slam beetle flat
             # Don't blend when on ground being tipped by hazards (vy >= -1)
@@ -3847,7 +3847,7 @@ class Beetle:
         # Airborne restoring torque - gently pull beetle upright while falling
         # (Lying on another beetle nothing levels it: gravity tips it over the spot it rests on, see _low_end_on_floor)
         if (not self.on_ground and self.horn_type != "ball" and not _on_a_back(self)
-                and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))):
+                and not self._falls_tipped()):
             AIR_RESTORING = physics_params.get("AIR_RESTORING", 35.0)
             self.pitch_velocity -= self.pitch * AIR_RESTORING * dt
             self.roll_velocity -= self.roll * AIR_RESTORING * dt
@@ -3860,7 +3860,7 @@ class Beetle:
         # ground damping kept running mid-fall and pulled the tip back flat.
         # Over the void (no_floor_below) the beetle keeps its rotation.
         if (self.horn_type != "ball" and not _on_a_back(self)
-                and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))):
+                and not self._falls_tipped()):
             # TERRAIN: "level" = the ground's tilt under the beetle (0 on flat)
             _slp = getattr(self, 'slope_pitch', 0.0)
             _slr = getattr(self, 'slope_roll', 0.0)
@@ -3983,7 +3983,7 @@ class Beetle:
         # Different tilt speed caps based on ground contact. Yaw has had a
         # hard 8.0 clamp forever ("prevent jarring 180 spins"); pitch/roll
         # airborne ran at 900 (= uncapped) from Nov 2025 until 2026-07-16
-        if self.on_ground and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False)):
+        if self.on_ground and not self._falls_tipped():
             MAX_TILT_SPEED = physics_params.get("GROUND_TILT_SPEED", 8.0)
         else:
             MAX_TILT_SPEED = physics_params.get("AIRBORNE_TILT_SPEED", 14.0)
@@ -4018,7 +4018,7 @@ class Beetle:
         # spring walks the angle back smoothly. air_gap gate: on_ground is
         # STICKY through launches. Ball exempt (must roll continuously)
         if (self.on_ground and self.air_gap <= 0.5 and self.horn_type != "ball"
-                and not (EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False))):
+                and not self._falls_tipped()):
             ground_tilt_degrees = physics_params.get("GROUND_TILT_ANGLE", 60.0)
             MAX_TILT_ANGLE = math.radians(ground_tilt_degrees)
             if self.pitch > MAX_TILT_ANGLE and self.pitch_velocity > 0.0:
@@ -4061,6 +4061,15 @@ class Beetle:
             dr += math.pi
         self.pitch, self.prev_pitch = self.pitch + dp, self.prev_pitch + dp
         self.roll, self.prev_roll = self.roll + dr, self.prev_roll + dr
+
+    def _falls_tipped(self):
+        """Going down over the void: it keeps its tilt, nothing levels it (EDGE_FALL_KEEP_TILT). Not while moving air carries it
+        (tornado over a hole or past the edge): it hung in there upside down for the whole ride (user 2026-12-29)."""
+        return EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False) and not self._carried_by_air()
+
+    def _carried_by_air(self):
+        """Off the floor and moving air has hold of it (_air_push): it is not tipping over an edge, whatever is under it."""
+        return self.airborne_h and physics_frame - getattr(self, 'air_frame', -100) <= 1
 
     def _hit_rocking(self):
         """After a hit tipped it: True = no leg brake on the tilt this step. Off the floor there
@@ -38668,7 +38677,7 @@ try:
                 # beetles TIPPING over the goal pits - tipping moves too
                 # little horizontally to trigger the amortized floor recheck)
                 b.no_floor_below = floor_y_by_slot[slot] <= -100.0
-                if floor_y_by_slot[slot] <= -100.0:  # No floor support (use cached value)
+                if floor_y_by_slot[slot] <= -100.0 and not b._carried_by_air():  # No floor support (use cached value)
                     bb_tip_immune[None] = 1 if spawn_immunity[slot] > 0 else 0
                     _tpo = np.empty(6, dtype=np.float32)
                     calculate_edge_tipping_kernel(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0],
