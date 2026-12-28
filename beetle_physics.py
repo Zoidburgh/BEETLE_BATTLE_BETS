@@ -3752,8 +3752,7 @@ class Beetle:
 
         # === HORIZONTAL PHYSICS (existing) ===
         # Apply linear friction (skip for ball when airborne to allow proper arc)
-        # Popped up (air_gap past grace): much lighter friction so launch knockback
-        # keeps its momentum (at ground FRICTION 0.88 a launch decayed in ~90ms).
+        # In the air nothing brakes it (user 2026-12-28: same as the ball; it lost 1.5% per step): only what it touches does.
         # NOTE: on_ground is sticky through launches — air_gap is the real signal.
         if self.horn_type == "ball":
             # Ball uses its own rolling friction only when on ground (applied in main loop)
@@ -3762,7 +3761,7 @@ class Beetle:
             if not self.airborne_h:  # hysteretic flag (was bare air_gap <= AIR_GRACE_LIFT)
                 linear_friction = ICE_LINEAR_FRICTION if (on_ice and self.on_ground) else FRICTION
             else:
-                linear_friction = physics_params.get("AIR_FRICTION", 0.985)
+                linear_friction = 1.0
             self.vx *= linear_friction
             self.vz *= linear_friction
             self.air_carry = getattr(self, 'air_carry', 0.0) * linear_friction
@@ -31010,7 +31009,6 @@ physics_params = {
     "SLOPE_MOMENTUM": 1.0,  # TERRAIN arenas: downhill raises / uphill lowers the top speed, small gaps keep the charge (see _slope_momentum_step). 0 = old
     "SLOPE_GRAVITY": 0.5,       # TERRAIN arenas: downhill pull on grounded beetles (x gravity x slope; 0 = old flat feel)
     "SLOPE_BALL_GRAVITY": 1.0,  # TERRAIN arenas: downhill pull on balls
-    "AIR_FRICTION": 0.985,  # Horizontal friction while popped up (vs ground 0.88 — launches keep their momentum)
     # Airborne tumbling physics parameters
     "AIRBORNE_DAMPING": 0.95,  # Angular damping when airborne (0.95 = 5% loss per frame, more tumbling)
     "AIRBORNE_TILT_SPEED": 10.0,  # Max pitch/roll speed when airborne (900=uncapped Nov 2025 → 14 → 10 2026-07-17: at 14 a horn lift pitched the victim 13 deg/frame, 90 deg in ~7 frames — still read as a snap. 10 ≈ 9.5 deg/frame, 90 deg in ~0.16s)
@@ -42980,7 +42978,6 @@ try:
             # (Air Nudge Cap moved to BEETLE TUNING's COMBAT FEEL section)
             physics_params["AIR_GRACE_LIFT"] = window.GUI.slider_float("Air Grace Lift", physics_params["AIR_GRACE_LIFT"], 0.5, 3.0)
             physics_params["AIR_DEAD_LIFT"] = window.GUI.slider_float("Air Dead Lift", physics_params["AIR_DEAD_LIFT"], 1.5, 7.0)
-            physics_params["AIR_FRICTION"] = window.GUI.slider_float("Air Friction", physics_params["AIR_FRICTION"], 0.88, 1.0)
             physics_params["LEG_SPEED_LIMIT"] = window.GUI.slider_float("Leg Speed Limit (60 old)", physics_params.get("LEG_SPEED_LIMIT", 19.0), 12.0, 60.0)
             physics_params["SLOPE_SPEED"] = window.GUI.slider_float("Slope Speed / Hops (0 old)", physics_params.get("SLOPE_SPEED", 1.0), 0.0, 1.0)
             physics_params["REAL_SHAPES"] = float(window.GUI.slider_int("Real Shapes (0 old, 1 feet, 2 all)", int(physics_params.get("REAL_SHAPES", 2.0)), 0, 2))
