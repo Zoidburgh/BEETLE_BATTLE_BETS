@@ -21894,33 +21894,29 @@ def spawn_burst(cx: ti.f32, cy: ti.f32, cz: ti.f32, floor_y: ti.f32, reach: ti.f
 
 @ti.kernel
 def spawn_smoke_swirl(cx: ti.f32, cy: ti.f32, cz: ti.f32, size: ti.f32, down: ti.f32, turn: ti.f32, life: ti.f32):
-    """The smoke left in the middle of the bomb's explosion: ribbons that wind from the top around a ball of radius size, two light and two
-    dark, and the same again around a smaller ball inside. down: how far around they go (half a turn = the whole ball, a quarter = the
-    upper half, on the floor). stir_smoke turns them. The lower ends fade first, the top last."""
+    """The smoke left in the middle of the bomb's explosion: one soft cloud that fills a ball of radius size, a bit thicker and lighter
+    along two wide spiral bands, so you see it turn without seeing lines (user 2026-12-28). down: how far around it goes (half a turn =
+    the whole ball, a quarter = the upper half, on the floor). stir_smoke turns it. The lower part fades first, the top last."""
     for i in range(360):
         idx = ti.atomic_add(simulation.num_debris[None], 1)
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1
             ti.atomic_add(simulation.debris_active_count[None], 1)
-            n, j, r = 30, i, 1.0                                # 4 ribbons of 30 steps, 2 wide
-            if i >= 240:
-                n, j, r = 15, i - 240, 0.5
-            arm = j % 4
-            along = (ti.cast(j // 8, ti.f32) + 0.5) / ti.cast(n, ti.f32)
-            tilt = down * ti.sqrt(along)                        # (more room further down: evenly filled)
-            if down > 1.6:
-                tilt = down * along
-            wide = (ti.cast((j // 4) % 2, ti.f32) - 0.5) * 0.085 / ti.max(0.25, ti.sin(tilt)) / r
-            ang = ti.cast(arm, ti.f32) * 1.5708 + tilt * 1.5 + wide + turn
+            along = (ti.cast(i, ti.f32) + ti.random()) / 360.0    # evenly over the ball from the top down
+            tilt = ti.acos(1.0 - (1.0 - ti.cos(down)) * along)
+            ang = ti.cast(i, ti.f32) * 2.39996 + (ti.random() - 0.5) * 0.6
+            band = 2.0 * (ang - tilt * 1.5)
+            ang += turn - 0.45 * ti.sin(band)                     # a bit closer together in the bands
+            r = (0.05 + 0.95 * ti.random()) ** 0.4                # all the way in, a bit more outside
             simulation.debris_pos[idx] = ti.math.vec3(cx, cy, cz) + size * r * ti.math.vec3(
                 ti.cos(ang) * ti.sin(tilt), ti.cos(tilt), ti.sin(ang) * ti.sin(tilt))
             simulation.debris_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
-            grey = 0.15 + 0.17 * ti.cast(arm % 2, ti.f32)
+            grey = 0.22 + 0.1 * ti.cos(band) + (ti.random() - 0.5) * 0.05
             simulation.debris_material[idx] = ti.math.vec3(grey, grey, grey * 1.05)
-            simulation.debris_radius[idx] = 0.42
+            simulation.debris_radius[idx] = 0.36 + ti.random() * 0.14
             simulation.debris_glow[idx] = 0
             simulation.debris_vortex[idx] = 5
-            simulation.debris_lifetime[idx] = life * (1.0 - 0.3 * along)
+            simulation.debris_lifetime[idx] = life * (1.0 - 0.3 * along) * (0.85 + ti.random() * 0.15)
 
 
 @ti.kernel
