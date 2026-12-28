@@ -24,7 +24,7 @@ B={'tornado':block('# === ARENA TORNADO HAZARD','_hz_now = time.perf_counter(); 
    'ufo':block('# === UFO ABDUCTION','# === ARENA ICE'),'comet':block('# === COMET RAIN HAZARD','# === SUSTAINED SHOVE EFFECTS'),'shove':block('# === SUSTAINED SHOVE EFFECTS',"_hz_now = time.perf_counter(); _physics_timing['hz_comet']")}
 def floorstep(b):   # flat floor, lowest DRAWN voxel (every type)
     low=math.floor(b.y)+N['_posed_voxels'](b)[1][:,1].min(); r=math.floor(b.y)-low; t=max(0.,r-getattr(b,'_fr',r)); b._fr=r; b.air_gap=max(0.,low-.5)
-    if low<.5: b.y+=min(.5-low,1.2+t); b.vy=max(b.vy,0.); b.on_ground=True
+    if low<.5: b.y+=min(.5-low,1.2+t); fell=-b.vy; b.vy=max(b.vy,0.); b.on_ground=True; fell>0. and getattr(b,'slammed',None) and N['_slam_bounce'](b,fell,P)
     if b.airborne_h: b.airborne_h=b.air_gap>.8
     elif b.air_gap>1.2: b.airborne_h=True
 def beetle(t,x,z,r):

@@ -3719,7 +3719,10 @@ class Beetle:
                     or self.y + self.vy * dt <= _row):
                 if _full:
                     self.y = float(_row)
+                _fell = -self.vy
                 self.vy = 0.0
+                if _fell > 0.0 and getattr(self, 'slammed', None):
+                    _slam_bounce(self, _fell, physics_params)
 
         # Apply vertical velocity
         self.y += self.vy * dt
@@ -24833,7 +24836,7 @@ _ball_skin = [(i / d, j / d, k / d) for i in (-1, 0, 1) for j in (-1, 0, 1) for 
 
 BURST_WAVE = 200.0      # an explosion spreads this fast (voxels per second)
 BURST_TOUCH = 6.0       # this near is touching: the full hit (a comet is 7 wide)
-BURST_BOUNCE = 0.5      # how much of a push straight down the floor gives back
+BURST_BOUNCE = 0.75      # how much of a push straight down the floor gives back
 BURST_SLIP = 0.3        # so long (seconds) the feet slip after it, then they grip again: a short sharp kick (a hit in a fight: 0.7)
 
 
@@ -25031,14 +25034,28 @@ def _burst_hit(b, skin, d, spot, power, flight, params):
     if stands:                                                  # its feet hold it back down at the floor: that tips it over (like in _air_push)
         q = q[:8] + ((q[5] - float(skin[:, 1].min() - b.y)) * (1.0 - abs(up)),) + q[9:]      # (from on top it presses, that is no trip)
     _hit_apply(None, _on_its_feet(q), -jx, -jy, -jz, spin, tip, params, boost=(0.0, 0.0))
-    if stands and jy < 0.0:                                     # the feet on the other side come back up: the side that was hit stays down
+    if jy < 0.0:                                                # the feet on the other side come back up: the side that was hit stays down
         (f0, k0), (f1, k1) = _feet(b)[0], _feet(b)[3]
         f, k = max(f0, min(f1, f0 + f1 - q[4])), max(k0, min(k1, k0 + k1 - q[6]))
-        back = -jy * BURST_BOUNCE
-        ex, ey, ez = _out_of(m, f * q[2] - k * q[3], 0.0, f * q[3] + k * q[2])
-        _hit_apply(None, _hit_side(b, weight, b.x + ex, b.y + ey, b.z + ez, 0.0, m), 0.0, -back, 0.0, spin, tip, params, boost=(0.0, 0.0))
+        b.slammed = (-jy, f, k, physics_frame)
+        if stands:
+            _slam_bounce(b, -jy / weight, params)               # (in the air: when it gets down to the floor)
     b.slip_timer = min(getattr(b, 'slip_timer', 0.0), max(slip, BURST_SLIP))
     b.hit_rock = b.tipped_free = True
+
+
+def _slam_bounce(b, fall, params):
+    """b was slammed down by an explosion and is on the floor now, stopped from falling this fast: the floor gives back BURST_BOUNCE of
+    the slam (not of the rest of the fall), at the feet across from where it was hit."""
+    push, f, k, frame = b.slammed
+    b.slammed = None
+    if physics_frame - frame > 60:                              # (it fell off the board then: that is over)
+        return
+    m, weight = _ground_frame(b), _hit_weight(b)
+    c, s = _hit_side(b, weight, b.x, b.y, b.z, 0.0, m)[2:4]
+    ex, ey, ez = _out_of(m, f * c - k * s, 0.0, f * s + k * c)
+    _hit_apply(None, _hit_side(b, weight, b.x + ex, b.y + ey, b.z + ez, 0.0, m), 0.0, -min(push, fall * weight) * BURST_BOUNCE, 0.0,
+               params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), params, boost=(0.0, 0.0))
 
 
 def ufo_laser_hit(b, x, y, z, cycle):
@@ -37656,7 +37673,10 @@ try:
                         # (on a slope: it moves with the ground, see _ground_rise)
                         _grise = _ground_rise(beetles[slot])
                         if beetles[slot].vy < _grise:
+                            _fell = _grise - beetles[slot].vy
                             beetles[slot].vy = _grise
+                            if getattr(beetles[slot], 'slammed', None):
+                                _slam_bounce(beetles[slot], _fell, physics_params)
 
                         beetles[slot].on_ground = True
                     elif lowest_point < floor_surface + 0.5:  # Close to ground
