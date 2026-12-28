@@ -3030,7 +3030,7 @@ DOWNWASH_TIP_STRENGTH = 4500.0    # Torque to tip enemy's near side
 DOWNWASH_LIFT_FORCE = 180.0       # Upward pop so enemy leaves ground (lets tip torque work)
 DOWNWASH_MIN_STRENGTH = 0.7       # Minimum strength so push hits hard from the start
 # New hit system: the cushion of air under a beetle that comes back. It clears the spot, it is not a weapon.
-SPAWN_AIR = (38.0, 15.0)          # how fast it streams away (NOTHING it pushes gets faster than that), how far out
+SPAWN_AIR = (38.0, 15.0, 18.0)    # how fast it streams away (NOTHING it pushes gets faster than that), how far out: at the start, at full strength
 SPAWN_AIR_GRIP = 30.0             # how fast it takes a rhino along (per second; AIR_GRIP is this for the weather)
 SPAWN_AIR_PUFF = (1.3, 0.25)      # the last puff, when the beetle touches down and squeezes it out: so much faster and farther, over after so many seconds
 SPAWN_WIND_LEAD = 1.2             # it starts this long before the beetle is let go (user 2026-12-27)
@@ -25353,6 +25353,13 @@ def _spawn_air_step(slot, dt):
     return SPAWN_AIR_PUFF[0] * w[1] / SPAWN_AIR_PUFF[1]
 
 
+def _spawn_air_reach(slot, strength):
+    """How far out the cushion goes (push and dust): it grows along with its strength, the last puff goes farthest."""
+    if spawn_wind[slot][1] is not None:
+        return SPAWN_AIR[2] * SPAWN_AIR_PUFF[0]
+    return SPAWN_AIR[1] + (SPAWN_AIR[2] - SPAWN_AIR[1]) * min(1.0, strength)
+
+
 def _spawn_air_top(slot):
     """How high the cushion of air under slot's beetle goes: up to where that is or waits."""
     if assembling[slot] or hovering[slot]:
@@ -25360,7 +25367,7 @@ def _spawn_air_top(slot):
     return beetles[slot].y
 
 
-ROTOR_DUST = (7.0, 6.0, 4.5)      # the dust it whips up rolls in a ring: that far from the middle, so wide to each side of that, half as high as it gets
+ROTOR_DUST = (7.0, 6.0, 4.5)      # the dust it whips up at the start (it widens as the push does) rolls in a ring: that far from the middle, so wide to each side of that, half as high as it gets
 ROTOR_DUST_MOVE = (4.0, 1.2, 0.95)  # it rolls over so fast, runs around so fast (radians per second), each bit is gone after so many seconds
 ROTOR_DUST_MANY = 450.0            # so many bits per second at full strength
 ROTOR_DUST_OUT = 0.6               # seconds after touchdown until the last of it has thinned out
@@ -25376,6 +25383,8 @@ def _spawn_air_show(slot, strength, dt):
     middle, wide, high = ROTOR_DUST
     roll, turn, life = ROTOR_DUST_MOVE
     full = min(1.0, strength) if w[1] is None else 1.0
+    grown = (SPAWN_AIR[1] + (SPAWN_AIR[2] - SPAWN_AIR[1]) * full) / SPAWN_AIR[1]
+    middle, wide = middle * grown, wide * grown
     many, drain = ROTOR_DUST_MANY * dt * full, 0.0
     if w[1] is not None:                                     # touched down: it rolls out calmer and calmer and thins out bit by bit
         past = min(1.0, (SPAWN_AIR_PUFF[1] - w[1]) / ROTOR_DUST_OUT)
@@ -25400,9 +25409,7 @@ def _spawn_air_push(slot, strength, dt, params):
     height below the beetle. The beetle itself does not feel it: it falls and steers like any other."""
     me = beetles[slot]
     x0, z0 = downwash_x[slot], downwash_z[slot]
-    fast, reach = SPAWN_AIR
-    if spawn_wind[slot][1] is not None:
-        reach *= SPAWN_AIR_PUFF[0]
+    fast, reach = SPAWN_AIR[0], _spawn_air_reach(slot, strength)
     top = _spawn_air_top(slot)
     for t in _air_targets():
         if t is me or t.is_falling or not _new_rule_for(t, 'spawn'):

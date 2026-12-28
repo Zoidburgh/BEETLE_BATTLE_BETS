@@ -1,9 +1,9 @@
 # CUSHION OF AIR under a beetle that comes back: how far does it move one that stands or walks there, by distance and facing? The nearest it leaves
-# somebody, the farthest it carries anyone. Flat ground. Run from repo root: spawn_air_check.py [beetle ...]   (SPEED=, REACH=, GRIP=, PUFF= to try)
+# somebody, the farthest it carries anyone. Flat ground. Run from repo root: spawn_air_check.py [beetle ...]   (SPEED=, REACH=, FULL=, GRIP=, PUFF= to try)
 import sys,os,textwrap; WHO_=sys.argv[1:] or ['rhino','hercules','spider']; sys.argv=['x','laser']
 exec(open('plans/combat_audit_tools/hazard_check.py',encoding='utf-8').read().split("def run(")[0])
 N['_spawn_ground']=lambda x,z:0.; N['hazard_targets']=lambda:N['beetles'][:]
-E_=os.environ.get; a_=N['SPAWN_AIR']; N['SPAWN_AIR']=(float(E_('SPEED',a_[0])),float(E_('REACH',a_[1]))); N['SPAWN_AIR_GRIP']=float(E_('GRIP',N['SPAWN_AIR_GRIP'])); N['SPAWN_AIR_PUFF']=(float(E_('PUFF',N['SPAWN_AIR_PUFF'][0])),N['SPAWN_AIR_PUFF'][1])
+E_=os.environ.get; a_=N['SPAWN_AIR']; N['SPAWN_AIR']=(float(E_('SPEED',a_[0])),float(E_('REACH',a_[1])),float(E_('FULL',a_[2]))); N['SPAWN_AIR_GRIP']=float(E_('GRIP',N['SPAWN_AIR_GRIP'])); N['SPAWN_AIR_PUFF']=(float(E_('PUFF',N['SPAWN_AIR_PUFF'][0])),N['SPAWN_AIR_PUFF'][1])
 def solo(t,d,f,walk=0.,h=0.,vx=0.,secs=2.5,off=0.):
     """t stands d away facing f; walk: 1 = pushes on forward all the time; h: is in the air at first; -> numbers. The one that comes back is only a falling point here."""
     me=beetle('rhino',0.,0.,0.); me.color=5; v=beetle(t,d,off,f); N['beetles']=[me,v]; N['active_player_count']=2
