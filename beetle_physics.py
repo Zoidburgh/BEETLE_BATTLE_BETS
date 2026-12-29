@@ -24176,52 +24176,20 @@ def spawn_score_burst(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
             # long-lived particles sprayed across half the board)
             simulation.debris_lifetime[idx] = 0.25 + ti.random() * 0.2
 
-# Base leg tip offsets from beetle center (unrotated, in voxel units) for leg_length=6
-# Beetle coordinate system: +X = forward (head), -X = backward (rear)
-# +Z = left side, -Z = right side
-# These get scaled by leg_length / 6.0
-LEG_TIP_OFFSETS_BASE = [
-    (2, 8),   # 0: front_left (forward, left)
-    (2, -8),  # 1: front_right (forward, right)
-    (-3, 11),  # 2: middle_left (center, far left)
-    (-3, -11), # 3: middle_right (center, far right)
-    (-10, 8),  # 4: rear_left (backward, left)
-    (-10, -8), # 5: rear_right (backward, right)
-    (-14, 8),  # 6: rear2_left (scorpion extra back left)
-    (-14, -8), # 7: rear2_right (scorpion extra back right)
-]
 
 # Spider has legs attached further forward with different angles
-# Spider prosoma is compact, legs don't spread out as much
-SPIDER_LEG_TIP_OFFSETS = [
-    (6, 7),    # 0: front_left (prosoma front, forward-left)
-    (6, -7),   # 1: front_right (prosoma front, forward-right)
-    (2, 10),   # 2: middle_left (mid-prosoma, sideways-left)
-    (2, -10),  # 3: middle_right (mid-prosoma, sideways-right)
-    (-6, 9),   # 4: rear_left (pedicel area, backward-left)
-    (-6, -9),  # 5: rear_right (pedicel area, backward-right)
-    (-8, 8),   # 6: rear2_left (back of prosoma, backward-left)
-    (-8, -8),  # 7: rear2_right (back of prosoma, backward-right)
-]
+def foot_on_ground(b, leg_id):
+    """(x, z) of a foot as it is drawn (body tilt and bent legs included), None = no such leg or it is off the ground. For the dust: a
+    fixed list of spots stood here, flat, with left and right swapped (the puff came from the foot in the air)."""
+    f = _leg_joints(b)[0][leg_id]
+    if f is None:
+        return None
+    way = getattr(b, '_leg_way', None)
+    down = way[1][leg_id] if way is not None and TERRAIN_ON else 0.0
+    x, y, z = (_turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll)) @ (f[0], f[1] - down, f[2])).tolist()
+    h = _foot_ground_now(b, b.x + x, b.z + z) if TERRAIN_ON else 0.0
+    return (b.x + x, b.z + z) if h > -500.0 and b.y + y - h < FOOT_TOUCHES else None
 
-def get_leg_tip_world_position(beetle, leg_id, leg_length=8):
-    """Calculate world position of leg tip based on beetle position, rotation, and leg length"""
-    # Use spider-specific offsets for spider
-    if beetle.horn_type == "spider":
-        base_x, base_z = SPIDER_LEG_TIP_OFFSETS[leg_id]
-    else:
-        base_x, base_z = LEG_TIP_OFFSETS_BASE[leg_id]
-    # Softer scaling - sqrt curve so longer legs don't push dust too far
-    # At leg_length=6: scale=1.0, at leg_length=10: scale=1.29 (instead of 1.67)
-    scale = math.sqrt(leg_length / 6.0)
-    local_x = base_x * scale
-    local_z = base_z * scale
-    # Rotate by beetle facing
-    cos_r = math.cos(beetle.rotation)
-    sin_r = math.sin(beetle.rotation)
-    world_x = beetle.x + local_x * cos_r - local_z * sin_r
-    world_z = beetle.z + local_x * sin_r + local_z * cos_r
-    return world_x, world_z
 
 def calculate_horn_damping(beetle, collision_x, collision_y, collision_z, engagement_factor):
     """Calculate separate pitch and yaw damping based on their own rotation directions (Phase 2: Horn Clipping Prevention)"""
@@ -24379,6 +24347,9 @@ def _ground_rise(b):
 LEG_BEND_MOST = 0.75          # how steep a leg can bend down (voxels per voxel it sticks out): more would tear it apart. ~4 voxels at the foot
 LEG_BEND_FOLLOW = 0.25        # share of the way to the ground a foot goes per step: glides over a fold in ~0.1 s
 _leg_joint_cache = {}
+
+
+FOOT_TOUCHES = 2.0            # a foot's middle less than this above the ground = on it (standing it is ~1, it bobs a little)
 
 
 def _leg_joints(b):
@@ -39463,12 +39434,10 @@ try:
                     # Triggers slightly later in cycle for better sync with animation
                     touchdown = sin_prev_leg > -0.2 and sin_leg <= -0.2
                     if touchdown:
-                        tip_x, tip_z = get_leg_tip_world_position(b, leg_id, leg_len)
-                        # Nudge tip forward by velocity to compensate for movement lag
-                        tip_x += b.vx * 0.13
-                        tip_z += b.vz * 0.13
+                        _foot = foot_on_ground(b, leg_id)
                         # Only spawn dust if leg tip is on arena floor (works for all arena modes)
-                        if has_floor_at(tip_x, tip_z):
+                        if _foot is not None and has_floor_at(*_foot):
+                            tip_x, tip_z = _foot
                             # Kick direction: backward when forward, forward when backward
                             dir_x = kick_dir * math.cos(b.rotation)
                             dir_z = kick_dir * math.sin(b.rotation)
@@ -39506,8 +39475,7 @@ try:
                                                     _dgx, _dgz)
 
             # Spinning: spawn dust from back leg on opposite side
-            # Left turn (side=-1): back RIGHT leg (leg 5, and 7 for scorpion)
-            # Right turn (side=1): back LEFT leg (leg 4, and 6 for scorpion)
+            # (even leg numbers are at the beetle's own -z side, odd ones at +z)
             elif b.is_rotating_only:
                 b.spin_dust_timer += frame_dt
                 # TURN RAMP dust: puffs quicken + grow as the pivot powers up
@@ -39518,14 +39486,13 @@ try:
                     side = b.rotation_direction  # -1 = left turn, 1 = right turn
                     if side != 0:
                         # BACK legs on OPPOSITE side of turn
-                        # Left turn -> leg 5 (rear_right), and 7 for scorpion
-                        # Right turn -> leg 4 (rear_left), and 6 for scorpion
-                        back_legs = [5, 7] if side == 1 else [4, 6]
+                        back_legs = [4, 6] if side == 1 else [5, 7]     # the second one only on 8 legs
                         if b.horn_type not in ("scorpion", "spider"):
                             back_legs = back_legs[:1]  # Only first leg for 6-legged beetles
                         for back_leg_id in back_legs:
-                            tip_x, tip_z = get_leg_tip_world_position(b, back_leg_id, leg_len)
-                            if has_floor_at(tip_x, tip_z):
+                            _foot = foot_on_ground(b, back_leg_id)
+                            if _foot is not None and has_floor_at(*_foot):
+                                tip_x, tip_z = _foot
                                 dir_x = tip_x - b.x
                                 dir_z = tip_z - b.z
                                 dir_len = math.sqrt(dir_x**2 + dir_z**2)
@@ -39540,11 +39507,9 @@ try:
                                                     1.0 + _tr_frac * 1.2, _dgx, _dgz)  # low scuffs -> fast tall streaks; contrast IS the ramp language
 
                         # FRONT leg on SAME side of turn
-                        # Left turn -> leg 0 (front_left)
-                        # Right turn -> leg 1 (front_right)
-                        front_leg_id = 0 if side == 1 else 1
-                        tip_x, tip_z = get_leg_tip_world_position(b, front_leg_id, leg_len)
-                        if has_floor_at(tip_x, tip_z):
+                        _foot = foot_on_ground(b, 1 if side == 1 else 0)
+                        if _foot is not None and has_floor_at(*_foot):
+                            tip_x, tip_z = _foot
                             dir_x = tip_x - b.x
                             dir_z = tip_z - b.z
                             dir_len = math.sqrt(dir_x**2 + dir_z**2)
