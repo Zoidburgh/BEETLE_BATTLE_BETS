@@ -26,6 +26,7 @@ Pull along a slope = sin(angle): 10 deg 0.17, 20 deg 0.34, 45 deg 0.71, 53 deg 0
 - Horn leaning on a wall, no key: the nose's weight pushed the body back up to 8 voxels/s; the claws hold that too (`_nose_shove`).
 - Bobbing + drifting at standstill (user 2026-12-29): a nose nothing holds circled round level for ever (now falls straight back), and a resting horn nudged the body along (`_claws_hold`: the nose gives instead). Left: a beetle lying right on the board edge hops as a part goes on / off the board = S2. `claw_still_check.py`.
 - Horn lowered onto a higher slope / the ball bowl rim pushed the beetle away (user 2026-12-29): the horn now grips the wall it leans on (HORN_GRIP, was only for sideways rocking), claws hold the rest. No keys pressed only. `horn_down_check.py`. Left: hercules / atlas right up against 60+ deg walls still give 0.5-2 voxels.
+- Turned a bit, the leaning horn swept down the wall and turned the body, up to 58 deg (user 2026-12-29, "like a wiper"): the claws hold sliding and twisting together with one strength. No keys only. `horn_wiper_check.py`.
 - A foot counts as touching as far down as its leg bends (LEG_BEND_REACH).
 - Flat ground, flat arenas: pull is 0, so exactly as now.
 

@@ -9816,7 +9816,7 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
             break
         hold.add(at)
         _d, jx, jz, jt, jp, jr, wp, wr, jy = rows[at]
-        side = loose * (slides * (jx * jx + jz * jz) + jt * jt / k_turn)
+        side = loose * slides * (jx * jx + jz * jz + jt * jt / k_turn)
         nose = jp * jp * wp + jr * jr * wr
         flat = side + loose * drop * jy * jy
         k = kn = worst / max(1e-6, flat + nose)
@@ -9833,15 +9833,15 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
         mx += loose * slides * k * jx
         mz += loose * slides * k * jz
         my += loose * k * jy * up
-        turn += loose * k * jt / k_turn
+        turn += loose * slides * k * jt / k_turn
     b.x += mx
     b.z += mz
     b.y += sgx * mx + sgz * mz + my * lifts
     b.rotation += turn
     # ...and it takes the speed that drove it in (only that: backing out is always free)
-    b._nose_shove, b._nose_grips = (0.0, 0.0), 0.0
+    b._nose_shove, b._nose_grips, b._nose_twist = (0.0, 0.0), 0.0, 0.0
     if loose:
-        was = (b.vx, b.vz)
+        was = (b.vx, b.vz, b.angular_velocity)
         pressed = {}
         for _ in range(4):
             for n in hold:
@@ -9870,6 +9870,11 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
         if push > 0.0:
             a = min(1.0, max(0.0, (b.vx * sx + b.vz * sz) / (push * push)))
             b._nose_shove = (sx * a, sz * a)
+        st = b.angular_velocity - was[2]                     # (the same for the turn: off to one side it swept down the wall like a wiper)
+        if st != 0.0:
+            b._nose_twist = st * min(1.0, max(0.0, b.angular_velocity / st))
+            b._twist_arm = math.sqrt(k_turn)
+        if push > 0.0 or st != 0.0:
             if pressed:
                 # the horn grips the wall it leans on too (HORN_GRIP): of a wall m steep only (m - grip) / (1 + grip * m) still pushes away
                 n = max(pressed, key=pressed.get)
@@ -24810,22 +24815,29 @@ def _weight_on_slope(b, dt):
     px, pz = -gx * k, -gz * k
     grip = _claw_grip(b)
     lean, b._nose_shove = getattr(b, '_nose_shove', (0.0, 0.0)), (0.0, 0.0)     # (already in its speed)
-    if grip > 0.0 and (px or pz or lean[0] or lean[1]):
+    twist, b._nose_twist = getattr(b, '_nose_twist', 0.0), 0.0
+    if b.turn_input_rate != 0.0 or getattr(b, '_walks', None) is not None:
+        twist = 0.0                                                  # (it turns itself: the wall may turn it too)
+    if grip > 0.0 and (px or pz or lean[0] or lean[1] or twist):
         hx, hz = px, pz                                              # what the claws are asked to hold
         way = getattr(b, '_walks', None)
         if way is None:
             own = getattr(b, '_nose_grips', 0.0)                     # its nose leaning on a wall pushes it back: that is its weight too.
             px, pz = px - lean[0] * own, pz - lean[1] * own          # The horn itself holds part of that, the claws the rest
             hx, hz = px + lean[0], pz + lean[1]
+            b.angular_velocity -= twist * own
+            twist *= 1.0 - own
         else:
             along = px * way[0] + pz * way[1]
             back = 0.0 if along >= 0.0 else min(1.0, max(0.0, 1.0 - 2.0 * (b.vx * way[0] + b.vz * way[1])))   # (it does not get up there: 1)
             hx, hz = px - way[0] * along * (1.0 - back), pz - way[1] * along * (1.0 - back)
-        need = math.hypot(hx, hz) * math.sqrt(1.0 + gx * gx + gz * gz)          # (level -> along the slope)
+        arm = getattr(b, '_twist_arm', 1.0)
+        need = math.hypot(math.hypot(hx, hz) * math.sqrt(1.0 + gx * gx + gz * gz), twist * arm)     # (level -> along the slope; one grip for both)
         if need > 0.0:
             f = min(1.0, grip * physics_params["GRAVITY"] * dt / need)
-            b._claws_hold = way is None and f >= 1.0 and math.hypot(b.vx + px - hx, b.vz + pz - hz) < 0.5     # (it stands still)
             px, pz = px - hx * f, pz - hz * f
+            b.angular_velocity -= twist * f
+            b._claws_hold = way is None and f >= 1.0 and math.hypot(b.vx + px, b.vz + pz, b.angular_velocity * arm) < 0.5     # (it stands still)
     b.vx += px
     b.vz += pz
 
