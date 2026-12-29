@@ -9799,6 +9799,10 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
     rows = [(q[0] - q[4] * dp - q[5] * dr,) + q[1:] for q in rows]
     # THE PUSH: the deepest spot first, again and again (a corner: both sides), until all are out
     loose = 0.0 if _flying(b) else 1.0                    # (in the air only the nose gives: it flies over)
+    # CLAWS THAT HOLD (they held all of it last step, no key pressed: _weight_on_slope): the body stays where it is and the nose gives.
+    # (Shared as always, a nose settling on the ground nudged the body along, 1 voxel/s for ever: user 2026-12-29)
+    slides = 0.0 if getattr(b, '_claws_hold', False) and loose and b.turn_input_rate == 0.0 else 1.0
+    b._claws_hold = False
     mx = my = mz = turn = up_p = up_r = 0.0
     capped = False
     hold = set()
@@ -9812,7 +9816,7 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
             break
         hold.add(at)
         _d, jx, jz, jt, jp, jr, wp, wr, jy = rows[at]
-        side = loose * (jx * jx + jz * jz + jt * jt / k_turn)
+        side = loose * (slides * (jx * jx + jz * jz) + jt * jt / k_turn)
         nose = jp * jp * wp + jr * jr * wr
         flat = side + loose * drop * jy * jy
         k = kn = worst / max(1e-6, flat + nose)
@@ -9822,11 +9826,12 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
             # AS FAR UP AS IT GOES: the nose takes what it has room for, the rest props the body up / holds it back. (All or nothing
             # here, it was held and let go every other step: the turn jerked)
             capped, up, kn = True, 1.0, k * part
+            side, slides = loose * (jx * jx + jz * jz + jt * jt / k_turn), 1.0      # (then the claws give after all)
             k = (worst - kn * nose) / max(1e-6, side + loose * jy * jy)
         up_p += kn * wp * jp
         up_r += kn * wr * jr
-        mx += loose * k * jx
-        mz += loose * k * jz
+        mx += loose * slides * k * jx
+        mz += loose * slides * k * jz
         my += loose * k * jy * up
         turn += loose * k * jt / k_turn
     b.x += mx
@@ -9876,6 +9881,11 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
             stop = max(-HORN_GRIP * pressed[n], min(HORN_GRIP * pressed[n], rock))
             nv_p -= stop * tp
             nv_r -= stop * tr
+        elif size > 0.0:
+            # NOTHING HOLDS THE NOSE: it falls straight back onto the feet, they stand on the ground and take what goes sideways. (Kept, the
+            # nose fell PAST level and went round it for ever: a beetle standing still on a slope bobbed, user 2026-12-29)
+            back = min(0.0, (nv_p * off_p + nv_r * off_r) / size) / max(1e-9, math.hypot(off_p, off_r))
+            nv_p, nv_r = off_p * back, off_r * back
     up = math.hypot(up_p, up_r)
     if _one_rule and up > 0.0 and getattr(b, '_slope_follow_src', 0) == 1:
         # THE GROUND STOPS THE HEAD: what only undoes a hit's tilt ends that part of the hit, it is no rear-up. (Stored in both, it
@@ -24807,6 +24817,7 @@ def _weight_on_slope(b, dt):
         need = math.hypot(hx, hz) * math.sqrt(1.0 + gx * gx + gz * gz)          # (level -> along the slope)
         if need > 0.0:
             f = min(1.0, grip * physics_params["GRAVITY"] * dt / need)
+            b._claws_hold = way is None and f >= 1.0 and math.hypot(b.vx + px - hx, b.vz + pz - hz) < 0.5     # (it stands still)
             px, pz = px - hx * f, pz - hz * f
     b.vx += px
     b.vz += pz

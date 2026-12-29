@@ -24,6 +24,7 @@ Pull along a slope = sin(angle): 10 deg 0.17, 20 deg 0.34, 45 deg 0.71, 53 deg 0
 - Walking up: legs are busy walking, full pull, same speeds as now. When it gets too steep it stops and holds instead of sliding back (if the grip is enough).
 - Crossing a slope: the feet hold against slipping down sideways (user asked about facing 2026-12-29). Walking down, charging: as now.
 - Horn leaning on a wall, no key: the nose's weight pushed the body back up to 8 voxels/s; the claws hold that too (`_nose_shove`).
+- Bobbing + drifting at standstill (user 2026-12-29): a nose nothing holds circled round level for ever (now falls straight back), and a resting horn nudged the body along (`_claws_hold`: the nose gives instead). Left: a beetle lying right on the board edge hops as a part goes on / off the board = S2. `claw_still_check.py`.
 - A foot counts as touching as far down as its leg bends (LEG_BEND_REACH).
 - Flat ground, flat arenas: pull is 0, so exactly as now.
 
