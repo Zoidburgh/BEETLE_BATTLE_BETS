@@ -19078,10 +19078,9 @@ def spawn_victory_confetti(center_x: ti.f32, center_z: ti.f32, spawn_height: ti.
 def spawn_leg_dust_staggered(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
                               dir_x: ti.f32, dir_z: ti.f32, speed: ti.f32,
                               color_r: ti.f32, color_g: ti.f32, color_b: ti.f32,
-                              rand_offset_x: ti.f32, rand_offset_z: ti.f32,
-                              stagger_scale: ti.f32, num_particles: ti.i32,
+                              scale: ti.f32, num_particles: ti.i32,
                               height_mult: ti.f32, slope_x: ti.f32, slope_z: ti.f32):
-    """Spawn staggered dust particles kicked up from leg tip at ~20° angle.
+    """Spawn dust particles kicked up from leg tip at ~20° angle.
     slope_x/z = the ground's rise per unit x/z under the foot (terrain; 0 flat):
     each particle starts ON the slope and its kick follows it (skims the surface)"""
     # 20° angle: tan(20°) ≈ 0.364, so vertical = horizontal * 0.364
@@ -19093,13 +19092,9 @@ def spawn_leg_dust_staggered(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
         if idx < simulation.MAX_DEBRIS:
             simulation.debris_active[idx] = 1  # Mark slot as active (free list pattern)
             ti.atomic_add(simulation.debris_active_count[None], 1)  # Track live count
-            # Stagger particles along kick direction, scaled by leg length
-            # Divide by num_particles so total spread stays constant regardless of particle count
-            stagger = ti.cast(i, ti.f32) * (3.0 / ti.cast(num_particles, ti.f32)) * stagger_scale
-            # Add per-leg randomization (also scaled) + per-particle lateral spread
-            lateral_spread = (ti.random() - 0.5) * 2.0 * stagger_scale  # Side-to-side variance
-            spawn_x = pos_x + dir_x * stagger + rand_offset_x * stagger_scale + (ti.random() - 0.5) * 0.8 * stagger_scale - dir_z * lateral_spread
-            spawn_z = pos_z + dir_z * stagger + rand_offset_z * stagger_scale + (ti.random() - 0.5) * 0.8 * stagger_scale + dir_x * lateral_spread
+            # Right at the leg's tip; the trail comes from the flight alone (it was spread up to 3.5 voxels behind the foot, user 2026-12-29)
+            spawn_x = pos_x + (ti.random() - 0.5) * 0.8 * scale
+            spawn_z = pos_z + (ti.random() - 0.5) * 0.8 * scale
 
             simulation.debris_pos[idx] = ti.math.vec3(
                 spawn_x, pos_y + (spawn_x - pos_x) * slope_x + (spawn_z - pos_z) * slope_z, spawn_z)
@@ -24200,11 +24195,12 @@ def spawn_score_burst(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
 
 # Spider has legs attached further forward with different angles
 def foot_on_ground(b, leg_id):
-    """(x, z) of a foot as it is drawn (body tilt and bent legs included), None = no such leg or it is off the ground. For the dust: a
+    """(x, z) of a leg's tip as it is drawn (body tilt and bent legs included), None = no such leg or it is off the ground. For the dust: a
     fixed list of spots stood here, flat, with left and right swapped (the puff came from the foot in the air)."""
-    f = _leg_joints(b)[0][leg_id]
-    if f is None:
+    ends = _foot_ends(b)[leg_id]
+    if not ends:
         return None
+    f = ends[1]                                                  # (the foot's middle put it 1.5 short of the tip)
     way = getattr(b, '_leg_way', None)
     down = way[1][leg_id] if way is not None and TERRAIN_ON else 0.0
     x, y, z = (_turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll)) @ (f[0], f[1] - down, f[2])).tolist()
@@ -32321,7 +32317,7 @@ expire_buoyant_debris()
 renderer.copy_voxels_to_small(0)  # Warm the particle small-tier copy kernel
 spawn_sandstorm_dust(1.0, 0.0, 1.0, 0.0, 1)
 boot_mark("  P2h downwash/tornado/portal/bomb/mine/sandstorm")
-spawn_leg_dust_staggered(0.0, -100.0, 0.0, 1.0, 0.0, 10.0, 0.45, 0.40, 0.35, 0.0, 0.0, 1.0, 1, 1.0, 0.0, 0.0)
+spawn_leg_dust_staggered(0.0, -100.0, 0.0, 1.0, 0.0, 10.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 0.0, 0.0)
 spawn_spin_dust_puff(0.0, -100.0, 0.0, 1.0, 0.0, 0.45, 0.40, 0.35, 1.0, 1, 1.0, 1.0, 0.0, 0.0)
 # (boot_time_plan.md 2026-12-17: dropped check_floor_collision — replaced by the
 # numpy probe_floor_height, never called — and calculate_beetle_lowest_point,
@@ -39494,9 +39490,6 @@ try:
                             # Kick direction: backward when forward, forward when backward
                             dir_x = kick_dir * math.cos(b.rotation)
                             dir_z = kick_dir * math.sin(b.rotation)
-                            # Per-leg random offset for variety
-                            rand_x = (random.random() - 0.5) * 1.5
-                            rand_z = (random.random() - 0.5) * 1.5
                             # Height scales with ACTUAL speed: ~3.75 at a slow
                             # walk, ~6 at base speed, ~12.7 at full ramp (old
                             # curve was bonus-driven: 1.0 flat until the ramp
@@ -39524,7 +39517,7 @@ try:
                             _dg, _dgx, _dgz = _dust_ground(tip_x, tip_z)
                             _dust_y = RENDER_Y_OFFSET + _dg + 0.15 + _spd_frac * 0.62
                             spawn_leg_dust_staggered(tip_x, _dust_y, tip_z, dir_x, dir_z, _dust_spd,
-                                                    DUST_COLOR[0], DUST_COLOR[1], DUST_COLOR[2], rand_x, rand_z, stagger_scale, dust_count, height_mult,
+                                                    DUST_COLOR[0], DUST_COLOR[1], DUST_COLOR[2], stagger_scale, dust_count, height_mult,
                                                     _dgx, _dgz)
 
             # Spinning: spawn dust from back leg on opposite side
