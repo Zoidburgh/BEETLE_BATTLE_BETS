@@ -21,7 +21,10 @@ def step(b,t,drive,turn):
     if low<.5:
         pen=.5-low
         if '_wall_push' in ns and P.get('WALL_PUSH',1.)>=.5 and hit<=CAP: clear(b,G[t][0]); pen=ns['_wall_push'](b,*b._deep_at,pen,DT)
-        b.y+=min(pen,1.2); b.vy=max(b.vy,gr(b))
+        met=None
+        if '_meets_ground' in ns and P.get('GROUND_HITS',1.)>=.5: (clear(b,G[t][0]) if hit<=CAP or body<=horn else clear(b,G[t][1])); met=ns['_meets_ground'](b,*b._deep_at,min(pen,1.2))
+        b.y+=min(pen,1.2) if met is None else met
+        if met is None: b.vy=max(b.vy,gr(b))
     b.airborne_h=(b.air_gap>.8) if b.airborne_h else b.air_gap>1.2
     return True
 if __name__=='__main__':

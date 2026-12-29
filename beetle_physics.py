@@ -24789,6 +24789,27 @@ def _wall_push(b, x, z, deep, dt):
     return max(0.0, deep - (back * abs(arm) + shove * steep) * dt)
 
 
+def _meets_ground(b, x, z, deep):
+    """A beetle that is NOT walking (falling, thrown, knocked) meets the ground with its part at x, z, deep voxels in it. The ground pushes
+    square to its surface, just enough that it does not go in: what it had along the surface it keeps. Before, only its fall was stopped:
+    a landing on a slope lost everything (47/s down on 40 degrees -> 2/s of slide), and thrown into a wall it rode up at slope x speed
+    without paying for the height (12/s: 3.1 voxels up, enough for 0.8). The ball does the same (_ball_on_ground). No bounce, and the
+    ground's normal friction takes the slide after. -> how far up it still has to go, or None = it walks, the legs' rules count."""
+    if not (b.airborne_h or getattr(b, 'feet_off', False) or getattr(b, 'knockback_timer', 0.0) > 0.0):
+        return None
+    h = [_foot_ground(x + 0.5, z), _foot_ground(x - 0.5, z), _foot_ground(x, z + 0.5), _foot_ground(x, z - 0.5)]
+    mx, mz = (h[0] - h[1], h[2] - h[3]) if min(h) > -500.0 else (getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0))
+    k = 1.0 / (1.0 + mx * mx + mz * mz)
+    into = (mx * b.vx + mz * b.vz - b.vy) * k                         # (speed into the surface, as the lift it takes)
+    if into > 0.0:
+        b.vx -= mx * into
+        b.vz -= mz * into
+        b.vy += into
+    b.x -= mx * deep * k
+    b.z -= mz * deep * k
+    return deep * k
+
+
 def _legs_on_slope(b, dt):
     """The legs (drive, grip, turning, a horn stopped by the wall) push ALONG the
     slope: losing sideways speed while standing loses the climb that came with it.
@@ -32184,6 +32205,7 @@ physics_params = {
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
+    "GROUND_HITS": 1.0,  # TERRAIN arenas: falling or thrown into the ground it pushes square to its surface (_meets_ground). 0 = it only stops the fall
     "WALL_PUSH": 1.0,    # TERRAIN arenas: turning a part into a steep wall shoves the body away and holds the turn back (_wall_push). 0 = it only lifts
     "EDGE_SYSTEM": 1.0,  # NEW EDGES (_edge_look): gravity alone tips a beetle over the board's edge. 0 = the old edge tipping (EDGE TUNING window)
     "STAND_ON_WEIGHT": 1.0,  # TERRAIN arenas: the body lies on the feet that carry its weight and tips over an edge. 0 = the average lean of all feet
@@ -38994,6 +39016,12 @@ try:
                                 and not (_lp_air >> slot) & 1):         # (on its feet, not tumbling)
                             penetration_depth = _wall_push(_rb, _lp_rows[slot][4], _lp_rows[slot][5], penetration_depth, PHYSICS_TIMESTEP)
 
+                        _vy_in, _met = beetles[slot].vy, None
+                        if TERRAIN_ON and _pole_low == 'off' and physics_params.get("GROUND_HITS", 1.0) >= 0.5:
+                            _met = _meets_ground(_rb, _lp_rows[slot][4], _lp_rows[slot][5], min(penetration_depth, 1.2 + _turned_in))
+                            if _met is not None:
+                                penetration_depth = _met
+
                         # Clamp correction to prevent jumps from pitch changes
                         MAX_FLOOR_CORRECTION = 1.2  # Raised from 0.5 — smoothed rotation reduces jump risk
                         # A turning body lifts itself off a solid floor: that part is never held
@@ -39003,9 +39031,9 @@ try:
 
                         # Stop downward motion but don't add upward velocity (prevents bouncing)
                         # (on a slope: it moves with the ground, see _ground_rise)
-                        _grise = _ground_rise(beetles[slot])
-                        if beetles[slot].vy < _grise:
-                            _fell = _grise - beetles[slot].vy
+                        _grise = _ground_rise(beetles[slot]) if _met is None else beetles[slot].vy
+                        if _vy_in < _grise:
+                            _fell = _grise - _vy_in
                             beetles[slot].vy = _grise
                             if getattr(beetles[slot], 'slammed', None):
                                 _slam_bounce(beetles[slot], _fell, physics_params)
@@ -44168,6 +44196,7 @@ try:
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
             physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
+            physics_params["GROUND_HITS"] = float(window.GUI.slider_int("Ground Hits (1 new, 0 old)", int(physics_params.get("GROUND_HITS", 1.0)), 0, 1))
             physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))
             physics_params["EDGE_SYSTEM"] = float(window.GUI.slider_int("Edge System (1 new, 0 old)", int(physics_params.get("EDGE_SYSTEM", 1.0)), 0, 1))
             physics_params["TIP_FALL"] = window.GUI.slider_float("Tip Speed, slopes + edges", physics_params.get("TIP_FALL", 14.0), 4.0, 50.0)
