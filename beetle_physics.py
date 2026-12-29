@@ -24662,14 +24662,32 @@ def _hit_glide_step(b, slot, before):
 _feet_low = {}            # slot -> (its leg lists, their lowest voxels)
 
 
-def _stamp_row(slot, y, yaw, pitch, roll):
+def _row_on_slope(slot, row, yaw, pitch, roll, bx, bz):
+    """The first row from `row` up where no leg voxel (bent as drawn) falls on a floor cell: those are left out of the stamp, whole
+    foot tips blinked away since the legs bend down to the ground (user 2026-12-29). At most 2 up, else the row that loses the fewest."""
+    b = beetles[slot]
+    if b.y - getattr(b, 'floor_h', 0.0) > 12.0:
+        return row
+    v = _bent(b, *_leg_cells(b)) @ _turns(('y', yaw), ('z', pitch), ('x', roll)).T
+    if not len(v):
+        return row
+    i = np.clip(int(bx + 64.0) + np.rint(v[:, 0]).astype(int), 0, 127)
+    k = np.clip(int(bz + 64.0) + np.rint(v[:, 2]).astype(int), 0, 127)
+    above = row + np.rint(v[:, 1]) - (RENDER_Y_OFFSET + np.rint(floor_height_np[i, k]))     # rows above the floor's own
+    lost = [int((above == -up).sum()) for up in range(3)]
+    return row + lost.index(min(lost))
+
+
+def _stamp_row(slot, y, yaw, pitch, roll, x, z):
     """Grid row a beetle is stamped at (its own height row, or one higher). The stamp leaves out every voxel whose cell holds floor.
     The tilt is stamped in 3 deg steps, so on a slight lean a foot that stands ON the floor could round into the floor's row: the whole
     leg tip was missing (user 2026-12-27). One row up it has a cell of its own; the renderer takes the row off again, so it is drawn
-    in the same place. Flat boards only: a slope has no single floor row."""
+    in the same place. On a slope every column has its own floor row (_row_on_slope)."""
     row = int(y + RENDER_Y_OFFSET)
     geo = beetle_geo_lists[slot]
-    if TERRAIN_ON or geo is None or (pitch == 0.0 and roll == 0.0 and row > RENDER_Y_OFFSET):
+    if TERRAIN_ON and geo is not None:
+        return _row_on_slope(slot, row, yaw, pitch, roll, x, z)
+    if geo is None or (pitch == 0.0 and roll == 0.0 and row > RENDER_Y_OFFSET):
         return row
     have = _feet_low.get(slot)
     if have is None or have[0] is not geo[1]:
@@ -39876,7 +39894,7 @@ try:
         _rot_q = round(render_rotation[slot] / 0.05) * 0.05
         _pitch_q = round(render_pitch[slot] / 0.05) * 0.05
         _roll_q = round(render_roll[slot] / 0.05) * 0.05
-        _row = _stamp_row(slot, render_y[slot], _rot_q, _pitch_q + b.body_pitch_offset, _roll_q)
+        _row = _stamp_row(slot, render_y[slot], _rot_q, _pitch_q + b.body_pitch_offset, _roll_q, render_x[slot], render_z[slot])
         renderer.owner_frac_np[slot] = (
             render_x[slot] + 64.0 - math.floor(render_x[slot] + 64.0),
             _by_f - _row,
