@@ -3862,7 +3862,9 @@ class Beetle:
             # Light damping when airborne to allow dramatic tumbling (tunable via slider)
             airborne_damping = physics_params.get("AIRBORNE_DAMPING", 0.98)
             # (new hit rule: on the way UP nothing brakes it, the brake below stopped every lift at ~10 deg)
+            # (tipping over an edge: no spring there, so no brake either)
             if (getattr(self, 'hit_rock', False) and not _on_a_back(self)
+                    and not (self._falls_tipped() and _new_edges())
                     and not (self.vy - getattr(self, 'ground_vy', 0.0) > 0.0 and _new_hits_on())):
                 # The leveling spring below needs its matching brake: just enough that a hit
                 # rocks the beetle ONCE and it comes back level without swinging past it
@@ -9443,8 +9445,7 @@ def terrain_past_edge(x, z):
     return float((r0[k] * (1.0 - tx) + r1[k] * tx) * (1.0 - tz) + (r0[k + 1] * (1.0 - tx) + r1[k + 1] * tx) * tz)
 
 
-TIP_FALL = 14.0   # how fast the body tips over an edge (rad / s^2): its weight alone gives ~7 (_body_spread), the feet that hold it on a 68 deg
-                  # wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
+EDGE_DROP = 20.0  # voxels: past the board's edge the ground is this much lower for the lean (deeper than any leg or belly reaches = nothing there)
 LEGS_GIVE = 1.0   # voxels the legs give under the body's own weight. 0 = stiff: rocks from three feet to the next three on bumps
 _stand_cache = {}
 _underside_cache = {}
@@ -9520,7 +9521,7 @@ def _lean_at_rest(b, heights):
 
 
 def _tip_over(b, gx, gz, dt):
-    """The body gets to its rest by FALLING there: slowly at first, then faster (TIP_FALL). Once there it goes along with the
+    """The body gets to its rest by FALLING there: slowly at first, then faster (TIP_FALL, the same at the board's edge: _edge_fall). Once there it goes along with the
     ground. In the air there is nothing to follow."""
     tx, tz = math.atan(gx), math.atan(gz)
     now = getattr(b, '_lean_now', None)
@@ -9534,7 +9535,7 @@ def _tip_over(b, gx, gz, dt):
         b._lean_now = (tx, tz, 0.0, 0.0, tx, tz)
         return gx, gz
     ux, uz = dx / far, dz / far
-    v = max(0.0, vx * ux + vz * uz) + TIP_FALL * dt
+    v = max(0.0, vx * ux + vz * uz) + physics_params.get("TIP_FALL", 14.0) * dt
     if v * dt >= far:
         keep = min(v, max(0.0, (tx - ox) * ux + (tz - oz) * uz) / dt)                # (as fast as the ground turns under it)
         ax, az, v = tx, tz, keep
@@ -9556,7 +9557,8 @@ def terrain_support(b, dt=0.0):
     hc = terrain_sample(b.x, b.z)
     if hc < -500.0 or _floor_gone(b.x, b.z, spawn_immunity[_slot_of(b)] > 0):
         b._ts_ok = False
-        b._lean_now = None
+        if not _new_edges():                             # (_edge_lean goes on from it)
+            b._lean_now = None
         return None
     struts = _leg_strut_capsules(b)
     offs = [(sg[3] - b.x, sg[5] - b.z) for sg in struts]
@@ -9570,7 +9572,8 @@ def terrain_support(b, dt=0.0):
     # THE LEAN: a foot past the edge holds nothing up, but the beetle leans as if the ground went on there (its weight decides
     # if it falls). From the feet still on the ground alone, each foot crossing the edge snapped the lean, up to 62 deg in a step
     # (slope test corner, user 2026-12-29); riding past a goal of the ball bowl did the same
-    past = _bowl_past if _on_ball_bowl() else terrain_past_edge
+    # (NEW EDGES: past the edge nothing pushes, the body starts to tip there like over the edge of a slope, no snap: it falls into its lean)
+    past = _bowl_past if _on_ball_bowl() else _void_below if _new_edges() and physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5 else terrain_past_edge
     ground = [h if r else past(b.x + ox, b.z + oz) for (ox, oz), h, r in zip(offs, hs, real)]
     if physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5:
         cr, sr = math.cos(b.rotation), math.sin(b.rotation)
@@ -25446,10 +25449,9 @@ def _floor_there(x, z, immune=False):
 
 # NEW EDGES (user 2026-12-29: the old edge system is long overdue; falling off the cliff of slope_test feels natural, this should too).
 # One look at the drawn body says what rests on the board and how far the weight is past that. Held: it stands. Past it: gravity turns it
-# about the spot it still rests on. Nothing touches: it falls with the turn it has. No pull on the parts over the edge, no rules for gaps,
+# about the spot it still rests on. Before that it leans, by the same rule and as fast as over the edge of a slope (one number for both:
+# TIP_FALL). Nothing touches: it falls with the turn it has. No pull on the parts over the edge, no rules for gaps,
 # corners and holes.
-EDGE_GRIP = 2.0           # voxels the weight can be past what it rests on while its feet hold on to the board
-EDGE_TIP = 2.0            # how fast it turns over, 1 = its weight alone (2 like TIP_FALL on slopes)
 EDGE_TOUCH = 0.6          # this close to the board counts as resting on it
 EDGE_SLIP = 0.8           # friction of the belly on the board's edge: steeper than this it slides off
 _EDGE_WAYS = np.array([(math.cos(q * math.pi / 24.0), math.sin(q * math.pi / 24.0)) for q in range(48)])
@@ -25472,7 +25474,7 @@ def _ground_heights(x, z):
 
 
 def _edge_look(b):
-    """How b sits on the board right now, once per step: weight (x, z), out = how far it is past what it rests on (< 0 inside, None =
+    """How b sits on the board right now, once per step: weight (x, z), high = its height, out = how far it is past what it rests on (< 0 inside, None =
     nothing rests), way = to which side, rest = the spot it turns about, low = how high that is above the board,
     feet = share of its feet that hold on (2 are enough), deep = the
     parts in the board (x, z, how deep), over = is there board under its weight, floor = the board's height there (-1000: no board under any part of it)."""
@@ -25485,7 +25487,7 @@ def _edge_look(b):
     spread = _body_spread(b)
     w = m @ (spread[0], spread[1], 0.0) + (b.x, b.y, b.z)
     on = v[_floor_there(v[:, 0], v[:, 2], immune)]
-    o = b._edge_seen = dict(step=physics_frame, weight=(float(w[0]), float(w[2])), out=None, way=(0.0, 0.0), rest=None, feet=0.0, deep=None, over=False,
+    o = b._edge_seen = dict(step=physics_frame, weight=(float(w[0]), float(w[2])), high=float(w[1]), out=None, way=(0.0, 0.0), rest=None, feet=0.0, deep=None, over=False,
                             floor=-1000.0)
     if not len(on) or _down_a_goal(b):
         return o
@@ -25520,7 +25522,7 @@ def _edge_look(b):
 def _edge_floor(b):
     """The board's height if it carries b, -1000 if not. In the air: is there board it can come down on."""
     o = _edge_look(b)
-    if o['out'] is None or o['over'] or o['out'] <= EDGE_GRIP * o['feet']:   # (weight above the board: if it falls over, then onto it)
+    if o['out'] is None or o['over'] or o['out'] <= 0.0:   # (weight above the board: if it falls over, then onto it)
         return o['floor']
     return -1000.0
 
@@ -25530,9 +25532,18 @@ def _edge_fall(b, dt):
     o = _edge_look(b)
     if o['out'] is not None:
         out, (ux, uz) = o['out'], o['way']
-        _f, _h, _flat, nose, side = _body_spread(b)
-        along = (ux * math.cos(b.rotation) + uz * math.sin(b.rotation)) ** 2
-        turn = EDGE_TIP * physics_params["GRAVITY"] * max(0.0, out - EDGE_GRIP * o['feet']) / (nose * along + side * (1.0 - along) + out * out) * dt
+        # the lean it had (_edge_lean) goes on as a fall, as fast as over the edge of a slope (hanging straight down from its
+        # spot nothing turns it)
+        lean = getattr(b, '_lean_now', None)
+        if lean is not None:
+            b.pitch_velocity += lean[2]
+            b.roll_velocity -= lean[3]
+            b._lean_now = b._stood = None
+        if abs(b.pitch) + abs(b.roll) < 1.0:                         # (the board holds it again: it leans on from how it lies now)
+            b._lean_now = (b.pitch, -b.roll, 0.0, 0.0, b.pitch, -b.roll)
+            b._slope_follow_prev = (b.pitch, b.roll)
+        hangs = max(0.0, o['rest'][1] - o['high'])                   # how far its weight is below the spot it turns about
+        turn = physics_params.get("TIP_FALL", 14.0) * max(0.0, out) / max(1e-6, math.hypot(out, hangs)) * dt
         lies = math.cos(b.roll)                                      # (the nose axis turns over with the roll: upside down it is reversed)
         b.pitch_velocity -= ux * turn * lies                         # (dy = x * pitch * lies - z * roll)
         b.roll_velocity += uz * turn
@@ -25548,6 +25559,58 @@ def _edge_fall(b, dt):
             b.vz += uz * slide
     _edge_clear(b, o)
     return o['feet']
+
+
+def _void_below(x, z):
+    """The ground past the board's edge as the lean sees it: far down."""
+    return (terrain_past_edge(x, z) if TERRAIN_ON else 0.0) - EDGE_DROP
+
+
+def _edge_lean(b, dt):
+    """How b leans near the board's edge (gx, gz), by the same rule as on a slope (_lean_at_rest): feet and belly push where there is
+    board, past the edge nothing does. None = no foot on the board."""
+    c, s = math.cos(b.rotation), math.sin(b.rotation)
+    immune = spawn_immunity[_slot_of(b)] > 0
+    pts = np.array([(sg[3] - b.x, sg[5] - b.z, 0.0) for sg in _leg_strut_capsules(b)]
+                   + [(a * c - k * s, a * s + k * c, up) for a, k, up in _underside(b)])
+    x, z = b.x + pts[:, 0], b.z + pts[:, 1]
+    on = _floor_there(x, z, immune)
+    if not on.any():
+        return None
+    if on.all() and not TERRAIN_ON:
+        gx = gz = 0.0
+        b._stood = None
+    else:
+        ground = np.where(on, _ground_heights(x, z), -EDGE_DROP)
+        if TERRAIN_ON:
+            for i in np.nonzero(~on)[0]:
+                ground[i] = _void_below(float(x[i]), float(z[i]))
+        _c, gx, gz = _lean_at_rest(b, ground - pts[:, 2])
+    return _tip_over(b, gx, gz, dt)
+
+
+def _lean_on_flat(b, dt):
+    """Flat arenas: near an edge the body leans like on a slope, everywhere else it is level."""
+    if _new_edges() and getattr(b, 'no_floor_below', False):
+        return                                                       # (_edge_fall turns it)
+    lean = None
+    was = getattr(b, '_slope_follow_prev', None) or (0.0, 0.0)
+    if (b.on_ground and not b.airborne_h and _new_edges() and _edge_near(b.x, b.z)
+            and math.hypot(b.pitch - was[0], b.roll - was[1]) <= HORN_TERRAIN_MAX_TILT):    # (standing on its feet, like on slopes)
+        if getattr(b, '_lean_now', None) is None:
+            b._lean_now = (b.pitch, -b.roll, 0.0, 0.0, b.pitch, -b.roll)   # (from how it lies: added on top of that it bobbed)
+            was = (b.pitch, b.roll)
+        lean = _edge_lean(b, dt)
+    if lean is None or (lean == (0.0, 0.0) and was == (0.0, 0.0)):
+        if getattr(b, 'slope_pitch', 0.0) or getattr(b, 'slope_roll', 0.0) or getattr(b, 'floor_h', 0.0):
+            b.slope_pitch = b.slope_roll = b.slope_gx = b.slope_gz = b.floor_h = 0.0
+        b._slope_follow_prev = b._lean_now = None
+        return
+    b.slope_gx, b.slope_gz = lean
+    b.slope_pitch, b.slope_roll = math.atan(lean[0]), -math.atan(lean[1])
+    b.pitch += b.slope_pitch - was[0]                                # (the body goes along at once, see TILT FOLLOWS THE GROUND)
+    b.roll += b.slope_roll - was[1]
+    b._slope_follow_prev = (b.slope_pitch, b.slope_roll)
 
 
 def _edge_clear(b, o):
@@ -31963,6 +32026,8 @@ physics_params = {
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
     "REAL_SHAPES": 2.0,  # Physics legs + horns measured from the drawn beetle. 0 = old, 1 = feet only, 2 = feet + horns
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
+    "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
+                         # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
     "EDGE_SYSTEM": 1.0,  # NEW EDGES (_edge_look): gravity alone tips a beetle over the board's edge. 0 = the old edge tipping (EDGE TUNING window)
     "STAND_ON_WEIGHT": 1.0,  # TERRAIN arenas: the body lies on the feet that carry its weight and tips over an edge. 0 = the average lean of all feet
     "LEGS_BEND": 1.0,  # TERRAIN arenas: each leg bends down until its foot is on the ground (_bend_legs). 0 = straight legs
@@ -38486,7 +38551,10 @@ try:
                         # no information = no change (was: level)
                         _tgx = getattr(_tb, 'slope_gx', 0.0)
                         _tgz = getattr(_tb, 'slope_gz', 0.0)
-                        _fti = terrain_feet_tilt(_tb)
+                        if not _new_edges():
+                            _fti = terrain_feet_tilt(_tb)
+                        else:                                 # (held: leans on; falling: _edge_fall turns it)
+                            _fti = None if getattr(_tb, 'no_floor_below', False) else _edge_lean(_tb, PHYSICS_TIMESTEP)
                         if _fti is not None:
                             _tgx, _tgz = _fti
                         _tb.floor_h = _th if _th > -100.0 else 0.0
@@ -38544,10 +38612,7 @@ try:
                     terrain_diag['samples'] += 1
                     terrain_diag['ms'] += (time.perf_counter() - _t0) * 1000.0
                 else:
-                    if getattr(_tb, 'floor_h', 0.0) or getattr(_tb, 'slope_pitch', 0.0) or getattr(_tb, 'slope_roll', 0.0):
-                        _tb.slope_pitch = _tb.slope_roll = _tb.slope_gx = _tb.slope_gz = 0.0
-                        _tb.floor_h = 0.0
-                        _tb._slope_follow_prev = None
+                    _lean_on_flat(_tb, PHYSICS_TIMESTEP)
                     if getattr(_tb, '_ts_ok', False):
                         _tb._ts_ok = False                  # flat arena: rest clamp back on
                     # Check if we can reuse cached floor height
@@ -43937,6 +44002,7 @@ try:
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
             physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
             physics_params["EDGE_SYSTEM"] = float(window.GUI.slider_int("Edge System (1 new, 0 old)", int(physics_params.get("EDGE_SYSTEM", 1.0)), 0, 1))
+            physics_params["TIP_FALL"] = window.GUI.slider_float("Tip Speed, slopes + edges", physics_params.get("TIP_FALL", 14.0), 4.0, 50.0)
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
             physics_params["SLOPE_MOMENTUM"] = window.GUI.slider_float("Slope Momentum (0 old)", physics_params.get("SLOPE_MOMENTUM", 1.0), 0.0, 1.5)
