@@ -5037,6 +5037,7 @@ STAR_VARIANT = 'star'   # 'star' (5 points) or 'tristar' (3 prongs) while star_m
 STAR_FAMILY = {'star': 1, 'tristar': 2, 'clover': 3, 'hexagon': 4, 'gear': 5, 'bubbles': 6, 'lily': 7,
                'slope_test': 8,
                'crater': 9, 'koth': 10, 'tilt': 11, 'dunes': 12, 'ridge': 13,   # terrain prototypes (protocol v17)
+               'lip_circle': 18, 'lip_yinyang': 19,                             # (protocol v20)
                'ballbowl': 17,                                                  # (protocol v19; + ball on)
                'saddle': 14, 'funnel': 15, 'halfpipe': 16}                      # (protocol v18)
 
@@ -24533,13 +24534,15 @@ def _ground_rise(b):
     if sp < 0.5 or abs(a) < 0.01:
         return 0.0
     ux, uz = b.vx / sp * 1.5, b.vz / sp * 1.5
-    h1, h0 = terrain_sample(b.x + ux, b.z + uz), terrain_sample(b.x - ux, b.z - uz)
-    if h1 > -500.0 and h0 > -500.0:
-        c = (h1 - h0) / 3.0 * sp
-        if a * c <= 0.0:
-            return 0.0
-        a = math.copysign(min(abs(a), abs(c)), a)
-    return k * a
+    h1, h0, h = terrain_sample(b.x + ux, b.z + uz), terrain_sample(b.x - ux, b.z - uz), terrain_sample(b.x, b.z)
+    ends = [q if q > -500.0 else h for q in (h1, h0)]                 # (beside an edge: the side that has ground. Only the first reading
+    wide = 1.5 * ((h1 > -500.0) + (h0 > -500.0))                     #  was left there, and that is the body's lean: tipping over a rim, straight down)
+    if h < -500.0 or wide <= 0.0:
+        return 0.0
+    c = (ends[0] - ends[1]) / wide * sp
+    if a * c <= 0.0:
+        return 0.0
+    return k * math.copysign(min(abs(a), abs(c)), a)
 
 
 LEG_BEND_MOST = 0.75          # how steep a leg can bend down (voxels per voxel it sticks out): more would tear it apart. ~4 voxels at the foot
@@ -31253,6 +31256,8 @@ ARENA_MODES = [
     ('T: SADDLE', 'saddle'),
     ('T: FUNNEL', 'funnel'),
     ('T: HALFPIPE', 'halfpipe'),
+    ('T: LIP CIRCLE', 'lip_circle'),
+    ('T: LIP YIN-YANG', 'lip_yinyang'),
 ]
 
 

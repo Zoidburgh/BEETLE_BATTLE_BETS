@@ -1182,9 +1182,16 @@ ARENAS = {
                      ridge_r=47.0, ridge_in=8.0, ridge_up=4.5, ridge_slope=0.5, ridge_end=52.0, ridge_curve=0.11, ridge_z0=20.0, ridge_z1=32.0,
                      end_r=52.0, end_curve=0.11,   # the last 6 voxels all around bend up steep (user: looks like you can't get out)
                      spawn=((-18.0, 0.0), (18.0, 0.0)), respawn=((-15.0, 0.0), (15.0, 0.0))),
+    # LIP TESTS (user 2026-12-29): flat boards that curve down at every edge, so the claws have ground to climb back on.
+    # The last `lip` voxels bend from flat to `lip_slope` (1.5 = 56 deg) at the edge; the flat part sits at `up`.
+    # The lip is added OUTSIDE the flat arena's size (circle r 32); the yin-yang's paths get half of it from the holes
+    'lip_circle':  dict(kind=8, r=37.9, hole_r=-999.0, terrain='lip', lip=6.0, lip_slope=1.5, up=4.0,
+                        spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-8.0, 0.0), (8.0, 0.0))),
+    'lip_yinyang': dict(kind=10, r=56.9, inner=37.0, bridge=9.5, curve_r=28.0, round=8.0, terrain='lip', lip=5.0, lip_slope=1.5, up=4.0,
+                        spawn=((-47.0, 0.0), (47.0, 0.0)), respawn=((-47.0, 0.0), (47.0, 0.0))),
 }
 
-TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe', 'ballbowl')
+TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe', 'ballbowl', 'lip_circle', 'lip_yinyang')
 SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test') + TERRAIN_PROTOTYPES
 TERRAIN_MIN_H = -2.0     # terrain voxels live in grid rows 31..57 (builders clear 30..40;
 TERRAIN_MAX_H = 24.0     # clear_terrain_high_rows wipes 41..60 on every arena switch)
@@ -1215,6 +1222,61 @@ def _hex_edge_dist(X, Z, r):
         th = _np.pi / 6.0 + kk * _np.pi / 3.0
         dm = _np.maximum(dm, _np.cos(th) * X + _np.sin(th) * Z)
     return apo - dm
+
+
+def _outline_np(name, X, Z):
+    """shape_arena_sdf in numpy (< 0 = board), for the arenas with a lip."""
+    import numpy as _np
+    k, a0, a1, a2, a3, a4 = shape_params(name)[:6]
+    rr = _np.hypot(X, Z)
+    d = a1 - rr
+    if k == 10:
+        s = _np.abs(_np.hypot(X, Z - _np.where(X < 0.0, -a3, a3)) - a3) - a2       # the S: one arc on each side of the middle
+        hh = _np.maximum(a4 - _np.abs(d - s), 0.0) / a4
+        d = _np.minimum(d, s) - hh * hh * a4 * 0.25
+    return _np.maximum(rr - a0, d)
+
+
+_EDGE_DIST = {}
+
+
+def _edge_dist(name):
+    """True distance to the nearest edge of the board for every cell (+ on the board, - off it). The outline formula
+    itself is only right close to an edge: it creases where two pieces meet. (Far from any edge: just 99.)"""
+    import numpy as _np
+    if name in _EDGE_DIST:
+        return _EDGE_DIST[name]
+    g = _np.arange(-64.0, 64.01, 1.0) + 0.3
+    X, Z = _np.meshgrid(g, g, indexing='ij')
+    d = _outline_np(name, X, Z)
+    # the outline as short pieces: in each one-voxel triangle it crosses, from side to side
+    P = _np.stack([X, Z], -1)
+    segs = []
+    c = lambda a, i, k: a[i:i + 128, k:k + 128].reshape(-1, *a.shape[2:])
+    for tri in (((0, 0), (1, 0), (1, 1)), ((0, 0), (1, 1), (0, 1))):
+        v = [c(d, *t) for t in tri]
+        p = [c(P, *t) for t in tri]
+        cut = _np.stack([(v[q] < 0) != (v[(q + 1) % 3] < 0) for q in range(3)], 1)
+        at = _np.stack([p[q] + (p[(q + 1) % 3] - p[q]) * _np.where(cut[:, q], v[q] / _np.where(cut[:, q], v[q] - v[(q + 1) % 3], 1.0), 0.0)[:, None]
+                        for q in range(3)], 1)
+        on = cut.sum(1) == 2
+        segs.append(at[on][cut[on]].reshape(-1, 2, 2))
+    segs = _np.concatenate(segs)
+    A, D = segs[:, 0], segs[:, 1] - segs[:, 0]
+    L = _np.maximum((D * D).sum(1), 1e-12)
+    c1 = _np.arange(128) - 64.0
+    X1, Z1 = _np.meshgrid(c1, c1, indexing='ij')
+    rough = _outline_np(name, X1, Z1)
+    out = _np.where(rough <= 0.0, 99.0, -99.0)
+    near = _np.argwhere(_np.abs(rough) < ARENAS[name]['lip'] + 5.0)
+    for i in range(0, len(near), 256):
+        n = near[i:i + 256]
+        wx, wz = n[:, :1] - 64.0 - A[:, 0], n[:, 1:] - 64.0 - A[:, 1]
+        t = _np.clip((wx * D[:, 0] + wz * D[:, 1]) / L, 0.0, 1.0)
+        out[n[:, 0], n[:, 1]] = _np.sqrt(((wx - t * D[:, 0]) ** 2 + (wz - t * D[:, 1]) ** 2).min(1))
+    out = _np.where(rough <= 0.0, out, -_np.abs(out))
+    _EDGE_DIST[name] = out
+    return out
 
 
 def terrain_height_grid(name=None, extended=False):
@@ -1305,6 +1367,9 @@ def terrain_height_grid(name=None, extended=False):
         # unmasked map gives the rim the real steep wall, not a flat 0)
         tt = _np.minimum((_np.hypot(X, Z) - a['hole_r']) / (a['r'] - a['hole_r']), 1.0)
         h = a['rim'] * (1.0 - (1.0 - tt) ** a['bend'])
+    elif a['terrain'] == 'lip':
+        # (past the edge the curve goes on: the rim gets its real slope)
+        h = a['up'] - 0.5 * a['lip_slope'] / a['lip'] * _np.maximum(0.0, a['lip'] - _edge_dist(name)) ** 2
     elif a['terrain'] == 'halfpipe':
         apo = a['r'] * _np.cos(_np.pi / 6.0)
         t = _np.clip((_np.abs(Z) - 10.0) / (apo - 10.0), 0.0, 1.0)
@@ -1339,7 +1404,9 @@ def terrain_height_grid(name=None, extended=False):
     if foot is None:    # (only before the arena's first build) the builder's footprint, analytic
         k, a0, a1, a2, a3, a4, a5, a6 = shape_params(name)
         Xb, Zb = X, Z                      # builder samples cell (i, k) at (i - 64, k - 64) = X, Z now
-        if k == 8:
+        if k == 10:
+            foot = _outline_np(name, Xb, Zb) <= 0.0
+        elif k == 8:
             rr = _np.hypot(Xb, Zb)
             foot = _np.maximum(rr - a0, a1 - rr) <= 0.0
         elif k == 9:
@@ -1453,6 +1520,8 @@ def shape_params(name):
         return (8, a['r'], a['hole_r'], 0.0, 0.0, 0.0, 0.0, 0.0)        # RING footprint: circle with a hole
     if a['kind'] == 9:
         return (9, a['r'], a['goal_x0'], a['goal_x1'], a['goal_z'], a['goal_corner'], 0.0, 0.0)   # BOWL: circle minus 2 goal holes
+    if a['kind'] == 10:
+        return (10, a['r'], a['inner'], a['bridge'], a['curve_r'], a['round'], 0.0, 0.0)   # YIN-YANG: ring + S bridge
     if a['kind'] == 7:
         # MOUNTAIN footprint: the mesa's base circle + 2 diagonal bars (4 ramp
         # arms), all from the hill's own numbers
@@ -1540,7 +1609,7 @@ ARENA_REF_EXTENT = {
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
     'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0, 'lily': 38.0, 'slope_test': 38.0,
     'crater': 38.0, 'koth': 38.0, 'tilt': 38.0, 'dunes': 38.0, 'ridge': 38.0,   # terrain prototypes (hazards scale with r/38)
-    'saddle': 38.0, 'funnel': 38.0, 'halfpipe': 38.0, 'ballbowl': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
+    'saddle': 38.0, 'funnel': 38.0, 'halfpipe': 38.0, 'ballbowl': 38.0, 'lip_circle': 38.0, 'lip_yinyang': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
 }
 
@@ -2121,7 +2190,8 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     6 TERRAIN footprint hexagon (a0 corner radius, a flat side toward +z),
     7 MOUNTAIN footprint (a0 core circle r, arms: half-width a1 - a4*along, reach a2, angle a3),
     8 RING footprint (a0 outer radius, a1 hole radius),
-    9 BALL BOWL footprint (a0 outer radius, goal holes: a1..a2 along x, half-width a3, corners a4).
+    9 BALL BOWL footprint (a0 outer radius, goal holes: a1..a2 along x, half-width a3, corners a4),
+    10 YIN-YANG (a0 outer radius, a1 inner radius, a2 bridge half-width, a3 radius of its arcs, a4 how round the holes' tips are).
     Shared by the builder (voxels) and the renderer (smooth border snap)."""
     d = 999.0
     if kind == 1:
@@ -2200,6 +2270,14 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
         d = ti.max(r8 - a0, a1 - r8)
     elif kind == 9:
         d = ti.max(ti.sqrt(x * x + z * z) - a0, -goal_hole_sdf(x, z, a1, a2, a3, a4))
+    elif kind == 10:
+        r10 = ti.sqrt(x * x + z * z)
+        z10 = z + a3                      # (the S: one arc on each side of the middle)
+        if x >= 0.0:
+            z10 = z - a3
+        s10 = ti.abs(ti.sqrt(x * x + z10 * z10) - a3) - a2
+        h10 = ti.max(a4 - ti.abs(a1 - r10 - s10), 0.0) / ti.max(a4, 1e-6)
+        d = ti.max(r10 - a0, ti.min(a1 - r10, s10) - h10 * h10 * a4 * 0.25)
     elif kind == 7:
         c7 = ti.cos(a3)
         s7 = ti.sin(a3)
