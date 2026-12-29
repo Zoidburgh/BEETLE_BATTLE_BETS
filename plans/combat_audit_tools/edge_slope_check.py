@@ -1,7 +1,7 @@
 # new edge rule on the sloped arenas: walk outward to the rim, does the look give sane answers, when does the board let go
 import sys; sys.argv=['x']; exec(open('plans/combat_audit_tools/edge_feet_check.py').read().split('TS,TF=')[0])
 ns['beetle_ball']=type('B',(),{'active':False})(); ns['physics_params'].setdefault('EDGE_SYSTEM',1.)
-W=[(math.cos(q*math.pi/24),math.sin(q*math.pi/24)) for q in range(48)]; ns['_EDGE_WAYS']=np.array(W); f=0
+W=[(math.cos(q*math.pi/24),math.sin(q*math.pi/24)) for q in range(48)]; ns['_EDGE_WAYS']=np.array(W); ns['_FOOT_CELLS']=np.array([.5,1.5,2.5]); ns['_STEP_IN']=np.linspace(1.,0.,9); f=0
 for k,v in dict(hovering=[False]*4,spawn_immunity=[0.]*4,shrink_radius=None,hole_mode=False,board_break_active=False).items(): ns[k]=v
 for a in ('slope_test','halfpipe','koth','tilt','crater','saddle','dunes'):
     try: g=sn['terrain_height_grid'](a); e=sn['terrain_height_grid'](a,extended=True)

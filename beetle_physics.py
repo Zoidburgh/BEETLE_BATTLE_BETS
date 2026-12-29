@@ -9496,17 +9496,19 @@ def _stand_on(b):
     return have
 
 
-def _lean_at_rest(b, heights, share=None):
+def _lean_at_rest(b, heights, share=None, points=None):
     """Height over the middle and lean (c, gx, gz) of a body at rest on these points: legs push, more the further they are pressed in, never pull; a foot that does not
     reach the ground hangs. The best fit through all feet let hanging feet hold it back: it leaned over an edge until the last foot
     was across (user 2026-12-29)."""
     a, stiff, press, weight = _stand_on(b)
+    if points is not None:                               # (_edge_stance: feet put down at the board's edge)
+        a = points
     if share is not None:                                # (only this much of each has board under it)
         stiff = stiff * share
     h = np.array(heights) + press
     x = getattr(b, '_stood', None)                       # (height, ahead, across) of the last step: mostly right at once
     if x is None:
-        x = np.linalg.solve(a.T @ a, a.T @ h)
+        x = np.linalg.solve(a.T @ a + np.eye(3) * 1e-6, a.T @ h)
 
     def left(x):                                         # what is still out of balance, and the energy (lowest at rest)
         f = np.maximum(h - a @ x, 0.0)
@@ -9590,12 +9592,12 @@ def terrain_support(b, dt=0.0):
             ox, oz = ahead * cr - across * sr, ahead * sr + across * cr
             h = terrain_sample(b.x + ox, b.z + oz)
             ground.append((h if h > -500.0 else past(b.x + ox, b.z + oz)) - up)
-        share = None
+        share = points = None
         if past is _edge_ground and _edge_near(b.x, b.z):
-            pts = np.array(offs + [(q[0] * cr - q[1] * sr, q[0] * sr + q[1] * cr) for q in _underside(b)])
-            share = _board_share(b.x + pts[:, 0], b.z + pts[:, 1], spawn_immunity[_slot_of(b)] > 0)
-            ground = np.where(share > 0.0, ground, np.array(ground) - EDGE_DROP)
-        c, gx, gz = _lean_at_rest(b, ground, share)
+            points, high, share = _edge_stance(b)
+            if points is not None:
+                ground = high
+        c, gx, gz = _lean_at_rest(b, ground, share, points)
         if dt > 0.0:
             gx, gz = _tip_over(b, gx, gz, dt)
         elif getattr(b, '_lean_now', None) is not None:      # (only asked where it stands: as it leans right now)
@@ -25632,29 +25634,51 @@ def _lean_low(b):
     return rest - max(0.0, float(((rest - on[:, 1]) * share).max())) - 0.5
 
 
-def _edge_lean(b, dt):
-    """How b leans near the board's edge (gx, gz), by the same rule as on a slope (_lean_at_rest): feet and belly push where there is
-    board, past the edge nothing does. None = no foot on the board."""
+_STEP_IN = np.linspace(1.0, 0.0, 9)
+
+
+def _edge_stance(b):
+    """What b stands on near an edge, for _lean_at_rest: (its points with every foot past the edge put down on the last board towards its
+    weight, the ground's height under each less how high it is on the body, how much of each has board). Points None = every foot is on
+    the board where it is. A foot past the edge counted as gone at first: a few feet over the side of a bridge and it fell over with
+    its weight well on it (user 2026-12-29). The hits see the stance end at the edge too (_footing)."""
+    a, _stiff, _press, weight = _stand_on(b)
     c, s = math.cos(b.rotation), math.sin(b.rotation)
     immune = spawn_immunity[_slot_of(b)] > 0
-    a = _stand_on(b)[0]                                              # (feet, then the belly)
-    x, z = b.x + a[:, 1] * c - a[:, 2] * s, b.z + a[:, 1] * s + a[:, 2] * c
-    share = _board_share(x, z, immune)
+    n = len(a)
+    ahead, across = a[:, 1], a[:, 2]
+    share = _board_share(b.x + ahead * c - across * s, b.z + ahead * s + across * c, immune)
+    moved = None
+    if share.min() < 1.0:
+        far, wide = weight[1] + (ahead - weight[1]) * _STEP_IN[:, None], across * _STEP_IN[:, None]
+        on = _board_share((b.x + far * c - wide * s).ravel(), (b.z + far * s + wide * c).ravel(), immune).reshape(-1, n)
+        full = on >= 1.0
+        k, every = full.argmax(axis=0), np.arange(n)
+        t = np.where(k > 0, _STEP_IN[k] + on[np.maximum(k - 1, 0), every] * (_STEP_IN[0] - _STEP_IN[1]), 1.0)
+        some = full.any(axis=0)
+        t, share = np.where(some, t, 0.0), np.where(some, 1.0, on[-1])
+        moved = np.column_stack((np.ones(n), weight[1] + (ahead - weight[1]) * t, across * t))
+        ahead, across = moved[:, 1], moved[:, 2]
+    under = _underside(b)
+    up = np.zeros(n)
+    up[n - len(under):] = [-q[2] for q in under]
+    if TERRAIN_ON:
+        up += [terrain_past_edge(float(p), float(q)) for p, q in zip(b.x + ahead * c - across * s, b.z + ahead * s + across * c)]
+    return moved, np.where(share > 0.0, up, up - EDGE_DROP), share
+
+
+def _edge_lean(b, dt):
+    """How b leans near the board's edge (gx, gz), by the same rule as on a slope (_lean_at_rest): feet and belly push where there is
+    board (_edge_stance), past the edge nothing does. None = no foot on the board."""
+    a, up, share = _edge_stance(b)
     if not share.any():
         return None
-    if share.min() >= 1.0 and not TERRAIN_ON:
+    if a is None and not TERRAIN_ON:
         gx = gz = 0.0
         b._stood = None
         b._all_on_board = physics_frame
     else:
-        under = _underside(b)
-        up = np.zeros(len(x))
-        up[len(x) - len(under):] = [q[2] for q in under]
-        if TERRAIN_ON:
-            ground = np.array([terrain_past_edge(float(p), float(q)) for p, q in zip(x, z)])
-        else:
-            ground = np.zeros(len(x))
-        _c, gx, gz = _lean_at_rest(b, np.where(share > 0.0, ground, ground - EDGE_DROP) - up, share)
+        _c, gx, gz = _lean_at_rest(b, up, share, a)
     return _tip_over(b, gx, gz, dt)
 
 

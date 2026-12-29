@@ -13,12 +13,13 @@ _s=_s.replace("        if cog is not None: fl=cog\n","        if NEW() and '_lea
 _s=_s.replace("            tp=tip(b,DT); N['edge_tip","            if NEW(): N['edge_scramble_mult'][0]=N['_edge_fall'](b,DT); N['edge_live'][0]=('new',)\n            else: tp=tip(b,DT); N['edge_tip").replace("        if N['physics_frame']%2==0:","        if NEW(): cog=N['_edge_floor'](b) if N['_edge_near'](b.x,b.z) else None\n        elif N['physics_frame']%2==0:").replace("else: N['edge_lip_time'][0]=0.;","else: N['edge_scramble_mult'][0]=1.; N['edge_lip_time'][0]=0.;")
 def NEW(): return '_edge_fall' in N and N['_new_edges']()
 exec(_s)
-N.setdefault('_FOOT_CELLS',np.array([.5,1.5,2.5])); N.setdefault('_EDGE_WAYS',np.array([(math.cos(q*PI/24),math.sin(q*PI/24)) for q in range(48)]))
+N.setdefault('_STEP_IN',np.linspace(1.,0.,9)); N.setdefault('_FOOT_CELLS',np.array([.5,1.5,2.5])); N.setdefault('_EDGE_WAYS',np.array([(math.cos(q*PI/24),math.sin(q*PI/24)) for q in range(48)]))
 N['_floor_there']=lambda x,z,immune=False: ON(np.column_stack((x,x,z)))     # (hazard_check.py has board everywhere)
 GX,GZ=np.meshgrid(np.arange(128)-63.5,np.arange(128)-63.5,indexing='ij')
 def board(kind):
     if kind=='edge': m=GX<LIP
     elif kind=='corner': m=(GX<LIP)&(GZ<LIP)
+    elif kind[0]=='b': m=np.abs(GX-LIP)<float(kind[1:])/2          # a bridge that wide along z, its middle at LIP
     else: m=(GX<LIP)|(GX>LIP+float(kind))          # a gap that wide
     N['floor_height_np']=np.where(m,0.,-1000.).astype(np.float32); N.get('edge_reset',lambda:None)()
 def ON(v): i=np.clip(np.floor(v[:,0]+64).astype(int),0,127); k=np.clip(np.floor(v[:,2]+64).astype(int),0,127); return N['floor_height_np'][i,k]>-100.
