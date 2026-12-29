@@ -39413,6 +39413,7 @@ try:
     # Particles kick up at ~30° angle from ground, fast fade
     DUST_COLOR = (0.45, 0.40, 0.35)  # Brownish gray arena dust
     DUST_SPEED_WALK = 5.2  # Speed for walking dust (+30%)
+    SPIN_DUST_BEHIND = 1.0  # voxels behind the leg's tip, against the way it turns (user)
     DUST_SPEED_SPIN = 4.0  # Speed for spinning dust (outward from beetle center)
 
     def has_floor_at(x, z):
@@ -39545,6 +39546,8 @@ try:
                                 if dir_len > 0:
                                     dir_x /= dir_len
                                     dir_z /= dir_len
+                                tip_x += dir_z * side * SPIN_DUST_BEHIND
+                                tip_z -= dir_x * side * SPIN_DUST_BEHIND
                                 _dg, _dgx, _dgz = _dust_ground(tip_x, tip_z)
                                 spawn_spin_dust_puff(tip_x, RENDER_Y_OFFSET + _dg + 0.5, tip_z, dir_x, dir_z,
                                                     DUST_COLOR[0], DUST_COLOR[1], DUST_COLOR[2],
@@ -39562,6 +39565,8 @@ try:
                             if dir_len > 0:
                                 dir_x /= dir_len
                                 dir_z /= dir_len
+                            tip_x += dir_z * side * SPIN_DUST_BEHIND
+                            tip_z -= dir_x * side * SPIN_DUST_BEHIND
                             _dg, _dgx, _dgz = _dust_ground(tip_x, tip_z)
                             spawn_spin_dust_puff(tip_x, RENDER_Y_OFFSET + _dg + 0.5, tip_z, dir_x, dir_z,
                                                 DUST_COLOR[0], DUST_COLOR[1], DUST_COLOR[2],
