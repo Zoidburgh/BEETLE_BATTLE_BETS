@@ -24921,6 +24921,16 @@ def _air_grip(b):
     return grip + (1.0 - grip) * fade
 
 
+def _air_turn(b, rate):
+    """How fast b turns by itself. Thrown off the ground its legs have nothing to push against: it keeps the turn it left with, the keys do
+    nothing until it is down (the same fade as the drive, _air_grip). AIR_TURN 1 = old: full turning in the air."""
+    grip = _air_grip(b) if physics_params.get("AIR_TURN", 1.0) < 0.5 else 1.0
+    if grip >= 1.0:
+        b._turn_kept = rate
+        return rate
+    return grip * rate + (1.0 - grip) * getattr(b, '_turn_kept', 0.0)
+
+
 def _hit_glide_snapshot(b):
     return (b.x, b.y, b.z, b.prev_x, b.prev_y, b.prev_z, b.vx, b.vy, b.vz)
 
@@ -25678,6 +25688,26 @@ def _turn_about_weight(b, o, dt):
     b.vx += (w2 * d[0] - along * w[0]) * dt
     b.vy += w2 * d[1] * dt
     b.vz += (w2 * d[2] - along * w[2]) * dt
+
+
+def _weight_from_middle(b, yaw, pitch, roll):
+    """From the beetle's middle (what the game turns it about) to its weight, in the world, in this pose (turned like the drawing)."""
+    x, y = _body_spread(b)[:2]
+    x, z = x * math.cos(yaw), x * math.sin(yaw)
+    x, y = x * math.cos(pitch) - y * math.sin(pitch), x * math.sin(pitch) + y * math.cos(pitch)
+    return x, y * math.cos(roll) - z * math.sin(roll), y * math.sin(roll) + z * math.cos(roll)
+
+
+def _spin_about_weight(b):
+    """In the air a body spins about its WEIGHT: whatever turned it in this step, its weight stays on its path and its middle moves around it
+    (the scorpion's is ~6 voxels off). SPIN_WEIGHT 0 = old: about its middle. Falling off an edge has its own (_turn_about_weight)."""
+    if (physics_params.get("SPIN_WEIGHT", 0.0) < 0.5 or b.horn_type == "ball" or not b.airborne_h or b.is_falling
+            or _on_a_back(b) or physics_frame - getattr(b, '_falls_free', -9) <= 1):
+        return
+    was, now = _weight_from_middle(b, b.prev_rotation, b.prev_pitch, b.prev_roll), _weight_from_middle(b, b.rotation, b.pitch, b.roll)
+    b.x += was[0] - now[0]
+    b.y += was[1] - now[1]
+    b.z += was[2] - now[2]
 
 
 def _board_share(x, z, immune=False):
@@ -32212,6 +32242,8 @@ physics_params = {
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
+    "SPIN_WEIGHT": 0.0,  # all arenas: 1 = in the air a beetle spins about its weight (_spin_about_weight), 0 = about its middle (old)
+    "AIR_TURN": 1.0,     # all arenas: 1 = full turning in the air (old), 0 = thrown up it keeps the turn it left with (_air_turn)
     "SLOPE_PULL": 0.0,   # TERRAIN arenas: downhill pull of the real shape (_slope_pull), 1 = real strength. 0 = the old one (SLOPE_GRAVITY)
     "GROUND_HITS": 1.0,  # TERRAIN arenas: falling or thrown into the ground it pushes square to its surface (_meets_ground). 0 = it only stops the fall
     "WALL_PUSH": 1.0,    # TERRAIN arenas: turning a part into a steep wall shoves the body away and holds the turn back (_wall_push). 0 = it only lifts
@@ -34734,11 +34766,11 @@ try:
                     rotation_multiplier *= BEETLE_TYPE_STATS[beetle.horn_type_id]["turn"]
 
                     if p_inputs & INPUT_LEFT:
-                        beetle.rotation -= ROTATION_SPEED * rotation_multiplier * PHYSICS_TIMESTEP
                         beetle.turn_input_rate -= ROTATION_SPEED * rotation_multiplier
                     if p_inputs & INPUT_RIGHT:
-                        beetle.rotation += ROTATION_SPEED * rotation_multiplier * PHYSICS_TIMESTEP
                         beetle.turn_input_rate += ROTATION_SPEED * rotation_multiplier
+                beetle.turn_input_rate = _air_turn(beetle, beetle.turn_input_rate)
+                beetle.rotation += beetle.turn_input_rate * PHYSICS_TIMESTEP
 
                 # Air traction: air_gap (lowest geometry point above floor, cached
                 # from the floor block; 999 = no floor below) is the real airborne
@@ -35221,6 +35253,7 @@ try:
         for _slot in range(active_player_count):
             if not hovering[_slot]:
                 beetles[_slot].update_physics(PHYSICS_TIMESTEP, on_ice=on_ice[_slot])
+                _spin_about_weight(beetles[_slot])
 
         # Apply bowl slide physics when ball mode is active (slippery perimeter)
         if beetle_ball.active:
@@ -44205,6 +44238,8 @@ try:
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
             physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
+            physics_params["SPIN_WEIGHT"] = float(window.GUI.slider_int("Spin About Weight (1 new, 0 old)", int(physics_params.get("SPIN_WEIGHT", 0.0)), 0, 1))
+            physics_params["AIR_TURN"] = float(window.GUI.slider_int("Turn In Air (0 new, 1 old)", int(physics_params.get("AIR_TURN", 1.0)), 0, 1))
             physics_params["SLOPE_PULL"] = window.GUI.slider_float("Slope Pull (1 real, 0 old)", physics_params.get("SLOPE_PULL", 0.0), 0.0, 1.5)
             physics_params["GROUND_HITS"] = float(window.GUI.slider_int("Ground Hits (1 new, 0 old)", int(physics_params.get("GROUND_HITS", 1.0)), 0, 1))
             physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))
