@@ -146,3 +146,8 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] SLOPE TEST corner jerks (user 2026-12-29): horn push + lean past the edge fixed, user to confirm. Rare leftover: holding a turn into a cliff while hanging on the horn shakes. If the 3rd person camera still jerks: it follows turn and position with no smoothing.
 - [ ] Shadow torn + too bright on steep corners (user 2026-12-29): FIXED, user to confirm. Torn part koth worst 8.3 -> 0.3%, lighter than its ground 39 -> 0% (slope_test). `shadow_fold_check.py`.
 - [ ] LEGS BEND TO THE GROUND on slopes (user 2026-12-29), confirm in play: look of all types (bombardier!), bumping legs on slopes. Switch LEGS_BEND. Not done on purpose: body sitting lower on bent legs.
+
+## Parked: slight wobble on low slopes (slope_test, user 2026-12-29: "honestly wasn't terrible", don't risk breaking anything)
+- Simulator only, not seen in the game's logs: with the horn's ground contact off, most of the wobble is gone (nose ~0.5 deg, ~8 times a second when driving along the foot of a steep slope).
+- Tried in the simulator, not built: many more horn points = worse; softer creases in the ground (one 3x3 blur) = a little better.
+- Not settled: part of the measured side wobble was the test starting beetles level on a slope. Seat them on the slope first.
