@@ -1,0 +1,55 @@
+# CLAW GRIP: feet hold on to what they touch, up to a limit (planned 2026-12-29, NOT built)
+
+User: one rule for slopes and board edges, one universal value now, a per-type value (identity) later.
+
+## The rule
+    grip = CLAW_GRIP x (type's own, 1.0 for now) x share of the feet that touch x how well they hold right now      (in weights: 1.0 = its own weight)
+Feet only HOLD. They cancel gravity's pull up to the grip, what is left over still pulls. They never push: walking stays the legs' drive.
+Share of the feet = weighted like the stance (`_stand_on`), so 6 or 8 legs makes no difference by itself.
+
+Why not a limit on all leg force: walking pushes 1.07 weights, a full charge 2.7 (MOVE_FORCE 120 x 2.5 against gravity 112). Any limit that
+matters on a slope would break charging on flat ground.
+
+How well they hold (all exists already, no new numbers):
+- in the air / thrown up: 0
+- after a real hit: 0, comes back over the same fade as KNOCK SLIDE (`slip_timer`), so hits still push down slopes and off edges
+- venom / spray sliding (`drop_slide`), on ice: 0
+- body tipped by a hit: same fade as the drive and Bracing (TILT_DRIVE_START)
+- standing on another beetle: 0 (shells are smooth)
+
+## Slopes
+Pull along a slope = sin(angle): 10 deg 0.17, 20 deg 0.34, 45 deg 0.71, 53 deg 0.80, 68 deg 0.93.
+- No key, or pressing uphill but being dragged down: feet hold. Below the limit: stands still. Above it: only the rest pulls.
+- Walking up: legs are busy walking, full pull, same speeds as now. When it gets too steep it stops and holds instead of sliding back (if the grip is enough).
+- Walking down, crossing, charging: as now.
+- Flat ground, flat arenas: pull is 0, so exactly as now.
+
+## Edges
+- Only when the player presses toward the board (forward or backward, whichever way that is). No key = tips exactly as now, same as the slope peak
+  (user: "no extra grip on edge, keep it the same").
+- Feet that touch count: on top of the board, or on its side within leg reach below the top.
+- They pull the body back around the edge: grip x how far those feet are inside the edge, against weight x how far the weight is outside.
+  Strong enough = it comes back up and in. Not = it still falls, slower.
+- Barely over: saved. Far over, few feet left, or just hit: not. No timer, no cooldown.
+- Below the no-return line (5 under the board) nothing changes: gone.
+- `_edge_clear` stays: a part never comes up through the board.
+
+## The number
+Start CLAW_GRIP 0.8: stands still up to about 53 degrees with all feet down, slips slowly on the steepest walls (68), so walls still matter.
+Higher = parking on walls + more saves at the edge. 0 = off (as now).
+
+## Steps (each its own commit; user tests after S1 and after S2)
+- S0 Measure today: standing drift per angle, walking up / down, hit slide on slopes, how often each type can save itself at an edge (now: only while feet are on top).
+- S1 Slopes: `_claw_grip(b)` + used where SLOPE_PULL is applied. Slider "Claw Grip (0 off)" next to "Slope Pull".
+  Check: no drift below the limit, flat exactly the same, hits on slopes slide as far as before, climbing speeds the same, no shaking around standstill.
+- S2 Edges: same function in `_edge_fall` + `_edge_lean`. Check: no key = same falls as now; saves by how far over; no hanging for long; no clipping
+  (edge_fall_check, edge_death_check, edge_bridge_check, edge_shake_check).
+- S3 Per type: key `grip` in BEETLE_TYPE_STATS (1.0), slider in BEETLE TUNING, saved in beetle_tuning.json (files without it = 1.0). User tunes.
+- S4 Clean up: old SLOPE_GRAVITY and the 0-switches, once the user is happy.
+
+## Watch
+- Fewer ring-outs. Beetles sitting still on steep ground. Bots: do not see steep ground and do not know how to claw back (they press toward their target).
+- Wind (storm, tornado, spawn wind) keeps its own rules; grip only answers gravity.
+
+## Open, user decides later
+- Should a type with strong claws also be harder to push (Bracing)? Fits, but is a second effect of one number. Not in S1-S3.
