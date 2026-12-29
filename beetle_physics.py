@@ -9488,13 +9488,45 @@ def _nose_room(p, r, dp, dr):
     return min(1.0, max(0.0, (math.sqrt(max(0.0, h * h - a * c)) - h) / a)) if c < 0.0 else 0.0
 
 
-def horn_terrain_contact(b, rest_y):
+HEAD_REACH = 6                # voxels ahead of the middle: from here on the horn's own line meets the ground
+_head_cache = {}
+
+
+def _head_points(b):
+    """The underside of the head and the horn's root in the beetle's own space. The floor check leaves everything from 3 voxels ahead
+    to the horn check, the horn's line only starts further out: nobody held the head up, on a hump it was up to 5 in the ground."""
+    k = _drawn_shape_key(b)
+    pts = _head_cache.get(k)
+    if pts is None:
+        low = {}
+        if k[0] != "spider":                                     # (its floor check has no horn part)
+            for name, vox in _drawn_parts(b):
+                if name == 'tail':
+                    continue
+                for x, y, z in vox.tolist():
+                    if (2 <= x <= HEAD_REACH and abs(z) > 2) if k[0] == "scorpion" else 3 <= x <= HEAD_REACH:
+                        low[x, z] = min(y, low.get((x, z), 99.0))
+            legs = {(x, z) for x, _y, z in _leg_cells(b)[0].tolist()}
+            low = {q: y for q, y in low.items() if q not in legs}
+        pts = []
+        for x in sorted({q[0] for q in low}):
+            row = sorted((z, y) for (qx, z), y in low.items() if qx == x)
+            least = min(y for _z, y in row)
+            under = [(z, y) for z, y in row if y <= least + 1.0]
+            pts += [(x, y, z) for z, y in dict.fromkeys((under[0], under[len(under) // 2], under[-1]))]
+        _head_cache[k] = pts
+    return pts
+
+
+def horn_terrain_contact(b, rest_y, past_edge=False):
     """TERRAIN: the ground holds the horn out. Where the horn touches, the ground pushes straight out of its surface, and that one
     push does everything, shared by how easily the beetle gives way: the nose comes up (about the feet at the far side), the turn is
     stopped, the body is held back. So running at a slope rears it up and costs speed, turning into a cliff stops the turn, in a
     corner both sides push (user 2026-12-29: rearing up was instant, up to 58 deg in a step, and a turning horn went through cliffs).
     Tipped HORN_TERRAIN_MAX_TILT up it goes no further: then turn and body take all of it. Nothing holds the nose up any more: it
-    falls (HORN_NOSE_FALL). Heights are measured from rest_y (where the beetle RESTS on its feet), not the live b.y: that bobs."""
+    falls (HORN_NOSE_FALL). Heights are measured from rest_y (where the beetle RESTS on its feet), not the live b.y: that bobs.
+    past_edge: its middle is past the board's edge. Height and tipping are the edge system's there, so the push only moves it sideways
+    and stops the turn (off altogether, a horn went 8+ voxels into a wall that runs up to the edge, user 2026-12-29)."""
     _one_rule = physics_params.get("SLOPE_FIXES", 1.0) >= 0.5
     if _one_rule:
         # HELD UP (in the air, or propped on its horn): measure the horn where it IS
@@ -9521,11 +9553,18 @@ def horn_terrain_contact(b, rest_y):
                 pts.append((sg[0] + dx * _f + wx * side, sg[1] + dy * _f - _hang + 0.5, sg[2] + dz * _f + wz * side))
         k = 1.0 + HORN_HALF_WIDE / max(0.1, math.sqrt(dx * dx + dy * dy + dz * dz))
         pts.append((sg[0] + dx * k, sg[1] + dy * k - _hang + 0.5, sg[2] + dz * k))
+    n_line = len(pts)
+    c_, s_ = math.cos(b.rotation), math.sin(b.rotation)
+    pts += [(b.x + x * c_ - z * s_, b.y + y, b.z + x * s_ + z * c_) for x, y, z in _head_points(b)]
     # The pose it has this step (the drawing's order: pitch, then roll): slope + rear-up so far + the hit's tilt still on it
     off_p, off_r = getattr(b, '_rear_off', (0.0, 0.0))
     _sfp = getattr(b, '_slope_follow_prev', None)
-    _hit_p = (b.pitch - _sfp[0]) if _sfp is not None else 0.0
-    _hit_r = (b.roll - _sfp[1]) if _sfp is not None else 0.0
+    if past_edge:
+        off_p = off_r = 0.0
+        b._nose_v = (0.0, 0.0)
+    # (no last step on the board to compare with: all that is not the slope's is the hit's)
+    _hit_p = b.pitch - (_sfp[0] if _sfp is not None and not past_edge else b.slope_pitch + off_p)
+    _hit_r = b.roll - (_sfp[1] if _sfp is not None and not past_edge else b.slope_roll + off_r)
     _cp, _sp = math.cos(b.slope_pitch + off_p + _hit_p), math.sin(b.slope_pitch + off_p + _hit_p)
     _cr, _sr = math.cos(b.slope_roll + off_r + _hit_r), math.sin(b.slope_roll + off_r + _hit_r)
     # TAKING OVER a horn the clearance was holding (tipped past the check, then back): it already rests on the ground, so what this
@@ -9536,10 +9575,10 @@ def horn_terrain_contact(b, rest_y):
     sgx, sgz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
     _, _, k_turn, k_nose, k_side = _body_spread(b)
     near = []
-    for qx, qy, qz in pts:
+    for n, (qx, qy, qz) in enumerate(pts):
         ox, oz = qx - b.x, qz - b.z       # (body-yaw only)
-        if ox * ox + oz * oz < 9.0:
-            continue                      # near the center: the body clearance owns it
+        if n < n_line and ox * ox + oz * oz < 9.0:
+            continue                      # near the center: the head's own points and the body clearance own it
         ly = qy - b.y
         px = ox * _cp - ly * _sp
         t2y = ox * _sp + ly * _cp
@@ -9558,7 +9597,8 @@ def horn_terrain_contact(b, rest_y):
         return
     feet = [(sg[3] - b.x, sg[5] - b.z) for sg in _leg_strut_capsules(b)]
     # OFF THE GROUND (dropping off a ledge): the body can also be pushed up, and it does not turn about its feet
-    drop = 1.0 if b.air_gap > 0.5 and not _flying(b) else 0.0
+    drop = 1.0 if past_edge or (b.air_gap > 0.5 and not _flying(b)) else 0.0
+    lifts = 0.0 if past_edge else 1.0                     # (past the edge the upward share of the push is not ours to give)
     if drop:
         sgx = sgz = 0.0
     rows = []
@@ -9578,7 +9618,7 @@ def horn_terrain_contact(b, rest_y):
         rows.append((pen * ny,
                      nx + ny * sgx, nz + ny * sgz, px * nz - pz * nx,
                      ny * (px + back * px / far) - nx * py, nz * py - ny * (pz + back * pz / far),
-                     1.0 / (k_nose + back * back), 1.0 / (k_side + back * back), ny))
+                     lifts / (k_nose + back * back), lifts / (k_side + back * back), ny))
     # THE NOSE KEEPS ITS SPEED: gravity pulls it down, the push below drives it up (forgotten every step, a climb paid for it every
     # step again: 12 -> 5 voxels/s on a gentle hill)
     nv_p, nv_r = getattr(b, '_nose_v', (0.0, 0.0))
@@ -9625,14 +9665,14 @@ def horn_terrain_contact(b, rest_y):
         turn += loose * k * jt / k_turn
     b.x += mx
     b.z += mz
-    b.y += sgx * mx + sgz * mz + my
+    b.y += sgx * mx + sgz * mz + my * lifts
     b.rotation += turn
     # ...and it takes the speed that drove it in (only that: backing out is always free)
     if loose:
         for _ in range(4):
             for n in hold:
                 _d, jx, jz, jt, jp, jr, wp, wr, jy = rows[n]
-                vin = jx * b.vx + drop * jy * b.vy + jz * b.vz + jt * b.angular_velocity + jp * nv_p + jr * nv_r
+                vin = jx * b.vx + drop * lifts * jy * b.vy + jz * b.vz + jt * b.angular_velocity + jp * nv_p + jr * nv_r
                 if vin < 0.0:
                     side, nose = jx * jx + jz * jz + jt * jt / k_turn, jp * jp * wp + jr * jr * wr
                     k = kn = -vin / max(1e-6, side + drop * jy * jy + nose)
@@ -9644,7 +9684,7 @@ def horn_terrain_contact(b, rest_y):
                         k = (-vin - kn * nose) / max(1e-6, side + jy * jy)
                     b.vx += k * jx
                     b.vz += k * jz
-                    b.vy += k * jy * up
+                    b.vy += k * jy * up * lifts
                     b.angular_velocity += k * jt / k_turn
                     nv_p += kn * wp * jp
                     nv_r += kn * wr * jr
@@ -38130,6 +38170,9 @@ try:
                         # horn rests on mounds, never through them (measured from the REST
                         # height: feet contact + surface + this pose's origin-above-lowest)
                         horn_terrain_contact(_tb, _cy + 0.5 + getattr(_tb, '_y_above_low', 0.9))
+                    elif physics_params.get("SLOPE_FIXES", 1.0) >= 0.5 and _sup is None and _tb.on_ground and _hhit <= HORN_TERRAIN_MAX_TILT \
+                            and _tb.y >= EDGE_RESUPPORT_MIN_Y + min(getattr(_tb, 'fall_ref', 0.0), terrain_past_edge(_tb.x, _tb.z)):   # (sunk below the rim: it falls)
+                        horn_terrain_contact(_tb, _tb.y, past_edge=True)
                     elif physics_params.get("SLOPE_FIXES", 1.0) >= 0.5:
                         # tipped past the check: the rear-up it was holding becomes plain tilt.
                         # Dropped from the target, it was turned back out of the body in one step

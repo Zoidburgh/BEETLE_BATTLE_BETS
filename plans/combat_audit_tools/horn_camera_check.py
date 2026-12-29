@@ -4,8 +4,8 @@ import sys,collections; A=sys.argv[1:]; sys.argv=['x','slope_test']
 exec(open('plans/combat_audit_tools/horn_turn_check.py',encoding='utf-8').read().split("if __name__")[0])
 a='slope_test'; _S.CURRENT_ARENA=a; H=np.array(sn['terrain_height_grid'](a),float); ns['floor_height_np']=H; ns['floor_height_ext_np']=np.array(sn['terrain_height_grid'](a,extended=True),float); ns['terrain_feet_np']=np.array(sn['terrain_height_grid'](a,extended='feet'),float)
 real=ns['horn_terrain_contact']; I={}
-def wrap(b,ry):
-    q=(b.x,b.z,b.rotation); f=getattr(b,'_slope_follow_prev',None); I['hit']=math.degrees(math.hypot(b.pitch-f[0],b.roll-f[1])) if f else 0; real(b,ry); I['p']=(math.degrees(b.rotation-q[2]),math.hypot(b.x-q[0],b.z-q[1]))
+def wrap(b,ry,**kw):
+    q=(b.x,b.z,b.rotation); f=getattr(b,'_slope_follow_prev',None); I['hit']=math.degrees(math.hypot(b.pitch-f[0],b.roll-f[1])) if f else 0; real(b,ry,**kw); I['p']=(math.degrees(b.rotation-q[2]),math.hypot(b.x-q[0],b.z-q[1]))
 if real: ns['horn_terrain_contact']=wrap
 V=len(A)>0
 yj=[];pj=[];tj=[];cause=collections.Counter(); n=0; ex=[]

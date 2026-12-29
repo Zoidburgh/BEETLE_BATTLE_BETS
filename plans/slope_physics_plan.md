@@ -172,3 +172,13 @@ While driving up a fold a foot lags: 1-3% of the time more than half a voxel in 
   187 -> 26 (scorpion), 137 -> 20 (rhino). What is left = rounding of tilted voxels. ~0.1 ms per beetle with bent legs.
 - The way to the ground was stepped towards once per step and overshot on steep ground; `_way_down` solves it: target turning back 2.2 -> 0.3 per s.
 - Body itself: no shakier than with straight legs, also with a ball leaning on it (`bowl_drive_check.py`).
+
+## Parts in the ground after hard throws (2026-12-29): checked, no real sinking
+- "13 voxels in the ground on halfpipe, 9 koth" was the SIMULATOR: it started level beetles inside the hill. Fixed. 288 real throws (8-10 high, spinning, all
+  types, 6 arenas, `slope_throw_check.py`): body and legs never more than a hair in the ground, horn at most 1.2.
+- Head: the floor check leaves everything 3+ ahead to the horn check, the horn's line starts further out: the head could dip ~2 into a crest.
+  Its underside is now part of the horn's contact (`_head_points`). Horn > 1 in the ground: koth 0.12 -> 0%, ridge 2.1 -> 0.9%.
+- WALL AT THE OPEN EDGE (user's screenshot, slope_test): with the middle past the edge the horn check was off, and back on the board it took the depth as
+  given. Now it stays on (`past_edge`): sideways push + turn only, height and tipping stay the edge system's, falling beetles are left alone.
+  `horn_rim_check.py`, > 2.5 in the wall: hercules 11.4 -> 0.1%, rhino 7.6 -> 3.0% (mostly already falling), stag 4.6 -> 0%.
+- Left: scorpion elbows 1.5-3 in for a moment with the claws all the way up.

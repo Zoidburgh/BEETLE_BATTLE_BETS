@@ -135,7 +135,7 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
       fields = one slow full rebuild.
 
 ## 8. Parked
-- [ ] SLOPES: limit DECIDED 2026-12-28 (user: "our max is fine"): stays 2.5 per voxel (~68 deg), no walls. Next: what is still off on steep ground (horn rear-up, parts in the ground after hard throws), then sandstorm, moving hole and the other hazards on slopes.
+- [ ] SLOPES: limit DECIDED 2026-12-28 (user: "our max is fine"): stays 2.5 per voxel (~68 deg), no walls. Horn rear-up and parts in the ground after hard throws DONE 2026-12-29 (confirm in play: wall at the open edge of slope_test). Next: bots on steep ground, funnel, then sandstorm, moving hole and the other hazards on slopes.
 - [ ] Terrain: hazards and bots on slopes (see terrain notes).
 - [ ] Speed work: `perf_testing.md`.
 - [ ] Before release: raise `PROTOCOL_VERSION`. Saucer order / spots and comet strips are worked out from the seed in a new way (2026-12-28), an old and a new version together would see different ones.
