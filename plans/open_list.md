@@ -172,4 +172,7 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 ## Edge rework (user 2026-12-29: "long overdue"), step 1 = measured, nothing changed in the game yet
 - Plan: at the edge stand like on slopes (feet and belly push, no board = no push) -> weight past what holds it: gravity turns it about the board's edge -> free fall, one rule: no part through the board -> grip from the feet still on it. Behind a switch, only near edges; old patches (28 settings) go only once the user likes it better.
 - Today (edge_fall_baseline.txt): straight edge 0.15-0.29 s to the no-return line (faster than free fall, ~0.33 s), turning ~600 deg/s, weight 3.4-4.3 out when walking, ~1-3 standing. Uneven: outer corner 0.2 to 2.9 s, some tip back onto the board.
-- Still to measure: shoves (test starts wrong), clipping after the no-return line (the test stops there).
+- User: need not match today, has to feel natural, like the top cliff of slope_test.
+- BUILT, waits for the user's test: `_edge_look` / `_edge_floor` / `_edge_fall` / `_edge_clear`, switch "Edge System (1 new, 0 old)" (EDGE_SYSTEM, default 1). 3 numbers: EDGE_GRIP 2 (how far out), EDGE_TIP 2 (how fast), EDGE_SLIP 0.8 (belly friction). Old code untouched behind 0.
+- Tests: straight edge 0.4-1.2 s to the no-return line (was 0.15-0.29), corners always fall outward, nothing deeper than 0.3 when walking off. 240 tumbles: >1 voxel in the board 4.5% -> 1.1% of steps, pops >4: 7 -> 4, hanging 0. Not run in the real game yet. Not checked: moving hole, shrink ring, board break, hits at the edge, real cost in the game.
+- If it stays: remove the old edge code and its 28 settings, add the 3 numbers as sliders if they need tuning.
