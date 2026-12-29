@@ -160,3 +160,13 @@ up front (Phase 2 title-screen drain). Cold P0 = extract_voxels alone 15.1s
   code. `--compilethreads 4` = old default for A/B. **RESULT: NO-MOVE**
   (fresh 68.5 -> 69.0s, warm 19.3 -> 19.6s). Each kernel compiles serially;
   reverted to the default 4 (flag kept). Do-not-retry.
+
+## FRESH START 300 s -> ? (2026-12-29)
+- Fresh starts had grown 67 s (2026-12-17) -> 290-320 s. Cause: the sloped floor's drawing. Taichi pastes every helper into every use:
+  `_smooth_corner` + floor color + stone texture dozens of times per kernel, and `ti.static(range(n))` writes a loop out n times.
+- Fix: `fill_terrain_corners` works out each cell's 4 corners once (`_corner_at`, `_corner_col`), the drawing kernels look them up; plain loops.
+  Compile from nothing: extract_voxels 59 -> 17 s, merge_terrain_smooth 85 -> 6, merge_terrain_rects 48 -> 1, emit_terrain_rim 46 -> 4. All: 239 -> 28 s.
+  Same tiles (to 0.00002) on all 29 arenas, whole / hole / break / shrunk; rebuild time the same. Check: `combat_audit_tools/terrain_draw_same.py`.
+- RULE for new kernels: a helper used more than ~3 times in one kernel = a table or a plain loop, `ti.static(range())` only where it must be.
+- NEXT: the first real fresh start's boot_log shows what is left (expected about 90 s): extract_voxels 17, shadows 4 x 2.7, the rest is in beetle_physics.
+- Release: test the shipped cache seed in a real build (above), also on the mini.
