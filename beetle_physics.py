@@ -14447,7 +14447,7 @@ lip_point_kernels = [make_lip_point_kernel(_s) for _s in range(4)]
 # make_lowest_point_kernel, same rotation math, so results are identical.
 # Inner loops sit under a runtime mask branch (serial) — deliberate: we are
 # batching the launch overhead, not parallelizing the work.
-# lowest_point_batch(...) -> 4 x 4 numbers. Per slot:
+# lowest_point_batch(...) -> 4 x 6 numbers (the last two: x, z of the part that is lowest over the ground). Per slot:
 # 0 lowest y; TERRAIN: 1 min clearance of any body/leg/tip voxel above the ground under it,
 # 2 which part set it (0 body, 1 leg, 2 leg tip; -1 none = all over the void),
 # 3 CLIP TRACE (--cliptrace): horn-zone clearance, measured only
@@ -14561,6 +14561,8 @@ def make_lowest_point_batch_kernel():
             out[s, 1] = 9999.0
             out[s, 2] = -1.0
             out[s, 3] = 9999.0
+            out[s, 4] = 0.0
+            out[s, 5] = 0.0
         for slot in ti.static(range(4)):
             wy = a[slot * 4]
             rot = a[slot * 4 + 1]
@@ -14581,6 +14583,8 @@ def make_lowest_point_batch_kernel():
                 clear = 9999.0
                 cpart = -1
                 hclear = 9999.0
+                cx_ = 0.0                    # where that part is (_wall_push)
+                cz_ = 0.0
 
                 # Body voxels (same math as make_lowest_point_kernel)
                 for i in range(_bsize[slot][None]):
@@ -14619,6 +14623,8 @@ def make_lowest_point_batch_kernel():
                                 if c_ < clear:
                                     clear = c_
                                     cpart = 0
+                                    cx_ = gx_
+                                    cz_ = gz_
                             elif c_ < hclear:   # CLIP TRACE (temporary): horn zone, measured only
                                 hclear = c_
 
@@ -14646,6 +14652,8 @@ def make_lowest_point_batch_kernel():
                                 if c_ < clear:
                                     clear = c_
                                     cpart = 1
+                                    cx_ = gx_
+                                    cz_ = gz_
 
                 # Leg tip voxels
                 for leg_id in range(8):
@@ -14671,11 +14679,15 @@ def make_lowest_point_batch_kernel():
                                 if c_ < clear:
                                     clear = c_
                                     cpart = 2
+                                    cx_ = gx_
+                                    cz_ = gz_
 
                 out[slot, 0] = lowest_y
                 out[slot, 1] = clear
                 out[slot, 2] = float(cpart)
                 out[slot, 3] = hclear
+                out[slot, 4] = cx_
+                out[slot, 5] = cz_
 
     return lowest_point_batch_k
 
@@ -14683,7 +14695,7 @@ lowest_point_batch_kernel = make_lowest_point_batch_kernel()
 
 
 def lowest_point_batch(need_mask, pose, xz, horn_types, terrain, horn_air, immune=0):
-    out = np.empty((4, 4), dtype=np.float32)
+    out = np.empty((4, 6), dtype=np.float32)
     lowest_point_batch_kernel(np.array([*pose, *xz, *horn_types, need_mask, terrain, horn_air, immune], dtype=np.float32), out)
     return out.tolist()
 
@@ -24737,6 +24749,46 @@ def _leg_of(b, vox):
     return have
 
 
+def _wall_push(b, x, z, deep, dt):
+    """TURNING A PART INTO A WALL (user 2026-12-29: the butt shot up at 70 voxels/s, the body 9 high on one foot tip). Turning just set the
+    new direction and the ground answered straight up, as high as it took: nothing paid for the lift. The ground pushes SQUARE to its
+    surface. x, z = the part deepest in the ground (deep voxels), m = the slope under it. A push that lifts the body by 1 also shoves it
+    by -m and turns it back by (m x arm) / (how hard it is to turn). ONE push, just big enough that the part moves along the ground, not
+    into it. Turning on an even slope lifts nothing. Walking is not touched (the legs drive it up a slope, _legs_on_slope).
+    -> how deep it still is."""
+    g_dt = physics_params["GRAVITY"] * dt
+    rise = max(0.0, getattr(b, '_turn_rise', 0.0) - g_dt)            # (still going up from the last push)
+    b._turn_rise = rise
+    turned = b.rotation - b.prev_rotation
+    turn = (turned - 2.0 * math.pi * round(turned / (2.0 * math.pi))) / dt
+    if deep <= 0.0 or abs(turn) < 1e-3:
+        return deep
+    h = [_foot_ground(x + 0.5, z), _foot_ground(x - 0.5, z), _foot_ground(x, z + 0.5), _foot_ground(x, z - 0.5)]
+    if min(h) < -500.0:
+        return deep
+    mx, mz = h[0] - h[1], h[2] - h[3]
+    h = [_foot_ground(b.x + 0.5, b.z), _foot_ground(b.x - 0.5, b.z), _foot_ground(b.x, b.z + 0.5), _foot_ground(b.x, b.z - 0.5)]
+    ux, uz = (h[0] - h[1], h[2] - h[3]) if min(h) > -500.0 else (0.0, 0.0)               # (the ground under its middle)
+    arm = (mz - uz) * (x - b.x) - (mx - ux) * (z - b.z)              # turning lifts it, voxels per radian
+    if arm * turn <= 0.0:
+        return deep
+    into = min(arm * turn, deep / dt) + min(0.0, mx * b.vx + mz * b.vz) - rise           # (sliding away already gives way)
+    if into <= 0.0:
+        return deep
+    hard = max(1.0, _body_spread(b)[2])
+    steep = mx * mx + mz * mz
+    push = into / (1.0 + steep + arm * arm / hard)
+    b._turn_rise = rise + push
+    back = min(push * abs(arm) / hard, abs(turn))
+    b.rotation -= math.copysign(back, turn) * dt
+    shove = max(0.0, push - physics_params.get("SLOPE_GRAVITY", 0.5) * g_dt)             # (its weight already slides it down the slope)
+    b.vx -= mx * shove
+    b.vz -= mz * shove
+    b.x -= mx * shove * dt
+    b.z -= mz * shove * dt
+    return max(0.0, deep - (back * abs(arm) + shove * steep) * dt)
+
+
 def _legs_on_slope(b, dt):
     """The legs (drive, grip, turning, a horn stopped by the wall) push ALONG the
     slope: losing sideways speed while standing loses the climb that came with it.
@@ -32132,6 +32184,7 @@ physics_params = {
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
+    "WALL_PUSH": 1.0,    # TERRAIN arenas: turning a part into a steep wall shoves the body away and holds the turn back (_wall_push). 0 = it only lifts
     "EDGE_SYSTEM": 1.0,  # NEW EDGES (_edge_look): gravity alone tips a beetle over the board's edge. 0 = the old edge tipping (EDGE TUNING window)
     "STAND_ON_WEIGHT": 1.0,  # TERRAIN arenas: the body lies on the feet that carry its weight and tips over an edge. 0 = the average lean of all feet
     "LEGS_BEND": 1.0,  # TERRAIN arenas: each leg bends down until its foot is on the ground (_bend_legs). 0 = straight legs
@@ -38937,6 +38990,9 @@ try:
                     elif lowest_point < floor_surface:
                         # Penetration detected - use small instant correction to prevent sinking
                         penetration_depth = floor_surface - lowest_point
+                        if (TERRAIN_ON and _pole_low == 'off' and physics_params.get("WALL_PUSH", 1.0) >= 0.5
+                                and not (_lp_air >> slot) & 1):         # (on its feet, not tumbling)
+                            penetration_depth = _wall_push(_rb, _lp_rows[slot][4], _lp_rows[slot][5], penetration_depth, PHYSICS_TIMESTEP)
 
                         # Clamp correction to prevent jumps from pitch changes
                         MAX_FLOOR_CORRECTION = 1.2  # Raised from 0.5 — smoothed rotation reduces jump risk
@@ -44112,6 +44168,7 @@ try:
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
             physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
+            physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))
             physics_params["EDGE_SYSTEM"] = float(window.GUI.slider_int("Edge System (1 new, 0 old)", int(physics_params.get("EDGE_SYSTEM", 1.0)), 0, 1))
             physics_params["TIP_FALL"] = window.GUI.slider_float("Tip Speed, slopes + edges", physics_params.get("TIP_FALL", 14.0), 4.0, 50.0)
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)

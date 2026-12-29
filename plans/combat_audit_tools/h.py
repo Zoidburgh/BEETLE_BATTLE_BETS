@@ -47,3 +47,4 @@ try:   # the user's saved tuning (weights, speeds) over the code defaults, like 
         for _t in ns['BEETLE_TYPE_STATS']:
             if _t['name']==_r.get('name'): _t.update({k:v for k,v in _r.items() if k in _t})
 except OSError: pass
+for _k,_v in dict(_EDGE_WAYS=np.array([(math.cos(q*math.pi/24),math.sin(q*math.pi/24)) for q in range(48)]),_FOOT_CELLS=np.array([.5,1.5,2.5]),_STEP_IN=np.linspace(1.,0.,9)).items(): ns.setdefault(_k,_v)   # (numpy constants the loader skips)

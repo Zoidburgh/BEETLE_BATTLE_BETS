@@ -18,7 +18,10 @@ def step(b,t,drive,turn):
     sf=b._slope_follow_prev; hit=math.hypot(b.pitch-sf[0],b.roll-sf[1]) if sf else 0.; body,horn=clear(b,G[t][0]),clear(b,G[t][1]); low=min(body,horn) if hit>CAP else body
     b._y_above_low=b.y-(fy+low); b.air_gap=max(0.,low-.5); gr=ns['_ground_rise']; b.ground_vy=gr(b) if b.air_gap<=1. else 0.; ns['_update_feet_off'](b,True)
     if b.air_gap<=.5: q=P['SLOPE_GRAVITY']*P['GRAVITY']*DT; b.vx-=b.slope_gx*q; b.vz-=b.slope_gz*q
-    if low<.5: b.y+=min(.5-low,1.2); b.vy=max(b.vy,gr(b))
+    if low<.5:
+        pen=.5-low
+        if '_wall_push' in ns and P.get('WALL_PUSH',1.)>=.5 and hit<=CAP: clear(b,G[t][0]); pen=ns['_wall_push'](b,*b._deep_at,pen,DT)
+        b.y+=min(pen,1.2); b.vy=max(b.vy,gr(b))
     b.airborne_h=(b.air_gap>.8) if b.airborne_h else b.air_gap>1.2
     return True
 if __name__=='__main__':

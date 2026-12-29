@@ -13,6 +13,7 @@ def clear(b,X):
     c,s=math.cos(b.rotation),math.sin(b.rotation); x,z,y=X[:,0]*c-X[:,2]*s,X[:,0]*s+X[:,2]*c,X[:,1]; c,s=math.cos(b.pitch),math.sin(b.pitch); x,y=x*c-y*s,x*s+y*c; c,s=math.cos(b.roll),math.sin(b.roll); y,z=y*c-z*s,y*s+z*c
     fx,fz=b.x+x+63.5,b.z+z+63.5; i0=np.clip(np.floor(fx).astype(int),0,126); k0=np.clip(np.floor(fz).astype(int),0,126); tx,tz=fx-i0,fz-k0; E=ns['floor_height_ext_np']; M=ns['floor_height_np']
     h=(E[i0,k0]*(1-tx)+E[i0+1,k0]*tx)*(1-tz)+(E[i0,k0+1]*(1-tx)+E[i0+1,k0+1]*tx)*tz; ok=M[i0,k0]>-500
+    if ok.any(): i=np.where(ok,b.y+y-h,99.).argmin(); b._deep_at=(float(b.x+x[i]),float(b.z+z[i]))
     return float((b.y+y-h)[ok].min()) if ok.any() else 99.
 
 P['SLOPE_SPEED']=KK; ns['floor_height_np']=np.array(sn['terrain_height_grid'](AR),float); ns['floor_height_ext_np']=np.array(sn['terrain_height_grid'](AR,extended=True),float); ns['terrain_feet_np']=np.array(sn['terrain_height_grid'](AR,extended='feet'),float); ns['TERRAIN_ON']=True; ns['PHYSICS_TIMESTEP']=DT
