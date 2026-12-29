@@ -14,7 +14,7 @@ for q in json.load(open('beetle_tuning.json')):
 P['CLAW_GRIP']=float(os.environ.get('CLAW','.88')); P['EDGE_SYSTEM']=1.
 def OFF(b,drive):
     b._walks=(drive*math.cos(b.rotation),drive*math.sin(b.rotation)) if drive else None
-    b.no_floor_below=True; b.off=getattr(b,'off',0)+1; b.on_ground=False; b._deep_at=None; ns['_edge_fall'](b,DT); b.air_gap=0.; COG(b); return b.y>-6.
+    b.no_floor_below=True; b.off=getattr(b,'off',0)+1; b._deep_at=None; ns['_edge_fall'](b,DT); b.air_gap=0.; COG(b); return b.y>-6.
 def COG(b): b._edge_seen=None; b._cog=ns['_edge_floor'](b) if ns['_edge_near'](b.x,b.z) else None
 def go(t,face,v,flat=False,show=False):
     a=_S.ARENAS['lip_circle']; keep=dict(a)

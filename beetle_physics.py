@@ -9497,6 +9497,9 @@ def _stand_on(b):
     return have
 
 
+STEEPEST = 2.5    # the steepest ground there is (up per voxel, 68 deg)
+
+
 def _lean_at_rest(b, heights, share=None, points=None):
     """Height over the middle and lean (c, gx, gz) of a body at rest on these points: legs push, more the further they are pressed in, never pull; a foot that does not
     reach the ground hangs. The best fit through all feet let hanging feet hold it back: it leaned over an edge until the last foot
@@ -9528,6 +9531,11 @@ def _lean_at_rest(b, heights, share=None, points=None):
             go *= 0.5
         x, out, e = x + go * d, o2, e2
     b._stood = x if np.abs(out).max() < 0.05 else None
+    if x[1] * x[1] + x[2] * x[2] > STEEPEST * STEEPEST:
+        b._stood = None                                  # (steeper than any ground: balanced on its last toes, it goes over)
+    b._no_rest = b._stood is None                        # (its weight is past all it stands on: no lean holds it, it falls. See _edge_floor)
+    if b._no_rest and getattr(b, '_lean_now', None) is not None:     # (what comes out then is any lean at all, 80 deg sideways)
+        return float(np.max(heights)), math.tan(b._lean_now[0]), math.tan(b._lean_now[1])
     c, s = math.cos(b.rotation), math.sin(b.rotation)
     return float(x[0]), float(x[1] * c - x[2] * s), float(x[1] * s + x[2] * c)
 
@@ -9557,6 +9565,23 @@ def _tip_over(b, gx, gz, dt):
     return math.tan(ax), math.tan(az)
 
 
+def _off_its_feet(b):
+    """The ground's slope right under b (gx, gz) if it does not stand on its legs now, None if it does. Falling: the last one it had.
+    Its body is not turned along with the ground then (it took over the whole difference at once, up to 178 deg in a step)."""
+    if not _new_edges() or physics_params.get("STAND_ON_WEIGHT", 1.0) < 0.5:
+        return None
+    if getattr(b, 'no_floor_below', False):
+        b._slope_follow_src = 0
+        return getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+    gx = (terrain_past_edge(b.x + 1.5, b.z) - terrain_past_edge(b.x - 1.5, b.z)) / 3.0
+    gz = (terrain_past_edge(b.x, b.z + 1.5) - terrain_past_edge(b.x, b.z - 1.5)) / 3.0
+    up = gx * math.sin(b.pitch) + math.cos(b.pitch) * (math.cos(b.roll) - gz * math.sin(b.roll))
+    if up >= 0.5 * math.sqrt(1.0 + gx * gx + gz * gz):   # (its legs hold it if they point at the ground, within 60 deg)
+        return None
+    b._slope_follow_src = 0
+    return gx, gz
+
+
 def terrain_support(b, dt=0.0):
     """TERRAIN: how the beetle stands, from its REAL FEET (2026-12-22). The
     feet are the type's actual stance (_leg_strut_capsules: 6 legs, the
@@ -9572,6 +9597,16 @@ def terrain_support(b, dt=0.0):
         if not _new_edges():                             # (_edge_lean goes on from it)
             b._lean_now = None
         return None
+    # NOT ON ITS FEET (tumbling, on its back, falling off an edge): its legs do not hold it, it goes by the ground right under it. Its stance
+    # was still asked: at an edge a beetle on its back was told to lean 89 deg and hung in the air (lip arenas, user 2026-12-29)
+    off = _off_its_feet(b)
+    if off is not None:
+        gx, gz = off
+        b._feet_down, b._ts_ok, b._stood, b._no_rest = 0.0, True, None, False
+        if not getattr(b, 'no_floor_below', False):      # (_edge_fall keeps its own)
+            b._lean_now = (math.atan(gx), math.atan(gz), 0.0, 0.0, math.atan(gx), math.atan(gz))
+        b._ts_lift_src, b._ts_low_foot, b._ts_real = -1, -1, 0
+        return hc, gx, gz, hc
     struts = _leg_strut_capsules(b)
     offs = [(sg[3] - b.x, sg[5] - b.z) for sg in struts]
     belly = min(sg[1] for sg in struts) - b.y          # body underside above the feet
@@ -25713,7 +25748,7 @@ def _edge_look(b):
 def _edge_floor(b):
     """The board's height if it carries b, -1000 if not. In the air: is there board it can come down on."""
     o = _edge_look(b)
-    if o['out'] is None or o['over'] or o['out'] <= 0.0:   # (weight above the board: if it falls over, then onto it)
+    if o['out'] is None or o['out'] <= 0.0 or (o['over'] and not getattr(b, '_no_rest', False)):   # (weight above the board: if it falls over, then onto it)
         return o['floor']
     return -1000.0
 
@@ -38894,7 +38929,7 @@ try:
                         if not _new_edges():
                             _fti = terrain_feet_tilt(_tb)
                         else:                                 # (held: leans on; falling: _edge_fall turns it)
-                            _fti = None if getattr(_tb, 'no_floor_below', False) else _edge_lean(_tb, PHYSICS_TIMESTEP)
+                            _fti = _off_its_feet(_tb) or _edge_lean(_tb, PHYSICS_TIMESTEP)
                         if _fti is not None:
                             _tgx, _tgz = _fti
                         _tb.floor_h = _th if _th > -100.0 else 0.0
