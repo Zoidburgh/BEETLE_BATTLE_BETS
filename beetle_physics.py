@@ -24790,10 +24790,10 @@ def _slope_pull(gx, gz):
     return k / (1.0 + gx * gx + gz * gz) if k > 0.0 else physics_params.get("SLOPE_GRAVITY", 0.5)
 
 
-def _claw_grip(b):
+def _claw_grip(b, feet=None):
     """How hard b's claws hold right now, in gravities (1 = they carry its own weight): plans/claw_grip_plan.md. Claws have a strength of their
     own, so a heavier beetle holds less. Nothing in the air, on another's back, on ice or while the feet slip after a real hit (it comes back like
-    KNOCK SLIDE), less when a hit has tipped it (like walking)."""
+    KNOCK SLIDE), less when a hit has tipped it (like walking). feet = how much of the stance touches, if not as on a slope (_edge_claws)."""
     k = physics_params.get("CLAW_GRIP", 0.88)
     if k <= 0.0 or b.airborne_h or getattr(b, 'feet_off', False) or _on_a_back(b) or getattr(b, 'drop_slide', 0.0) > 0.0 or getattr(b, '_on_ice', False):
         return 0.0
@@ -24803,7 +24803,7 @@ def _claw_grip(b):
         k *= max(0.0, 1.0 - slip / max(1e-6, getattr(b, 'slip_full', slip)))
     start = physics_params.get("TILT_DRIVE_START", 0.2)
     k *= 1.0 - min(1.0, max(0.0, (_knock_tilt_frac(b) - start) / max(1e-6, 1.0 - start)))
-    return k * st.get('grip', 1.0) / max(0.05, st['weight']) * getattr(b, '_feet_down', 1.0)
+    return k * st.get('grip', 1.0) / max(0.05, st['weight']) * (getattr(b, '_feet_down', 1.0) if feet is None else feet)
 
 
 def _weight_on_slope(b, dt):
@@ -25715,6 +25715,37 @@ def _edge_floor(b):
     return -1000.0
 
 
+def _edge_claws(b, o):
+    """Over the edge, pressing toward the board: how hard its claws hold on (in gravities) and how far inside the spot it turns about, on
+    average. Each foot takes the nearest bit of board its leg reaches (as far as it bends on a slope), on top or on its side; at
+    the very edge it holds against sliding off, further in also against tipping over. No key pressed = it lets go (user: no extra
+    grip at the edge)."""
+    way = getattr(b, '_walks', None)
+    toward = 0.0 if way is None else -(way[0] * o['way'][0] + way[1] * o['way'][1])
+    grip = _claw_grip(b, 1.0) * toward if toward > 0.0 else 0.0
+    if grip <= 0.0:
+        return 0.0, 0.0
+    m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
+    feet = np.array([f for f in _leg_joints(b)[0] if f is not None]) @ m.T + (b.x, b.y - 0.5, b.z)
+    reach = FOOT_TOUCHES + LEG_BEND_REACH
+    ux, uz = o['way']
+    q = np.arange(0.0, reach + 0.5, 0.5)                             # (towards the board, half a voxel at a time)
+    x, z = feet[:, :1] - ux * q, feet[:, 2:] - uz * q
+    on = _floor_there(x.ravel(), z.ravel(), spawn_immunity[_slot_of(b)] > 0).reshape(x.shape)
+    k, some = on.argmax(axis=1), on.any(axis=1)
+    if not some.any():
+        return 0.0, 0.0
+    every = np.flatnonzero(some)
+    x, z, k = x[every, k[every]], z[every, k[every]], k[every]
+    up = feet[every, 1] - _ground_heights(x, z)
+    off = np.where(k > 0, np.maximum(np.maximum(up, -EDGE_THICK - up), 0.0), np.abs(up))    # (beside the board: anywhere on its side)
+    hold = np.clip(reach - np.hypot(q[k], off), 0.0, 1.0)
+    if hold.sum() <= 0.0:
+        return 0.0, 0.0
+    inside = np.maximum(0.0, (o['rest'][0] - x) * ux + (o['rest'][2] - z) * uz)
+    return grip * float(hold.sum()) / len(feet), float((hold * inside).sum() / hold.sum())
+
+
 def _edge_fall(b, dt):
     """One step of a beetle the board does not carry. Returns how well it can still drive (the feet that hold on)."""
     o = _edge_look(b)
@@ -25731,7 +25762,11 @@ def _edge_fall(b, dt):
             b._lean_now = (b.pitch, -b.roll, 0.0, 0.0, b.pitch, -b.roll)
             b._slope_follow_prev = (b.pitch, b.roll)
         hangs = max(0.0, o['rest'][1] - o['high'])                   # how far its weight is below the spot it turns about
-        turn = physics_params.get("TIP_FALL", 14.0) * max(0.0, out) / max(1e-6, math.hypot(out, hangs)) * dt
+        pull, inside = _edge_claws(b, o)                             # its weight outside against its claws inside
+        lever = max(0.0, out) - pull * inside
+        if lever < 0.0 and ux * b.pitch * math.cos(b.roll) - uz * b.roll >= 0.0:
+            lever = 0.0                                              # (they pull it back up, not over to the other side)
+        turn = physics_params.get("TIP_FALL", 14.0) * lever / max(1e-6, math.hypot(max(out, -lever), hangs)) * dt
         lies = math.cos(b.roll)                                      # (the nose axis turns over with the roll: upside down it is reversed)
         b.pitch_velocity -= ux * turn * lies                         # (dy = x * pitch * lies - z * roll)
         b.roll_velocity += uz * turn
@@ -25741,7 +25776,7 @@ def _edge_fall(b, dt):
             b.vy -= sinks
         flat = math.cos(b.pitch) * math.cos(b.roll)
         steep = math.sqrt(max(0.0, 1.0 - flat * flat))
-        slide = physics_params["GRAVITY"] * flat * (steep - EDGE_SLIP * flat) * dt
+        slide = physics_params["GRAVITY"] * (flat * (steep - EDGE_SLIP * flat) - pull) * dt
         if slide > 0.0:
             b.vx += ux * slide
             b.vz += uz * slide

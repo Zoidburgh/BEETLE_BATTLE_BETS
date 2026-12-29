@@ -1,4 +1,4 @@
-# CLAW GRIP: feet hold on to what they touch, up to a limit (planned 2026-12-29; S1 slopes BUILT, user tests; S2 edges next)
+# CLAW GRIP: feet hold on to what they touch, up to a limit (planned 2026-12-29; S1 slopes + S2 edges BUILT, user tests; S3 per type next. CLAW_GRIP 0.88, user)
 
 User: one rule for slopes and board edges, one universal value now, a per-type value (identity) later.
 
@@ -37,6 +37,8 @@ Pull along a slope = sin(angle): 10 deg 0.17, 20 deg 0.34, 45 deg 0.71, 53 deg 0
 - They pull the body back around the edge: grip x how far those feet are inside the edge, against weight x how far the weight is outside.
   Strong enough = it comes back up and in. Not = it still falls, slower.
 - Barely over: saved. Far over, few feet left, or just hit: not. No timer, no cooldown.
+- BUILT: `_edge_claws`, used in `_edge_fall`. Saved with the weight about 2 voxels over, nose out (back feet well inside); back end out: hardly, all feet are
+  past the edge then, only the front claws hold the rim. Just hit: about 1 less. `edge_save_check.py`. NOT done: a beetle lying right on the edge still hops (a part goes on / off the board).
 - Below the no-return line (5 under the board) nothing changes: gone.
 - `_edge_clear` stays: a part never comes up through the board.
 
