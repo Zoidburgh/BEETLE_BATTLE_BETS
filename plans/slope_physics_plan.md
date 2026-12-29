@@ -147,5 +147,13 @@ Measured (`horn_turn_check.py`, turning / driving + turning / swinging into clif
 - koth (gentler): about the same depth, a bit deeper on average for the rhino (0.04-0.15 -> 0.14-0.24)
 - driving up slopes: same depth, fewer nose kicks; speed on the crater wall 12 -> 10 while the nose rises
 - nobody stuck when backing out; flat fights the same; 88 -> ~140 us per check (sloped arenas only)
-LEFT: the ground tilt under the FEET (`terrain_support`) can jump up to ~57 deg in a step at the foot of steep cliffs (slope_test around 34,17):
-was there before, not the horn.
+### Follow-up, same day (user: camera and body jerk around the steep corner)
+Three causes, `horn_camera_check.py` (30 test drives around the corners):
+1. The push only counted sideways motion: a beetle dropping off a ledge got its horn shoved out sideways at once. Now it brakes the fall too.
+2. Nose at its maximum: it took all of the push or none, flipping every other step (held, let go, held ...). Now it takes what it has room
+   for, the rest props the body up / holds it back (`_nose_room`).
+3. The lean came only from the feet ON the board: a foot crossing the rim snapped it up to 62 deg. Now as if the ground went on past the edge
+   (`terrain_past_edge`, same rule as the ball bowl); such a foot still holds nothing up.
+Path jerks over 0.12 voxels: 67 -> 21 in ~8200 steps (13 before the horn push existed), worst 1.0 -> 0.46. Body tilting over 6 deg in a step:
+97 (old) -> 13. Biggest snap at cliffs and corners (`horn_turn_check.py`): up to 70 -> 7 deg.
+LEFT: 1 of 30 drives still shakes for ~10 steps: holding a turn into the cliff while hanging on the horn.

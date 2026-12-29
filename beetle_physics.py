@@ -9401,6 +9401,21 @@ def _foot_ground(x, z):
     return terrain_sample(x, z)
 
 
+def _bowl_past(x, z):
+    return _bowl_ground(x, z)[0] - 0.5
+
+
+def terrain_past_edge(x, z):
+    """The arena's ground height as if the board had no edge and no holes."""
+    if _ts_src is not floor_height_np or _ts_ext_src is not floor_height_ext_np:
+        _terrain_lists()
+    fx, fz = min(127.0, max(0.0, x + 63.5)), min(127.0, max(0.0, z + 63.5))
+    i, k = min(126, int(fx)), min(126, int(fz))
+    tx, tz = fx - i, fz - k
+    r0, r1 = _ts_ext_rows[i], _ts_ext_rows[i + 1]
+    return float((r0[k] * (1.0 - tx) + r1[k] * tx) * (1.0 - tz) + (r0[k + 1] * (1.0 - tx) + r1[k + 1] * tx) * tz)
+
+
 def terrain_support(b):
     """TERRAIN: how the beetle stands, from its REAL FEET (2026-12-22). The
     feet are the type's actual stance (_leg_strut_capsules: 6 legs, the
@@ -9422,28 +9437,11 @@ def terrain_support(b):
     if not any(real):
         b._ts_ok = False
         return None
-    if _on_ball_bowl():
-        # riding past a goal: it leans as if the wall's surface went on over the hole. From the feet still on the ground
-        # alone, each leg going over it snapped the lean (up to 12 deg), and the legs hung lower than the ledge and
-        # caught on it coming back = the body hopped 1-2 voxels. (Only the LEAN: the hole holds nothing up, and its
-        # weight decides if it falls in)
-        fit = _fit_feet_plane([(ox, oz, h if r else _bowl_ground(b.x + ox, b.z + oz)[0] - 0.5)
-                               for (ox, oz), h, r in zip(offs, hs, real)])
-    else:
-        fit = _fit_feet_plane([(ox, oz, h) for (ox, oz), h, r in zip(offs, hs, real) if r])
-    if fit is None:
-        # too few feet on the floor to fit, or all in a line (edge): the slope at the center,
-        # one-sided where a side is void
-        d = TERRAIN_GRAD_D
-        hxp, hxm = terrain_sample(b.x + d, b.z), terrain_sample(b.x - d, b.z)
-        hzp, hzm = terrain_sample(b.x, b.z + d), terrain_sample(b.x, b.z - d)
-        gx = ((hxp - hxm) / (2 * d) if hxp > -500.0 and hxm > -500.0 else
-              (hxp - hc) / d if hxp > -500.0 else (hc - hxm) / d if hxm > -500.0 else 0.0)
-        gz = ((hzp - hzm) / (2 * d) if hzp > -500.0 and hzm > -500.0 else
-              (hzp - hc) / d if hzp > -500.0 else (hc - hzm) / d if hzm > -500.0 else 0.0)
-        c = hc
-    else:
-        c, gx, gz = fit
+    # THE LEAN: a foot past the edge holds nothing up, but the beetle leans as if the ground went on there (its weight decides
+    # if it falls). From the feet still on the ground alone, each foot crossing the edge snapped the lean, up to 62 deg in a step
+    # (slope test corner, user 2026-12-29); riding past a goal of the ball bowl did the same
+    past = _bowl_past if _on_ball_bowl() else terrain_past_edge
+    c, gx, gz = _fit_feet_plane([(ox, oz, h if r else past(b.x + ox, b.z + oz)) for (ox, oz), h, r in zip(offs, hs, real)])
     # raise the plane so no real foot is under the ground, and the belly clears a bump
     lift = 0.0
     src = -1
@@ -9481,6 +9479,15 @@ def terrain_feet_tilt(b):
     return None if fit is None else (fit[1], fit[2])
 
 
+def _nose_room(p, r, dp, dr):
+    """How much (0..1) of the tilt step (dp, dr) from (p, r) fits under HORN_TERRAIN_MAX_TILT."""
+    a, c = dp * dp + dr * dr, p * p + r * r - HORN_TERRAIN_MAX_TILT ** 2
+    h = p * dp + r * dr
+    if a < 1e-18 or c + 2.0 * h + a <= 0.0 or (c > 0.0 and h <= 0.0):
+        return 1.0
+    return min(1.0, max(0.0, (math.sqrt(max(0.0, h * h - a * c)) - h) / a)) if c < 0.0 else 0.0
+
+
 def horn_terrain_contact(b, rest_y):
     """TERRAIN: the ground holds the horn out. Where the horn touches, the ground pushes straight out of its surface, and that one
     push does everything, shared by how easily the beetle gives way: the nose comes up (about the feet at the far side), the turn is
@@ -9490,8 +9497,8 @@ def horn_terrain_contact(b, rest_y):
     falls (HORN_NOSE_FALL). Heights are measured from rest_y (where the beetle RESTS on its feet), not the live b.y: that bobs."""
     _one_rule = physics_params.get("SLOPE_FIXES", 1.0) >= 0.5
     if _one_rule:
-        # HELD UP (in the air, or propped on its horn): measure the horn where it IS. 1 voxel of slack keeps the climbing bob out of it
-        rest_y += max(0.0, b.y - rest_y - 1.0)
+        # HELD UP (in the air, or propped on its horn): measure the horn where it IS
+        rest_y = max(rest_y, b.y)
     _hid = getattr(b, 'horn_type_id', 0)
     _hang = (HORN_UNDERSIDE_HANG.get(_hid, 2.5)                          # the horn's underside, not its middle
              + HORN_UNDERSIDE_HANG_PER_PRONG.get(_hid, 0.0) * max(0.0, float(getattr(b, 'horn_prong_len', 3)) - 3.0))
@@ -9550,6 +9557,10 @@ def horn_terrain_contact(b, rest_y):
         b._tr_rear = ('', 0.0, 0)
         return
     feet = [(sg[3] - b.x, sg[5] - b.z) for sg in _leg_strut_capsules(b)]
+    # OFF THE GROUND (dropping off a ledge): the body can also be pushed up, and it does not turn about its feet
+    drop = 1.0 if b.air_gap > 0.5 and not _flying(b) else 0.0
+    if drop:
+        sgx = sgz = 0.0
     rows = []
     for pen, px, py, pz, surf in near:
         # the ground's direction there (one-sided at a missing cell)
@@ -9562,12 +9573,12 @@ def horn_terrain_contact(b, rest_y):
         # rearing up turns it about the feet at the far side: that lifts the whole body too
         far = math.hypot(px, pz)
         fx, fz = min(feet, key=lambda q: q[0] * px + q[1] * pz) if feet else (0.0, 0.0)
-        back = max(0.0, -(fx * px + fz * pz) / far)
+        back = max(0.0, -(fx * px + fz * pz) / far) * (1.0 - drop)
         # how far out of the ground it comes per: step along x, along z (the body follows its slope), radian of turn, nose, side
         rows.append((pen * ny,
                      nx + ny * sgx, nz + ny * sgz, px * nz - pz * nx,
                      ny * (px + back * px / far) - nx * py, nz * py - ny * (pz + back * pz / far),
-                     1.0 / (k_nose + back * back), 1.0 / (k_side + back * back)))
+                     1.0 / (k_nose + back * back), 1.0 / (k_side + back * back), ny))
     # THE NOSE KEEPS ITS SPEED: gravity pulls it down, the push below drives it up (forgotten every step, a climb paid for it every
     # step again: 12 -> 5 voxels/s on a gentle hill)
     nv_p, nv_r = getattr(b, '_nose_v', (0.0, 0.0))
@@ -9582,52 +9593,61 @@ def horn_terrain_contact(b, rest_y):
     rows = [(q[0] - q[4] * dp - q[5] * dr,) + q[1:] for q in rows]
     # THE PUSH: the deepest spot first, again and again (a corner: both sides), until all are out
     loose = 0.0 if _flying(b) else 1.0                    # (in the air only the nose gives: it flies over)
-    mx = mz = turn = up_p = up_r = 0.0
+    mx = my = mz = turn = up_p = up_r = 0.0
     capped = False
     hold = set()
     for _ in range(12):
         worst, at = 1e-3, -1
         for n, q in enumerate(rows):
-            left = q[0] - (q[1] * mx + q[2] * mz + q[3] * turn + q[4] * up_p + q[5] * up_r)
+            left = q[0] - (q[1] * mx + q[8] * my + q[2] * mz + q[3] * turn + q[4] * up_p + q[5] * up_r)
             if left > worst:
                 worst, at = left, n
         if at < 0:
             break
         hold.add(at)
-        _d, jx, jz, jt, jp, jr, wp, wr = rows[at]
-        flat = loose * (jx * jx + jz * jz + jt * jt / k_turn)
+        _d, jx, jz, jt, jp, jr, wp, wr, jy = rows[at]
+        side = loose * (jx * jx + jz * jz + jt * jt / k_turn)
         nose = jp * jp * wp + jr * jr * wr
-        k = worst / max(1e-6, flat + nose)
-        np_, nr_ = off_p + up_p + k * wp * jp, off_r + up_r + k * wr * jr
-        if math.hypot(np_, nr_) > HORN_TERRAIN_MAX_TILT and np_ * jp * wp + nr_ * jr * wr > 0.0:
-            capped = True                                 # as far up as it goes: a wall
-            if flat < 1e-4:
-                break
-            k = worst / flat
-        else:
-            up_p += k * wp * jp
-            up_r += k * wr * jr
+        flat = side + loose * drop * jy * jy
+        k = kn = worst / max(1e-6, flat + nose)
+        up = drop
+        part = _nose_room(off_p + up_p, off_r + up_r, k * wp * jp, k * wr * jr)
+        if part < 1.0:
+            # AS FAR UP AS IT GOES: the nose takes what it has room for, the rest props the body up / holds it back. (All or nothing
+            # here, it was held and let go every other step: the turn jerked)
+            capped, up, kn = True, 1.0, k * part
+            k = (worst - kn * nose) / max(1e-6, side + loose * jy * jy)
+        up_p += kn * wp * jp
+        up_r += kn * wr * jr
         mx += loose * k * jx
         mz += loose * k * jz
+        my += loose * k * jy * up
         turn += loose * k * jt / k_turn
     b.x += mx
     b.z += mz
-    b.y += sgx * mx + sgz * mz
+    b.y += sgx * mx + sgz * mz + my
     b.rotation += turn
     # ...and it takes the speed that drove it in (only that: backing out is always free)
     if loose:
         for _ in range(4):
             for n in hold:
-                _d, jx, jz, jt, jp, jr, wp, wr = rows[n]
-                vin = jx * b.vx + jz * b.vz + jt * b.angular_velocity + jp * nv_p + jr * nv_r
+                _d, jx, jz, jt, jp, jr, wp, wr, jy = rows[n]
+                vin = jx * b.vx + drop * jy * b.vy + jz * b.vz + jt * b.angular_velocity + jp * nv_p + jr * nv_r
                 if vin < 0.0:
-                    k = -vin / max(1e-6, jx * jx + jz * jz + jt * jt / k_turn + (0.0 if capped else jp * jp * wp + jr * jr * wr))
+                    side, nose = jx * jx + jz * jz + jt * jt / k_turn, jp * jp * wp + jr * jr * wr
+                    k = kn = -vin / max(1e-6, side + drop * jy * jy + nose)
+                    up = drop
+                    part = _nose_room(off_p + up_p + nv_p * PHYSICS_TIMESTEP, off_r + up_r + nv_r * PHYSICS_TIMESTEP,
+                                      k * wp * jp * PHYSICS_TIMESTEP, k * wr * jr * PHYSICS_TIMESTEP)
+                    if part < 1.0:
+                        up, kn = 1.0, k * part
+                        k = (-vin - kn * nose) / max(1e-6, side + jy * jy)
                     b.vx += k * jx
                     b.vz += k * jz
+                    b.vy += k * jy * up
                     b.angular_velocity += k * jt / k_turn
-                    if not capped:
-                        nv_p += k * wp * jp
-                        nv_r += k * wr * jr
+                    nv_p += kn * wp * jp
+                    nv_r += kn * wr * jr
     up = math.hypot(up_p, up_r)
     if _one_rule and up > 0.0 and getattr(b, '_slope_follow_src', 0) == 1:
         # THE GROUND STOPS THE HEAD: what only undoes a hit's tilt ends that part of the hit, it is no rear-up. (Stored in both, it
