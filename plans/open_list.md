@@ -151,3 +151,6 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - Simulator only, not seen in the game's logs: with the horn's ground contact off, most of the wobble is gone (nose ~0.5 deg, ~8 times a second when driving along the foot of a steep slope).
 - Tried in the simulator, not built: many more horn points = worse; softer creases in the ground (one 3x3 blur) = a little better.
 - Not settled: part of the measured side wobble was the test starting beetles level on a slope. Seat them on the slope first.
+- User 2026-12-29: it goes with the clipping and the falling, mostly on shallow ridges where the feet touch. Simulator, beetles seated first, 368 ridge spots: turning there a rhino is > .1 off the ground 17% of the steps and > .3 sunk in 5% (worst 1%: .7 deep); driving 7% / 0.6%. At the user's spot (-33, 18.1): 9% / 0.5%.
+- Tried, not built: the ground's speed on contact also counting turning and tipping (today only slope x speed). Off the ground 17 -> 15%, wobble and sinking unchanged.
+- Likely (not proven): the lean itself. It follows the plane under the feet at once, and turning on a ridge that plane really rocks. Idea: the body leans slower and the bending legs take up the rest. A feel change on every slope: only with the user's yes.
