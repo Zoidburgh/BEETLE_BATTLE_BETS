@@ -32078,6 +32078,7 @@ spawn_ufo_beam_impact(0.0, -100.0, 0.0)
 spawn_ufo_beam_sparks(0.0, -100.0, 0.0)
 boot_mark("  P2i dust/floor/lowest-point/UFO")
 renderer.merge_interior_floor(simulation.voxel_type, 128, int(RENDER_Y_OFFSET))  # Merge floor kernel warmup
+renderer.fill_terrain_corners(simulation.voxel_type, 128)  # its corner table warmup
 renderer.merge_terrain_smooth(simulation.voxel_type, 128)  # smooth-terrain merge warmup (no terrain at boot = no quads)
 renderer.emit_terrain_rim(simulation.voxel_type, 128)      # smooth-terrain rim warmup
 _tc = renderer.terrain_col_top.to_numpy()
