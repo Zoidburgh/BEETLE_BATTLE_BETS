@@ -24379,6 +24379,25 @@ def _leg_joints(b):
     return have
 
 
+_foot_end_cache = {}
+
+
+def _foot_ends(b):
+    """Per leg the spots of its foot that must stay out of the ground: its middle and its outermost voxel. The middle alone let the tip,
+    1.5 further out, go into ground that rises outward (shallow crater of slope_test, user 2026-12-29)."""
+    k = _drawn_shape_key(b)
+    have = _foot_end_cache.get(k)
+    if have is None:
+        cells, which = _leg_cells(b)
+        have = []
+        for n, f in enumerate(_leg_joints(b)[0]):
+            c = cells[which == n]
+            have.append(() if f is None or not len(c) else
+                        (tuple(float(q) for q in f), tuple(float(q) for q in c[np.abs(c[:, 2]).argmax()])))
+        _foot_end_cache[k] = have
+    return have
+
+
 def _way_down(b, x, y, z, up, gap, least, t):
     """How far a foot at (x, y, z), gap above the ground, has to go along the beetle's own down until it is only `least` above it.
     None = no ground there. t = last step's answer. Solved, not stepped towards: one correction per step went too far on steep
@@ -24418,21 +24437,23 @@ def _bend_legs(b):
     up = m[:, 1].tolist()
     feet, reach, _share = _leg_joints(b)
     stands = (physics_params.get("LEGS_BEND", 1.0) >= 0.5 and b.on_ground and up[1] > 0.5)
-    spots, gaps, least = [None] * 8, [0.0] * 8, 1e9
+    spots, least = [()] * 8, 1e9
     if stands:
         rows = m.tolist()
-        for n, f in enumerate(feet):
-            if f is not None:
+        for n, ends in enumerate(_foot_ends(b)):
+            for at, f in enumerate(ends):
                 x, y, z = (r[0] * f[0] + r[1] * f[1] + r[2] * f[2] for r in rows)
                 h = _foot_ground_now(b, b.x + x, b.z + z)
                 if h > -500.0:
-                    spots[n] = (b.x + x, y, b.z + z)
-                    gaps[n] = y - h
-                    least = min(least, y - h)
+                    spots[n] += ((b.x + x, y, b.z + z, y - h),)
+                    if at == 0:                                  # (the middles set the level, a low tip must not pull the others down)
+                        least = min(least, y - h)
     for n, f in enumerate(feet):
         want = 0.0
-        if spots[n] is not None:
-            t = _way_down(b, *spots[n], up, gaps[n], least, ground[n])
+        if spots[n] and least < 1e8:
+            # (the first part of the foot to touch stops it)
+            ways = [_way_down(b, x, y, z, up, gap, least, ground[n]) for x, y, z, gap in spots[n]]
+            t = min((w for w in ways if w is not None), default=None)
             if t is not None:
                 most = max(0.0, reach[n] - max(0.0, b.air_gap - 1.0))    # the higher it hops, the less they reach (no in-the-air switch: a
                 #                                                          hop of a voxel pulled them in and out again)
