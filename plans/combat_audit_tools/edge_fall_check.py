@@ -7,6 +7,8 @@ _s=open('plans/combat_audit_tools/edge_side_check.py',encoding='utf-8').read().s
 for a,b in (("v[v[:,0]>=LIP]","v[~ON(v)]"),("on=v[:,0]<LIP;","on=ON(v);"),("on=v[:,0]<LIP\n","on=ON(v)\n"),("fl=0. if b.x<LIP else -1000.","fl=0. if ON(np.array([[b.x,0.,b.z]]))[0] else -1000."),
             ("b.save_previous_state();","b.save_previous_state(); DRIVE(b,walk);"),("        P_.append((","        LOOK(b,st,fl); P_.append((")):
     assert a in _s,a; _s=_s.replace(a,b)
+_s=_s.replace("low=math.floor(b.y)+N['_posed_voxels'](b)[1][:,1].min(); pose=low","low=math.floor(b.y)+N['_posed_voxels'](b)[1][:,1].min(); pose=low; LE=not TERRAIN and getattr(b,'_leans',False); q=N['_lean_low'](b) if LE else 0.; low=q if LE and q is not None else low; pose=low-(b.y-math.floor(b.y)) if LE else pose").replace("if low<.5 and N['_edge_near'](b.x,b.z):","if low<.5 and not LE and N['_edge_near'](b.x,b.z):").replace("_update_feet_off'](b,False)","_update_feet_off'](b,LE)")
+TERRAIN=False
 _s=_s.replace("        if cog is not None: fl=cog\n","        if NEW() and '_lean_on_flat' in N: N['_lean_on_flat'](b,DT)\n        if cog is not None: fl=cog\n")
 _s=_s.replace("            tp=tip(b,DT); N['edge_tip","            if NEW(): N['edge_scramble_mult'][0]=N['_edge_fall'](b,DT); N['edge_live'][0]=('new',)\n            else: tp=tip(b,DT); N['edge_tip").replace("        if N['physics_frame']%2==0:","        if NEW(): cog=N['_edge_floor'](b) if N['_edge_near'](b.x,b.z) else None\n        elif N['physics_frame']%2==0:").replace("else: N['edge_lip_time'][0]=0.;","else: N['edge_scramble_mult'][0]=1.; N['edge_lip_time'][0]=0.;")
 def NEW(): return '_edge_fall' in N and N['_new_edges']()

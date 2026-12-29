@@ -3728,6 +3728,7 @@ class Beetle:
         if (self.horn_type != "ball" and self.on_ground
                 and self.air_gap <= 0.5 and self.vy < 0.0
                 and not getattr(self, 'no_floor_below', False)
+                and not getattr(self, '_leans', False)
                 and not (TERRAIN_ON and getattr(self, '_ts_ok', False))):
             # LAND FULLY (2026-12-25): the gap is measured from int(y) here, so it
             # reads "standing" anywhere in the last voxel row, and stopping the fall
@@ -9466,6 +9467,11 @@ def _underside(b):
     return pts
 
 
+def _edge_ground(x, z):
+    """terrain_past_edge for the NEW EDGES: how much of a foot is on the board decides how much it pushes (_board_share)."""
+    return terrain_past_edge(x, z)
+
+
 def _stand_on(b):
     """How this beetle's weight is spread over its feet on level ground: (1, ahead, across) of each foot and then the belly, the stiffness
     of each (weight on it / LEGS_GIVE), how far each is pressed in on level ground."""
@@ -9489,11 +9495,13 @@ def _stand_on(b):
     return have
 
 
-def _lean_at_rest(b, heights):
+def _lean_at_rest(b, heights, share=None):
     """Height over the middle and lean (c, gx, gz) of a body at rest on these points: legs push, more the further they are pressed in, never pull; a foot that does not
     reach the ground hangs. The best fit through all feet let hanging feet hold it back: it leaned over an edge until the last foot
     was across (user 2026-12-29)."""
     a, stiff, press, weight = _stand_on(b)
+    if share is not None:                                # (only this much of each has board under it)
+        stiff = stiff * share
     h = np.array(heights) + press
     x = getattr(b, '_stood', None)                       # (height, ahead, across) of the last step: mostly right at once
     if x is None:
@@ -9573,7 +9581,7 @@ def terrain_support(b, dt=0.0):
     # if it falls). From the feet still on the ground alone, each foot crossing the edge snapped the lean, up to 62 deg in a step
     # (slope test corner, user 2026-12-29); riding past a goal of the ball bowl did the same
     # (NEW EDGES: past the edge nothing pushes, the body starts to tip there like over the edge of a slope, no snap: it falls into its lean)
-    past = _bowl_past if _on_ball_bowl() else _void_below if _new_edges() and physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5 else terrain_past_edge
+    past = _bowl_past if _on_ball_bowl() else _edge_ground if _new_edges() and physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5 else terrain_past_edge
     ground = [h if r else past(b.x + ox, b.z + oz) for (ox, oz), h, r in zip(offs, hs, real)]
     if physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5:
         cr, sr = math.cos(b.rotation), math.sin(b.rotation)
@@ -9581,7 +9589,12 @@ def terrain_support(b, dt=0.0):
             ox, oz = ahead * cr - across * sr, ahead * sr + across * cr
             h = terrain_sample(b.x + ox, b.z + oz)
             ground.append((h if h > -500.0 else past(b.x + ox, b.z + oz)) - up)
-        c, gx, gz = _lean_at_rest(b, ground)
+        share = None
+        if past is _edge_ground and _edge_near(b.x, b.z):
+            pts = np.array(offs + [(q[0] * cr - q[1] * sr, q[0] * sr + q[1] * cr) for q in _underside(b)])
+            share = _board_share(b.x + pts[:, 0], b.z + pts[:, 1], spawn_immunity[_slot_of(b)] > 0)
+            ground = np.where(share > 0.0, ground, np.array(ground) - EDGE_DROP)
+        c, gx, gz = _lean_at_rest(b, ground, share)
         if dt > 0.0:
             gx, gz = _tip_over(b, gx, gz, dt)
         elif getattr(b, '_lean_now', None) is not None:      # (only asked where it stands: as it leans right now)
@@ -25561,9 +25574,36 @@ def _edge_fall(b, dt):
     return o['feet']
 
 
-def _void_below(x, z):
-    """The ground past the board's edge as the lean sees it: far down."""
-    return (terrain_past_edge(x, z) if TERRAIN_ON else 0.0) - EDGE_DROP
+def _board_share(x, z, immune=False):
+    """How much of a foot (2 x 2 voxels) at each of these spots has board under it, 0 to 1. Yes or no made a beetle walking along
+    a round rim shake: its edge is a staircase of voxels."""
+    out = np.zeros(len(x))
+    for ox in (-0.5, 0.5):
+        for oz in (-0.5, 0.5):
+            px, pz = x + ox - 0.5, z + oz - 0.5
+            i, k = np.floor(px), np.floor(pz)
+            fx, fz = px - i, pz - k
+            for di, wx in ((0.5, 1.0 - fx), (1.5, fx)):
+                for dk, wz in ((0.5, 1.0 - fz), (1.5, fz)):
+                    out += 0.25 * wx * wz * _floor_there(i + di, k + dk, immune)
+    return np.where(out > 0.999, 1.0, np.where(out < 0.001, 0.0, out))
+
+
+def _lean_low(b):
+    """Flat arena, leaning: how high the lowest part above the board is, exactly (standing level reads 0.5, as when measured in whole
+    rows: those made it hop a voxel at every small change of the lean). None = no part of it is above the board."""
+    immune = spawn_immunity[_slot_of(b)] > 0
+    v = _placed_voxels(b, True)
+    on = v[_floor_there(v[:, 0], v[:, 2], immune)]
+    if not len(on):
+        return None
+    on = on[on[:, 1] < on[:, 1].min() + 2.0]
+    share = _board_share(on[:, 0], on[:, 2], immune)                 # (a tip hanging beside the board only brushes the steps of the rim)
+    full = on[share >= 1.0, 1]
+    if not len(full):
+        return float(on[:, 1].min()) - 0.5
+    rest = float(full.min())
+    return rest - max(0.0, float(((rest - on[:, 1]) * share).max())) - 0.5
 
 
 def _edge_lean(b, dt):
@@ -25574,26 +25614,27 @@ def _edge_lean(b, dt):
     pts = np.array([(sg[3] - b.x, sg[5] - b.z, 0.0) for sg in _leg_strut_capsules(b)]
                    + [(a * c - k * s, a * s + k * c, up) for a, k, up in _underside(b)])
     x, z = b.x + pts[:, 0], b.z + pts[:, 1]
-    on = _floor_there(x, z, immune)
-    if not on.any():
+    share = _board_share(x, z, immune)
+    if not share.any():
         return None
-    if on.all() and not TERRAIN_ON:
+    if share.min() >= 1.0 and not TERRAIN_ON:
         gx = gz = 0.0
         b._stood = None
     else:
-        ground = np.where(on, _ground_heights(x, z), -EDGE_DROP)
         if TERRAIN_ON:
-            for i in np.nonzero(~on)[0]:
-                ground[i] = _void_below(float(x[i]), float(z[i]))
-        _c, gx, gz = _lean_at_rest(b, ground - pts[:, 2])
+            ground = np.array([terrain_past_edge(float(p), float(q)) for p, q in zip(x, z)])
+        else:
+            ground = np.zeros(len(x))
+        _c, gx, gz = _lean_at_rest(b, np.where(share > 0.0, ground, ground - EDGE_DROP) - pts[:, 2], share)
     return _tip_over(b, gx, gz, dt)
 
 
 def _lean_on_flat(b, dt):
-    """Flat arenas: near an edge the body leans like on a slope, everywhere else it is level."""
+    """Flat arenas: near an edge the body leans like on a slope, everywhere else it is level.
+    _leans: its height is measured exactly (_lean_low), all the time it stands near an edge."""
     if _new_edges() and getattr(b, 'no_floor_below', False):
         return                                                       # (_edge_fall turns it)
-    lean = None
+    lean, exact, b._leans = None, getattr(b, '_leans', False), False
     was = getattr(b, '_slope_follow_prev', None) or (0.0, 0.0)
     if (b.on_ground and not b.airborne_h and _new_edges() and _edge_near(b.x, b.z)
             and math.hypot(b.pitch - was[0], b.roll - was[1]) <= HORN_TERRAIN_MAX_TILT):    # (standing on its feet, like on slopes)
@@ -25601,11 +25642,14 @@ def _lean_on_flat(b, dt):
             b._lean_now = (b.pitch, -b.roll, 0.0, 0.0, b.pitch, -b.roll)   # (from how it lies: added on top of that it bobbed)
             was = (b.pitch, b.roll)
         lean = _edge_lean(b, dt)
-    if lean is None or (lean == (0.0, 0.0) and was == (0.0, 0.0)):
+    if lean is None:
+        if exact and 0.0 < math.ceil(b.y) - b.y < 0.05:              # (back to heights in whole rows: a hair under the row is on it)
+            b.y = float(math.ceil(b.y))
         if getattr(b, 'slope_pitch', 0.0) or getattr(b, 'slope_roll', 0.0) or getattr(b, 'floor_h', 0.0):
             b.slope_pitch = b.slope_roll = b.slope_gx = b.slope_gz = b.floor_h = 0.0
         b._slope_follow_prev = b._lean_now = None
         return
+    b._leans = True
     b.slope_gx, b.slope_gz = lean
     b.slope_pitch, b.slope_roll = math.atan(lean[0]), -math.atan(lean[1])
     b.pitch += b.slope_pitch - was[0]                                # (the body goes along at once, see TILT FOLLOWS THE GROUND)
@@ -38778,6 +38822,12 @@ try:
                         # (y is unchanged since the measurement). Flat arenas: unchanged
                         _ly = float(beetles[slot].y)
                         lowest_point += _ly - int(_ly)
+                    elif not TERRAIN_ON and getattr(beetles[slot], '_leans', False):
+                        _pole_low = 'off'                 # (leaning over the edge of a flat board: exact too)
+                        lowest_point = _lean_low(beetles[slot])
+                        if lowest_point is None:
+                            lowest_point = floor_y_by_slot[slot] + 1.0
+                            floor_y_by_slot[slot] = -1000.0
                     beetles[slot]._y_above_low = beetles[slot].y - lowest_point   # pose-only (no bob)
 
                     # Check if beetle penetrates floor (lowest point goes into or below floor)
@@ -38793,7 +38843,7 @@ try:
                     # Cache lift for the air-traction nerf (input block reads it next step)
                     beetles[slot].air_gap = max(0.0, lowest_point - floor_surface)
                     beetles[slot].ground_vy = _ground_rise(beetles[slot]) if beetles[slot].air_gap <= 1.0 else 0.0
-                    _update_feet_off(beetles[slot], TERRAIN_ON and (getattr(beetles[slot], '_ts_ok', False) or _pole_low == 'off'))
+                    _update_feet_off(beetles[slot], _pole_low == 'off' or (TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False)))
                     if TERRAIN_ON and beetles[slot].air_gap <= 0.5:
                         # DOWNHILL PULL (slider SLOPE_GRAVITY, 0 = old feel)
                         _sgv = physics_params.get("SLOPE_GRAVITY", 0.5) * physics_params["GRAVITY"] * PHYSICS_TIMESTEP
@@ -38803,7 +38853,7 @@ try:
                     # based like the measurement, so no bob): what TURNING added since last step
                     _rb = beetles[slot]
                     _exact = _pole_low == 'off'   # terrain, measured per voxel
-                    _reach = (float(_rb.y) if TERRAIN_ON else float(int(_rb.y))) - _low_pose
+                    _reach = (float(_rb.y) if TERRAIN_ON or _exact else float(int(_rb.y))) - _low_pose
                     _rlast = getattr(_rb, '_floor_reach', None)   # (reach, how measured, pitch, roll)
                     _turned_in = 0.0
                     if _rlast is not None and _rlast[1] == _exact and (_exact or not TERRAIN_ON):
