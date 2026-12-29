@@ -150,3 +150,10 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 ## Wobble on low slopes (slope_test): main cause fixed 2026-12-29, user to test
 - Found by the user: horn down, resting on a low slope, the beetle rocked on the horn's spot and a back leg. The horn had no friction on the ground: standing still the nose swung ~5 deg side to side for ever. Now it grips (HORN_GRIP); standing is still, driving wobbles less.
 - Left: TURNING on a shallow ridge still rocks nearly as before (also with the horn up), with short gaps under the feet and up to ~.3 sunk in. Tried in the simulator, no use: more horn points (worse), softer creases (a little), the ground's speed on contact counting turning too (no change). Idea, not proven: the body leans slower and the bending legs take up the rest; a feel change on every slope, only with the user's yes.
+
+## Foot tips missing near the shallow crater of slope_test (user 2026-12-29, picture 12:29): NOT found yet
+- Whole dark tip of a middle leg gone, only at some angles, several slopes around (may be shallow). Offline no foot ever vanished: ~120,000 feet standing, ~380,000 walking / turning around the crater (-30, -14), every tip followed through the real stamp and drawing for ~130 poses a type; heights agree with the game's logs.
+- Ruled out: tips left out of the stamp (fixed earlier the same day), the draw window, merged floor pieces (.04-.08 accurate), score digits and other wipes, too few or other beetle shape.
+- Fixed on the way: a leg bent until the MIDDLE of its foot touched, the tip went into rising ground (_foot_ends).
+- Next: a saved log now holds the exact pose and the tips' cells (_log_feet, TEMPORARY, remove once found). Needs one log saved WHILE a tip is missing.
+- Seen on the way, not changed: the ground is drawn half a voxel (x and z) beside where the physics has it (cell i at i-64 against i-63.5); beetles are drawn at their true place, only dust makes up for it. Mean .2 height difference, up to 1.4 on steep walls. One frame for both would be right, but it moves every slope and edge: own step, ask first.

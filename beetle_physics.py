@@ -1410,6 +1410,28 @@ def _build_extract_boxes():
     return boxes
 
 
+def _log_feet(w):
+    """TEMPORARY (2026-12-29, open_list: a foot's tips are missing near the shallow crater, not reproduced offline): exact pose of every
+    beetle and which cells its foot tips are in right now, with the ground's row there. Remove once found."""
+    if not TERRAIN_ON:
+        return
+    w("--- Feet (terrain) ---")
+    grid = simulation.voxel_type.to_numpy()
+    for slot in range(active_player_count):
+        b = beetles[slot]
+        if not b.active:
+            continue
+        w(f"  slot {slot}: {_drawn_shape_key(b)} x={b.x:.3f} y={b.y:.3f} z={b.z:.3f} yaw={b.rotation:.4f} pitch={b.pitch:.4f} roll={b.roll:.4f} "
+          f"horn={b.horn_pitch:.3f},{b.horn_yaw:.3f} walk={b.walk_phase:.3f} gap={b.air_gap:.3f} v={b.vx:.2f},{b.vy:.2f},{b.vz:.2f} "
+          f"floor_h={getattr(b, 'floor_h', 0.0):.3f} ground={b._tr_rear if hasattr(b, '_tr_rear') else None}")
+        way = getattr(b, '_leg_way', None)
+        w(f"    bend={getattr(b, '_leg_bend', None)} gone={[round(q, 2) for q in way[1]] if way else None} drawn at={stamp_pose[slot]} "
+          f"offset={[round(float(q), 3) for q in renderer.owner_frac_np[slot]]}")
+        cells = np.argwhere(grid == int(simulation.PLAYER_VOXEL_IDS[slot][2]))
+        w(f"    {len(cells)} tip voxels (column, row above the ground's row there): "
+          + " ".join(f"{i},{k}:{j - 33 - round(float(floor_height_np[i, k])) if floor_height_np[i, k] > -500.0 else 'x'}" for i, j, k in cells.tolist()))
+
+
 def save_perf_log():
     """Write perf_log.txt plus a timestamped archive copy under perf_logs/.
 
@@ -1634,6 +1656,10 @@ def save_perf_log():
 
     if terrain_diag['samples']:
         w("")
+        try:
+            _log_feet(w)
+        except Exception as _e:
+            w(f"  (feet: {_e!r})")
         w("--- Slope (terrain sampling) ---")
         w(f"  beetle floor samples {terrain_diag['samples']} | total {terrain_diag['ms']:.2f}ms"
           f" | avg {terrain_diag['ms'] * 1000.0 / max(1, terrain_diag['samples']):.1f}us per sample"
