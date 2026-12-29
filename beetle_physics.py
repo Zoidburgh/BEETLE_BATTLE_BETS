@@ -24838,7 +24838,7 @@ def _claw_grip(b, feet=None):
     """How hard b's claws hold right now, in gravities (1 = they carry its own weight): plans/claw_grip_plan.md. Claws have a strength of their
     own, so a heavier beetle holds less. Nothing in the air, on another's back, on ice or while the feet slip after a real hit (it comes back like
     KNOCK SLIDE), less when a hit has tipped it (like walking). feet = how much of the stance touches, if not as on a slope (_edge_claws)."""
-    k = physics_params.get("CLAW_GRIP", 0.88)
+    k = physics_params.get("CLAW_GRIP", 1.32)
     if k <= 0.0 or b.airborne_h or getattr(b, 'feet_off', False) or _on_a_back(b) or getattr(b, 'drop_slide', 0.0) > 0.0 or getattr(b, '_on_ice', False):
         return 0.0
     st = BEETLE_TYPE_STATS[b.horn_type_id]
@@ -32403,7 +32403,7 @@ physics_params = {
     "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
     "SPIN_WEIGHT": 1.0,  # all arenas: 1 = in the air a beetle spins about its weight (_spin_about_weight), 0 = about its middle (old)
-    "CLAW_GRIP": 0.88,   # TERRAIN arenas: how hard a beetle of weight 1 holds on to a slope, in gravities (_claw_grip). 0.88 = stands still up to 61 degrees (user 2026-12-29, was 0.8). 0 = off
+    "CLAW_GRIP": 1.32,   # TERRAIN arenas: how hard a beetle of weight 1 holds on to a slope, in gravities (_claw_grip). 1 or more = stands still on any slope (user 2026-12-29: 0.8, 0.88, now 1.32 to try). 0 = off
     "SLOPE_PULL": 1.0,   # TERRAIN arenas: downhill pull of the real shape (_slope_pull), 1 = real strength. 0 = the old one (SLOPE_GRAVITY)
     "GROUND_HITS": 1.0,  # TERRAIN arenas: falling or thrown into the ground it pushes square to its surface (_meets_ground). 0 = it only stops the fall
     "WALL_PUSH": 1.0,    # TERRAIN arenas: turning a part into a steep wall shoves the body away and holds the turn back (_wall_push). 0 = it only lifts
@@ -44404,7 +44404,7 @@ try:
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
             physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
             physics_params["SPIN_WEIGHT"] = float(window.GUI.slider_int("Spin About Weight (1 new, 0 old)", int(physics_params.get("SPIN_WEIGHT", 0.0)), 0, 1))
-            physics_params["CLAW_GRIP"] = window.GUI.slider_float("Claw Grip (0 off)", physics_params.get("CLAW_GRIP", 0.88), 0.0, 2.0)
+            physics_params["CLAW_GRIP"] = window.GUI.slider_float("Claw Grip (0 off)", physics_params.get("CLAW_GRIP", 1.32), 0.0, 2.0)
             physics_params["SLOPE_PULL"] = window.GUI.slider_float("Slope Pull (1 real, 0 old)", physics_params.get("SLOPE_PULL", 0.0), 0.0, 1.5)
             physics_params["GROUND_HITS"] = float(window.GUI.slider_int("Ground Hits (1 new, 0 old)", int(physics_params.get("GROUND_HITS", 1.0)), 0, 1))
             physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))
