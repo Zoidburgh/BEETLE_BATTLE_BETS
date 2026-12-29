@@ -165,3 +165,10 @@ ONE WAY: body height, lean and edges come from the straight legs, never from the
 `leg_ground_check.py`: feet over 3 voxels off the ground, standing: slope_test 21 -> 9%, koth 26 -> 8%, dunes 6 -> 0%; body path exactly the same on / off;
 ~43 us per beetle and step. `slope_fights_check.py` koth / slope_test / ridge: back and forth 0.28 / 0.07 / 0.39 -> 0.26 / 0.10 / 0.26%.
 While driving up a fold a foot lags: 1-3% of the time more than half a voxel in the ground.
+
+### Feet popped, worst on the scorpion in the ball bowl (user, 2026-12-29) - fixed
+- The body is drawn gliding between voxels, the bend was whole voxels: ~17 pops a second (scorpion, driving + turning; rhino ~9). Now the grid keeps
+  the whole part and the drawing adds the rest (`_leg_rest` -> `renderer.owner_leg_rest`). `leg_glide_check.py` (real kernels): jumps over .4 voxel
+  187 -> 26 (scorpion), 137 -> 20 (rhino). What is left = rounding of tilted voxels. ~0.1 ms per beetle with bent legs.
+- The way to the ground was stepped towards once per step and overshot on steep ground; `_way_down` solves it: target turning back 2.2 -> 0.3 per s.
+- Body itself: no shakier than with straight legs, also with a ball leaning on it (`bowl_drive_check.py`).

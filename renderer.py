@@ -2675,6 +2675,41 @@ def audit_find_uncovered(voxel_field: ti.template(), audit_frame: ti.i32):
                     audit_report[idx] = ti.math.ivec4(i, j, k, vtype)
 
 
+# Beetle legs bend down to the ground in whole voxels in the grid; what is left of the bend is drawn here, so a foot glides like the
+# body does (it popped a whole voxel ~17 times a second on a scorpion in the ball bowl, user 2026-12-29). By where a leg voxel is in
+# the beetle's own space: side, 48 along (from 24 behind the middle), 16 out. frame = the stamped turn's three axes; on = 0: straight
+LEG_REST_X = 48
+owner_leg_rest = ti.field(dtype=ti.f32, shape=(4, 2, LEG_REST_X, 16))
+owner_leg_frame = ti.Vector.field(3, dtype=ti.f32, shape=(4, 3))
+owner_leg_on = ti.field(dtype=ti.i32, shape=4)
+_leg_rest_on = [False] * 4
+
+
+@ti.kernel
+def _upload_leg_rest(o: ti.i32, on: ti.i32, frame: ti.types.ndarray(), rest: ti.types.ndarray()):
+    ti.loop_config(serialize=True)
+    for i in range(3):
+        owner_leg_frame[o, i] = ti.math.vec3(frame[0, i], frame[1, i], frame[2, i])
+    owner_leg_on[o] = on
+    if on == 1:
+        for s in range(2):
+            for x in range(LEG_REST_X):
+                for z in range(16):
+                    owner_leg_rest[o, s, x, z] = rest[s, x, z]
+
+
+_NO_FRAME, _NO_REST = np.eye(3, dtype=np.float32), np.zeros((2, LEG_REST_X, 16), dtype=np.float32)
+
+
+def set_leg_rest(o, frame=None, rest=None):
+    """The part of beetle o's leg bend the grid cannot hold. None = legs straight."""
+    if rest is not None:
+        _upload_leg_rest(o, 1, frame, rest)
+    elif _leg_rest_on[o]:
+        _upload_leg_rest(o, 0, _NO_FRAME, _NO_REST)
+    _leg_rest_on[o] = rest is not None
+
+
 @ti.func
 def _emit_nonfloor_voxel(vtype: ti.i32, world_x: ti.f32, world_y: ti.f32,
                          world_z: ti.f32, color: ti.math.vec3):
@@ -2707,6 +2742,14 @@ def _emit_nonfloor_voxel(vtype: ti.i32, world_x: ti.f32, world_y: ti.f32,
         pos = ti.math.vec3(world_x, world_y, world_z)
         if frac_owner >= 0:
             off = owner_frac_offset[frac_owner]
+            if frac_owner < 4:
+                if owner_leg_on[frac_owner] == 1:
+                    part = simulation.voxel_part[vtype]
+                    if part == simulation.PART_LEGS or part == simulation.PART_LEG_TIP:
+                        lp = pos - owner_rot_pivot[frac_owner]
+                        lz = lp.dot(owner_leg_frame[frac_owner, 2])
+                        lx = ti.math.clamp(int(ti.floor(lp.dot(owner_leg_frame[frac_owner, 0]) + 0.5)) + LEG_REST_X // 2, 0, LEG_REST_X - 1)
+                        pos -= owner_leg_frame[frac_owner, 1] * owner_leg_rest[frac_owner, int(lz > 0.0), lx, ti.min(15, int(ti.abs(lz) + 0.5))]
             rr = owner_rot_residual[frac_owner]
             if rr[0] != 0.0 or rr[1] != 0.0 or rr[2] != 0.0:
                 pv = owner_rot_pivot[frac_owner]

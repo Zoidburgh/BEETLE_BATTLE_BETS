@@ -24373,6 +24373,32 @@ def _leg_joints(b):
     return have
 
 
+def _way_down(b, x, y, z, up, gap, least, t):
+    """How far a foot at (x, y, z), gap above the ground, has to go along the beetle's own down until it is only `least` above it.
+    None = no ground there. t = last step's answer. Solved, not stepped towards: one correction per step went too far on steep
+    ground and back again (the scorpion's feet clicked up and down in the ball bowl, user 2026-12-29)."""
+    if gap - least < 0.02:
+        return 0.0
+    t0, f0 = 0.0, gap - least                                    # the last spot known to be above the ground
+    t1, f1 = None, 0.0                                           # the last one known to be below it
+    t = t if t > 0.05 else f0 * up[1]
+    for _ in range(5):
+        h = _foot_ground_now(b, x - up[0] * t, z - up[2] * t)
+        if h <= -500.0:
+            return None
+        f = y - up[1] * t - h - least
+        if abs(f) < 0.05:
+            break
+        if f > 0.0:
+            step = t + f * up[1] if t1 is None else 0.0
+            t0, f0 = t, f
+        else:
+            step = 0.0
+            t1, f1 = t, f
+        t = step if t1 is None else t0 + (t1 - t0) * min(0.9, max(0.1, f0 / (f0 - f1)))
+    return t
+
+
 def _bend_legs(b):
     """TERRAIN: every leg bends down until its foot is on the ground (it stood on its highest feet, the others stuck out up to 11
     voxels over a fold, user 2026-12-29). They only FOLLOW the body: its height and lean come from the straight legs, never from
@@ -24386,7 +24412,7 @@ def _bend_legs(b):
     up = m[:, 1].tolist()
     feet, reach, _share = _leg_joints(b)
     stands = (physics_params.get("LEGS_BEND", 1.0) >= 0.5 and b.on_ground and up[1] > 0.5)
-    spots, least = [None] * 8, 1e9
+    spots, gaps, least = [None] * 8, [0.0] * 8, 1e9
     if stands:
         rows = m.tolist()
         for n, f in enumerate(feet):
@@ -24395,17 +24421,16 @@ def _bend_legs(b):
                 h = _foot_ground_now(b, b.x + x, b.z + z)
                 if h > -500.0:
                     spots[n] = (b.x + x, y, b.z + z)
+                    gaps[n] = y - h
                     least = min(least, y - h)
     for n, f in enumerate(feet):
         want = 0.0
         if spots[n] is not None:
-            x, y, z = spots[n]
-            t = ground[n]
-            h = _foot_ground_now(b, x - up[0] * t, z - up[2] * t)
-            if h > -500.0:
+            t = _way_down(b, *spots[n], up, gaps[n], least, ground[n])
+            if t is not None:
                 most = max(0.0, reach[n] - max(0.0, b.air_gap - 1.0))    # the higher it hops, the less they reach (no in-the-air switch: a
                 #                                                          hop of a voxel pulled them in and out again)
-                t = ground[n] = min(3.0 * reach[n], max(0.0, t + (y - up[1] * t - h - least) * up[1]))
+                t = ground[n] = min(3.0 * reach[n], t)
                 want = t if t <= most else max(0.0, 2.0 * most - t)      # out of reach: it lets go again, bit by bit
             else:
                 ground[n] = 0.0
@@ -24432,6 +24457,33 @@ def _leg_table(b):
     if have is None or have[0] != key:
         have = b._leg_rows = (key, np.floor(np.array(drops, dtype=float)[:, None] * _leg_joints(b)[2] + 0.5))
     return have[1]
+
+
+_leg_near_cache = {}
+
+
+def _leg_rest(b):
+    """What the whole voxels of _leg_table leave over of each leg's bend, by place in the beetle's own space (side, 48 along, 16 out):
+    the drawing adds it, so a foot glides. None = nothing to add."""
+    way = getattr(b, '_leg_way', None)
+    if way is None or not TERRAIN_ON or b.is_falling or max(way[1]) < 0.01:
+        return None
+    share = _leg_joints(b)[2]
+    k = _drawn_shape_key(b)
+    near = _leg_near_cache.get(k)
+    if near is None:                                             # which leg is nearest to each place
+        cells, which = _leg_cells(b)
+        near = np.zeros((2, 48, 16), dtype=int)
+        for side in range(2):
+            on = (cells[:, 2] > 0.0) == bool(side)
+            c, w = cells[on], which[on]
+            if len(c):
+                gx, gz = np.meshgrid(np.arange(48) - 24.0, np.arange(16.0), indexing='ij')
+                near[side] = w[(np.abs(gx[..., None] - c[:, 0]) + 3.0 * np.abs(gz[..., None] - np.abs(c[:, 2]))).argmin(-1)]
+        _leg_near_cache[k] = near
+    whole = _leg_table(b)
+    left = np.array(way[1])[:, None] * share - (0.0 if whole is None else whole)
+    return left[near, np.arange(16)].astype(np.float32)
 
 
 def _bent(b, v, legs):
@@ -31895,6 +31947,8 @@ boot_mark("music + pre-warmup setup")
 # reads + writes it, so this also warms both Python-scope accessors
 renderer.beetle_voxel_scale[None] = renderer.BEETLE_VOXEL_SCALE_DEFAULT
 _ = renderer.beetle_voxel_scale[None]
+renderer.set_leg_rest(0, renderer._NO_FRAME, renderer._NO_REST)
+renderer.set_leg_rest(0)
 renderer.flush_owner_transforms()  # warms the owner-transform uploads incl. owner_stamp_yaw
 
 # ============== WARMUP WITH LOADING SCREEN ==============
@@ -39868,6 +39922,8 @@ try:
             float(int(render_z[slot] + 64.0)) - 64.0)
         renderer.owner_stamp_yaw_np[slot] = _rot_q  # body frame for the shell sheen
         _bend = _leg_table(b)
+        _rest = _leg_rest(b)
+        renderer.set_leg_rest(slot, None if _rest is None else _turns(('y', _rot_q), ('z', _pitch_q), ('x', _roll_q)).astype(np.float32), _rest)
         place_beetle_kernels[slot](np.array([
             render_x[slot], _row - RENDER_Y_OFFSET, render_z[slot],
             _rot_q, _pitch_q, _roll_q,
