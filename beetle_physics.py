@@ -9542,6 +9542,8 @@ def _lean_at_rest(b, heights, share=None, points=None):
     b._no_rest = b._stood is None                        # (its weight is past all it stands on: no lean holds it, it falls. See _edge_floor)
     if b._no_rest and getattr(b, '_lean_now', None) is not None:     # (what comes out then is any lean at all, 80 deg sideways)
         return float(np.max(heights)), math.tan(b._lean_now[0]), math.tan(b._lean_now[1])
+    if b._no_rest:                                                   # (tumbled here: nothing to go on from, the last ground's tilt then)
+        return float(np.max(heights)), getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
     c, s = math.cos(b.rotation), math.sin(b.rotation)
     return float(x[0]), float(x[1] * c - x[2] * s), float(x[1] * s + x[2] * c)
 
@@ -9551,6 +9553,8 @@ def _tip_over(b, gx, gz, dt):
     ground. In the air there is nothing to follow."""
     tx, tz = math.atan(gx), math.atan(gz)
     now = getattr(b, '_lean_now', None)
+    if now is None:                                      # (held again after it tumbled: the body is not turned along to there at once, 63 deg)
+        b._slope_follow_src = 0
     if now is None or not b.on_ground or _flying(b):
         b._lean_now = (tx, tz, 0.0, 0.0, tx, tz)
         return gx, gz
@@ -9561,6 +9565,10 @@ def _tip_over(b, gx, gz, dt):
         b._lean_now = (tx, tz, 0.0, 0.0, tx, tz)
         return gx, gz
     ux, uz = dx / far, dz / far
+    props = getattr(b, '_horn_props', None)
+    if props is not None and ux * props[0] + uz * props[1] > 0.0:    # (its nose rests on the ground as far up as it goes: feet and horn carry it,
+        b._lean_now = (ax, az, 0.0, 0.0, tx, tz)                     # it tips no further that way. It did, and levered itself up on the horn)
+        return math.tan(ax), math.tan(az)
     v = max(0.0, vx * ux + vz * uz) + physics_params.get("TIP_FALL", 14.0) * dt
     if v * dt >= far:
         keep = min(v, max(0.0, (tx - ox) * ux + (tz - oz) * uz) / dt)                # (as fast as the ground turns under it)
@@ -9578,6 +9586,9 @@ def _off_its_feet(b):
         return None
     if getattr(b, 'no_floor_below', False):
         b._slope_follow_src = 0
+        lean = getattr(b, '_lean_now', None)
+        if lean is not None:                                         # (as it lies, _edge_fall: with the last ground's tilt here it was
+            return math.tan(lean[0]), math.tan(lean[1])              # turned by the difference, 15 deg in a step, once the board held it again)
         return getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
     gx = (terrain_past_edge(b.x + 1.5, b.z) - terrain_past_edge(b.x - 1.5, b.z)) / 3.0
     gz = (terrain_past_edge(b.x, b.z + 1.5) - terrain_past_edge(b.x, b.z - 1.5)) / 3.0
@@ -9739,6 +9750,7 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
     if _one_rule:
         # HELD UP (in the air, or propped on its horn): measure the horn where it IS
         rest_y = max(rest_y, b.y)
+    b._horn_props = None
     _hid = getattr(b, 'horn_type_id', 0)
     _hang = (HORN_UNDERSIDE_HANG.get(_hid, 2.5)                          # the horn's underside, not its middle
              + HORN_UNDERSIDE_HANG_PER_PRONG.get(_hid, 0.0) * max(0.0, float(getattr(b, 'horn_prong_len', 3)) - 3.0))
@@ -9771,8 +9783,11 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
         off_p = off_r = 0.0
         b._nose_v = (0.0, 0.0)
     # (no last step on the board to compare with: all that is not the slope's is the hit's)
-    _hit_p = b.pitch - (_sfp[0] if _sfp is not None and not past_edge else b.slope_pitch + off_p)
-    _hit_r = b.roll - (_sfp[1] if _sfp is not None and not past_edge else b.slope_roll + off_r)
+    # (...or the body does not go along with the ground now, off its feet or in the air: the horn is where the body really is. Taken as lying
+    # on the ground's 45 deg it was 'deep in' the far side of a hole and threw the beetle 4.5 up in a step, user 2026-12-30)
+    _goes_along = _sfp is not None and not past_edge and getattr(b, '_slope_follow_src', 0) != 0 and not _flying(b)
+    _hit_p = b.pitch - (_sfp[0] if _goes_along else b.slope_pitch + off_p)
+    _hit_r = b.roll - (_sfp[1] if _goes_along else b.slope_roll + off_r)
     _cp, _sp = math.cos(b.slope_pitch + off_p + _hit_p), math.sin(b.slope_pitch + off_p + _hit_p)
     _cr, _sr = math.cos(b.slope_roll + off_r + _hit_r), math.sin(b.slope_roll + off_r + _hit_r)
     # TAKING OVER a horn the clearance was holding (tipped past the check, then back): it already rests on the ground, so what this
@@ -9882,6 +9897,7 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
     b.rotation += turn
     # ...and it takes the speed that drove it in (only that: backing out is always free)
     b._nose_shove, b._nose_grips, b._nose_twist = (0.0, 0.0), 0.0, 0.0
+    b._horn_props = (-(off_p + up_p), off_r + up_r) if capped and not past_edge else None      # (the way it leans onto its nose: _tip_over)
     if loose:
         was = (b.vx, b.vz, b.angular_velocity)
         pressed = {}
@@ -25802,9 +25818,12 @@ def _edge_fall(b, dt):
             b.pitch_velocity += lean[2]
             b.roll_velocity -= lean[3]
             b._lean_now = b._stood = None
-        if abs(b.pitch) + abs(b.roll) < 1.0:                         # (the board holds it again: it leans on from how it lies now)
-            b._lean_now = (b.pitch, -b.roll, 0.0, 0.0, b.pitch, -b.roll)
-            b._slope_follow_prev = (b.pitch, b.roll)
+        if abs(b.pitch) < 1.5 and abs(b.roll) < 1.5:                 # (the board holds it again: it leans on from how it lies now)
+            up_p, up_r = getattr(b, '_rear_off', (0.0, 0.0))         # (what the horn lifts the nose comes on top of the lean: counted in here too it
+            lp, lr = b.pitch - up_p, -(b.roll - up_r)                # was there twice, 18 deg in a step over a hole's tip, user 2026-12-30)
+            if max(abs(lp), abs(lr)) < math.atan(STEEPEST):          # (steeper than any ground: it lies on nothing)
+                b._lean_now = (lp, lr, 0.0, 0.0, lp, lr)
+                b._slope_follow_prev = (b.pitch, b.roll)
         hangs = max(0.0, o['rest'][1] - o['high'])                   # how far its weight is below the spot it turns about
         pull, inside = _edge_claws(b, o)                             # its weight outside against its claws inside
         lever = max(0.0, out) - pull * inside
@@ -25817,7 +25836,17 @@ def _edge_fall(b, dt):
         rx, ry, rz = o['rest'][0] - b.x, o['rest'][1], o['rest'][2] - b.z
         sinks = b.vy + rx * b.pitch_velocity * lies - rz * b.roll_velocity  # the spot it rests on does not go into the board
         if sinks < 0.0 and o['low'] < 0.1:
-            b.vy -= sinks
+            # Resting there it turns about that spot (this step's weight and turn: all of it lifts). More than that = it LANDS on a new spot, the far side
+            # of a hole: that push lifts the body and stops its turn, shared by how easily each gives way. All of it went into the lift: 0 -> 50 up
+            # in a step, the turn went on (user 2026-12-30)
+            rests = min(-sinks, physics_params["GRAVITY"] * dt + turn * abs(ux * rx * lies * lies + uz * rz))
+            _m, _w, _t, k_nose, k_side = _body_spread(b)
+            c2 = math.cos(b.rotation) ** 2
+            jp, jr = rx * lies / (k_nose * c2 + k_side * (1.0 - c2)), -rz / (k_side * c2 + k_nose * (1.0 - c2))
+            lands = (-sinks - rests) / (1.0 + jp * rx * lies - jr * rz)
+            b.vy += rests + lands
+            b.pitch_velocity += lands * jp
+            b.roll_velocity += lands * jr
         flat = math.cos(b.pitch) * math.cos(b.roll)
         steep = math.sqrt(max(0.0, 1.0 - flat * flat))
         slide = physics_params["GRAVITY"] * (flat * (steep - EDGE_SLIP * flat) - pull) * dt

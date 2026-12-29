@@ -1,4 +1,4 @@
-# CLAW GRIP: feet hold on to what they touch, up to a limit (planned 2026-12-29; S1 slopes + S2 edges BUILT, user tests; S3 per type next. CLAW_GRIP 0.88, user)
+# CLAW GRIP: feet hold on to what they touch, up to a limit (planned 2026-12-29; S1 slopes + S2 edges BUILT, user tests; S3 per type next. CLAW_GRIP 1.32, user: better)
 
 User: one rule for slopes and board edges, one universal value now, a per-type value (identity) later.
 
