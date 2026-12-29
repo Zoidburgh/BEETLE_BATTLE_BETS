@@ -32242,7 +32242,7 @@ physics_params = {
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
-    "SPIN_WEIGHT": 0.0,  # all arenas: 1 = in the air a beetle spins about its weight (_spin_about_weight), 0 = about its middle (old)
+    "SPIN_WEIGHT": 1.0,  # all arenas: 1 = in the air a beetle spins about its weight (_spin_about_weight), 0 = about its middle (old)
     "AIR_TURN": 1.0,     # all arenas: 1 = full turning in the air (old), 0 = thrown up it keeps the turn it left with (_air_turn)
     "SLOPE_PULL": 1.0,   # TERRAIN arenas: downhill pull of the real shape (_slope_pull), 1 = real strength. 0 = the old one (SLOPE_GRAVITY)
     "GROUND_HITS": 1.0,  # TERRAIN arenas: falling or thrown into the ground it pushes square to its surface (_meets_ground). 0 = it only stops the fall
