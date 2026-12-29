@@ -3781,7 +3781,8 @@ class Beetle:
             # Ball uses its own rolling friction only when on ground (applied in main loop)
             pass
         else:
-            if not self.airborne_h:  # hysteretic flag (was bare air_gap <= AIR_GRACE_LIFT)
+            # (airborne_h keeps its last value over the void, _falls_free = nothing of it touches the board)
+            if not self.airborne_h and physics_frame - getattr(self, '_falls_free', -9) > 1:  # hysteretic flag (was bare air_gap <= AIR_GRACE_LIFT)
                 linear_friction = ICE_LINEAR_FRICTION if (on_ice and self.on_ground) else FRICTION
             else:
                 linear_friction = 1.0
@@ -25465,6 +25466,7 @@ def _floor_there(x, z, immune=False):
 # about the spot it still rests on. Before that it leans, by the same rule and as fast as over the edge of a slope (one number for both:
 # TIP_FALL). Nothing touches: it falls with the turn it has. No pull on the parts over the edge, no rules for gaps,
 # corners and holes.
+EDGE_THICK = 3.0          # how deep below its top the board pushes parts out
 EDGE_TOUCH = 0.6          # this close to the board counts as resting on it
 EDGE_SLIP = 0.8           # friction of the belly on the board's edge: steeper than this it slides off
 _EDGE_WAYS = np.array([(math.cos(q * math.pi / 24.0), math.sin(q * math.pi / 24.0)) for q in range(48)])
@@ -25514,7 +25516,7 @@ def _edge_look(b):
     up = on[:, 1] - 0.5 - ground
     if up.max() > -1.5:
         o['floor'] = float(ground[np.abs(up).argmin()])
-    into = (up < -0.3) & (up > -3.0)
+    into = (up < -0.3) & (up > -EDGE_THICK)
     if into.any():
         o['deep'] = np.column_stack((on[into][:, [0, 2]], -up[into]))
     near = up[up > -1.5]
@@ -25575,11 +25577,25 @@ def _edge_fall(b, dt):
         if slide > 0.0:
             b.vx += ux * slide
             b.vz += uz * slide
+    else:
+        _turn_about_weight(b, o, dt)
     _edge_clear(b, o)
     return o['feet']
 
 
 _FOOT_CELLS = np.array([0.5, 1.5, 2.5])
+
+
+def _turn_about_weight(b, o, dt):
+    """Nothing holds it: a body in the air turns about its WEIGHT. The game turns it about its middle, and a scorpion's weight is 6 voxels
+    from there (tail): it wound itself around the board instead of dropping away (user 2026-12-29)."""
+    d = (o['weight'][0] - b.x, o['high'] - b.y, o['weight'][1] - b.z)
+    b._falls_free = physics_frame                                    # (no ground friction, see update_physics: braked in mid-air it fell hugging the board)
+    w = (b.roll_velocity, 0.0, b.pitch_velocity * math.cos(b.roll))
+    w2, along = w[0] * w[0] + w[2] * w[2], w[0] * d[0] + w[2] * d[2]
+    b.vx += (w2 * d[0] - along * w[0]) * dt
+    b.vy += w2 * d[1] * dt
+    b.vz += (w2 * d[2] - along * w[2]) * dt
 
 
 def _board_share(x, z, immune=False):
@@ -25686,10 +25702,17 @@ def _edge_clear(b, o):
             w = ways[free].sum(axis=0)
             step, (ux, uz) = q * 0.5, (w / max(1e-6, math.hypot(w[0], w[1]))).tolist()
             break
-    if (step == 0.0 or down <= step) and not b.is_falling:
+    if o['high'] < o['floor'] + 0.5 or b.is_falling:                 # (it hangs below the board: down is out, never up through it)
+        under = EDGE_THICK - float(deep[:, 2].min())
+        if step == 0.0 or under <= step:
+            b.y -= min(under, 0.5)
+            b.vy = min(b.vy, 0.0)
+            return
+    elif step == 0.0 or down <= step:
         b.y += min(down - 0.3, 0.5)
         b.vy = max(b.vy, 0.0) if o['out'] is None else b.vy
-    elif step > 0.0:
+        return
+    if step > 0.0:
         b.x += ux * min(step, 0.5)
         b.z += uz * min(step, 0.5)
         away = b.vx * ux + b.vz * uz
@@ -35883,6 +35906,7 @@ try:
                 _fr = getattr(_fb, 'fall_ref', 0.0)
                 if _fb.active and _fb.is_falling and -20.0 + _fr < _fb.y < 3.0 + _fr:
                     if _new_edges():
+                        _turn_about_weight(_fb, _edge_look(_fb), PHYSICS_TIMESTEP)
                         _edge_clear(_fb, _edge_look(_fb))
                         continue
                     _lg = lip_grid_read(_fb, slot)
