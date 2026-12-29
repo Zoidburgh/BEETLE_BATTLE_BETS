@@ -14471,6 +14471,9 @@ def lowest_point_batch(need_mask, pose, xz, horn_types, terrain, horn_air, immun
     lowest_point_batch_kernel(np.array([*pose, *xz, *horn_types, need_mask, terrain, horn_air, immune], dtype=np.float32), out)
     return out.tolist()
 
+_NO_BEND = [0.0] * 128
+
+
 def make_place_beetle_kernel(slot):
     """
     Generate the animated beetle placement kernel for one player slot.
@@ -15030,7 +15033,7 @@ def make_place_beetle_kernel(slot):
                     local_y = int(ti.round(rotated_y - y_compensation))
 
                 # 3D rotation (same as body)
-                ly = float(local_y)
+                ly = float(local_y) - a[26 + leg_id * 16 + ti.min(15, int(ti.abs(local_z)))]     # bent down to the ground (_leg_table)
 
                 # Yaw
                 temp_x = local_x * cos_yaw - local_z * sin_yaw
@@ -15088,7 +15091,7 @@ def make_place_beetle_kernel(slot):
                     local_y = int(ti.round(rotated_y - y_compensation))
 
                 # 3D rotation (same as legs)
-                ly = float(local_y)
+                ly = float(local_y) - a[26 + leg_id * 16 + ti.min(15, int(ti.abs(local_z)))]     # bent down to the ground (_leg_table)
 
                 # Yaw
                 temp_x = local_x * cos_yaw - local_z * sin_yaw
@@ -24333,6 +24336,128 @@ def _ground_rise(b):
     return k * a
 
 
+LEG_BEND_MOST = 0.75          # how steep a leg can bend down (voxels per voxel it sticks out): more would tear it apart. ~4 voxels at the foot
+LEG_BEND_FOLLOW = 0.25        # share of the way to the ground a foot goes per step: glides over a fold in ~0.1 s
+_leg_joint_cache = {}
+
+
+def _leg_joints(b):
+    """Per leg (the drawing's order): its foot in the beetle's own space (None = no leg), how far down the foot can bend, and how much of
+    that each step outward takes. A leg gives only where its pieces overlap: bent evenly, the steep parts of the bombardier's and
+    giraffe's tall legs came apart."""
+    k = _drawn_shape_key(b)
+    have = _leg_joint_cache.get(k)
+    if have is None:
+        ht, shaft, prong, back_h, body_len, body_w, leg_len = k
+        keep = getattr(generate_beetle_geometry, '_giraffe_pivot', None)
+        g = generate_beetle_geometry(shaft, prong, 4, back_h, body_len, body_w, leg_len, ht)
+        if keep is not None:
+            generate_beetle_geometry._giraffe_pivot = keep
+        feet, most, share = [None] * 8, [0.0] * 8, np.zeros((8, 16))
+        for n, (leg, tips) in enumerate(zip(g[1], g[2])):
+            if leg and tips and n < 8:
+                low = min(v[1] for v in tips)
+                feet[n] = _voxel_middle([v for v in tips if v[1] == low])
+                rows = {}
+                for v in list(leg) + list(tips):
+                    rows.setdefault(min(15, int(abs(v[2]))), []).append(v[1])
+                sides = sorted(rows)
+                give = 0.0
+                for near, far in zip(sides, sides[1:]):
+                    if far <= abs(feet[n][2]):                      # (the foot itself stays flat)
+                        give += max(0.0, max(rows[far]) - min(rows[near]) + 1.0)     # still touching, corner to corner
+                    share[n, far:] = give
+                most[n] = min(give, LEG_BEND_MOST * (abs(feet[n][2]) - sides[0]))
+                share[n] /= max(give, 1.0)
+        have = _leg_joint_cache[k] = (feet, most, share)
+    return have
+
+
+def _bend_legs(b):
+    """TERRAIN: every leg bends down until its foot is on the ground (it stood on its highest feet, the others stuck out up to 11
+    voxels over a fold, user 2026-12-29). They only FOLLOW the body: its height and lean come from the straight legs, never from
+    these, else each would move the other = shaking. Drawing and hit rule both read b._leg_bend (whole voxels, see _leg_drops)."""
+    state = getattr(b, '_leg_way', None)
+    if state is None:
+        state = b._leg_way = ([0.0] * 8, [0.0] * 8)              # how far down the ground is, how far the foot has gone
+        b._leg_bend = [0] * 8
+    ground, gone = state
+    m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
+    up = m[:, 1].tolist()
+    feet, reach, _share = _leg_joints(b)
+    stands = (physics_params.get("LEGS_BEND", 1.0) >= 0.5 and b.on_ground and up[1] > 0.5)
+    spots, least = [None] * 8, 1e9
+    if stands:
+        rows = m.tolist()
+        for n, f in enumerate(feet):
+            if f is not None:
+                x, y, z = (r[0] * f[0] + r[1] * f[1] + r[2] * f[2] for r in rows)
+                h = _foot_ground_now(b, b.x + x, b.z + z)
+                if h > -500.0:
+                    spots[n] = (b.x + x, y, b.z + z)
+                    least = min(least, y - h)
+    for n, f in enumerate(feet):
+        want = 0.0
+        if spots[n] is not None:
+            x, y, z = spots[n]
+            t = ground[n]
+            h = _foot_ground_now(b, x - up[0] * t, z - up[2] * t)
+            if h > -500.0:
+                most = max(0.0, reach[n] - max(0.0, b.air_gap - 1.0))    # the higher it hops, the less they reach (no in-the-air switch: a
+                #                                                          hop of a voxel pulled them in and out again)
+                t = ground[n] = min(3.0 * reach[n], max(0.0, t + (y - up[1] * t - h - least) * up[1]))
+                want = t if t <= most else max(0.0, 2.0 * most - t)      # out of reach: it lets go again, bit by bit
+            else:
+                ground[n] = 0.0
+        else:
+            ground[n] = 0.0
+        gone[n] += (want - gone[n]) * LEG_BEND_FOLLOW
+        if abs(gone[n] - b._leg_bend[n]) > 0.65:                 # (only when clearly past the middle: no flicker between two)
+            b._leg_bend[n] = int(round(gone[n]))
+
+
+def _leg_drops(b):
+    """How many voxels each foot is bent down right now, None = all legs straight."""
+    bend = getattr(b, '_leg_bend', None)
+    return bend if bend is not None and TERRAIN_ON and not b.is_falling and any(bend) else None
+
+
+def _leg_table(b):
+    """How many voxels each leg is bent down, by how far out (8 legs x 16 voxels): what the drawing and the hit rule use. None = straight."""
+    drops = _leg_drops(b)
+    if drops is None:
+        return None
+    key = (_drawn_shape_key(b), tuple(drops))
+    have = getattr(b, '_leg_rows', None)
+    if have is None or have[0] != key:
+        have = b._leg_rows = (key, np.floor(np.array(drops, dtype=float)[:, None] * _leg_joints(b)[2] + 0.5))
+    return have[1]
+
+
+def _bent(b, v, legs):
+    """Leg voxels v (own space, legs = which leg each belongs to, -1 none) with the legs bent like the drawing does."""
+    table = _leg_table(b)
+    if table is None:
+        return v
+    v = v.copy()
+    v[:, 1] -= np.where(legs >= 0, table[legs, np.minimum(15, np.abs(v[:, 2]).astype(int))], 0.0)
+    return v
+
+
+_leg_of_cache = {}
+
+
+def _leg_of(b, vox):
+    """Which leg each of these voxels (own space, straight) belongs to, -1 = none."""
+    k = (_drawn_shape_key(b), len(vox))
+    have = _leg_of_cache.get(k)
+    if have is None:
+        cells, which = _leg_cells(b)
+        near = ((vox[:, None, :] - cells[None, :, :]) ** 2).sum(2) if len(cells) else np.full((len(vox), 1), 9.0)
+        have = _leg_of_cache[k] = np.where(near.min(1) < 0.1, which[near.argmin(1)] if len(cells) else -1, -1)
+    return have
+
+
 def _legs_on_slope(b, dt):
     """The legs (drive, grip, turning, a horn stopped by the wall) push ALONG the
     slope: losing sideways speed while standing loses the climb that came with it.
@@ -25778,15 +25903,19 @@ def _placed_voxels(b, exact=False):
 def _posed_voxels(b):
     """(exact, on whole voxels, lowest corner, highest corner of those) around the beetle's center. Asked for several times
     per step in the same pose: worked out once, until a turn or a joint changes."""
-    parts = [(vox, _part_joints(b, name)) for name, vox in _shell_parts(b)]
-    key = (_drawn_shape_key(b), b.rotation, b.pitch, b.roll,
+    shell = _shell_parts(b)
+    parts = [(vox, _part_joints(b, name)) for name, vox in shell]
+    drops = _leg_drops(b)
+    key = (_drawn_shape_key(b), b.rotation, b.pitch, b.roll, tuple(drops) if drops else None,
            tuple((px, py, dip, tuple((axis, angle) for axis, angle, _r in joints)) for _v, (px, py, joints, dip) in parts))
     have = getattr(b, '_posed', None)
     if have is not None and have[0] == key:
         return have[1]
     m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
     out = []
-    for vox, (px, py, joints, dip) in parts:
+    for (name, _v), (vox, (px, py, joints, dip)) in zip(shell, parts):
+        if drops and name == 'body':
+            vox = _bent(b, vox, _leg_of(b, vox))
         rest = (px, py, 0.0)
         lift = (0.0, dip * joints[0][1], 0.0) if dip else (0.0, 0.0, 0.0)
         g = m @ _turns(*((axis, angle) for axis, angle, _r in joints))
@@ -25811,8 +25940,8 @@ def _turns(*joints):
 _leg_cells_cache = {}
 
 
-def _is_leg(b, v):
-    """Which of these placed voxels of b are leg voxels (back in the beetle's own space, the body part does not bend)."""
+def _leg_cells(b):
+    """(all leg voxels in the beetle's own space, straight; which leg each belongs to)"""
     k = _drawn_shape_key(b)
     legs = _leg_cells_cache.get(k)
     if legs is None:
@@ -25821,7 +25950,14 @@ def _is_leg(b, v):
         g = generate_beetle_geometry(shaft, prong, 4, back_h, body_len, body_w, leg_len, ht)
         if keep is not None:
             generate_beetle_geometry._giraffe_pivot = keep
-        legs = _leg_cells_cache[k] = np.array([q[:3] for side in (g[1], g[2]) for leg in side for q in leg], dtype=float).reshape(-1, 3)
+        legs = _leg_cells_cache[k] = (np.array([q[:3] for side in (g[1], g[2]) for leg in side for q in leg], dtype=float).reshape(-1, 3),
+                                      np.array([n for side in (g[1], g[2]) for n, leg in enumerate(side) for q in leg], dtype=int))
+    return legs
+
+
+def _is_leg(b, v):
+    """Which of these placed voxels of b are leg voxels (back in the beetle's own space, the legs bent as they are now)."""
+    legs = _bent(b, *_leg_cells(b))
     if len(legs) == 0:
         return np.zeros(len(v), dtype=bool)
     own = (v - (b.x, b.y, b.z)) @ _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
@@ -31402,6 +31538,7 @@ physics_params = {
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
     "REAL_SHAPES": 2.0,  # Physics legs + horns measured from the drawn beetle. 0 = old, 1 = feet only, 2 = feet + horns
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
+    "LEGS_BEND": 1.0,  # TERRAIN arenas: each leg bends down until its foot is on the ground (_bend_legs). 0 = straight legs
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
     "SLOPE_MOMENTUM": 1.0,  # TERRAIN arenas: downhill raises / uphill lowers the top speed, small gaps keep the charge (see _slope_momentum_step). 0 = old
     "SLOPE_GRAVITY": 0.5,       # TERRAIN arenas: downhill pull on grounded beetles (x gravity x slope; 0 = old flat feel)
@@ -32140,7 +32277,8 @@ calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_RED, 0.016, 1.0, 1.0, 
 # compile on first game frame otherwise)
 for _wslot in range(4):
     _wbody, _wlegs, _wtip = simulation.PLAYER_VOXEL_IDS[_wslot][:3]
-    place_beetle_kernels[_wslot](np.array([0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, _wbody, _wlegs, _wtip, 0.0, 0, 0.0, 12, 6, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32))
+    place_beetle_kernels[_wslot](np.array([0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, _wbody, _wlegs, _wtip, 0.0, 0, 0.0, 12, 6, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                          *_NO_BEND], dtype=np.float32))
 clear_beetles()  # kept: grid hygiene after the placement warmups
 # (dropped 2026-12-17: clear_beetles_bounded — never called in the game)
 update_loading(4)
@@ -37964,6 +38102,7 @@ try:
                         _tb.pitch += _tb.slope_pitch - _sfp[0]
                         _tb.roll += _tb.slope_roll - _sfp[1]
                     _legs_on_slope(_tb, PHYSICS_TIMESTEP)
+                    _bend_legs(_tb)
                     _tb._stood_gx, _tb._stood_gz = _tgx, _tgz
                     _tb._slope_follow_src = _ssrc
                     _tb._slope_follow_prev = (_tb.slope_pitch, _tb.slope_roll) if _grounded else None
@@ -39728,6 +39867,7 @@ try:
             float(_row),
             float(int(render_z[slot] + 64.0)) - 64.0)
         renderer.owner_stamp_yaw_np[slot] = _rot_q  # body frame for the shell sheen
+        _bend = _leg_table(b)
         place_beetle_kernels[slot](np.array([
             render_x[slot], _row - RENDER_Y_OFFSET, render_z[slot],
             _rot_q, _pitch_q, _roll_q,
@@ -39741,7 +39881,8 @@ try:
             butt_wiggle[slot], butt_wiggle_dir[slot],
             charge_glow_by_slot[slot],
             render_spray_aim[slot] * SPRAY_AIM_MAX,
-            render_spider_aim[slot] * SPIDER_AIM_MAX], dtype=np.float32))
+            render_spider_aim[slot] * SPIDER_AIM_MAX,
+            *(_NO_BEND if _bend is None else _bend.ravel())], dtype=np.float32))
 
     # Refresh the collision pair-window bounds cache (perf_bigwins Part B):
     # one to_numpy sync per frame, AFTER the stamps — the grid the NEXT
@@ -43374,6 +43515,7 @@ try:
             physics_params["SLOPE_SPEED"] = window.GUI.slider_float("Slope Speed / Hops (0 old)", physics_params.get("SLOPE_SPEED", 1.0), 0.0, 1.0)
             physics_params["REAL_SHAPES"] = float(window.GUI.slider_int("Real Shapes (0 old, 1 feet, 2 all)", int(physics_params.get("REAL_SHAPES", 2.0)), 0, 2))
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
+            physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
             physics_params["SLOPE_MOMENTUM"] = window.GUI.slider_float("Slope Momentum (0 old)", physics_params.get("SLOPE_MOMENTUM", 1.0), 0.0, 1.5)

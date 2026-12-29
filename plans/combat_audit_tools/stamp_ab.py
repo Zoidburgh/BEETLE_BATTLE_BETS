@@ -4,7 +4,7 @@ import taichi as ti,numpy as np,simulation as D,renderer
 class W:
     def __getattr__(s,k): return {'horn_shaft':12,'horn_prong':5,'back_body_height':6,'body_length':12,'body_width':7,'leg_length':8}.get(k.split('_',1)[1].replace('_value',''),0)
 def load(SRC):
-    t=ast.parse(open(SRC,encoding='utf-8').read()); G=dict(ti=ti,np=np,simulation=D,renderer=renderer,math=math,sys=sys,os=os,time=time,window=W()); DD={}; done=set()
+    t=ast.parse(open(SRC,encoding='utf-8').read()); G=dict(ti=ti,np=np,simulation=D,renderer=renderer,math=math,sys=sys,os=os,time=time,window=W(),beetle_ball=None); DD={}; done=set()
     for n in t.body:
         if isinstance(n,(ast.FunctionDef,ast.ClassDef)): DD.setdefault(n.name,n)
         elif isinstance(n,ast.Assign):
@@ -21,8 +21,8 @@ def load(SRC):
     import types; G['beetles']=[types.SimpleNamespace() for _ in range(4)]
     return G
 A,B=load(OLD),load(NEW); T=[('rhino',0),('stag',1),('hercules',2),('scorpion',3),('bombardier',5),('spider',6),('giraffe',7)]; R=np.random.default_rng(4)
-def a_run(k,v): A['place_beetle_kernels'][k](*v)
-def b_run(k,v): B['place_beetle_kernels'][k](np.array(v,dtype=np.float32))
+def a_run(k,v): A['place_beetle_kernels'][k](np.array([*v,*[0.]*128],dtype=np.float32))
+def b_run(k,v): B['place_beetle_kernels'][k](np.array([*v,*[0.]*128],dtype=np.float32))
 bad=noise=bb=n=0; ta=[];tb=[]
 for name,hid in T:
     try:
@@ -43,3 +43,11 @@ for name,hid in T:
                 L.append(np.median(q)*1000)
         n+=int((o[0][0]!=0).sum()); noise+=int((o[0][0]!=o[1][0]).sum()); bad+=int((o[0][0]!=o[2][0]).sum()); bb+=int((o[0][1]!=o[2][1]).sum())
 print('blocks',n,'| old vs old',noise,'| old vs new',bad,'| bounds different',bb); print('ms per beetle: old %.3f new %.3f'%(np.median(ta),np.median(tb)))
+
+# legs bent down (_leg_table): every foot that many voxels lower, nothing lost
+if 'def _leg_joints' in open(NEW,encoding='utf-8').read():
+    for name,hid in T:
+        B['rebuild_beetle'](0,12,5,4,6,12,7,8,name); ids=[int(i) for i in D.PLAYER_VOXEL_IDS[0][:3]]; base=[0.,10.,0.,0.,0.,0.,0.,0.,0.,hid,0.,*ids,3.14159*1.5,0,0.,12,6,0,0,0.,0.,1e9,0.,0.]; q=[]
+        for d in (0,2,4):
+            D.voxel_type.fill(0); B['place_beetle_kernels'][0](np.array([*base,*[float(round(d*min(1,max(0,(c-3)/5)))) for _ in range(8) for c in range(16)]],dtype=np.float32)); V=D.voxel_type.to_numpy(); tip=np.argwhere(V==ids[2]); q.append((d,'tips',len(tip),'lowest row',int(tip[:,1].min()),'legs',int((V==ids[1]).sum())))
+        print(name,q)

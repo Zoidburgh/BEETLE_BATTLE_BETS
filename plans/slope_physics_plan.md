@@ -157,3 +157,11 @@ Three causes, `horn_camera_check.py` (30 test drives around the corners):
 Path jerks over 0.12 voxels: 67 -> 21 in ~8200 steps (13 before the horn push existed), worst 1.0 -> 0.46. Body tilting over 6 deg in a step:
 97 (old) -> 13. Biggest snap at cliffs and corners (`horn_turn_check.py`): up to 70 -> 7 deg.
 LEFT: 1 of 30 drives still shakes for ~10 steps: holding a turn into the cliff while hanging on the horn.
+
+## Legs bend down to the ground (2026-12-29, user) - switch LEGS_BEND (1 on, 0 straight)
+`_bend_legs`: each leg bends down until its foot is on the ground, up to ~4 voxels (`LEG_BEND_MOST`), gliding there (`LEG_BEND_FOLLOW`). It gives only
+where its own pieces overlap (`_leg_joints`), so no type's legs come apart. The drawing (`_leg_table`) and the hit rule (`_bent`) use the same bend.
+ONE WAY: body height, lean and edges come from the straight legs, never from the bent ones - else each moves the other = shaking.
+`leg_ground_check.py`: feet over 3 voxels off the ground, standing: slope_test 21 -> 9%, koth 26 -> 8%, dunes 6 -> 0%; body path exactly the same on / off;
+~43 us per beetle and step. `slope_fights_check.py` koth / slope_test / ridge: back and forth 0.28 / 0.07 / 0.39 -> 0.26 / 0.10 / 0.26%.
+While driving up a fold a foot lags: 1-3% of the time more than half a voxel in the ground.
