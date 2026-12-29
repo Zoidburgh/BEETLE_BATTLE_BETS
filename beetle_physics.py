@@ -11998,6 +11998,26 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         tibia = max(1, total_length - coxa - femur)  # Remainder ensures exact total
         return coxa, femur, tibia
 
+    def beetle_leg(legs, tips, attach_x, raised, lens, side, back=0, tip_dir=1):
+        """One beetle leg, put into legs / tips. raised = how much higher than normal it sits on the body: the upper leg comes down
+        evenly, one voxel per voxel at most, so all pieces touch side by side, and the tip lies flat on the ground, one voxel thick.
+        back = 1: the upper leg runs backward. tip_dir: the end of the tip goes forward (1) or back (-1)."""
+        coxa, femur, tibia = lens
+        first = min(raised, femur)                       # height of the upper leg where it starts / ends
+        last = max(0, first - (femur - 1))
+        for i in range(coxa):
+            for y in range(first + 1 if i == coxa - 1 else 1 + raised, 3 + raised):
+                legs.append((attach_x, y, side * (3 + i)))
+        for i in range(femur):
+            low = int(first + (last - first) * i / max(1, femur - 1) + 0.5)
+            for y in (low, low + 1):
+                legs.append((attach_x - back * i, y, side * (3 + coxa + i)))
+        for i in range(tibia):
+            x = attach_x - back * femur + tip_dir * min(i // 2, 1)
+            for y in range(max(1, last + 1 - i)):
+                if y >= last - 1 - i:
+                    tips.append((x, y, side * (3 + coxa + femur + i)))
+
     # For scorpion: graduated leg lengths (front shortest, rear longest) - rear is UP
     # For bombardier: graduated leg lengths (front longest, rear shortest) - front is UP
     # For spider: 8 legs, front pair shortest, back pairs progressively longer
@@ -12020,24 +12040,14 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         front_leg_y_offset = 4  # Body front is elevated - coxa/femur attach here
         middle_leg_y_offset = 2  # Halfway
         rear_leg_y_offset = 0   # Body rear at ground level
-        front_tip_y_offset = 0
-        middle_tip_y_offset = 0
-        rear_tip_y_offset = 0
     elif horn_type == "giraffe":
         front_leg_y_offset = 2  # Body front is elevated +2
         middle_leg_y_offset = 1  # Halfway
         rear_leg_y_offset = 0
-        front_tip_y_offset = 0
-        middle_tip_y_offset = 0
-        rear_tip_y_offset = 0
     else:
         front_leg_y_offset = 0
         middle_leg_y_offset = 0
         rear_leg_y_offset = 0
-        # Normal beetles: tips same as leg attachment
-        front_tip_y_offset = 0
-        middle_tip_y_offset = 0
-        rear_tip_y_offset = 0
 
     # SPIDER: All 8 legs attach to prosoma area, spaced 3 voxels apart
     # Other beetles: legs spread along body
@@ -12066,8 +12076,6 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
     front_left = []
     front_left_tips = []  # Separate tips for black coloring
     side = -1
-    # Total leg length for cascade calculation
-    total_front_leg_len = coxa_len + femur_len + tibia_len
 
     if is_spider:
         # SPIDER: Peaked geometry - coxa level, femur UP, tibia DOWN
@@ -12091,39 +12099,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
             if tip_y > 0:
                 front_left_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
     else:
-        # BEETLE: Cascade down geometry
-        prev_cascade_y = front_leg_y_offset  # Track previous Y to fill gaps
-        # COXA - stays near body attachment level
-        for i in range(coxa_len):
-            # Cascade: Y drops as we go outward (i increases)
-            progress = i / max(1, total_front_leg_len - 1)
-            cascade_y = int(front_leg_y_offset * (1.0 - progress))
-            # Fill from current cascade_y up to previous to avoid gaps
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                front_left.append((front_leg_attach_x, 1 + fill_y, side * (coxa_start + i)))
-            prev_cascade_y = cascade_y
-        # FEMUR - cascades down toward ground
-        for i in range(femur_len):
-            progress = (coxa_len + i) / max(1, total_front_leg_len - 1)
-            cascade_y = int(front_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                front_left.append((front_leg_attach_x, fill_y, side * (femur_start + i)))
-            prev_cascade_y = cascade_y
-        # TIBIA (tips - will be rendered black) - cascade from femur down to ground
-        femur_end_y = prev_cascade_y  # Where femur ended
-        for i in range(tibia_len):
-            tip_x = front_leg_attach_x + min(i // 2, 2)  # Extend forward gradually
-            # Cascade from femur_end_y down to front_tip_y_offset (ground)
-            progress = i / max(1, tibia_len - 1)
-            tip_y = int(femur_end_y * (1.0 - progress)) + front_tip_y_offset
-            # Only 1-2 voxels thick at each position (not filling to ground)
-            front_left_tips.append((tip_x, tip_y, side * (tibia_start + i)))
-            if tip_y > front_tip_y_offset:  # Add one below if not at ground
-                front_left_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
+        beetle_leg(front_left, front_left_tips, front_leg_attach_x, front_leg_y_offset, (coxa_len, femur_len, tibia_len), side)
     leg_voxels.append(front_left)
 
     # Front right leg (leg 1)
@@ -12151,34 +12127,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
             if tip_y > 0:
                 front_right_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
     else:
-        # BEETLE: Cascade down geometry
-        prev_cascade_y = front_leg_y_offset
-        for i in range(coxa_len):
-            progress = i / max(1, total_front_leg_len - 1)
-            cascade_y = int(front_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                front_right.append((front_leg_attach_x, 1 + fill_y, side * (coxa_start + i)))
-            prev_cascade_y = cascade_y
-        for i in range(femur_len):
-            progress = (coxa_len + i) / max(1, total_front_leg_len - 1)
-            cascade_y = int(front_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                front_right.append((front_leg_attach_x, fill_y, side * (femur_start + i)))
-            prev_cascade_y = cascade_y
-        # TIBIA (tips) - cascade from femur down to ground
-        femur_end_y = prev_cascade_y
-        for i in range(tibia_len):
-            tip_x = front_leg_attach_x + min(i // 2, 2)
-            progress = i / max(1, tibia_len - 1)
-            tip_y = int(femur_end_y * (1.0 - progress)) + front_tip_y_offset
-            # Only 1-2 voxels thick at each position
-            front_right_tips.append((tip_x, tip_y, side * (tibia_start + i)))
-            if tip_y > front_tip_y_offset:
-                front_right_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
+        beetle_leg(front_right, front_right_tips, front_leg_attach_x, front_leg_y_offset, (coxa_len, femur_len, tibia_len), side)
     leg_voxels.append(front_right)
 
     # Calculate segment lengths for middle legs (legs 2, 3) - use multiplier[2]
@@ -12191,8 +12140,6 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
     middle_left = []
     middle_left_tips = []
     side = -1
-    # Total leg length for cascade calculation
-    total_middle_leg_len = coxa_len + femur_len + tibia_len
 
     if is_spider:
         # SPIDER: Peaked geometry
@@ -12214,35 +12161,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
             if tip_y > 0:
                 middle_left_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
     else:
-        # BEETLE: Cascade down geometry
-        prev_cascade_y = middle_leg_y_offset
-        for i in range(coxa_len):
-            # Cascade: Y drops as we go outward
-            progress = i / max(1, total_middle_leg_len - 1)
-            cascade_y = int(middle_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                middle_left.append((middle_leg_attach_x, 1 + fill_y, side * (coxa_start + i)))
-            prev_cascade_y = cascade_y
-        for i in range(femur_len):
-            progress = (coxa_len + i) / max(1, total_middle_leg_len - 1)
-            cascade_y = int(middle_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                middle_left.append((middle_leg_attach_x, fill_y, side * (femur_start + i)))
-            prev_cascade_y = cascade_y
-        # TIBIA (tips) - cascade from femur down to ground
-        femur_end_y = prev_cascade_y
-        for i in range(tibia_len):
-            tip_x = middle_leg_attach_x - min(i // 2, 2)  # Extend backward gradually
-            progress = i / max(1, tibia_len - 1)
-            tip_y = int(femur_end_y * (1.0 - progress)) + middle_tip_y_offset
-            # Only 1-2 voxels thick at each position
-            middle_left_tips.append((tip_x, tip_y, side * (tibia_start + i)))
-            if tip_y > middle_tip_y_offset:
-                middle_left_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
+        beetle_leg(middle_left, middle_left_tips, middle_leg_attach_x, middle_leg_y_offset, (coxa_len, femur_len, tibia_len), side, back=0, tip_dir=-1)
     leg_voxels.append(middle_left)
 
     # Middle right leg (leg 3)
@@ -12270,34 +12189,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
             if tip_y > 0:
                 middle_right_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
     else:
-        # BEETLE: Cascade down geometry
-        prev_cascade_y = middle_leg_y_offset
-        for i in range(coxa_len):
-            progress = i / max(1, total_middle_leg_len - 1)
-            cascade_y = int(middle_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                middle_right.append((middle_leg_attach_x, 1 + fill_y, side * (coxa_start + i)))
-            prev_cascade_y = cascade_y
-        for i in range(femur_len):
-            progress = (coxa_len + i) / max(1, total_middle_leg_len - 1)
-            cascade_y = int(middle_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                middle_right.append((middle_leg_attach_x, fill_y, side * (femur_start + i)))
-            prev_cascade_y = cascade_y
-        # TIBIA (tips) - cascade from femur down to ground
-        femur_end_y = prev_cascade_y
-        for i in range(tibia_len):
-            tip_x = middle_leg_attach_x - min(i // 2, 2)
-            progress = i / max(1, tibia_len - 1)
-            tip_y = int(femur_end_y * (1.0 - progress)) + middle_tip_y_offset
-            # Only 1-2 voxels thick at each position
-            middle_right_tips.append((tip_x, tip_y, side * (tibia_start + i)))
-            if tip_y > middle_tip_y_offset:
-                middle_right_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
+        beetle_leg(middle_right, middle_right_tips, middle_leg_attach_x, middle_leg_y_offset, (coxa_len, femur_len, tibia_len), side, back=0, tip_dir=-1)
     leg_voxels.append(middle_right)
 
     # Calculate segment lengths for rear legs (legs 4, 5) - use multiplier[4]
@@ -12312,8 +12204,6 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
     rear_left = []
     rear_left_tips = []
     side = -1
-    # Total leg length for cascade calculation
-    total_rear_leg_len = coxa_len + femur_len + tibia_len
 
     if is_spider:
         # SPIDER: Peaked geometry - rear legs (pair 3) attach 1 voxel higher
@@ -12336,35 +12226,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
             if tip_y > 0:
                 rear_left_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
     else:
-        # BEETLE: Cascade down geometry
-        prev_cascade_y = rear_leg_y_offset
-        for i in range(coxa_len):
-            # Cascade: Y drops as we go outward (for consistency, though rear offset is 0 for bombardier)
-            progress = i / max(1, total_rear_leg_len - 1)
-            cascade_y = int(rear_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                rear_left.append((rear_leg_attach_x, 1 + fill_y, side * (coxa_start + i)))
-            prev_cascade_y = cascade_y
-        for i in range(femur_len):
-            progress = (coxa_len + i) / max(1, total_rear_leg_len - 1)
-            cascade_y = int(rear_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                rear_left.append((rear_leg_attach_x - i, fill_y, side * (femur_start + i)))
-            prev_cascade_y = cascade_y
-        # TIBIA (tips) - cascade from femur down to ground
-        femur_end_y = prev_cascade_y
-        for i in range(tibia_len):
-            tip_x = rear_leg_attach_x - femur_len - min(i // 2, 2)  # Continue backward
-            progress = i / max(1, tibia_len - 1)
-            tip_y = int(femur_end_y * (1.0 - progress)) + rear_tip_y_offset
-            # Only 1-2 voxels thick at each position
-            rear_left_tips.append((tip_x, tip_y, side * (tibia_start + i)))
-            if tip_y > rear_tip_y_offset:
-                rear_left_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
+        beetle_leg(rear_left, rear_left_tips, rear_leg_attach_x, rear_leg_y_offset, (coxa_len, femur_len, tibia_len), side, back=1, tip_dir=-1)
     leg_voxels.append(rear_left)
 
     # Rear right leg (leg 5) - Position proportional to body length
@@ -12393,34 +12255,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
             if tip_y > 0:
                 rear_right_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
     else:
-        # BEETLE: Cascade down geometry
-        prev_cascade_y = rear_leg_y_offset
-        for i in range(coxa_len):
-            progress = i / max(1, total_rear_leg_len - 1)
-            cascade_y = int(rear_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                rear_right.append((rear_leg_attach_x, 1 + fill_y, side * (coxa_start + i)))
-            prev_cascade_y = cascade_y
-        for i in range(femur_len):
-            progress = (coxa_len + i) / max(1, total_rear_leg_len - 1)
-            cascade_y = int(rear_leg_y_offset * (1.0 - progress))
-            y_min = cascade_y
-            y_max = max(cascade_y + 2, prev_cascade_y + 1)
-            for fill_y in range(y_min, y_max):
-                rear_right.append((rear_leg_attach_x - i, fill_y, side * (femur_start + i)))
-            prev_cascade_y = cascade_y
-        # TIBIA (tips) - cascade from femur down to ground
-        femur_end_y = prev_cascade_y
-        for i in range(tibia_len):
-            tip_x = rear_leg_attach_x - femur_len - min(i // 2, 2)
-            progress = i / max(1, tibia_len - 1)
-            tip_y = int(femur_end_y * (1.0 - progress)) + rear_tip_y_offset
-            # Only 1-2 voxels thick at each position
-            rear_right_tips.append((tip_x, tip_y, side * (tibia_start + i)))
-            if tip_y > rear_tip_y_offset:
-                rear_right_tips.append((tip_x, tip_y - 1, side * (tibia_start + i)))
+        beetle_leg(rear_right, rear_right_tips, rear_leg_attach_x, rear_leg_y_offset, (coxa_len, femur_len, tibia_len), side, back=1, tip_dir=-1)
     leg_voxels.append(rear_right)
 
     # SCORPION/SPIDER: Add two extra rear legs (legs 6, 7)
@@ -12440,15 +12275,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         for bridge_z in range(1, coxa_start + 1):  # Z from 1 to leg start (skip z=0 next to body)
             for extra_y in range(3):  # Y=2,3,4 - connects to tilted body
                 rear2_left.append((rear2_leg_attach_x, 2 + extra_y, side * bridge_z))
-        for i in range(coxa_len):
-            for extra_y in range(2):
-                rear2_left.append((rear2_leg_attach_x, 2 + extra_y, side * (coxa_start + i)))  # Y=2 (raised)
-        for i in range(femur_len):
-            for extra_y in range(2):
-                rear2_left.append((rear2_leg_attach_x - i, 1 + extra_y, side * (femur_start + i)))  # Y=1
-        for i in range(tibia_len):
-            tip_x = rear2_leg_attach_x - femur_len - min(i // 2, 2)
-            rear2_left_tips.append((tip_x, 0, side * (tibia_start + i)))
+        beetle_leg(rear2_left, rear2_left_tips, rear2_leg_attach_x, 1, (coxa_len, femur_len, tibia_len), side, back=1, tip_dir=-1)
         leg_voxels.append(rear2_left)
 
         # Rear-2 right leg (leg 7) - Position furthest back, attach higher (Y=2)
@@ -12459,15 +12286,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         for bridge_z in range(1, coxa_start + 1):  # Z from 1 to leg start (skip z=0 next to body)
             for extra_y in range(3):  # Y=2,3,4 - connects to tilted body
                 rear2_right.append((rear2_leg_attach_x, 2 + extra_y, side * bridge_z))
-        for i in range(coxa_len):
-            for extra_y in range(2):
-                rear2_right.append((rear2_leg_attach_x, 2 + extra_y, side * (coxa_start + i)))  # Y=2 (raised)
-        for i in range(femur_len):
-            for extra_y in range(2):
-                rear2_right.append((rear2_leg_attach_x - i, 1 + extra_y, side * (femur_start + i)))  # Y=1
-        for i in range(tibia_len):
-            tip_x = rear2_leg_attach_x - femur_len - min(i // 2, 2)
-            rear2_right_tips.append((tip_x, 0, side * (tibia_start + i)))
+        beetle_leg(rear2_right, rear2_right_tips, rear2_leg_attach_x, 1, (coxa_len, femur_len, tibia_len), side, back=1, tip_dir=-1)
         leg_voxels.append(rear2_right)
 
         # Collect all leg tips into single list (8 legs for scorpion)
