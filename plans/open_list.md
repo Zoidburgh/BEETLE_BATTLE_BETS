@@ -168,3 +168,8 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 ## Legs drape over what is under them (user 2026-12-29, upper legs in the high mound): built, user play-tests
 - Each piece of a leg goes down only until it is on the ground (_leg_room). Maybe also the missing tips near the shallow crater, not proven: watch for it.
 - Costs ~130 us more per beetle and step while legs bend (~85 -> ~215): a point for the perf sprint.
+
+## Edge rework (user 2026-12-29: "long overdue"), step 1 = measured, nothing changed in the game yet
+- Plan: at the edge stand like on slopes (feet and belly push, no board = no push) -> weight past what holds it: gravity turns it about the board's edge -> free fall, one rule: no part through the board -> grip from the feet still on it. Behind a switch, only near edges; old patches (28 settings) go only once the user likes it better.
+- Today (edge_fall_baseline.txt): straight edge 0.15-0.29 s to the no-return line (faster than free fall, ~0.33 s), turning ~600 deg/s, weight 3.4-4.3 out when walking, ~1-3 standing. Uneven: outer corner 0.2 to 2.9 s, some tip back onto the board.
+- Still to measure: shoves (test starts wrong), clipping after the no-return line (the test stops there).
