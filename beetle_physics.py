@@ -24788,20 +24788,72 @@ def _bend_legs(b):
             gone[n], b._leg_bend[n] = float(deep[n, c]), int(b._leg_whole[n, c])
 
 
-def _leg_table(b):
-    """How many voxels each leg is bent down, by how far out (8 legs x 16 voxels): what the drawing and the hit rule use. None = straight."""
+_leg_aim_cache = {}
+
+
+def _leg_aim(b, aim=None):
+    """BOMBARDIER: it aims with its whole body, turned about the end of the butt, over feet that stay where they are. How far down each piece of
+    each leg goes for that (8 x 16, minus = up): the hip goes with the body, the foot stays, the joints between share it out by how much
+    each can give without coming apart. aim = the drawn one (radians), None = now. None = nothing to do."""
+    if b.horn_type_id != 5:
+        return None
+    if aim is None:
+        aim = spray_aim[_slot_of(b)] * SPRAY_AIM_MAX
+    if aim == 0.0:
+        return None
+    k = _drawn_shape_key(b)
+    have = _leg_aim_cache.get(k)
+    if have is None:
+        cells, which = _leg_cells(b)
+        feet = _leg_joints(b)[0]
+        arm, stay = np.zeros(8), np.ones((2, 8, 16))             # (stay: 1 = goes with the body, 0 = stays; for the body going down / up)
+        for n, f in enumerate(feet):
+            if f is None:
+                continue
+            c = cells[which == n]
+            out = np.minimum(15, np.abs(c[:, 2]).astype(int))
+            sides = sorted(set(out.tolist()))
+            arm[n] = c[out == sides[0], 0].mean() + k[4]
+            low, high = ({s: g(c[out == s, 1]) for s in sides} for g in (np.min, np.max))
+            for up in (0, 1):
+                give, gone = np.zeros(16), 0.0
+                for near, far in zip(sides, sides[1:]):
+                    if far <= abs(f[2]):
+                        gone += max(0.0, (high[far] - low[near] if up else high[near] - low[far]) + 1.0)
+                    give[far:] = gone
+                stay[up, n] = 1.0 - give / max(gone, 1.0)
+        have = _leg_aim_cache[k] = (arm[:, None], stay)
+    return -have[0] * math.sin(aim) * have[1][int(aim > 0.0)]
+
+
+def _leg_down(b, aim=None):
+    """How far down each piece of each leg is (8 x 16): (exact, in whole voxels), None = straight. The bend to the ground and the
+    bombardier's aim are one bend: added, then rounded (rounded one by one, a leg came apart on a slope), no joint gives more than it can."""
     whole = getattr(b, '_leg_whole', None)
-    return whole if whole is not None and TERRAIN_ON and not b.is_falling and whole.any() else None
+    ground = (b._leg_deep, whole) if whole is not None and TERRAIN_ON and not b.is_falling else None
+    tilt = _leg_aim(b, aim)
+    if tilt is None:
+        return ground
+    far = _leg_under(b)[3]
+    both = tilt if ground is None else ground[0] + tilt
+    both = far + np.minimum.accumulate(both - far, axis=1)
+    return both, np.rint(both)
+
+
+def _leg_table(b, aim=None):
+    """How many voxels each leg is bent down, by how far out (8 legs x 16 voxels): what the drawing and the hit rule use. None = straight."""
+    down = _leg_down(b, aim)
+    return down[1] if down is not None and down[1].any() else None
 
 
 _leg_near_cache = {}
 
 
-def _leg_rest(b):
+def _leg_rest(b, aim=None):
     """What the whole voxels of _leg_table leave over of each leg's bend, by place in the beetle's own space (side, 48 along, 16 out):
     the drawing adds it, so a foot glides. None = nothing to add."""
-    way = getattr(b, '_leg_way', None)
-    if way is None or not TERRAIN_ON or b.is_falling or b._leg_deep.max() < 0.01:
+    down = _leg_down(b, aim)
+    if down is None or np.abs(down[0]).max() < 0.01:
         return None
     k = _drawn_shape_key(b)
     near = _leg_near_cache.get(k)
@@ -24815,8 +24867,7 @@ def _leg_rest(b):
                 gx, gz = np.meshgrid(np.arange(48) - 24.0, np.arange(16.0), indexing='ij')
                 near[side] = w[(np.abs(gx[..., None] - c[:, 0]) + 3.0 * np.abs(gz[..., None] - np.abs(c[:, 2]))).argmin(-1)]
         _leg_near_cache[k] = near
-    whole = _leg_table(b)
-    left = b._leg_deep - (0.0 if whole is None else whole)
+    left = down[0] - down[1]
     return left[near, np.arange(16)].astype(np.float32)
 
 
@@ -24826,7 +24877,14 @@ def _bent(b, v, legs):
     if table is None:
         return v
     v = v.copy()
-    v[:, 1] -= np.where(legs >= 0, table[legs, np.minimum(15, np.abs(v[:, 2]).astype(int))], 0.0)
+    down = np.where(legs >= 0, table[legs, np.minimum(15, np.abs(v[:, 2]).astype(int))], 0.0)
+    if b.horn_type_id == 5:                                      # (the aim also leans them, as the drawing does)
+        aim = spray_aim[_slot_of(b)] * SPRAY_AIM_MAX
+        back = -float(_drawn_shape_key(b)[4])
+        x, y = v[:, 0] - back, v[:, 1].copy()
+        v[:, 0] = np.where(legs >= 0, back + x * math.cos(aim) - y * math.sin(aim), v[:, 0])
+        v[:, 1] = np.where(legs >= 0, y * math.cos(aim), y)
+    v[:, 1] -= down
     return v
 
 
@@ -40908,8 +40966,8 @@ try:
             float(_row),
             float(int(render_z[slot] + 64.0)) - 64.0)
         renderer.owner_stamp_yaw_np[slot] = _rot_q  # body frame for the shell sheen
-        _bend = _leg_table(b)
-        _rest = _leg_rest(b)
+        _bend = _leg_table(b, render_spray_aim[slot] * SPRAY_AIM_MAX)
+        _rest = _leg_rest(b, render_spray_aim[slot] * SPRAY_AIM_MAX)
         renderer.set_leg_rest(slot, None if _rest is None else _turns(('y', _rot_q), ('z', _pitch_q), ('x', _roll_q)).astype(np.float32), _rest)
         place_beetle_kernels[slot](np.array([
             render_x[slot], _row - RENDER_Y_OFFSET, render_z[slot],
