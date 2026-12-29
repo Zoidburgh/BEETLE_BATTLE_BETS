@@ -25494,6 +25494,11 @@ def _edge_look(b):
     have = getattr(b, '_edge_seen', None)
     if have is not None and have['step'] == physics_frame:
         return have
+    if getattr(b, '_all_on_board', -1) == physics_frame and getattr(b, '_leans', False):
+        ahead = _body_spread(b)[0]                                   # (stands with every foot on a flat board: nothing to look at)
+        o = b._edge_seen = dict(step=physics_frame, weight=(b.x + ahead * math.cos(b.rotation), b.z + ahead * math.sin(b.rotation)), high=b.y,
+                                out=-1.0, way=(0.0, 0.0), rest=None, feet=1.0, deep=None, over=True, floor=0.0)
+        return o
     immune = spawn_immunity[_slot_of(b)] > 0
     v = _placed_voxels(b, True)
     m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
@@ -25574,18 +25579,21 @@ def _edge_fall(b, dt):
     return o['feet']
 
 
+_FOOT_CELLS = np.array([0.5, 1.5, 2.5])
+
+
 def _board_share(x, z, immune=False):
     """How much of a foot (2 x 2 voxels) at each of these spots has board under it, 0 to 1. Yes or no made a beetle walking along
     a round rim shake: its edge is a staircase of voxels."""
-    out = np.zeros(len(x))
-    for ox in (-0.5, 0.5):
-        for oz in (-0.5, 0.5):
-            px, pz = x + ox - 0.5, z + oz - 0.5
-            i, k = np.floor(px), np.floor(pz)
-            fx, fz = px - i, pz - k
-            for di, wx in ((0.5, 1.0 - fx), (1.5, fx)):
-                for dk, wz in ((0.5, 1.0 - fz), (1.5, fz)):
-                    out += 0.25 * wx * wz * _floor_there(i + di, k + dk, immune)
+    i, k = np.floor(x - 1.0), np.floor(z - 1.0)
+    f, g = x - 1.0 - i, z - 1.0 - k
+    # (the 3 x 3 cells it covers, all asked at once)
+    on = _floor_there((i + _FOOT_CELLS[:, None, None]).repeat(3, axis=1).ravel(), (k + _FOOT_CELLS[None, :, None]).repeat(3, axis=0).ravel(),
+                      immune).reshape(3, 3, -1)
+    if on.all():
+        return np.ones(len(x))
+    one = np.ones(len(x))
+    out = 0.25 * (np.stack((1.0 - f, one, f))[:, None] * np.stack((1.0 - g, one, g))[None] * on).sum(axis=(0, 1))
     return np.where(out > 0.999, 1.0, np.where(out < 0.001, 0.0, out))
 
 
@@ -25594,6 +25602,8 @@ def _lean_low(b):
     rows: those made it hop a voxel at every small change of the lean). None = no part of it is above the board."""
     immune = spawn_immunity[_slot_of(b)] > 0
     v = _placed_voxels(b, True)
+    if getattr(b, '_all_on_board', -1) == physics_frame and abs(b.pitch) + abs(b.roll) < 0.01:
+        return float(v[:, 1].min()) - 0.5                            # (level, every foot on the board)
     on = v[_floor_there(v[:, 0], v[:, 2], immune)]
     if not len(on):
         return None
@@ -25611,21 +25621,24 @@ def _edge_lean(b, dt):
     board, past the edge nothing does. None = no foot on the board."""
     c, s = math.cos(b.rotation), math.sin(b.rotation)
     immune = spawn_immunity[_slot_of(b)] > 0
-    pts = np.array([(sg[3] - b.x, sg[5] - b.z, 0.0) for sg in _leg_strut_capsules(b)]
-                   + [(a * c - k * s, a * s + k * c, up) for a, k, up in _underside(b)])
-    x, z = b.x + pts[:, 0], b.z + pts[:, 1]
+    a = _stand_on(b)[0]                                              # (feet, then the belly)
+    x, z = b.x + a[:, 1] * c - a[:, 2] * s, b.z + a[:, 1] * s + a[:, 2] * c
     share = _board_share(x, z, immune)
     if not share.any():
         return None
     if share.min() >= 1.0 and not TERRAIN_ON:
         gx = gz = 0.0
         b._stood = None
+        b._all_on_board = physics_frame
     else:
+        under = _underside(b)
+        up = np.zeros(len(x))
+        up[len(x) - len(under):] = [q[2] for q in under]
         if TERRAIN_ON:
             ground = np.array([terrain_past_edge(float(p), float(q)) for p, q in zip(x, z)])
         else:
             ground = np.zeros(len(x))
-        _c, gx, gz = _lean_at_rest(b, np.where(share > 0.0, ground, ground - EDGE_DROP) - pts[:, 2], share)
+        _c, gx, gz = _lean_at_rest(b, np.where(share > 0.0, ground, ground - EDGE_DROP) - up, share)
     return _tip_over(b, gx, gz, dt)
 
 

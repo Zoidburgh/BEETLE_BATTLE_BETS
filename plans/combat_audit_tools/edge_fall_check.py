@@ -13,7 +13,7 @@ _s=_s.replace("        if cog is not None: fl=cog\n","        if NEW() and '_lea
 _s=_s.replace("            tp=tip(b,DT); N['edge_tip","            if NEW(): N['edge_scramble_mult'][0]=N['_edge_fall'](b,DT); N['edge_live'][0]=('new',)\n            else: tp=tip(b,DT); N['edge_tip").replace("        if N['physics_frame']%2==0:","        if NEW(): cog=N['_edge_floor'](b) if N['_edge_near'](b.x,b.z) else None\n        elif N['physics_frame']%2==0:").replace("else: N['edge_lip_time'][0]=0.;","else: N['edge_scramble_mult'][0]=1.; N['edge_lip_time'][0]=0.;")
 def NEW(): return '_edge_fall' in N and N['_new_edges']()
 exec(_s)
-N.setdefault('_EDGE_WAYS',np.array([(math.cos(q*PI/24),math.sin(q*PI/24)) for q in range(48)]))
+N.setdefault('_FOOT_CELLS',np.array([.5,1.5,2.5])); N.setdefault('_EDGE_WAYS',np.array([(math.cos(q*PI/24),math.sin(q*PI/24)) for q in range(48)]))
 N['_floor_there']=lambda x,z,immune=False: ON(np.column_stack((x,x,z)))     # (hazard_check.py has board everywhere)
 GX,GZ=np.meshgrid(np.arange(128)-63.5,np.arange(128)-63.5,indexing='ij')
 def board(kind):
