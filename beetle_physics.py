@@ -9443,7 +9443,88 @@ def terrain_past_edge(x, z):
     return float((r0[k] * (1.0 - tx) + r1[k] * tx) * (1.0 - tz) + (r0[k + 1] * (1.0 - tx) + r1[k + 1] * tx) * tz)
 
 
-def terrain_support(b):
+LEGS_GIVE = 1.0   # voxels the legs give under the body's own weight. 0 = stiff: rocks from three feet to the next three on bumps
+_stand_cache = {}
+
+
+def _stand_on(b):
+    """How this beetle's weight is spread over its feet on level ground: (1, ahead, across) of each foot and last the belly, the stiffness
+    of each (weight on it / LEGS_GIVE), how far each is pressed in on level ground."""
+    k = _drawn_shape_key(b)
+    have = _stand_cache.get(k)
+    if have is None:
+        c, s = math.cos(b.rotation), math.sin(b.rotation)
+        pts = [((sg[3] - b.x) * c + (sg[5] - b.z) * s, (sg[5] - b.z) * c - (sg[3] - b.x) * s) for sg in _leg_strut_capsules(b)]
+        ahead = np.array([q[0] for q in pts])
+        mid = max(ahead.min() + 1.0, min(ahead.max() - 1.0, _body_spread(b)[0]))    # (a heavy horn is balanced by the grip of the feet)
+        lo, hi = -5.0, 5.0                                                           # every foot carries some, their middle is the weight's
+        for _ in range(50):
+            m = 0.5 * (lo + hi)
+            w = np.exp(m * (ahead - ahead.mean()))
+            w /= w.sum()
+            lo, hi = (m, hi) if float(w @ ahead) < mid else (lo, m)
+        a = np.array([(1.0, *q) for q in pts] + [(1.0, 0.0, 0.0)])
+        have = _stand_cache[k] = (a, np.append(w, 1.0) / LEGS_GIVE, np.append(np.full(len(pts), LEGS_GIVE), 0.0), np.array((1.0, mid, 0.0)))
+    return have
+
+
+def _lean_at_rest(b, heights):
+    """Height over the middle and lean (c, gx, gz) of a body at rest on these points: legs push, more the further they are pressed in, never pull; a foot that does not
+    reach the ground hangs. The best fit through all feet let hanging feet hold it back: it leaned over an edge until the last foot
+    was across (user 2026-12-29)."""
+    a, stiff, press, weight = _stand_on(b)
+    h = np.array(heights) + press
+    x = getattr(b, '_stood', None)                       # (height, ahead, across) of the last step: mostly right at once
+    if x is None:
+        x = np.linalg.solve(a.T @ a, a.T @ h)
+
+    def left(x):                                         # what is still out of balance, and the energy (lowest at rest)
+        f = np.maximum(h - a @ x, 0.0)
+        return a.T @ (stiff * f) - weight, 0.5 * float(stiff @ (f * f)) + float(weight @ x)
+    out, e = left(x)
+    for _ in range(40):
+        if np.abs(out).max() < 1e-4:
+            break
+        k = stiff * (h - a @ x > 0.0)
+        d = np.linalg.solve((a * k[:, None]).T @ a + np.eye(3) * 1e-4, out)
+        go, down = 1.0, float(out @ d)
+        while go > 1e-6:                                 # never past the lowest point
+            o2, e2 = left(x + go * d)
+            if e2 <= e - 1e-4 * go * down:
+                break
+            go *= 0.5
+        x, out, e = x + go * d, o2, e2
+    b._stood = x if np.abs(out).max() < 0.05 else None
+    c, s = math.cos(b.rotation), math.sin(b.rotation)
+    return float(x[0]), float(x[1] * c - x[2] * s), float(x[1] * s + x[2] * c)
+
+
+def _tip_over(b, gx, gz, dt):
+    """The body gets to its rest by FALLING there: slowly at first, then faster (HORN_NOSE_FALL). Once there it goes along with the
+    ground. In the air there is nothing to follow."""
+    tx, tz = math.atan(gx), math.atan(gz)
+    now = getattr(b, '_lean_now', None)
+    if now is None or not b.on_ground or _flying(b):
+        b._lean_now = (tx, tz, 0.0, 0.0, tx, tz)
+        return gx, gz
+    ax, az, vx, vz, ox, oz = now
+    dx, dz = tx - ax, tz - az
+    far = math.hypot(dx, dz)
+    if far < 1e-6:
+        b._lean_now = (tx, tz, 0.0, 0.0, tx, tz)
+        return gx, gz
+    ux, uz = dx / far, dz / far
+    v = max(0.0, vx * ux + vz * uz) + HORN_NOSE_FALL * dt
+    if v * dt >= far:
+        keep = min(v, max(0.0, (tx - ox) * ux + (tz - oz) * uz) / dt)                # (as fast as the ground turns under it)
+        ax, az, v = tx, tz, keep
+    else:
+        ax, az = ax + ux * v * dt, az + uz * v * dt
+    b._lean_now = (ax, az, ux * v, uz * v, tx, tz)
+    return math.tan(ax), math.tan(az)
+
+
+def terrain_support(b, dt=0.0):
     """TERRAIN: how the beetle stands, from its REAL FEET (2026-12-22). The
     feet are the type's actual stance (_leg_strut_capsules: 6 legs, the
     spider's 8, the bombardier's stilts...). Tilt = the best-fit plane through
@@ -9455,6 +9536,7 @@ def terrain_support(b):
     hc = terrain_sample(b.x, b.z)
     if hc < -500.0 or _floor_gone(b.x, b.z, spawn_immunity[_slot_of(b)] > 0):
         b._ts_ok = False
+        b._lean_now = None
         return None
     struts = _leg_strut_capsules(b)
     offs = [(sg[3] - b.x, sg[5] - b.z) for sg in struts]
@@ -9463,12 +9545,21 @@ def terrain_support(b):
     real = [h > -500.0 for h in hs]
     if not any(real):
         b._ts_ok = False
+        b._lean_now = None
         return None
     # THE LEAN: a foot past the edge holds nothing up, but the beetle leans as if the ground went on there (its weight decides
     # if it falls). From the feet still on the ground alone, each foot crossing the edge snapped the lean, up to 62 deg in a step
     # (slope test corner, user 2026-12-29); riding past a goal of the ball bowl did the same
     past = _bowl_past if _on_ball_bowl() else terrain_past_edge
-    c, gx, gz = _fit_feet_plane([(ox, oz, h if r else past(b.x + ox, b.z + oz)) for (ox, oz), h, r in zip(offs, hs, real)])
+    ground = [h if r else past(b.x + ox, b.z + oz) for (ox, oz), h, r in zip(offs, hs, real)]
+    if physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5:
+        c, gx, gz = _lean_at_rest(b, ground + [hc - belly])
+        if dt > 0.0:
+            gx, gz = _tip_over(b, gx, gz, dt)
+        elif getattr(b, '_lean_now', None) is not None:      # (only asked where it stands: as it leans right now)
+            gx, gz = math.tan(b._lean_now[0]), math.tan(b._lean_now[1])
+    else:
+        c, gx, gz = _fit_feet_plane([(ox, oz, h) for (ox, oz), h in zip(offs, ground)])
     # raise the plane so no real foot is under the ground, and the belly clears a bump
     lift = 0.0
     src = -1
@@ -9838,6 +9929,7 @@ def _seat_beetles_on_terrain():
     for b in beetles:
         if not b.active or b.is_falling:
             continue
+        b._lean_now = b._stood = None
         sup = terrain_support(b)
         if sup is None:
             continue
@@ -31670,6 +31762,7 @@ physics_params = {
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
     "REAL_SHAPES": 2.0,  # Physics legs + horns measured from the drawn beetle. 0 = old, 1 = feet only, 2 = feet + horns
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
+    "STAND_ON_WEIGHT": 1.0,  # TERRAIN arenas: the body lies on the feet that carry its weight and tips over an edge. 0 = the average lean of all feet
     "LEGS_BEND": 1.0,  # TERRAIN arenas: each leg bends down until its foot is on the ground (_bend_legs). 0 = straight legs
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
     "SLOPE_MOMENTUM": 1.0,  # TERRAIN arenas: downhill raises / uphill lowers the top speed, small gaps keep the charge (see _slope_momentum_step). 0 = old
@@ -38174,7 +38267,7 @@ try:
                     # (no cache: sampling is microseconds, the cache stepped on ramps)
                     _t0 = time.perf_counter()
                     _th = probe_floor_height(_tb.x, _tb.z)
-                    _sup = terrain_support(_tb) if _th > -100.0 else None
+                    _sup = terrain_support(_tb, PHYSICS_TIMESTEP) if _th > -100.0 else None
                     if _sup is not None:
                         # FEET: corner plane tilt + rest height (bridges dips)
                         _ch, _tgx, _tgz, _cy = _sup
@@ -43624,6 +43717,7 @@ try:
             physics_params["REAL_SHAPES"] = float(window.GUI.slider_int("Real Shapes (0 old, 1 feet, 2 all)", int(physics_params.get("REAL_SHAPES", 2.0)), 0, 2))
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
+            physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
             physics_params["SLOPE_MOMENTUM"] = window.GUI.slider_float("Slope Momentum (0 old)", physics_params.get("SLOPE_MOMENTUM", 1.0), 0.0, 1.5)

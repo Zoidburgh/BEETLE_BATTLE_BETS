@@ -157,3 +157,9 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - Fixed on the way: a leg bent until the MIDDLE of its foot touched, the tip went into rising ground (_foot_ends).
 - Next: a saved log now holds the exact pose and the tips' cells (_log_feet, TEMPORARY, remove once found). Needs one log saved WHILE a tip is missing.
 - Seen on the way, not changed: the ground is drawn half a voxel (x and z) beside where the physics has it (cell i at i-64 against i-63.5); beetles are drawn at their true place, only dust makes up for it. Mean .2 height difference, up to 1.4 on steep walls. One frame for both would be right, but it moves every slope and edge: own step, ask first.
+
+## Tipping over an edge onto flat ground (user 2026-12-29): built, user play-tests
+- The body stands on legs that push (more the further they are pressed in, LEGS_GIVE 1 voxel) and never pull, a foot that does not reach hangs (_stand_on, _lean_at_rest); it gets there by falling (_tip_over). Old: best fit through all feet (switch STAND_ON_WEIGHT 0, remove with the old rules).
+- The scorpion gains little: its weight sits right over its second pair of legs, the four behind carry it for longer.
+- Costs ~55 us more per beetle and step (37 -> ~92): a point for the perf sprint.
+- Legs a little more often half a voxel in the ground on bumps (e.g. dunes turning 30 -> 40%).
