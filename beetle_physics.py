@@ -9613,6 +9613,10 @@ def terrain_support(b, dt=0.0):
     if hc - belly - c > lift:
         lift, src = hc - belly - c, 'B'
     c += lift
+    # how much of the stance touches the ground (_claw_grip): a foot holds as far down as its leg bends (_bend_legs), a bit further it lets go
+    w = _stand_on(b)[1][:len(offs)] * LEGS_GIVE
+    reach = FOOT_TOUCHES + (LEG_BEND_REACH if physics_params.get("LEGS_BEND", 1.0) >= 0.5 else 0.0)
+    b._feet_down = float(sum(w[i] * min(1.0, max(0.0, reach - (c + gx * ox + gz * oz - hs[i]))) for i, (ox, oz) in enumerate(offs) if real[i]))
     # the LOWEST real foot of the raised plane is where the beetle's lowest point rests
     contact = 1e9
     low = -1
@@ -9830,7 +9834,9 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
     b.y += sgx * mx + sgz * mz + my * lifts
     b.rotation += turn
     # ...and it takes the speed that drove it in (only that: backing out is always free)
+    b._nose_shove = (0.0, 0.0)
     if loose:
+        was = (b.vx, b.vz)
         pressed = {}
         for _ in range(4):
             for n in hold:
@@ -9852,6 +9858,13 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
                     nv_p += kn * wp * jp
                     nv_r += kn * wr * jr
                     pressed[n] = pressed.get(n, 0.0) + kn * math.hypot(wp * jp, wr * jr)
+        # what of it drives the body AWAY from the ground there (not what only stops it): the nose's weight leaning on a slanted wall.
+        # The claws hold against that too (_weight_on_slope)
+        sx, sz = b.vx - was[0], b.vz - was[1]
+        push = math.hypot(sx, sz)
+        if push > 0.0:
+            a = min(1.0, max(0.0, (b.vx * sx + b.vz * sz) / (push * push)))
+            b._nose_shove = (sx * a, sz * a)
         if pressed:
             # IT GRIPS WHERE IT RESTS: the nose may still rock along the ground (on the horn's spot and a far leg), friction stops
             # that. Without it a beetle standing still swung 5 deg from side to side for ever (user 2026-12-29)
@@ -24510,6 +24523,7 @@ def _ground_rise(b):
 
 
 LEG_BEND_MOST = 0.75          # how steep a leg can bend down (voxels per voxel it sticks out): more would tear it apart. ~4 voxels at the foot
+LEG_BEND_REACH = 4.0          # how far down that is at the foot, voxels
 LEG_BEND_FOLLOW = 0.25        # share of the way to the ground a foot goes per step: glides over a fold in ~0.1 s
 _leg_joint_cache = {}
 
@@ -24754,6 +24768,48 @@ def _slope_pull(gx, gz):
     the angle, most at 45 degrees; it can be made weaker / stronger. 0 = the old one: grows with the steepness forever (68 degrees: 3.6 x too much, 10: half)."""
     k = physics_params.get("SLOPE_PULL", 0.0)
     return k / (1.0 + gx * gx + gz * gz) if k > 0.0 else physics_params.get("SLOPE_GRAVITY", 0.5)
+
+
+def _claw_grip(b):
+    """How hard b's claws hold right now, in gravities (1 = they carry its own weight): plans/claw_grip_plan.md. Claws have a strength of their
+    own, so a heavier beetle holds less. Nothing in the air, on another's back, on ice or while the feet slip after a real hit (it comes back like
+    KNOCK SLIDE), less when a hit has tipped it (like walking)."""
+    k = physics_params.get("CLAW_GRIP", 0.8)
+    if k <= 0.0 or b.airborne_h or getattr(b, 'feet_off', False) or _on_a_back(b) or getattr(b, 'drop_slide', 0.0) > 0.0 or getattr(b, '_on_ice', False):
+        return 0.0
+    st = BEETLE_TYPE_STATS[b.horn_type_id]
+    slip = getattr(b, 'slip_timer', 0.0)
+    if slip > 0.0:
+        k *= max(0.0, 1.0 - slip / max(1e-6, getattr(b, 'slip_full', slip)))
+    start = physics_params.get("TILT_DRIVE_START", 0.2)
+    k *= 1.0 - min(1.0, max(0.0, (_knock_tilt_frac(b) - start) / max(1e-6, 1.0 - start)))
+    return k * st.get('grip', 1.0) / max(0.05, st['weight']) * getattr(b, '_feet_down', 1.0)
+
+
+def _weight_on_slope(b, dt):
+    """Its weight pulls a beetle down the slope it stands on; its claws hold against that, as hard as they can (_claw_grip). They hold what
+    it does not do itself: all of it when no key is pressed, slipping down sideways while it walks across, being dragged back while it
+    tries to walk up. Walking up is the legs' work (full pull), walking down it lets itself go."""
+    gx, gz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+    k = _slope_pull(gx, gz) * physics_params["GRAVITY"] * dt
+    px, pz = -gx * k, -gz * k
+    grip = _claw_grip(b)
+    lean, b._nose_shove = getattr(b, '_nose_shove', (0.0, 0.0)), (0.0, 0.0)     # (already in its speed)
+    if grip > 0.0 and (px or pz or lean[0] or lean[1]):
+        hx, hz = px, pz                                              # what the claws are asked to hold
+        way = getattr(b, '_walks', None)
+        if way is None:
+            hx, hz = px + lean[0], pz + lean[1]                      # its nose leaning on a wall pushes it back: that is its weight too
+        else:
+            along = px * way[0] + pz * way[1]
+            back = 0.0 if along >= 0.0 else min(1.0, max(0.0, 1.0 - 2.0 * (b.vx * way[0] + b.vz * way[1])))   # (it does not get up there: 1)
+            hx, hz = px - way[0] * along * (1.0 - back), pz - way[1] * along * (1.0 - back)
+        need = math.hypot(hx, hz) * math.sqrt(1.0 + gx * gx + gz * gz)          # (level -> along the slope)
+        if need > 0.0:
+            f = min(1.0, grip * physics_params["GRAVITY"] * dt / need)
+            px, pz = px - hx * f, pz - hz * f
+    b.vx += px
+    b.vz += pz
 
 
 def _wall_push(b, x, z, deep, dt):
@@ -32233,6 +32289,7 @@ physics_params = {
     "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
     "SPIN_WEIGHT": 1.0,  # all arenas: 1 = in the air a beetle spins about its weight (_spin_about_weight), 0 = about its middle (old)
+    "CLAW_GRIP": 0.8,    # TERRAIN arenas: how hard a beetle of weight 1 holds on to a slope, in gravities (_claw_grip). 0.8 = stands still up to 53 degrees. 0 = off
     "SLOPE_PULL": 1.0,   # TERRAIN arenas: downhill pull of the real shape (_slope_pull), 1 = real strength. 0 = the old one (SLOPE_GRAVITY)
     "GROUND_HITS": 1.0,  # TERRAIN arenas: falling or thrown into the ground it pushes square to its surface (_meets_ground). 0 = it only stops the fall
     "WALL_PUSH": 1.0,    # TERRAIN arenas: turning a part into a steep wall shoves the body away and holds the turn back (_wall_push). 0 = it only lifts
@@ -34697,6 +34754,7 @@ try:
         for slot in range(active_player_count):
             beetle = beetles[slot]
             p_inputs = frame_inputs[slot]
+            beetle._walks = None
             beetle.turn_input_rate = 0.0   # turn from the controls this step, rad/s (new hit rule)
             if beetle.active and not beetle.is_falling and not hovering[slot]:
                 # Engagement/burial fade once contact ends (collision refreshes them)
@@ -34891,6 +34949,8 @@ try:
                     _td_t = min((_tilt_frac - _td_start) / max(1e-6, 1.0 - _td_start), 1.0)
                     drive_mult *= 1.0 + (_td_floor - 1.0) * _td_t
 
+                _go = bool(p_inputs & INPUT_FORWARD) - bool(p_inputs & INPUT_BACKWARD)      # (which way its legs work: _weight_on_slope)
+                beetle._walks = (_go * math.cos(beetle.rotation), _go * math.sin(beetle.rotation)) if _go else None
                 if p_inputs & INPUT_FORWARD:
                     # Move forward in facing direction
                     move_x = math.cos(beetle.rotation)
@@ -35240,6 +35300,7 @@ try:
         # Physics update (skip if hovering to spawn point)
         for _slot in range(active_player_count):
             if not hovering[_slot]:
+                beetles[_slot]._on_ice = on_ice[_slot]
                 beetles[_slot].update_physics(PHYSICS_TIMESTEP, on_ice=on_ice[_slot])
                 _spin_about_weight(beetles[_slot])
 
@@ -39011,10 +39072,7 @@ try:
                     _update_feet_off(beetles[slot], _pole_low == 'off' or (TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False)))
                     if TERRAIN_ON and beetles[slot].air_gap <= 0.5:
                         # DOWNHILL PULL (slider SLOPE_GRAVITY, 0 = old feel)
-                        _sgv = (_slope_pull(getattr(beetles[slot], 'slope_gx', 0.0), getattr(beetles[slot], 'slope_gz', 0.0))
-                                * physics_params["GRAVITY"] * PHYSICS_TIMESTEP)
-                        beetles[slot].vx -= getattr(beetles[slot], 'slope_gx', 0.0) * _sgv
-                        beetles[slot].vz -= getattr(beetles[slot], 'slope_gz', 0.0) * _sgv
+                        _weight_on_slope(beetles[slot], PHYSICS_TIMESTEP)
                     # How far the body reaches down into the floor in this pose (flat: whole-row
                     # based like the measurement, so no bob): what TURNING added since last step
                     _rb = beetles[slot]
@@ -44227,6 +44285,7 @@ try:
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
             physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
             physics_params["SPIN_WEIGHT"] = float(window.GUI.slider_int("Spin About Weight (1 new, 0 old)", int(physics_params.get("SPIN_WEIGHT", 0.0)), 0, 1))
+            physics_params["CLAW_GRIP"] = window.GUI.slider_float("Claw Grip (0 off)", physics_params.get("CLAW_GRIP", 0.8), 0.0, 2.0)
             physics_params["SLOPE_PULL"] = window.GUI.slider_float("Slope Pull (1 real, 0 old)", physics_params.get("SLOPE_PULL", 0.0), 0.0, 1.5)
             physics_params["GROUND_HITS"] = float(window.GUI.slider_int("Ground Hits (1 new, 0 old)", int(physics_params.get("GROUND_HITS", 1.0)), 0, 1))
             physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))

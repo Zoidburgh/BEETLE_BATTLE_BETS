@@ -1,4 +1,4 @@
-# CLAW GRIP: feet hold on to what they touch, up to a limit (planned 2026-12-29, NOT built)
+# CLAW GRIP: feet hold on to what they touch, up to a limit (planned 2026-12-29; S1 slopes BUILT, user tests; S2 edges next)
 
 User: one rule for slopes and board edges, one universal value now, a per-type value (identity) later.
 
@@ -22,7 +22,9 @@ How well they hold (all exists already, no new numbers):
 Pull along a slope = sin(angle): 10 deg 0.17, 20 deg 0.34, 45 deg 0.71, 53 deg 0.80, 68 deg 0.93.
 - No key, or pressing uphill but being dragged down: feet hold. Below the limit: stands still. Above it: only the rest pulls.
 - Walking up: legs are busy walking, full pull, same speeds as now. When it gets too steep it stops and holds instead of sliding back (if the grip is enough).
-- Walking down, crossing, charging: as now.
+- Crossing a slope: the feet hold against slipping down sideways (user asked about facing 2026-12-29). Walking down, charging: as now.
+- Horn leaning on a wall, no key: the nose's weight pushed the body back up to 8 voxels/s; the claws hold that too (`_nose_shove`).
+- A foot counts as touching as far down as its leg bends (LEG_BEND_REACH).
 - Flat ground, flat arenas: pull is 0, so exactly as now.
 
 ## Edges

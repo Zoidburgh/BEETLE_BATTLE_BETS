@@ -17,7 +17,9 @@ def step(b,t,drive,turn):
     if fy<-100 or not b._ts_ok: return False
     sf=b._slope_follow_prev; hit=math.hypot(b.pitch-sf[0],b.roll-sf[1]) if sf else 0.; body,horn=clear(b,G[t][0]),clear(b,G[t][1]); low=min(body,horn) if hit>CAP else body
     b._y_above_low=b.y-(fy+low); b.air_gap=max(0.,low-.5); gr=ns['_ground_rise']; b.ground_vy=gr(b) if b.air_gap<=1. else 0.; ns['_update_feet_off'](b,True)
-    if b.air_gap<=.5: q=(ns['_slope_pull'](b.slope_gx,b.slope_gz) if '_slope_pull' in ns else P['SLOPE_GRAVITY'])*P['GRAVITY']*DT; b.vx-=b.slope_gx*q; b.vz-=b.slope_gz*q
+    b._walks=(drive*math.cos(b.rotation),drive*math.sin(b.rotation)) if drive else None
+    if b.air_gap<=.5 and '_weight_on_slope' in ns: ns['_weight_on_slope'](b,DT)
+    elif b.air_gap<=.5: q=(ns['_slope_pull'](b.slope_gx,b.slope_gz) if '_slope_pull' in ns else P['SLOPE_GRAVITY'])*P['GRAVITY']*DT; b.vx-=b.slope_gx*q; b.vz-=b.slope_gz*q
     if low<.5:
         pen=.5-low
         if '_wall_push' in ns and P.get('WALL_PUSH',1.)>=.5 and hit<=CAP: clear(b,G[t][0]); pen=ns['_wall_push'](b,*b._deep_at,pen,DT)
