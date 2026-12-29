@@ -9839,7 +9839,7 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
     b.y += sgx * mx + sgz * mz + my * lifts
     b.rotation += turn
     # ...and it takes the speed that drove it in (only that: backing out is always free)
-    b._nose_shove = (0.0, 0.0)
+    b._nose_shove, b._nose_grips = (0.0, 0.0), 0.0
     if loose:
         was = (b.vx, b.vz)
         pressed = {}
@@ -9870,6 +9870,11 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
         if push > 0.0:
             a = min(1.0, max(0.0, (b.vx * sx + b.vz * sz) / (push * push)))
             b._nose_shove = (sx * a, sz * a)
+            if pressed:
+                # the horn grips the wall it leans on too (HORN_GRIP): of a wall m steep only (m - grip) / (1 + grip * m) still pushes away
+                n = max(pressed, key=pressed.get)
+                m = math.hypot(rows[n][1], rows[n][2]) / max(1e-6, abs(rows[n][8]))
+                b._nose_grips = 1.0 - max(0.0, m - HORN_GRIP) / max(1e-6, m * (1.0 + HORN_GRIP * m))
         if pressed:
             # IT GRIPS WHERE IT RESTS: the nose may still rock along the ground (on the horn's spot and a far leg), friction stops
             # that. Without it a beetle standing still swung 5 deg from side to side for ever (user 2026-12-29)
@@ -24809,7 +24814,9 @@ def _weight_on_slope(b, dt):
         hx, hz = px, pz                                              # what the claws are asked to hold
         way = getattr(b, '_walks', None)
         if way is None:
-            hx, hz = px + lean[0], pz + lean[1]                      # its nose leaning on a wall pushes it back: that is its weight too
+            own = getattr(b, '_nose_grips', 0.0)                     # its nose leaning on a wall pushes it back: that is its weight too.
+            px, pz = px - lean[0] * own, pz - lean[1] * own          # The horn itself holds part of that, the claws the rest
+            hx, hz = px + lean[0], pz + lean[1]
         else:
             along = px * way[0] + pz * way[1]
             back = 0.0 if along >= 0.0 else min(1.0, max(0.0, 1.0 - 2.0 * (b.vx * way[0] + b.vz * way[1])))   # (it does not get up there: 1)
