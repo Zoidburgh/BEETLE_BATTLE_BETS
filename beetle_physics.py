@@ -1539,7 +1539,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -13245,6 +13245,7 @@ def _rebuild_beetle_impl(slot, shaft_len, prong_len, front_body_height=4, back_b
         beetles[slot].horn_yaw_velocity = 0.0
         beetles[slot].horn_pitch_damping = 0.0
         beetles[slot].horn_yaw_damping = 0.0
+        beetles[slot].neck_rate = (0.0, 0.0)
         beetles[slot].aim_damping = 0.0
 
         # Reset type-specific aim states (spider butt, bombardier body, scorpion tail)
@@ -25582,8 +25583,14 @@ def _surface_speed(b, x, y, z, calm=False):
             d = float((((vox - (rx + px, ry + py, rz)) ** 2).sum(1)).min())
             if d < best:
                 best, name, pu, pv, pw = d, nm, ju, jv + (dip * joints[0][2] if dip else 0.0), jw
+                shoved = getattr(b, 'neck_rate', (0.0, 0.0)) if nm in NECK_PARTS else (0.0, 0.0)
+                nu = nv = nw = 0.0
+                if shoved[0] or shoved[1]:   # (what a hit gave the neck is no swing of its own: Lift Tip would multiply it)
+                    nu, nv, nw = _joint_speed(tuple((axis, a, r) for (axis, a, _r), r in zip(joints, shoved)), lx - px, ly - py, lz)[:3]
         for axis, angle, _r in body:
             pu, pv, pw = _turn_about(axis, angle, pu, pv, pw)
+            nu, nv, nw = _turn_about(axis, angle, nu, nv, nw)
+        return b.vx * ke + u + pu, (b.vy - fall) * ku + v + pv, b.vz * ks + w + pw, name, pv - nv, pu - nu, pw - nw
     # (its real speed, climbing included: two beetles meeting on a slope close in along the slope)
     return b.vx * ke + u + pu, (b.vy - fall) * ku + v + pv, b.vz * ks + w + pw, name, pv, pu, pw   # pu, pv, pw = the horn / tail / aim alone
 
@@ -26705,12 +26712,14 @@ def _spawn_air_push(slot, strength, dt, params):
         _air_push(t, air, dt, params, SPAWN_AIR_GRIP)
 
 
-def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0), others=(), push=None):
+def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0), others=(), push=None, necks=(0.0, 0.0)):
     """Give both beetles their half of the hit (jx, jy, jz) (that way for the first, against it for the second; None = no
     beetle there: a ball, see ball_hit). boost: how much of Throw Height / Lift Tip each one gets, see _lift_boost.
     push: the hit without the shells' grip. Only that can be a lift: a tumbling beetle scraping down a horn is pushed up by the grip
-    of its OWN spin, and Throw Height took that for a lift (thrown at 143 by an atlas doing 40, user 2026-12-27)."""
-    for q, sgn, bo in ((s1, 1.0, boost[0]), (s2, -1.0, boost[1])):
+    of its OWN spin, and Throw Height took that for a lift (thrown at 143 by an atlas doing 40, user 2026-12-27).
+    necks: the share of a lift each one's neck gives (_neck_shares): that much of what Lift Tip adds turns the neck, not the body. -> those turns (rad/s)."""
+    took = [0.0, 0.0]
+    for at, (q, sgn, bo) in enumerate(((s1, 1.0, boost[0]), (s2, -1.0, boost[1]))):
         if q is None:
             continue
         b, c, s, m = q[0], q[2], q[3], q[16]
@@ -26742,7 +26751,9 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
         else:
             ex, ey, ez = _out_of(m, 0.0, py, 0.0)
             b.vx, b.vy, b.vz = b.vx + ex, b.vy + ey, b.vz + ez
-        k = 1.0 + (lift_tip - 1.0) * bo
+        k = (lift_tip - 1.0) * bo
+        took[at] = max(0.0, k) * necks[at] * math.hypot(n, r)
+        k = 1.0 + k * (1.0 - necks[at])
         n, r = n * k, r * k
         _add_tilt(b, m, w, n * c + r * s, r * c - n * s)    # nose / side tilt -> the frame's axes
         if had is not None or bo > 0.0:
@@ -26763,6 +26774,7 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
             b.turn_hold_time = 0.0
         if got > 6.0 or hard > 6.0:       # (hard: the up speed before Throw Height)
             b.hit_rock = True            # rocks once and comes back level (recovery rules unchanged)
+    return took
 
 
 _shell_cache = {}
@@ -27163,6 +27175,109 @@ def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0, m=None):
             b2.y -= dy * a2
 
 
+# ---- THE NECK GIVES (plans/neck_give_plan.md, user 2026-12-30: small hits on the giraffe's horn tipped all of it). A hit on it also turns it at its
+# joint, so the bit that is struck gives way and the whole hit gets smaller. Its muscles hold it: a touch or a lean does not move it, a hard hit
+# breaks that hold and swings it until they have stopped it. The keys always work on top, it stays where it ends up.
+NECK_PARTS = ('neck',)
+NECK_HOLD = 0.3         # rad/s: a hit that would turn it slower than this the muscles hold
+NECK_STOP = 0.2         # seconds: how long it swings on (0.2 = 1 rad/s turns it 11 deg)
+#                         both twice as strong while the player swings it against the hit
+
+
+def _neck_limits(b):
+    (pu, pd), (yu, yd) = HORN_PITCH_LIMITS[b.horn_type_id], HORN_YAW_LIMITS[b.horn_type_id]
+    return (yd, yu), (pd, pu)
+
+
+def _neck_hold(b, vy, vp):
+    """How hard its muscles work against a turn (vy, vp): twice while the keys swing it the other way."""
+    old = getattr(b, 'neck_rate', (0.0, 0.0))
+    return 2.0 if (b.horn_yaw_velocity - old[0]) * vy + (b.horn_pitch_velocity - old[1]) * vp < 0.0 else 1.0
+
+
+def _neck_yields(b, part, x, y, z, dx, dy, dz, own, total, params):
+    """A hit of 1 along (dx, dy, dz) (world) at (x, y, z) on b's neck: (turn, nose up speed it gives the neck, how fast the struck bit goes along, what
+    the muscles hold). own of the closing speed total is b's own doing: it is tense behind that, as its legs are (_hit_brace); its attacks stay strong. None = that does not turn it: not the neck, or it is as far that way as it goes."""
+    k = params.get("NECK_GIVE", 1.0)
+    if part in NECK_PARTS:
+        k *= 1.0 - min(1.0, max(0.0, own) / max(1e-6, total))
+    if k <= 0.0 or part not in NECK_PARTS:
+        return None
+    px, py, joints, _dip = _part_joints(b, part)
+    body = (('y', b.rotation, 0.0), ('z', b.pitch, 0.0), ('x', b.roll, 0.0))
+    lx, ly, lz = _joint_speed(body, x - b.x, y - b.y, z - b.z)[3:]
+    turns = []
+    for n, (angle, (lo, hi)) in enumerate(zip((b.horn_yaw, b.horn_pitch), _neck_limits(b))):
+        v = _joint_speed(tuple((axis, a, float(i == n)) for i, (axis, a, _r) in enumerate(joints)), lx - px, ly - py, lz)[:3]
+        for axis, a, _r in body:
+            v = _turn_about(axis, a, *v)
+        t = v[0] * dx + v[1] * dy + v[2] * dz
+        turns.append(0.0 if (t > 0.0 and angle >= hi - 1e-4) or (t < 0.0 and angle <= lo + 1e-4) else t)
+    size = turns[0] ** 2 + turns[1] ** 2
+    if size < 1e-6:
+        return None
+    k /= _neck_weight(b, part, px, py)
+    return turns[0] * k, turns[1] * k, size * k, NECK_HOLD * _neck_hold(b, *turns) * math.sqrt(size)
+
+
+_neck_weights = {}
+
+
+def _neck_weight(b, part, px, py):
+    """How hard the neck is to turn about its joint: its share of the drawn voxels x their distance^2 x the beetle's weight."""
+    key = _drawn_shape_key(b)
+    s = _neck_weights.get(key)
+    if s is None:
+        parts = _drawn_parts(b)
+        v = next(q for nm, q in parts if nm == part)
+        s = _neck_weights[key] = float(((v[:, 0] - px) ** 2 + (v[:, 1] - py) ** 2).sum()) / sum(len(q) for _n, q in parts)
+    return max(1.0, s) * _hit_weight(b)
+
+
+def _hit_with_necks(closing, stiff, necks):
+    """The hit that stops this closing speed (stiff = how fast the two bits part per unit of hit when no neck gives)."""
+    hit = closing / stiff
+    for _ in range(2):                       # (a second one may only start to give with the first one still held)
+        go = [q for _b, q in necks if q is not None and hit * q[2] > q[3]]
+        hit = (closing + sum(q[3] for q in go)) / (stiff + sum(q[2] for q in go))
+    return hit
+
+
+def _neck_shares(hit, stiff, necks):
+    """0..1 for both: how much of what the two bits part comes from the neck turning, not from the body."""
+    gone = [max(0.0, hit * q[2] - q[3]) if q is not None else 0.0 for _b, q in necks]
+    return [g / max(1e-6, hit * stiff + sum(gone)) for g in gone]
+
+
+def _turn_necks(hit, necks, tips=(0.0, 0.0)):
+    """tips: the made-up tipping of a lift (Lift Tip) that the neck took over from the body, rad/s."""
+    for (b, q), tip in zip(necks, tips):
+        if q is not None and hit * q[2] > q[3]:
+            size = math.hypot(q[0], q[1])
+            left = hit - q[3] / q[2] + tip / size     # (the rest the muscles held)
+            vy, vp = q[0] * left, q[1] * left
+            old = getattr(b, 'neck_rate', (0.0, 0.0))
+            b.neck_rate = (old[0] + vy, old[1] + vp)
+            b.horn_yaw_velocity += vy
+            b.horn_pitch_velocity += vp
+
+
+def _neck_moves(b, dt):
+    """After the keys moved the horn this step: the turn a hit gave the neck goes on until the muscles have stopped it."""
+    vy, vp = getattr(b, 'neck_rate', (0.0, 0.0))
+    if vy == 0.0 and vp == 0.0:
+        return
+    size = math.hypot(vy, vp)
+    keep = math.exp(-_neck_hold(b, vy, vp) * dt / NECK_STOP) if size > 0.05 else 0.0
+    (y0, y1), (p0, p1) = _neck_limits(b)
+    yaw, pitch = b.horn_yaw + vy * keep * dt, b.horn_pitch + vp * keep * dt
+    vy, vp = (vy * keep if y0 < yaw < y1 else 0.0), (vp * keep if p0 < pitch < p1 else 0.0)      # (as far as it goes)
+    b.horn_yaw, b.horn_pitch = max(y0, min(y1, yaw)), max(p0, min(p1, pitch))
+    b.neck_rate = (vy, vp)
+    b.horn_yaw_velocity += vy
+    b.horn_pitch_velocity += vp
+
+
 def beetle_hit(b1, b2, params, pack=None, surface=None):
     """One physical hit between two beetles. Called every step for every close pair; pack / surface = None: no touch.
 
@@ -27248,15 +27363,21 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
             u1 = _driving_in(m, b1, cx, cy, cz, u1, 0.0, 1.0, 0.0)
         rise = (u2[1] - u1[1]) * up
         if rise > 0.0:
-            jy = up * hold * rise / give(0.0, up, 0.0)
+            wx, wy, wz = _out_of(m, 0.0, up, 0.0)
+            necks = ((b1, _neck_yields(b1, u1[3], cx, cy, cz, wx, wy, wz, -u1[1] * up, rise, params)),
+                     (b2, _neck_yields(b2, u2[3], cx, cy, cz, -wx, -wy, -wz, u2[1] * up, rise, params)))
+            stiff = give(0.0, up, 0.0)
+            jy = up * _hit_with_necks(hold * rise, stiff, necks)
             tx, tz = u2[0] - u1[0], u2[2] - u1[2]
             slide = math.sqrt(tx * tx + tz * tz)
             g = 0.0
             if slide > 1e-3:
                 tx, tz = tx / slide, tz / slide
                 g = min(grip * abs(jy), slide / give(tx, 0.0, tz))
-            _hit_apply(s1, s2, tx * g, jy, tz * g, spin, tip, params, params.get("NEW_LIFT_TIP", 1.0),
-                       (_lift_boost(b2, rise2, rise, params), _lift_boost(b1, rise1, rise, params)), push=(0.0, jy, 0.0))
+            tips = _hit_apply(s1, s2, tx * g, jy, tz * g, spin, tip, params, params.get("NEW_LIFT_TIP", 1.0),
+                       (_lift_boost(b2, rise2, rise, params), _lift_boost(b1, rise1, rise, params)), push=(0.0, jy, 0.0),
+                       necks=_neck_shares(abs(jy), stiff, necks))
+            _turn_necks(abs(jy), necks, tips)
             if rise * hold > 6.0:            # picked up: its legs cannot hold it level (same mark as a real hit)
                 (b1 if up > 0.0 else b2).hit_rock = True
             u1, u2 = _speed_in(m, b1, cx, cy, cz), _speed_in(m, b2, cx, cy, cz)
@@ -27274,7 +27395,10 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
         own1 = max(0.0, -(u1[0] * nx + u1[1] * ny + u1[2] * nz))
         own2 = max(0.0, u2[0] * nx + u2[1] * ny + u2[2] * nz)
         if closing > 0.0:
-            j = closing * (1.0 + params["RESTITUTION"]) / give(nx, ny, nz) * params.get("NEW_HIT_STRENGTH", 1.0)
+            wx, wy, wz = _out_of(m, nx, ny, nz)
+            necks = ((b1, _neck_yields(b1, u1[3], cx, cy, cz, wx, wy, wz, own1, closing, params)),
+                     (b2, _neck_yields(b2, u2[3], cx, cy, cz, -wx, -wy, -wz, own2, closing, params)))
+            j = _hit_with_necks(closing * (1.0 + params["RESTITUTION"]) * params.get("NEW_HIT_STRENGTH", 1.0), give(nx, ny, nz), necks)
             if legs:                         # legs only: springy, not a battering ram
                 j *= params.get("LEG_CONTACT_FORCE", 0.6)
             jx, jy, jz = push = nx * j, ny * j, nz * j
@@ -27287,6 +27411,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
             _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, 1.0,
                        (_lift_boost(b2, u2[0] * nx + u2[4] * ny + u2[2] * nz, closing, params),
                         _lift_boost(b1, -(u1[0] * nx + u1[4] * ny + u1[2] * nz), closing, params)), push=push)
+            _turn_necks(j, necks)
             # SWING SLOWDOWN: a horn or turn that drives into something is held back by the share the other one does not
             # yield, instead of running on through it (same brakes as before: horn damping, turn lock; they fade by themselves)
             hold = params.get("NEW_SWING_SLOW", 1.0)
@@ -32488,6 +32613,7 @@ physics_params = {
     "NEW_HIT_SPIN": 1.0,      # new rule: how much off-center hits turn
     "NEW_TURN_SLIP": 0.99,    # new rule: spin kept per step after a real hit / in the air (0.65 = normal foot grip, 0.99 = like KNOCK_SLIDE)
     "NEW_HIT_TIP": 1.0,       # new rule: how much hits tip
+    "NECK_GIVE": 1.0,         # new rule: how easily a hit turns the giraffe's neck instead of tipping all of it, 1 = by its real weight, 0 = stiff (old)
     "NEW_THROW_HEIGHT": 4.35, # new rule: times the UP speed a lift gives (its level part grows too, see _hit_apply), 1 = pure physics (a small hop)
     "NEW_LIFT_TIP": 17.0,     # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
     "NEW_HOOK": 1.0,          # new rule: how well a rising horn pressed into a butt / side / front holds and lifts it (0 = only from under)
@@ -35408,6 +35534,7 @@ try:
                     # Not pressing horn keys - no velocity
                     beetle.horn_pitch_velocity = 0.0
                     beetle.horn_yaw_velocity = 0.0
+                _neck_moves(beetle, PHYSICS_TIMESTEP)
 
                 # Always add physics-driven rotation from collisions
                 beetle.rotation += beetle.angular_velocity * PHYSICS_TIMESTEP
@@ -44653,6 +44780,7 @@ try:
         physics_params["NEW_HIT_SPIN"] = window.GUI.slider_float("New: Spin (1 real)", physics_params.get("NEW_HIT_SPIN", 1.0), 0.0, 3.0)
         physics_params["NEW_TURN_SLIP"] = window.GUI.slider_float("New: Turn Slip (0.65 = none)", physics_params.get("NEW_TURN_SLIP", 0.99), 0.65, 0.99)
         physics_params["NEW_HIT_TIP"] = window.GUI.slider_float("New: Tip (1 real)", physics_params.get("NEW_HIT_TIP", 1.0), 0.0, 3.0)
+        physics_params["NECK_GIVE"] = window.GUI.slider_float("New: Neck Gives, giraffe (0 stiff)", physics_params.get("NECK_GIVE", 1.0), 0.0, 3.0)
         window.GUI.text("(most sliders below only change the OLD hits)")
         window.GUI.text("--- COMBAT FEEL (global, live) ---")
         # Weight-moment stance bracing (0 = OFF, user call "better without")
