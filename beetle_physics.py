@@ -24749,6 +24749,13 @@ def _leg_of(b, vox):
     return have
 
 
+def _slope_pull(gx, gz):
+    """How hard its weight pulls a beetle down a slope, level, per unit of slope, as a share of gravity. Real (SLOPE_PULL 1): sin x cos of
+    the angle, most at 45 degrees; it can be made weaker / stronger. 0 = the old one: grows with the steepness forever (68 degrees: 3.6 x too much, 10: half)."""
+    k = physics_params.get("SLOPE_PULL", 0.0)
+    return k / (1.0 + gx * gx + gz * gz) if k > 0.0 else physics_params.get("SLOPE_GRAVITY", 0.5)
+
+
 def _wall_push(b, x, z, deep, dt):
     """TURNING A PART INTO A WALL (user 2026-12-29: the butt shot up at 70 voxels/s, the body 9 high on one foot tip). Turning just set the
     new direction and the ground answered straight up, as high as it took: nothing paid for the lift. The ground pushes SQUARE to its
@@ -24781,7 +24788,7 @@ def _wall_push(b, x, z, deep, dt):
     b._turn_rise = rise + push
     back = min(push * abs(arm) / hard, abs(turn))
     b.rotation -= math.copysign(back, turn) * dt
-    shove = max(0.0, push - physics_params.get("SLOPE_GRAVITY", 0.5) * g_dt)             # (its weight already slides it down the slope)
+    shove = max(0.0, push - _slope_pull(mx, mz) * g_dt)             # (its weight already slides it down the slope)
     b.vx -= mx * shove
     b.vz -= mz * shove
     b.x -= mx * shove * dt
@@ -32205,6 +32212,7 @@ physics_params = {
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
+    "SLOPE_PULL": 0.0,   # TERRAIN arenas: downhill pull of the real shape (_slope_pull), 1 = real strength. 0 = the old one (SLOPE_GRAVITY)
     "GROUND_HITS": 1.0,  # TERRAIN arenas: falling or thrown into the ground it pushes square to its surface (_meets_ground). 0 = it only stops the fall
     "WALL_PUSH": 1.0,    # TERRAIN arenas: turning a part into a steep wall shoves the body away and holds the turn back (_wall_push). 0 = it only lifts
     "EDGE_SYSTEM": 1.0,  # NEW EDGES (_edge_look): gravity alone tips a beetle over the board's edge. 0 = the old edge tipping (EDGE TUNING window)
@@ -38982,7 +38990,8 @@ try:
                     _update_feet_off(beetles[slot], _pole_low == 'off' or (TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False)))
                     if TERRAIN_ON and beetles[slot].air_gap <= 0.5:
                         # DOWNHILL PULL (slider SLOPE_GRAVITY, 0 = old feel)
-                        _sgv = physics_params.get("SLOPE_GRAVITY", 0.5) * physics_params["GRAVITY"] * PHYSICS_TIMESTEP
+                        _sgv = (_slope_pull(getattr(beetles[slot], 'slope_gx', 0.0), getattr(beetles[slot], 'slope_gz', 0.0))
+                                * physics_params["GRAVITY"] * PHYSICS_TIMESTEP)
                         beetles[slot].vx -= getattr(beetles[slot], 'slope_gx', 0.0) * _sgv
                         beetles[slot].vz -= getattr(beetles[slot], 'slope_gz', 0.0) * _sgv
                     # How far the body reaches down into the floor in this pose (flat: whole-row
@@ -44196,6 +44205,7 @@ try:
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
             physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
+            physics_params["SLOPE_PULL"] = window.GUI.slider_float("Slope Pull (1 real, 0 old)", physics_params.get("SLOPE_PULL", 0.0), 0.0, 1.5)
             physics_params["GROUND_HITS"] = float(window.GUI.slider_int("Ground Hits (1 new, 0 old)", int(physics_params.get("GROUND_HITS", 1.0)), 0, 1))
             physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))
             physics_params["EDGE_SYSTEM"] = float(window.GUI.slider_int("Edge System (1 new, 0 old)", int(physics_params.get("EDGE_SYSTEM", 1.0)), 0, 1))
