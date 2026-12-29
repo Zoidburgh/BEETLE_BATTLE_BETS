@@ -144,3 +144,4 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] Lifts tip by themselves (root of the lift kick back, 2026-12-28): rework so Lift Tip / Throw Height are near 1, then `lift_extra` / `_driving_in` can go. Bigger job, lift feel must be tuned again: ask the user.
 
 - [ ] SLOPE TEST corner jerks (user 2026-12-29): horn push + lean past the edge fixed, user to confirm. Rare leftover: holding a turn into a cliff while hanging on the horn shakes. If the 3rd person camera still jerks: it follows turn and position with no smoothing.
+- [ ] Shadow torn + too bright on steep corners (user 2026-12-29): FIXED, user to confirm. Torn part koth worst 8.3 -> 0.3%, lighter than its ground 39 -> 0% (slope_test). `shadow_fold_check.py`.

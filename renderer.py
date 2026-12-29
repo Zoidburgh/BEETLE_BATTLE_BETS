@@ -1348,6 +1348,42 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
                 tnorms[vi] = up
                 # darkest right under it, lighter outward (a cut shadow is as dark at the cut as it would be without)
                 tcols[vi] = shadow_color + (edge_color - shadow_color) * ti.min(1.0, ti.math.length(ti.math.vec2(p[0] - cx, p[2] - cz)) / radius)
+        if _terr_sh == 1:
+            # OVER A FOLD (a cliff's edge) the flat triangles cut through the ground and the shadow tore: raise both ends of each line by
+            # what it is under the ground, nothing elsewhere. (Collected in the normals, they are set right below)
+            for v in range(1, 1 + SHADOW_DISC_RINGS * SHADOW_DISC_SEGMENTS):
+                tnorms[base + v][0] = 0.0
+            for ring in range(SHADOW_DISC_RINGS):
+                for s in range(SHADOW_DISC_SEGMENTS):
+                    va = base + 1 + ring * SHADOW_DISC_SEGMENTS + s
+                    for e in range(3):                  # along the ring, straight out, slanted out: the lines that are drawn
+                        out = ti.min(e, 1)
+                        if ring + out < SHADOW_DISC_RINGS:
+                            s2 = s
+                            if e != 1:
+                                s2 = (s + 1) % SHADOW_DISC_SEGMENTS
+                            vb = base + 1 + (ring + out) * SHADOW_DISC_SEGMENTS + s2
+                            pa, pb = tverts[va], tverts[vb]
+                            under = 0.0
+                            for q in range(1, 4):
+                                m = pa + (pb - pa) * (0.25 * float(q))
+                                under = ti.max(under, _surface_y(m[0], m[2]) + TERRAIN_SHADOW_LIFT - m[1])
+                            tnorms[va][0] = ti.max(tnorms[va][0], under)
+                            tnorms[vb][0] = ti.max(tnorms[vb][0], under)
+            for v in range(1 + SHADOW_DISC_RINGS * SHADOW_DISC_SEGMENTS):
+                if v > 0:
+                    tverts[base + v][1] += tnorms[base + v][0]
+                    tnorms[base + v] = up
+                # AS DARK AS THE SLOPE IT LIES ON: a steep wall is drawn darker, in the plain floor color a shadow on it was LIGHTER
+                p = tverts[base + v]
+                fx = p[0] + 64.5
+                fz = p[2] + 64.5
+                i = ti.math.clamp(ti.cast(ti.floor(fx), ti.i32), 0, 127)
+                k = ti.math.clamp(ti.cast(ti.floor(fz), ti.i32), 0, 127)
+                fx = ti.math.clamp(fx - float(i), 0.0, 1.0)
+                fz = ti.math.clamp(fz - float(k), 0.0, 1.0)
+                tcols[base + v] *= ((_corner_at[i, k, 0][1] * (1.0 - fx) + _corner_at[i, k, 1][1] * fx) * (1.0 - fz)
+                                    + (_corner_at[i, k, 3][1] * (1.0 - fx) + _corner_at[i, k, 2][1] * fx) * fz)
 
 _shadow_np = np.zeros((MAX_SHADOW_DISCS, 3), dtype=np.float32)
 
