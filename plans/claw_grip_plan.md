@@ -3,8 +3,9 @@
 User: one rule for slopes and board edges, one universal value now, a per-type value (identity) later.
 
 ## The rule
-    grip = CLAW_GRIP x (type's own, 1.0 for now) x share of the feet that touch x how well they hold right now      (in weights: 1.0 = its own weight)
+    grip = CLAW_GRIP x (type's own, 1.0 for now) / (type's weight) x share of the feet that touch x how well they hold right now      (1.0 = carries its own weight)
 Feet only HOLD. They cancel gravity's pull up to the grip, what is left over still pulls. They never push: walking stays the legs' drive.
+WEIGHT COUNTS (user 2026-12-29): claws have a strength of their own, a heavier beetle has more to hold up. Same as walking (drive / weight, ACCEL_MASS_LINK).
 Share of the feet = weighted like the stance (`_stand_on`), so 6 or 8 legs makes no difference by itself.
 
 Why not a limit on all leg force: walking pushes 1.07 weights, a full charge 2.7 (MOVE_FORCE 120 x 2.5 against gravity 112). Any limit that
@@ -35,10 +36,12 @@ Pull along a slope = sin(angle): 10 deg 0.17, 20 deg 0.34, 45 deg 0.71, 53 deg 0
 - `_edge_clear` stays: a part never comes up through the board.
 
 ## The number
-Start CLAW_GRIP 0.8: stands still up to about 53 degrees with all feet down, slips slowly on the steepest walls (68), so walls still matter.
+Start CLAW_GRIP 0.8 = a rhino (weight 1) stands still up to about 53 degrees with all feet down and slips slowly on the steepest walls (68).
+With the user's weights of 2026-12-29: spider (0.78) + bombardier (0.81) hold on every wall, giraffe 49 deg, stag 42, atlas 36, hercules + scorpion 33.
 Higher = parking on walls + more saves at the edge. 0 = off (as now).
 
 ## Steps (each its own commit; user tests after S1 and after S2)
+- Bracing keeps its own weight rule (grip against the OTHER one's weight, `_hit_brace`).
 - S0 Measure today: standing drift per angle, walking up / down, hit slide on slopes, how often each type can save itself at an edge (now: only while feet are on top).
 - S1 Slopes: `_claw_grip(b)` + used where SLOPE_PULL is applied. Slider "Claw Grip (0 off)" next to "Slope Pull".
   Check: no drift below the limit, flat exactly the same, hits on slopes slide as far as before, climbing speeds the same, no shaking around standstill.
