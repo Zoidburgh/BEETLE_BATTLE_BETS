@@ -4,7 +4,7 @@
 import sys,textwrap,os
 FIX=float((sys.argv[1:2] or ['1'])[0]); N=int((sys.argv[2:3] or ['24'])[0]); SEED=int((sys.argv[3:4] or ['1'])[0]); RUN=(sys.argv[4:5] or [''])[0]=='run'; sys.argv=['x']
 exec(open('plans/combat_audit_tools/edge_feet_check.py').read().split('TS,TF=')[0])
-P=ns['physics_params']; P['SLOPE_FIXES']=FIX; DT=1/60.; ns['beetle_ball']=type('B',(),{'active':False})()
+ns['simulation'].CURRENT_ARENA=''; P=ns['physics_params']; P['SLOPE_FIXES']=FIX; DT=1/60.; ns['beetle_ball']=type('B',(),{'active':False})()
 i=src.index("                    # SLOPE: smooth height + the ground's tilt under the beetle"); j=src.index("                    terrain_diag['samples'] += 1",i)
 BL=compile(textwrap.dedent(src[i:j]),'block','exec'); CAP=ns['HORN_TERRAIN_MAX_TILT']
 ns.setdefault('terrain_diag',{'samples':0,'ms':0.,'frames':0}); Sm=ns['terrain_sample']

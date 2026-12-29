@@ -136,3 +136,16 @@ funnel 31/23/12, halfpipe 27/18/6. So step 4 shows on koth, funnel, halfpipe, ri
 
 11. **Edge rescue (code, to verify).** MIN_Y also applies to a beetle already dropping past the edge: touched while its y is under 0.5
     and before is_falling is set, it is put back to y 0.5 with vy 0. Could save beetles that should fall. Edge feel is tuned: test first.
+
+## The ground pushes on the horn (2026-12-29, user: horn turned through the corner of 2 cliffs)
+Before: the nose was set to the needed tilt in one step, only driving was stopped, turning never. Now (`horn_terrain_contact`): one push,
+straight out of the ground where the horn (underside, sides, tip) touches, shared between nose, turn and body by how easily each gives way.
+The nose keeps its own speed (`_nose_v`); gravity brings it down (`HORN_NOSE_FALL`). In a corner both sides push. Past
+`HORN_TERRAIN_MAX_TILT` only turn and body give.
+Measured (`horn_turn_check.py`, turning / driving + turning / swinging into cliffs and corners, 5 types):
+- slope_test corners, driving + turning: deepest horn hercules 7.6 -> 0.6, stag 8.2 -> 0.9, rhino 7.2 -> 3.4, atlas 4.2 -> 3.2, scorpion 2.8 -> 2.5
+- koth (gentler): about the same depth, a bit deeper on average for the rhino (0.04-0.15 -> 0.14-0.24)
+- driving up slopes: same depth, fewer nose kicks; speed on the crater wall 12 -> 10 while the nose rises
+- nobody stuck when backing out; flat fights the same; 88 -> ~140 us per check (sloped arenas only)
+LEFT: the ground tilt under the FEET (`terrain_support`) can jump up to ~57 deg in a step at the foot of steep cliffs (slope_test around 34,17):
+was there before, not the horn.

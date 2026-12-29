@@ -9317,7 +9317,8 @@ rim_holds_r2 = ti.field(ti.f32, shape=())      # BALL BOWL: beyond this radius (
 TERRAIN_ON = False
 TERRAIN_GRAD_D = 2.0          # gradient sample half-distance (voxels)
 HORN_TERRAIN_MAX_TILT = 0.5   # rad (~28 deg): most a horn may rear the beetle; past it the slope is a WALL
-HORN_REAR_RELEASE = 0.25      # share of a no-longer-needed rear-up released per step (rising is instant)
+HORN_NOSE_FALL = 7.0          # how fast a nose nothing holds up any more drops again (rad / s^2: gravity, turning about the far feet)
+HORN_HALF_WIDE = 1.0          # the drawn horn is so much wider than its line, to each side and at the tip
 # How far each type's drawn horn UNDERSIDE hangs below its stand-in line (the lines run
 # through the horn's middle). Measured offline from real geometry at 12 horn poses per type
 # (median of the per-pose worst; 2026-12-22). The check used a fixed 1 voxel -> every horn
@@ -9480,62 +9481,17 @@ def terrain_feet_tilt(b):
     return None if fit is None else (fit[1], fit[2])
 
 
-def _least_tilt(rows):
-    """The smallest extra tilt (pitch, roll) that lifts EVERY point far enough. rows: (lift per radian of pitch, of roll, lift needed),
-    most demanding first. Exact, and it never jumps: two equal pincers rest on both, nose straight up. Lifting only the deepest point
-    leaned the stag left, then right, as the deepest one changed sides (turning on flat ground: up to 1.2 deg a step)."""
-    p = r = 0.0
-    for i, (a, c, need) in enumerate(rows):
-        if a * p + c * r >= need - 1e-9:
-            continue
-        # this one decides: go along the line where it just clears, as near to no tilt as the points before allow
-        s = a * a + c * c
-        p0, r0, dp, dr = a * need / s, c * need / s, -c / math.sqrt(s), a / math.sqrt(s)
-        lo, hi = -1e9, 1e9
-        for a2, c2, need2 in rows[:i]:
-            along, miss = a2 * dp + c2 * dr, need2 - (a2 * p0 + c2 * r0)
-            if along > 1e-9:
-                lo = max(lo, miss / along)
-            elif along < -1e-9:
-                hi = min(hi, miss / along)
-        t = min(max(0.0, lo), hi) if lo <= hi else (lo + hi) * 0.5    # (held from both sides: halfway)
-        # ground on opposite sides: no small tilt clears both (it asked for 29 deg for a hair), the body has to rise, which the
-        # clearance does. Never more than twice what the point alone needs = points up to 120 deg apart are still cleared
-        most = 1.732 * need / math.sqrt(s)
-        t = min(most, max(-most, t))
-        p, r = p0 + dp * t, r0 + dr * t
-    return p, r
-
-
 def horn_terrain_contact(b, rest_y):
-    """TERRAIN: keep the horn out of the ground. Every horn segment's tip and
-    midpoint is checked against the terrain AS IF the beetle rested at its slope
-    tilt; if one would sit below the surface (+ half a voxel), the tilt target
-    rears the beetle up just enough (the horn rests on the slope; the tilt
-    FOLLOWS the target, so this is immediate). Past HORN_TERRAIN_MAX_TILT the
-    slope is a wall in that direction. Segments are body-yaw only; the body's
-    tilt is applied here with the EXACT rotation the drawing uses (pitch, then
-    roll) - the old small-angle shortcut (dy = x*pitch - z*roll, ground read at
-    the unrotated spot) put the horn 4-7 voxels too high and read the ground
-    9-13 voxels away on CORNERS (tilted two ways), so horns clipped there.
-    Heights are measured from rest_y (where the beetle RESTS on its feet), not
-    the live b.y: b.y bobs with the climbing push/gravity rhythm, and on a
-    bump that bob switched the rear-up on/off -> tilt wobble (trace 15:56)."""
+    """TERRAIN: the ground holds the horn out. Where the horn touches, the ground pushes straight out of its surface, and that one
+    push does everything, shared by how easily the beetle gives way: the nose comes up (about the feet at the far side), the turn is
+    stopped, the body is held back. So running at a slope rears it up and costs speed, turning into a cliff stops the turn, in a
+    corner both sides push (user 2026-12-29: rearing up was instant, up to 58 deg in a step, and a turning horn went through cliffs).
+    Tipped HORN_TERRAIN_MAX_TILT up it goes no further: then turn and body take all of it. Nothing holds the nose up any more: it
+    falls (HORN_NOSE_FALL). Heights are measured from rest_y (where the beetle RESTS on its feet), not the live b.y: that bobs."""
     _one_rule = physics_params.get("SLOPE_FIXES", 1.0) >= 0.5
     if _one_rule:
-        # HELD UP (in the air, or propped on its horn): measure the horn where it IS.
-        # At rest height the check reared a beetle up for a horn that touched nothing.
-        # 1 voxel of slack keeps the small climbing bob out of it
+        # HELD UP (in the air, or propped on its horn): measure the horn where it IS. 1 voxel of slack keeps the climbing bob out of it
         rest_y += max(0.0, b.y - rest_y - 1.0)
-    # REARING UP LIFTS IT TOO: it pivots on the feet at the far side. rest_y is where it stands with last step's rear-up, so that
-    # lift comes off here and counts again below for the new one. Left out, the horn was in the ground, reared up, was clear by the
-    # lift, dropped, was in the ground ...: a standing beetle shook every step (user 2026-12-28, horn next to a ball)
-    feet = [(sg[3] - b.x, sg[5] - b.z) for sg in _leg_strut_capsules(b)] if _one_rule else []
-
-    def pivot_lift(tilt_p, tilt_r):
-        return max((oz * tilt_r - ox * tilt_p for ox, oz in feet), default=0.0)
-    rest_y -= max(0.0, pivot_lift(*getattr(b, '_rear_off', (0.0, 0.0))))
-    _ref = rest_y - b.y
     _hid = getattr(b, 'horn_type_id', 0)
     _hang = (HORN_UNDERSIDE_HANG.get(_hid, 2.5)                          # the horn's underside, not its middle
              + HORN_UNDERSIDE_HANG_PER_PRONG.get(_hid, 0.0) * max(0.0, float(getattr(b, 'horn_prong_len', 3)) - 3.0))
@@ -9545,148 +9501,157 @@ def horn_terrain_contact(b, rest_y):
         segs = horn_collision_segments(b)
     except Exception:
         segs = []
+    # Along each horn piece: its underside, and both sides and the tip (a cliff is met by those: left out, it was 1 in all around)
     pts = []
     for sg in segs:
-        # 9 points along each horn piece (2 -> 5 -> 9: on CURVED ground - a dome is
-        # all 'corners' - the ground bulged up between samples ~3 voxels apart)
-        for _f in (0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0):
-            pts.append((sg[0] + (sg[3] - sg[0]) * _f, sg[1] + (sg[4] - sg[1]) * _f,
-                        sg[2] + (sg[5] - sg[2]) * _f, 'horn'))
-    # (BODY ENDS check removed 2026-12-22: guessed underside points sat just on
-    # the slope -> rear-up flickered ~every step (715 rear-ups, 4-5 deg/step wobble).
-    # Backward clipping needs the body's REAL lowest voxels instead)
-    # EXACT rotation at the tilt the beetle WILL HAVE this step (the drawing's order:
-    # pitch, then roll): the slope target + the HIT tilt still on it. The tilt
-    # follows the target's change, so actual = target + (tilt now - last target).
-    # Measured at the bare target, a hit that knocked the head down (still on the
-    # ground, mid-ramp) left the real horn in the slope (2026-12-23 saddle).
+        dx, dy, dz = sg[3] - sg[0], sg[4] - sg[1], sg[5] - sg[2]
+        flat = math.hypot(dx, dz)
+        wx, wz = (-dz / flat, dx / flat) if flat > 0.1 else (0.0, 0.0)
+        for _f in (0.2, 0.4, 0.6, 0.8, 1.0):
+            pts.append((sg[0] + dx * _f, sg[1] + dy * _f - _hang, sg[2] + dz * _f))
+        for _f in (0.3, 0.5, 0.7, 0.9):
+            for side in (HORN_HALF_WIDE, -HORN_HALF_WIDE):
+                pts.append((sg[0] + dx * _f + wx * side, sg[1] + dy * _f - _hang + 0.5, sg[2] + dz * _f + wz * side))
+        k = 1.0 + HORN_HALF_WIDE / max(0.1, math.sqrt(dx * dx + dy * dy + dz * dz))
+        pts.append((sg[0] + dx * k, sg[1] + dy * k - _hang + 0.5, sg[2] + dz * k))
+    # The pose it has this step (the drawing's order: pitch, then roll): slope + rear-up so far + the hit's tilt still on it
+    off_p, off_r = getattr(b, '_rear_off', (0.0, 0.0))
     _sfp = getattr(b, '_slope_follow_prev', None)
     _hit_p = (b.pitch - _sfp[0]) if _sfp is not None else 0.0
     _hit_r = (b.roll - _sfp[1]) if _sfp is not None else 0.0
-    _cp, _sp = math.cos(b.slope_pitch + _hit_p), math.sin(b.slope_pitch + _hit_p)
-    _cr, _sr = math.cos(b.slope_roll + _hit_r), math.sin(b.slope_roll + _hit_r)
-    # TAKING OVER a horn the clearance was holding (tipped past the check, then back):
-    # it already rests on the ground, so what this rougher horn line reads as depth is
-    # its own error, not a new dig. Let that much through; it only ever shrinks
-    _fresh = _one_rule and not getattr(b, '_horn_chk', False)
+    _cp, _sp = math.cos(b.slope_pitch + off_p + _hit_p), math.sin(b.slope_pitch + off_p + _hit_p)
+    _cr, _sr = math.cos(b.slope_roll + off_r + _hit_r), math.sin(b.slope_roll + off_r + _hit_r)
+    # TAKING OVER a horn the clearance was holding (tipped past the check, then back): it already rests on the ground, so what this
+    # rougher horn line reads as depth is its own error, not a new dig. Let that much through; it only ever shrinks
+    _slack = 1e9 if _one_rule and not getattr(b, '_horn_chk', False) else (getattr(b, '_horn_slack', 0.0) if _one_rule else 0.0)
     b._horn_chk = True
-    _slack = 1e9 if _fresh else (getattr(b, '_horn_slack', 0.0) if _one_rule else 0.0)
     _deep = 0.0
-    best = 0.0
-    box = boz = 0.0
-    bjp = bjr = 0.0
-    best_ang = 0.0
-    btag = ''
-    rows = []
-    for qx, qy, qz, tag in pts:
-        ox = qx - b.x                     # yaw-only offsets from the body origin
-        oz = qz - b.z
-        # the horn's UNDERSIDE hangs below its line in the BEETLE's frame (its
-        # 'down' tilts with it): applied before the rotation, so on a roll / pitch
-        # the underside point shifts sideways / forward with the body, as drawn
-        ly = qy - b.y - _hang
-        t2x = ox * _cp - ly * _sp         # after pitch
-        t2y = ox * _sp + ly * _cp
-        fy = t2y * _cr - oz * _sr         # after roll: height ...
-        fz = t2y * _sr + oz * _cr         # ... and sideways position
+    sgx, sgz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+    _, _, k_turn, k_nose, k_side = _body_spread(b)
+    near = []
+    for qx, qy, qz in pts:
+        ox, oz = qx - b.x, qz - b.z       # (body-yaw only)
         if ox * ox + oz * oz < 9.0:
             continue                      # near the center: the body clearance owns it
-        surf = _foot_ground_now(b, b.x + t2x, b.z + fz)     # the ground where the horn REALLY is (over the bowl's rim: as for feet)
+        ly = qy - b.y
+        px = ox * _cp - ly * _sp
+        t2y = ox * _sp + ly * _cp
+        py, pz = t2y * _cr - oz * _sr, t2y * _sr + oz * _cr
+        surf = _foot_ground_now(b, b.x + px, b.z + pz)      # the ground where the horn REALLY is (over the bowl's rim: as for feet)
         if surf < -100.0:
             continue
-        surf += 0.5                       # surface top
-        pen_t = surf - (rest_y + fy)      # underside at REST height, TARGET tilt
-        if pen_t > _deep:
-            _deep = pen_t
-        pen_t -= _slack
-        if pen_t <= 0.0:
-            continue
-        # height gained per radian of pitch / roll at this point (same rotation)
-        jp, jr = t2x * _cr, -fz
-        jj = jp * jp + jr * jr
-        if jj <= 1e-6:
-            continue
-        # rank by the TILT this point needs (depth / lift per radian), not its depth:
-        # a point near the pivot rises little per degree, so after rearing up enough
-        # for the deep tip, the horn BASE was still in the slope (steep ramps)
-        ang = pen_t / math.sqrt(jj)
-        rows.append((ang, jp, jr, pen_t))
-        if ang > best_ang:
-            best_ang = ang
-            best, box, boz, btag = pen_t, t2x, fz, tag
-            bjp, bjr = jp, jr
+        pen = surf + 0.5 - (rest_y + py)
+        _deep = max(_deep, pen)
+        if pen - _slack > -1.0:           # (further off: nothing reaches the ground within a step)
+            near.append((pen - _slack, px, py, pz, surf))
     b._horn_slack = min(_slack, _deep)
-    # REAR-UP needed this step (0 if the horn is clear), as an offset on the slope tilt
-    base_p, base_r = b.slope_pitch, b.slope_roll
-    need_p = need_r = 0.0
-    capped = False
-    if best > 0.0 and bjp * bjp + bjr * bjr > 1e-6:
-        l2 = box * box + boz * boz
-        # the minimal EXTRA tilt (on top of the slope) that lifts every point that is too low
-        rows.sort(reverse=True)
-        need_p, need_r = _least_tilt([q[1:] for q in rows])
-        up = max(0.0, pivot_lift(need_p, need_r))        # the way it tips stays, the lift means it needs less of it
-        if up > 0.0:
-            less = max((pen / max(1e-9, jp * need_p + jr * need_r + up) for _a, jp, jr, pen in rows), default=1.0)
-            need_p, need_r = need_p * min(1.0, less), need_r * min(1.0, less)
-        # CAP THE REAR-UP, not the total tilt (2026-12-23): capping slope + rear-up
-        # at 28 deg pulled a beetle on a steeper slope BELOW the slope (front + horn
-        # into the climb) and fired the horn wall straight up it
-        mag = math.hypot(need_p, need_r)
-        # ...plus UNDOING the hit: a hit that knocked the head down may always be
-        # undone back to the slope pose (that's just the ground stopping the horn);
-        # the 28.6 deg cap (beyond it the slope is a WALL) counts from the slope
-        # pose. Climbing: no hit tilt = unchanged. horn_trace: hits just under the
-        # cap left the rear-up short (hercules 28 deg head-down, horn 13 in)
-        _undo = 0.0
-        if mag > 1e-9:
-            _undo = max(0.0, -(_hit_p * need_p + _hit_r * need_r) / mag)
-        if _one_rule and _undo > 0.0 and getattr(b, '_slope_follow_src', 0) == 1:
-            # THE GROUND STOPS THE HEAD: that part of the hit is over. It used to stay
-            # stored (hit 28 down + rear-up 28 back = a level beetle "tipped 28 deg"),
-            # until it passed the cap: the rear-up was dropped and the whole stored
-            # hit came out as one snap (32 deg in a step, horn then 6 in the ground)
-            _a = min(_undo, mag)
-            _ap, _ar = need_p * _a / mag, need_r * _a / mag
-            b.pitch += _ap
-            b.roll += _ar
-            need_p -= _ap
-            need_r -= _ar
-            mag -= _a
-            _undo = 0.0
-        _cap = HORN_TERRAIN_MAX_TILT + _undo
-        capped = mag > _cap
-        if capped:
-            need_p, need_r = need_p * _cap / mag, need_r * _cap / mag
-    # INSTANT UP, EASED DOWN (2026-12-22): more rear-up applies at once (the horn never
-    # sinks); less rear-up eases off over a few frames - the horn hovering at contact
-    # switched it on/off every few steps (trace: 212 flickers) = jitter
-    prev_p, prev_r = getattr(b, '_rear_off', (0.0, 0.0))
-    if math.hypot(need_p, need_r) >= math.hypot(prev_p, prev_r):
-        off_p, off_r = need_p, need_r
-    else:
-        off_p = prev_p + (need_p - prev_p) * HORN_REAR_RELEASE
-        off_r = prev_r + (need_r - prev_r) * HORN_REAR_RELEASE
-        if need_p == 0.0 and need_r == 0.0 and math.hypot(off_p, off_r) < 0.002:      # (one that is still needed stays, however small)
-            off_p = off_r = 0.0
-    b._rear_off = (off_p, off_r)
-    b.slope_pitch, b.slope_roll = base_p + off_p, base_r + off_r
-    if best <= 0.0 or bjp * bjp + bjr * bjr <= 1e-6:
+    if not near and off_p == 0.0 and off_r == 0.0:
+        b._nose_v = (0.0, 0.0)
         b._tr_rear = ('', 0.0, 0)
         return
-    b._tr_rear = (btag, math.degrees(math.hypot(off_p, off_r)), int(capped))
-    if capped and not _flying(b):   # (checked at REST height: in the air it stopped beetles flying OVER the slope)
-        # too steep to rear over: the slope is a WALL for the horn's direction
-        ol = math.sqrt(l2)
-        ux, uz = box / ol, boz / ol
-        vin = b.vx * ux + b.vz * uz
-        if vin > 0.0:
-            b.vx -= ux * vin
-            b.vz -= uz * vin
-    terrain_diag['horn_rears'] = terrain_diag.get('horn_rears', 0) + 1
-    terrain_diag['rear_' + btag] = terrain_diag.get('rear_' + btag, 0) + 1
+    feet = [(sg[3] - b.x, sg[5] - b.z) for sg in _leg_strut_capsules(b)]
+    rows = []
+    for pen, px, py, pz, surf in near:
+        # the ground's direction there (one-sided at a missing cell)
+        g = []
+        for ex, ez in ((0.7, 0.0), (0.0, 0.7)):
+            h1, h0 = _foot_ground_now(b, b.x + px + ex, b.z + pz + ez), _foot_ground_now(b, b.x + px - ex, b.z + pz - ez)
+            g.append((h1 - h0) / 1.4 if h1 > -100.0 and h0 > -100.0 else (h1 - surf) / 0.7 if h1 > -100.0 else (surf - h0) / 0.7 if h0 > -100.0 else 0.0)
+        ny = 1.0 / math.sqrt(1.0 + g[0] * g[0] + g[1] * g[1])
+        nx, nz = -g[0] * ny, -g[1] * ny
+        # rearing up turns it about the feet at the far side: that lifts the whole body too
+        far = math.hypot(px, pz)
+        fx, fz = min(feet, key=lambda q: q[0] * px + q[1] * pz) if feet else (0.0, 0.0)
+        back = max(0.0, -(fx * px + fz * pz) / far)
+        # how far out of the ground it comes per: step along x, along z (the body follows its slope), radian of turn, nose, side
+        rows.append((pen * ny,
+                     nx + ny * sgx, nz + ny * sgz, px * nz - pz * nx,
+                     ny * (px + back * px / far) - nx * py, nz * py - ny * (pz + back * pz / far),
+                     1.0 / (k_nose + back * back), 1.0 / (k_side + back * back)))
+    # THE NOSE KEEPS ITS SPEED: gravity pulls it down, the push below drives it up (forgotten every step, a climb paid for it every
+    # step again: 12 -> 5 voxels/s on a gentle hill)
+    nv_p, nv_r = getattr(b, '_nose_v', (0.0, 0.0))
+    size = math.hypot(off_p, off_r)
+    if size > 0.0:
+        nv_p -= off_p / size * HORN_NOSE_FALL * PHYSICS_TIMESTEP
+        nv_r -= off_r / size * HORN_NOSE_FALL * PHYSICS_TIMESTEP
+    dp, dr = nv_p * PHYSICS_TIMESTEP, nv_r * PHYSICS_TIMESTEP
+    if (off_p + dp) * off_p + (off_r + dr) * off_r <= 0.0 and size > 0.0:      # back down on all feet
+        dp, dr, nv_p, nv_r = -off_p, -off_r, 0.0, 0.0
+    off_p, off_r = off_p + dp, off_r + dr
+    rows = [(q[0] - q[4] * dp - q[5] * dr,) + q[1:] for q in rows]
+    # THE PUSH: the deepest spot first, again and again (a corner: both sides), until all are out
+    loose = 0.0 if _flying(b) else 1.0                    # (in the air only the nose gives: it flies over)
+    mx = mz = turn = up_p = up_r = 0.0
+    capped = False
+    hold = set()
+    for _ in range(12):
+        worst, at = 1e-3, -1
+        for n, q in enumerate(rows):
+            left = q[0] - (q[1] * mx + q[2] * mz + q[3] * turn + q[4] * up_p + q[5] * up_r)
+            if left > worst:
+                worst, at = left, n
+        if at < 0:
+            break
+        hold.add(at)
+        _d, jx, jz, jt, jp, jr, wp, wr = rows[at]
+        flat = loose * (jx * jx + jz * jz + jt * jt / k_turn)
+        nose = jp * jp * wp + jr * jr * wr
+        k = worst / max(1e-6, flat + nose)
+        np_, nr_ = off_p + up_p + k * wp * jp, off_r + up_r + k * wr * jr
+        if math.hypot(np_, nr_) > HORN_TERRAIN_MAX_TILT and np_ * jp * wp + nr_ * jr * wr > 0.0:
+            capped = True                                 # as far up as it goes: a wall
+            if flat < 1e-4:
+                break
+            k = worst / flat
+        else:
+            up_p += k * wp * jp
+            up_r += k * wr * jr
+        mx += loose * k * jx
+        mz += loose * k * jz
+        turn += loose * k * jt / k_turn
+    b.x += mx
+    b.z += mz
+    b.y += sgx * mx + sgz * mz
+    b.rotation += turn
+    # ...and it takes the speed that drove it in (only that: backing out is always free)
+    if loose:
+        for _ in range(4):
+            for n in hold:
+                _d, jx, jz, jt, jp, jr, wp, wr = rows[n]
+                vin = jx * b.vx + jz * b.vz + jt * b.angular_velocity + jp * nv_p + jr * nv_r
+                if vin < 0.0:
+                    k = -vin / max(1e-6, jx * jx + jz * jz + jt * jt / k_turn + (0.0 if capped else jp * jp * wp + jr * jr * wr))
+                    b.vx += k * jx
+                    b.vz += k * jz
+                    b.angular_velocity += k * jt / k_turn
+                    if not capped:
+                        nv_p += k * wp * jp
+                        nv_r += k * wr * jr
+    up = math.hypot(up_p, up_r)
+    if _one_rule and up > 0.0 and getattr(b, '_slope_follow_src', 0) == 1:
+        # THE GROUND STOPS THE HEAD: what only undoes a hit's tilt ends that part of the hit, it is no rear-up. (Stored in both, it
+        # came out as one snap later: 32 deg in a step)
+        a = min(up, max(0.0, -(_hit_p * up_p + _hit_r * up_r) / up)) / up
+        b.pitch += up_p * a
+        b.roll += up_r * a
+        up_p, up_r = up_p * (1.0 - a), up_r * (1.0 - a)
+    off_p, off_r = off_p + up_p, off_r + up_r
+    size = math.hypot(off_p, off_r)
+    if size >= HORN_TERRAIN_MAX_TILT * 0.999 and nv_p * off_p + nv_r * off_r > 0.0 or size == 0.0:
+        nv_p = nv_r = 0.0
+    if size > HORN_TERRAIN_MAX_TILT:
+        off_p, off_r = off_p * HORN_TERRAIN_MAX_TILT / size, off_r * HORN_TERRAIN_MAX_TILT / size
+    b._nose_v = (nv_p, nv_r)
+    b._rear_off = (off_p, off_r)
+    b.slope_pitch, b.slope_roll = b.slope_pitch + off_p, b.slope_roll + off_r
+    b._tr_rear = ('horn' if hold else '', math.degrees(math.hypot(off_p, off_r)) if hold else 0.0, int(capped))
+    if hold:
+        terrain_diag['horn_rears'] = terrain_diag.get('horn_rears', 0) + 1
     if capped:
         terrain_diag['walls'] = terrain_diag.get('walls', 0) + 1
+
+
 terrain_diag = {'samples': 0, 'ms': 0.0, 'frames': 0}
 
 
@@ -37959,7 +37924,7 @@ try:
                         _ro = getattr(_tb, '_rear_off', (0.0, 0.0))
                         if _hsf is not None and (_ro[0] or _ro[1]):
                             _tb._slope_follow_prev = (_hsf[0] - _ro[0], _hsf[1] - _ro[1])
-                        _tb._rear_off = (0.0, 0.0)
+                        _tb._rear_off = _tb._nose_v = (0.0, 0.0)
                         _tb._horn_chk = False
                     # TILT FOLLOWS THE GROUND: the slope target's change this step is
                     # added straight to the tilt (no spring lag -> no legs/horn in the
