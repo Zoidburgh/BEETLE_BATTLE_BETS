@@ -161,5 +161,6 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 ## Tipping over an edge onto flat ground (user 2026-12-29): built, user play-tests
 - The body stands on legs that push (more the further they are pressed in, LEGS_GIVE 1 voxel) and never pull, a foot that does not reach hangs (_stand_on, _lean_at_rest); it gets there by falling (_tip_over). Old: best fit through all feet (switch STAND_ON_WEIGHT 0, remove with the old rules).
 - The scorpion gains little: its weight sits right over its second pair of legs, the four behind carry it for longer.
-- Costs ~55 us more per beetle and step (37 -> ~92): a point for the perf sprint.
+- Costs ~80 us more per beetle and step (39 -> ~120): a point for the perf sprint.
 - Legs a little more often half a voxel in the ground on bumps (e.g. dunes turning 30 -> 40%).
+- Going DOWN over an edge it was late (one point as belly, fell too slowly): belly as drawn (_underside), TIP_FALL 14 (7 = weight alone). 2 of 64 spots on slope_test: a standing beetle trembles by .15 deg, not visible.

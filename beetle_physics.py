@@ -9443,12 +9443,30 @@ def terrain_past_edge(x, z):
     return float((r0[k] * (1.0 - tx) + r1[k] * tx) * (1.0 - tz) + (r0[k + 1] * (1.0 - tx) + r1[k + 1] * tx) * tz)
 
 
+TIP_FALL = 14.0   # how fast the body tips over an edge (rad / s^2): its weight alone gives ~7 (_body_spread), the feet that hold it on a 68 deg
+                  # wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
 LEGS_GIVE = 1.0   # voxels the legs give under the body's own weight. 0 = stiff: rocks from three feet to the next three on bumps
 _stand_cache = {}
+_underside_cache = {}
+
+
+def _underside(b):
+    """The belly as it is drawn: (ahead, across, height above the feet) of points along the body's underside, two rows. As a single point
+    under the middle a beetle on a narrow top balanced on it and leaned back (user 2026-12-29)."""
+    k = _drawn_shape_key(b)
+    pts = _underside_cache.get(k)
+    if pts is None:
+        clear = min(sg[1] for sg in _leg_strut_capsules(b)) - b.y           # (the legs carry it at least this high)
+        v = np.vstack([p[1] for p in _drawn_parts(b)])
+        v = v[(np.abs(v[:, 2]) <= 1.5) & (v[:, 0] < 3.0)]
+        ahead = np.linspace(v[:, 0].min() + 0.5, 2.5, 5)
+        pts = _underside_cache[k] = [(float(x), z, max(clear, float(v[np.abs(v[:, 0] - x) <= 1.5][:, 1].min())))
+                                     for x in ahead for z in (-2.0, 2.0)]
+    return pts
 
 
 def _stand_on(b):
-    """How this beetle's weight is spread over its feet on level ground: (1, ahead, across) of each foot and last the belly, the stiffness
+    """How this beetle's weight is spread over its feet on level ground: (1, ahead, across) of each foot and then the belly, the stiffness
     of each (weight on it / LEGS_GIVE), how far each is pressed in on level ground."""
     k = _drawn_shape_key(b)
     have = _stand_cache.get(k)
@@ -9463,8 +9481,10 @@ def _stand_on(b):
             w = np.exp(m * (ahead - ahead.mean()))
             w /= w.sum()
             lo, hi = (m, hi) if float(w @ ahead) < mid else (lo, m)
-        a = np.array([(1.0, *q) for q in pts] + [(1.0, 0.0, 0.0)])
-        have = _stand_cache[k] = (a, np.append(w, 1.0) / LEGS_GIVE, np.append(np.full(len(pts), LEGS_GIVE), 0.0), np.array((1.0, mid, 0.0)))
+        under = _underside(b)
+        a = np.array([(1.0, *q) for q in pts] + [(1.0, q[0], q[1]) for q in under])
+        have = _stand_cache[k] = (a, np.append(w, np.ones(len(under))) / LEGS_GIVE, np.append(np.full(len(pts), LEGS_GIVE), np.zeros(len(under))),
+                                  np.array((1.0, mid, 0.0)))
     return have
 
 
@@ -9500,7 +9520,7 @@ def _lean_at_rest(b, heights):
 
 
 def _tip_over(b, gx, gz, dt):
-    """The body gets to its rest by FALLING there: slowly at first, then faster (HORN_NOSE_FALL). Once there it goes along with the
+    """The body gets to its rest by FALLING there: slowly at first, then faster (TIP_FALL). Once there it goes along with the
     ground. In the air there is nothing to follow."""
     tx, tz = math.atan(gx), math.atan(gz)
     now = getattr(b, '_lean_now', None)
@@ -9514,7 +9534,7 @@ def _tip_over(b, gx, gz, dt):
         b._lean_now = (tx, tz, 0.0, 0.0, tx, tz)
         return gx, gz
     ux, uz = dx / far, dz / far
-    v = max(0.0, vx * ux + vz * uz) + HORN_NOSE_FALL * dt
+    v = max(0.0, vx * ux + vz * uz) + TIP_FALL * dt
     if v * dt >= far:
         keep = min(v, max(0.0, (tx - ox) * ux + (tz - oz) * uz) / dt)                # (as fast as the ground turns under it)
         ax, az, v = tx, tz, keep
@@ -9553,7 +9573,12 @@ def terrain_support(b, dt=0.0):
     past = _bowl_past if _on_ball_bowl() else terrain_past_edge
     ground = [h if r else past(b.x + ox, b.z + oz) for (ox, oz), h, r in zip(offs, hs, real)]
     if physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5:
-        c, gx, gz = _lean_at_rest(b, ground + [hc - belly])
+        cr, sr = math.cos(b.rotation), math.sin(b.rotation)
+        for ahead, across, up in _underside(b):
+            ox, oz = ahead * cr - across * sr, ahead * sr + across * cr
+            h = terrain_sample(b.x + ox, b.z + oz)
+            ground.append((h if h > -500.0 else past(b.x + ox, b.z + oz)) - up)
+        c, gx, gz = _lean_at_rest(b, ground)
         if dt > 0.0:
             gx, gz = _tip_over(b, gx, gz, dt)
         elif getattr(b, '_lean_now', None) is not None:      # (only asked where it stands: as it leans right now)
