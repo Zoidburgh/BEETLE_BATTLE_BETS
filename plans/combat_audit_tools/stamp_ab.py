@@ -32,7 +32,7 @@ for name,hid in T:
         import traceback; traceback.print_exc(); print('skip',name,type(e).__name__,str(e)[:90]); continue
     for t in range(24):
         k=t%4; ids=[int(i) for i in D.PLAYER_VOXEL_IDS[k][:3]]; u=lambda a,b: float(R.uniform(a,b))
-        v=[u(-40,40),u(0,15),u(-40,40),u(-3.1,3.1),u(-.6,.6),u(-.6,.6),u(-.4,.6),u(-.5,.5),u(-15,15),hid,u(-.2,.2),*ids,u(0,6.28),int(R.integers(2)),u(0,.4),12,6,int(R.integers(2)),int(R.integers(-1,2)),u(0,1),u(-1,1),[1e9,u(-10,10)][t%2],u(-.17,.17),u(-.5,.5)]
+        v=[u(-40,40),u(0,15),u(-40,40),u(-3.1,3.1),u(-.6,.6),u(-.6,.6),u(-.4,.6),u(-.5,.5),u(-15,15),hid,u(-.2,.2),*ids,u(0,6.28),0,u(0,.4),12,6,int(R.integers(2)),int(R.integers(-1,2)),u(0,1),u(-1,1),[1e9,u(-10,10)][t%2],u(-.17,.17),u(-.5,.5)]
         o=[]
         for f,L in ((a_run,ta),(a_run,None),(b_run,tb)):
             D.voxel_type.fill(0); f(k,v); G=B if f is b_run else A

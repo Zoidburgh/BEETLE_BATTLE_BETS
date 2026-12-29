@@ -3435,6 +3435,7 @@ class Beetle:
 
         # Animation state for procedural leg movement
         self.walk_phase = 0.0  # Current walk cycle phase (0 to 2π)
+        self._leg_pace = 0.0   # how fast the legs walk right now (_leg_pace)
         self.prev_walk_phase = 0.0  # Previous frame walk phase (for leg dust touchdown detection)
         self.spin_dust_timer = 0.0  # Timer for spinning dust spawn interval
         self.spin_dust_leg_index = 0  # Current leg index for spinning dust pattern (0-5)
@@ -3520,7 +3521,6 @@ class Beetle:
         self.explosion_pos_x = 0.0  # Store explosion position
         self.explosion_pos_y = 0.0
         self.explosion_pos_z = 0.0
-        self.is_lifted_high = False  # True when lifted significantly above ground (for leg spaz animation)
 
         # Hook interior tracking for stag beetles (parallel to body geometry cache)
         self.body_hook_interior_flags = []  # 1=hook interior, 0=regular (4th element from stag pincer voxels)
@@ -8037,7 +8037,7 @@ def _clip_trace_step(slot, clr, hclr, corr, horn_air):
         round(math.degrees(b.horn_pitch), 1), round(b.pitch_velocity, 2), round(b.roll_velocity, 2),
         1 if b.on_ground else 0, horn_air, ('body', 'leg', 'tip')[part] if 0 <= part <= 2 else part,
         round(c, 3), round(hclr, 3), round(corr, 3), round(c + corr, 3),
-        1 if getattr(b, 'is_lifted_high', False) else 0))
+        0))
     if len(_clip_trace_rows) >= 400:
         _clip_trace_flush()
 
@@ -14577,7 +14577,6 @@ def make_place_beetle_kernel(slot):
         leg_color = int(a[12])
         leg_tip_color = int(a[13])
         walk_phase = a[14]
-        is_lifted_high = int(a[15])
         default_horn_pitch = a[16]
         body_length = int(a[17])
         back_body_height = int(a[18])
@@ -15032,24 +15031,6 @@ def make_place_beetle_kernel(slot):
 
             lift = ti.max(0.0, leg_sin) * base_lift  # Lift (reduced during rotation)
             sweep = -leg_cos * base_sweep  # Sweep (reduced during rotation)
-
-            # SPAZ WIGGLE: When beetle is lifted high, add chaotic leg movement
-            if is_lifted_high == 1:
-                # High-frequency wiggle with per-leg variation for chaos
-                # Slower wiggle when rotating only (to prevent excessive speed appearance)
-                wiggle_freq = 1.05 if is_rotating_only == 1 else 2.2
-                wiggle_phase = leg_phase * wiggle_freq + float(leg_id)  # Each leg different
-
-                # OPTIMIZATION: Pre-calculate wiggle trig
-                wiggle_sin = ti.sin(wiggle_phase)
-                wiggle_cos = ti.cos(wiggle_phase * 1.3)
-
-                # Add erratic movement to lift and sweep
-                wiggle_lift = wiggle_sin * 2.0  # ±2 voxels extra lift
-                wiggle_sweep = wiggle_cos * 0.8  # ±0.8 voxels extra sweep
-
-                lift += wiggle_lift
-                sweep += wiggle_sweep
 
             # Place all voxels for this leg
             start_idx = leg_start_idx[leg_id]
@@ -24583,15 +24564,29 @@ def _slope_momentum_step(b, forward, on_board, dt):
     return b.slope_gap, 1.0 + max(0.0, m)
 
 
-def _leg_anim_speed(v):
-    """Leg cycle speed for a running speed: the same up to 10, then it levels off
-    toward LEG_SPEED_LIMIT (was 1:1: a full charge ran ~3.5 cycles/s, a blur).
-    60 = old. Drawing only."""
-    lim = physics_params.get("LEG_SPEED_LIMIT", 19.0)
-    if lim >= 60.0 or v <= 10.0:
-        return v
-    room = max(0.1, lim - 10.0)
-    return 10.0 + room * (1.0 - math.exp(-(v - 10.0) / room))
+LEGS_PUSHING = 3.0            # leg pace when a key is held but nothing moves (a shoving match), and in the air
+LEGS_LOOK_AHEAD = 8.0         # how far in front a wall counts as uphill: about where the horn meets it
+
+
+def _leg_pace(b, going, way):
+    """How fast the legs walk (drawing only), in the units of the running speed. As fast as it goes, never faster than normal walking
+    (FORWARD_SPEED): charging, sliding, turning and flying all ran them up to twice as fast (user 2026-12-29: cut it). Pushing uphill
+    they work the harder the steeper it is, up to normal walking from 45 degrees on, also when it gets nowhere (they stood still on
+    steep walls). way = +1 forward, -1 back, 0 = no key held."""
+    walk = physics_params["FORWARD_SPEED"]
+    if getattr(b, 'feet_off', False) and getattr(b, 'airborne_h', False):
+        return LEGS_PUSHING
+    least = 0.0
+    if way:
+        up = 0.0
+        if TERRAIN_ON:
+            c, s = way * math.cos(b.rotation), way * math.sin(b.rotation)
+            up = getattr(b, 'slope_gx', 0.0) * c + getattr(b, 'slope_gz', 0.0) * s
+            here, there = terrain_sample(b.x, b.z), terrain_sample(b.x + c * LEGS_LOOK_AHEAD, b.z + s * LEGS_LOOK_AHEAD)
+            if here > -500.0 and there > -500.0:
+                up = max(up, (there - here) / LEGS_LOOK_AHEAD)
+        least = LEGS_PUSHING + (walk - LEGS_PUSHING) * min(1.0, max(0.0, up))
+    return min(walk, max(least, going))
 
 
 def _flying(b):
@@ -31597,7 +31592,6 @@ physics_params = {
     "AIR_NUDGE_CAP": 8.25,  # Per-hit vertical impulse cap on AIRBORNE horn-contact recipients (natural mid-air nudges; 0 = old no-vertical behavior). User tune 2026-07-20: 5 -> 8.25 (aerial chain sprint)
     "AIR_GRACE_LIFT": 1.0,  # At/below this lift: full drive + board silk applies (small hops unchanged)
     "AIR_DEAD_LIFT": 2.5,  # At/above this lift: drive at the AIR_CONTROL floor until landing
-    "LEG_SPEED_LIMIT": 19.0,  # Drawing only: leg cycle speed levels off toward this when running fast (60 = old, no limit)
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
     "REAL_SHAPES": 2.0,  # Physics legs + horns measured from the drawn beetle. 0 = old, 1 = feet only, 2 = feet + horns
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
@@ -39261,20 +39255,13 @@ try:
         p_rotating = (p_inputs & INPUT_LEFT) or (p_inputs & INPUT_RIGHT)
         p_moving = (p_inputs & INPUT_FORWARD) or (p_inputs & INPUT_BACKWARD)
         p_speed = math.sqrt(b.vx**2 + b.vz**2)
-        # time continuously airborne (latched flag) - gates the leg paddle below
-        b._air_anim_t = (getattr(b, '_air_anim_t', 0.0) + frame_dt) if getattr(b, 'airborne_h', False) else 0.0
 
         # Check if rotating without moving forward/backward
         if p_rotating and not p_moving:
             # Rotation-only animation (use constant rotation speed)
             # Cancel animation completion if player resumes input
             b.is_completing_animation = False
-            # When in air: 15% faster than ground, on ground: normal turning speed
-            if b.is_lifted_high:
-                rotation_animation_speed = 16.875 * 1.15  # 15% faster than ground turning speed
-            else:
-                rotation_animation_speed = 16.875  # Normal ground turning speed
-            b.walk_phase += rotation_animation_speed * WALK_CYCLE_SPEED * frame_dt
+            b.walk_phase += _leg_pace(b, physics_params["FORWARD_SPEED"], 0) * WALK_CYCLE_SPEED * frame_dt
             b.walk_phase = b.walk_phase % TWO_PI
             b.is_moving = True
             b.is_rotating_only = True
@@ -39290,27 +39277,13 @@ try:
             facing_x = math.cos(b.rotation)
             facing_z = math.sin(b.rotation)
             move_dot = b.vx * facing_x + b.vz * facing_z
-            # INPUT-DRIVEN FLOOR (2026-07-16): the cycle was velocity-driven
-            # only, so legs FROZE while pressing forward against a blocked
-            # opponent (shoving matches!) or paddling mid-air with drive
-            # nerfed. Holding a key now guarantees a scramble-rate minimum;
-            # direction comes from the KEY when velocity is too small to trust
-            # Grounded shove-scramble 3.0; AIRBORNE paddle faster (a launched
-            # beetle pumping its legs reads frantic, not strolling).
-            # 2026-12-24 (user: legs spazzing around KOTH / slopes): was a raw
-            # 'air_gap > 1.0' test - on slopes the gap flickers over 1 for a few
-            # steps at crests / downhill, toggling 3 <-> 9 = stuttering legs. Now
-            # the latched airborne flag (hysteresis) AND 0.15s in the air first;
-            # paddle 9 -> 6
-            _anim_floor = 4.0 if getattr(b, '_air_anim_t', 0.0) >= 0.25 else 3.0   # (user 2026-12-24: 6/0.15s still spazzy -> 4/0.25s)
-            _anim_speed = _leg_anim_speed(p_speed)
-            if (physics_params.get("LEG_SPEED_LIMIT", 19.0) < 60.0
-                    and getattr(b, 'feet_off', False) and getattr(b, 'airborne_h', False)):
-                _anim_speed = min(_anim_speed, 4.0)   # thrown by a hit: a slow paddle, not a sprint at flight speed
-            if p_moving and _anim_speed < _anim_floor:
-                _anim_speed = _anim_floor
-                if p_speed <= 0.5:
-                    move_dot = 1.0 if (p_inputs & INPUT_FORWARD) else -1.0
+            # The KEY decides which way they walk when it barely moves (it slides back while climbing)
+            _key = (1 if p_inputs & INPUT_FORWARD else -1) if p_moving else 0
+            _pace = _leg_pace(b, p_speed, _key)
+            if _key and p_speed < _pace:
+                move_dot = _key
+            b._leg_pace += (_pace - b._leg_pace) * min(1.0, 10.0 * frame_dt)     # (no jump in pace at a fold or a landing)
+            _anim_speed = b._leg_pace
             if move_dot >= 0:  # Moving forward
                 b.walk_phase += _anim_speed * WALK_CYCLE_SPEED * frame_dt
                 b.is_moving_backward = False
@@ -39323,6 +39296,7 @@ try:
             b.rotation_direction = 0
         else:
             # No input - check if we need to complete the animation cycle
+            b._leg_pace = 0.0
             current_phase_normalized = b.walk_phase % TWO_PI
 
             # Find nearest neutral position (0 or π)
@@ -39528,12 +39502,6 @@ try:
     # Update previous walk phase for next frame's touchdown detection
     for slot in range(active_player_count):
         beetles[slot].prev_walk_phase = beetles[slot].walk_phase
-
-    # Detect if beetles are lifted high (for leg spaz animation)
-    LIFT_THRESHOLD = 5.0  # 4 voxels above normal ground
-    for slot in range(active_player_count):
-        # above ITS ground (absolute y: just standing on a hill made the legs spaz)
-        beetles[slot].is_lifted_high = (beetles[slot].y - getattr(beetles[slot], 'floor_h', 0.0) > LIFT_THRESHOLD)
 
     # Victory pulse effect - each beetle has independent celebration timer
     confetti_height = 50.0  # High above the arena
@@ -39938,7 +39906,7 @@ try:
             render_horn_pitch[slot], render_horn_yaw[slot], render_tail_pitch[slot],
             b.horn_type_id, b.body_pitch_offset,
             _body_id, _legs_id, _leg_tip_id,
-            b.walk_phase, 1 if b.is_lifted_high else 0,
+            b.walk_phase, 0,                                     # (a[15]: free)
             default_horn_pitch_by_slot[slot],
             _ui_body_len[slot], _ui_back_height[slot],
             1 if b.is_rotating_only else 0, b.rotation_direction,
@@ -43575,7 +43543,6 @@ try:
             # (Air Nudge Cap moved to BEETLE TUNING's COMBAT FEEL section)
             physics_params["AIR_GRACE_LIFT"] = window.GUI.slider_float("Air Grace Lift", physics_params["AIR_GRACE_LIFT"], 0.5, 3.0)
             physics_params["AIR_DEAD_LIFT"] = window.GUI.slider_float("Air Dead Lift", physics_params["AIR_DEAD_LIFT"], 1.5, 7.0)
-            physics_params["LEG_SPEED_LIMIT"] = window.GUI.slider_float("Leg Speed Limit (60 old)", physics_params.get("LEG_SPEED_LIMIT", 19.0), 12.0, 60.0)
             physics_params["SLOPE_SPEED"] = window.GUI.slider_float("Slope Speed / Hops (0 old)", physics_params.get("SLOPE_SPEED", 1.0), 0.0, 1.0)
             physics_params["REAL_SHAPES"] = float(window.GUI.slider_int("Real Shapes (0 old, 1 feet, 2 all)", int(physics_params.get("REAL_SHAPES", 2.0)), 0, 2))
             physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
