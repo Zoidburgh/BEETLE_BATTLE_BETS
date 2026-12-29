@@ -147,10 +147,6 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] Shadow torn + too bright on steep corners (user 2026-12-29): FIXED, user to confirm. Torn part koth worst 8.3 -> 0.3%, lighter than its ground 39 -> 0% (slope_test). `shadow_fold_check.py`.
 - [ ] LEGS BEND TO THE GROUND on slopes (user 2026-12-29), confirm in play: look of all types (bombardier!), bumping legs on slopes. Switch LEGS_BEND. Not done on purpose: body sitting lower on bent legs.
 
-## Parked: slight wobble on low slopes (slope_test, user 2026-12-29: "honestly wasn't terrible", don't risk breaking anything)
-- Simulator only, not seen in the game's logs: with the horn's ground contact off, most of the wobble is gone (nose ~0.5 deg, ~8 times a second when driving along the foot of a steep slope).
-- Tried in the simulator, not built: many more horn points = worse; softer creases in the ground (one 3x3 blur) = a little better.
-- Not settled: part of the measured side wobble was the test starting beetles level on a slope. Seat them on the slope first.
-- User 2026-12-29: it goes with the clipping and the falling, mostly on shallow ridges where the feet touch. Simulator, beetles seated first, 368 ridge spots: turning there a rhino is > .1 off the ground 17% of the steps and > .3 sunk in 5% (worst 1%: .7 deep); driving 7% / 0.6%. At the user's spot (-33, 18.1): 9% / 0.5%.
-- Tried, not built: the ground's speed on contact also counting turning and tipping (today only slope x speed). Off the ground 17 -> 15%, wobble and sinking unchanged.
-- Likely (not proven): the lean itself. It follows the plane under the feet at once, and turning on a ridge that plane really rocks. Idea: the body leans slower and the bending legs take up the rest. A feel change on every slope: only with the user's yes.
+## Wobble on low slopes (slope_test): main cause fixed 2026-12-29, user to test
+- Found by the user: horn down, resting on a low slope, the beetle rocked on the horn's spot and a back leg. The horn had no friction on the ground: standing still the nose swung ~5 deg side to side for ever. Now it grips (HORN_GRIP); standing is still, driving wobbles less.
+- Left: TURNING on a shallow ridge still rocks nearly as before (also with the horn up), with short gaps under the feet and up to ~.3 sunk in. Tried in the simulator, no use: more horn points (worse), softer creases (a little), the ground's speed on contact counting turning too (no change). Idea, not proven: the body leans slower and the bending legs take up the rest; a feel change on every slope, only with the user's yes.

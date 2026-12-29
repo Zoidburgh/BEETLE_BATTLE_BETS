@@ -9318,6 +9318,7 @@ TERRAIN_ON = False
 TERRAIN_GRAD_D = 2.0          # gradient sample half-distance (voxels)
 HORN_TERRAIN_MAX_TILT = 0.5   # rad (~28 deg): most a horn may rear the beetle; past it the slope is a WALL
 HORN_NOSE_FALL = 7.0          # how fast a nose nothing holds up any more drops again (rad / s^2: gravity, turning about the far feet)
+HORN_GRIP = 0.6               # friction of a horn resting on the ground, per push out of it: how well it holds against rocking sideways on it
 HORN_HALF_WIDE = 1.0          # the drawn horn is so much wider than its line, to each side and at the tip
 # How far each type's drawn horn UNDERSIDE hangs below its stand-in line (the lines run
 # through the horn's middle). Measured offline from real geometry at 12 horn poses per type
@@ -9669,6 +9670,7 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
     b.rotation += turn
     # ...and it takes the speed that drove it in (only that: backing out is always free)
     if loose:
+        pressed = {}
         for _ in range(4):
             for n in hold:
                 _d, jx, jz, jt, jp, jr, wp, wr, jy = rows[n]
@@ -9688,6 +9690,18 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
                     b.angular_velocity += k * jt / k_turn
                     nv_p += kn * wp * jp
                     nv_r += kn * wr * jr
+                    pressed[n] = pressed.get(n, 0.0) + kn * math.hypot(wp * jp, wr * jr)
+        if pressed:
+            # IT GRIPS WHERE IT RESTS: the nose may still rock along the ground (on the horn's spot and a far leg), friction stops
+            # that. Without it a beetle standing still swung 5 deg from side to side for ever (user 2026-12-29)
+            n = max(pressed, key=pressed.get)
+            jp, jr = rows[n][4], rows[n][5]
+            size = max(1e-6, math.hypot(jp, jr))
+            tp, tr = -jr / size, jp / size                # the way it can rock without leaving or entering the ground there
+            rock = nv_p * tp + nv_r * tr
+            stop = max(-HORN_GRIP * pressed[n], min(HORN_GRIP * pressed[n], rock))
+            nv_p -= stop * tp
+            nv_r -= stop * tr
     up = math.hypot(up_p, up_r)
     if _one_rule and up > 0.0 and getattr(b, '_slope_follow_src', 0) == 1:
         # THE GROUND STOPS THE HEAD: what only undoes a hit's tilt ends that part of the hit, it is no rear-up. (Stored in both, it
