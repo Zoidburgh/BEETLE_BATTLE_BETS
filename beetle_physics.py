@@ -3773,6 +3773,12 @@ class Beetle:
         # Ground contact will be determined by floor collision detection in main loop
         # (No hardcoded floor level here - floor is detected via voxel checking)
 
+        # OVER AN EDGE only the feet that still hold on brake it, like they alone drive it (_edge_fall). It had the full brakes of six feet as
+        # long as any part touched the rim: walking speed and spin were gone in a moment (user 2026-12-29)
+        _holds = 1.0
+        if self.horn_type != "ball" and getattr(self, 'no_floor_below', False) and _new_edges():
+            _holds = 0.0 if self.is_falling else getattr(self, '_feet_hold', 1.0)
+
         # === HORIZONTAL PHYSICS (existing) ===
         # Apply linear friction (skip for ball when airborne to allow proper arc)
         # In the air nothing brakes it (user 2026-12-28: same as the ball; it lost 1.5% per step): only what it touches does.
@@ -3783,7 +3789,7 @@ class Beetle:
         else:
             # (airborne_h keeps its last value over the void, _falls_free = nothing of it touches the board)
             if not self.airborne_h and physics_frame - getattr(self, '_falls_free', -9) > 1:  # hysteretic flag (was bare air_gap <= AIR_GRACE_LIFT)
-                linear_friction = ICE_LINEAR_FRICTION if (on_ice and self.on_ground) else FRICTION
+                linear_friction = 1.0 - (1.0 - (ICE_LINEAR_FRICTION if (on_ice and self.on_ground) else FRICTION)) * _holds
             else:
                 linear_friction = 1.0
             self.vx *= linear_friction
@@ -3825,7 +3831,7 @@ class Beetle:
             # grip (35% per step) each drop needed a huge kick: top spin at once, then a dead stop (user 2026-12-27: too sudden)
             self.angular_velocity *= FRICTION
         else:
-            self.angular_velocity *= ANGULAR_FRICTION
+            self.angular_velocity *= ANGULAR_FRICTION + (physics_params.get("NEW_TURN_SLIP", 0.99) - ANGULAR_FRICTION) * (1.0 - _holds)
         self.drop_slide = max(0.0, getattr(self, 'drop_slide', 0.0) - dt)
 
         # Apply angular friction (pitch/roll) - different damping based on ground contact
@@ -4006,7 +4012,7 @@ class Beetle:
                     self.vz = (self.vz / speed) * backward_max
             # In the air there is nothing to walk on: it keeps the speed it has (air_carry), only its own steering cannot add to it
             # over the walking limit. Down again the feet brake it from there, not at once (user 2026-12-28)
-            if self.airborne_h:
+            if self.airborne_h or _holds < 1.0:
                 self.air_carry = math.hypot(self.vx, self.vz)
 
         # Clamp angular speeds (yaw, pitch, roll)
@@ -25821,6 +25827,9 @@ def _edge_fall(b, dt):
     else:
         _turn_about_weight(b, o, dt)
     _edge_clear(b, o)
+    b._feet_hold = o['feet']
+    if o['feet'] < 1.0:
+        b.air_carry = math.hypot(b.vx, b.vz)                         # (feet that let go do not take its speed away either)
     return o['feet']
 
 
@@ -34861,6 +34870,10 @@ try:
             p_inputs = frame_inputs[slot]
             beetle._walks = None
             beetle.turn_input_rate = 0.0   # turn from the controls this step, rad/s (new hit rule)
+            if beetle.active and beetle.is_falling and not hovering[slot] and _new_edges():
+                # Falling to its death it can still turn, like thrown in the air (it stopped dead at the no-return line, user 2026-12-29)
+                beetle.turn_input_rate = (bool(p_inputs & INPUT_RIGHT) - bool(p_inputs & INPUT_LEFT)) * getattr(beetle, '_turn_rate', 0.0)
+                beetle.rotation += beetle.turn_input_rate * PHYSICS_TIMESTEP
             if beetle.active and not beetle.is_falling and not hovering[slot]:
                 # Engagement/burial fade once contact ends (collision refreshes them)
                 beetle.horn_engagement = getattr(beetle, 'horn_engagement', 0.0) * 0.85
@@ -34917,6 +34930,7 @@ try:
                     # Per-type turn speed (BEETLE TUNING panel; spider ships 1.35)
                     rotation_multiplier *= BEETLE_TYPE_STATS[beetle.horn_type_id]["turn"]
 
+                    beetle._turn_rate = ROTATION_SPEED * rotation_multiplier
                     if p_inputs & INPUT_LEFT:
                         beetle.turn_input_rate -= ROTATION_SPEED * rotation_multiplier
                     if p_inputs & INPUT_RIGHT:
