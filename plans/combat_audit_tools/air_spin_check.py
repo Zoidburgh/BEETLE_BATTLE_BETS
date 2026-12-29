@@ -1,4 +1,4 @@
-# Spinning about the weight + turning in the air. Is the weight where the drawing has it, does it keep a clean path, where does the beetle come down? Run from repo root.
+# Spinning about the weight. Is the weight where the drawing has it, does it keep a clean path, where does the beetle come down? Run from repo root.
 import sys; sys.argv=['x','slope_test']; exec(open('plans/combat_audit_tools/ground_hit_check.py',encoding='utf-8').read().split("\nfor w in(0.,1.):")[0])
 load('slope_test'); slope(0.); W=ns['_weight_from_middle']; rng=np.random.default_rng(1)
 for t in TY:
@@ -18,8 +18,3 @@ for t in TY:
             if v[:,1].min()<.5 and s>4: k=s; break
         a=np.array(way); j=np.diff(a,n=2,axis=0)/DT/DT; o.append('air %.2f s, weight pulled off its path %3.0f/s2, lands at %5.1f %5.1f'%(k*DT,np.abs(j[:,[0,2]]).max(),b.x,b.z))
     print('%-9s weight right to %.3f | about middle: %s | about weight: %s'%(t,worst,*o))
-at=ns['_air_turn']; b=mk('rhino',0.,0.,0.); P['AIR_TURN']=0.
-r=[]
-for s in range(40):
-    b.feet_off=10<=s<30; b.feet_lift=min(3.,.3*(s-9)) if b.feet_off else 0.; r.append(at(b,2.5 if s<20 else -2.5))
-print('turn: right key, thrown up at step 10, left key from 20, down at 30:',' '.join('%.1f'%q for q in r[8:32]))

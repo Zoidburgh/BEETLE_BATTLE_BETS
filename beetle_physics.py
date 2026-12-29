@@ -24921,16 +24921,6 @@ def _air_grip(b):
     return grip + (1.0 - grip) * fade
 
 
-def _air_turn(b, rate):
-    """How fast b turns by itself. Thrown off the ground its legs have nothing to push against: it keeps the turn it left with, the keys do
-    nothing until it is down (the same fade as the drive, _air_grip). AIR_TURN 1 = old: full turning in the air."""
-    grip = _air_grip(b) if physics_params.get("AIR_TURN", 1.0) < 0.5 else 1.0
-    if grip >= 1.0:
-        b._turn_kept = rate
-        return rate
-    return grip * rate + (1.0 - grip) * getattr(b, '_turn_kept', 0.0)
-
-
 def _hit_glide_snapshot(b):
     return (b.x, b.y, b.z, b.prev_x, b.prev_y, b.prev_z, b.vx, b.vy, b.vz)
 
@@ -32243,7 +32233,6 @@ physics_params = {
     "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
     "SPIN_WEIGHT": 1.0,  # all arenas: 1 = in the air a beetle spins about its weight (_spin_about_weight), 0 = about its middle (old)
-    "AIR_TURN": 1.0,     # all arenas: 1 = full turning in the air (old), 0 = thrown up it keeps the turn it left with (_air_turn)
     "SLOPE_PULL": 1.0,   # TERRAIN arenas: downhill pull of the real shape (_slope_pull), 1 = real strength. 0 = the old one (SLOPE_GRAVITY)
     "GROUND_HITS": 1.0,  # TERRAIN arenas: falling or thrown into the ground it pushes square to its surface (_meets_ground). 0 = it only stops the fall
     "WALL_PUSH": 1.0,    # TERRAIN arenas: turning a part into a steep wall shoves the body away and holds the turn back (_wall_push). 0 = it only lifts
@@ -34769,7 +34758,6 @@ try:
                         beetle.turn_input_rate -= ROTATION_SPEED * rotation_multiplier
                     if p_inputs & INPUT_RIGHT:
                         beetle.turn_input_rate += ROTATION_SPEED * rotation_multiplier
-                beetle.turn_input_rate = _air_turn(beetle, beetle.turn_input_rate)
                 beetle.rotation += beetle.turn_input_rate * PHYSICS_TIMESTEP
 
                 # Air traction: air_gap (lowest geometry point above floor, cached
@@ -44239,7 +44227,6 @@ try:
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
             physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
             physics_params["SPIN_WEIGHT"] = float(window.GUI.slider_int("Spin About Weight (1 new, 0 old)", int(physics_params.get("SPIN_WEIGHT", 0.0)), 0, 1))
-            physics_params["AIR_TURN"] = float(window.GUI.slider_int("Turn In Air (0 new, 1 old)", int(physics_params.get("AIR_TURN", 1.0)), 0, 1))
             physics_params["SLOPE_PULL"] = window.GUI.slider_float("Slope Pull (1 real, 0 old)", physics_params.get("SLOPE_PULL", 0.0), 0.0, 1.5)
             physics_params["GROUND_HITS"] = float(window.GUI.slider_int("Ground Hits (1 new, 0 old)", int(physics_params.get("GROUND_HITS", 1.0)), 0, 1))
             physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))
