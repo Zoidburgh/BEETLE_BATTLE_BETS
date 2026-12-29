@@ -10,13 +10,13 @@ for t in ALL:
         for s in range(70):
             if not step(b,t,dr,tn): break
             w+=.15*(dr or tn)
-            if s>20: PO[t].append((r,s,b.x,b.y+1.,b.z,b.rotation,b.pitch,b.roll,w,list(b._leg_bend),[list(b._leg_way[0]),list(b._leg_way[1])],b.floor_h))
+            if s>20: PO[t].append((r,s,b.x,b.y+1.,b.z,b.rotation,b.pitch,b.roll,w,b._leg_whole.copy(),b._leg_deep.copy(),b.floor_h))
 _s=open('plans/combat_audit_tools/stamp_ab.py',encoding='utf-8').read(); sys.argv=['x','beetle_physics.py','beetle_physics.py']; _s=_s[:_s.index('A,B=load(OLD)')].replace("'clear_beetles')","'clear_beetles','_stamp_row','_leg_table','_leg_joints','_turns','Beetle')"); exec(_s)
 B=load('beetle_physics.py'); B['TERRAIN_ON']=True; B['floor_height_np']=H; V0=np.zeros((128,)*3,np.int32); on=np.argwhere(H>-500); V0[on[:,0],33+np.rint(H[on[:,0],on[:,1]]).astype(int),on[:,1]]=D.CONCRETE; q5=lambda a:round(a/.05)*.05
 for t in ALL:
     B['rebuild_beetle'](0,12,5,4,6,12,7,8,t); ids=[int(i) for i in D.PLAYER_VOXEL_IDS[0][:3]]; b=B['Beetle'](0.,0.,0.,D.BEETLE_BLUE); b.horn_type=t; b.horn_type_id=B['HORN_TYPE_IDS'][t]; b.is_falling=False; B['beetles']=[b]; o={0:[],1:[]}; up=[]; tm=[]
     for (r,s,x,y,z,ya,pi,ro,w,bend,way,fh) in PO[t]:
-        b.x,b.y,b.z,b._leg_bend,b._leg_way,b.floor_h=x,y-1.,z,bend,way,fh; tb=B['_leg_table'](b); full=None
+        b.x,b.y,b.z,b._leg_whole,b._leg_deep,b.floor_h=x,y-1.,z,bend,way,fh; tb=B['_leg_table'](b); full=None
         for new in(0,1):
             t0=time.perf_counter(); row=B['_stamp_row'](0,y,q5(ya),q5(pi),q5(ro),x,z) if new else int(y+33.); tm.append(time.perf_counter()-t0) if new else None
             a=[x,row-33.,z,q5(ya),q5(pi),q5(ro),0.,0.,0.,b.horn_type_id,0.,*ids,w,0,0.,12,6,0,0,0.,0.,1e9,0.,0.,*([0.]*128 if tb is None else tb.ravel())]; n=[]

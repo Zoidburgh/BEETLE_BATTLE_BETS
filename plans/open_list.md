@@ -164,3 +164,7 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - Costs ~80 us more per beetle and step (39 -> ~120): a point for the perf sprint.
 - Legs a little more often half a voxel in the ground on bumps (e.g. dunes turning 30 -> 40%).
 - Going DOWN over an edge it was late (one point as belly, fell too slowly): belly as drawn (_underside), TIP_FALL 14 (7 = weight alone). 2 of 64 spots on slope_test: a standing beetle trembles by .15 deg, not visible.
+
+## Legs drape over what is under them (user 2026-12-29, upper legs in the high mound): built, user play-tests
+- Each piece of a leg goes down only until it is on the ground (_leg_room). Maybe also the missing tips near the shallow crater, not proven: watch for it.
+- Costs ~130 us more per beetle and step while legs bend (~85 -> ~215): a point for the perf sprint.

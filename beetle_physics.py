@@ -24488,7 +24488,7 @@ FOOT_TOUCHES = 2.0            # a foot's middle less than this above the ground 
 
 def _leg_joints(b):
     """Per leg (the drawing's order): its foot in the beetle's own space (None = no leg), how far down the foot can bend, and how much of
-    that each step outward takes. A leg gives only where its pieces overlap: bent evenly, the steep parts of the bombardier's and
+    that each step outward takes, how far it could stretch in all. A leg gives only where its pieces overlap: bent evenly, the steep parts of the bombardier's and
     giraffe's tall legs came apart."""
     k = _drawn_shape_key(b)
     have = _leg_joint_cache.get(k)
@@ -24498,7 +24498,7 @@ def _leg_joints(b):
         g = generate_beetle_geometry(shaft, prong, 4, back_h, body_len, body_w, leg_len, ht)
         if keep is not None:
             generate_beetle_geometry._giraffe_pivot = keep
-        feet, most, share = [None] * 8, [0.0] * 8, np.zeros((8, 16))
+        feet, most, share, gives = [None] * 8, [0.0] * 8, np.zeros((8, 16)), np.zeros(8)
         for n, (leg, tips) in enumerate(zip(g[1], g[2])):
             if leg and tips and n < 8:
                 low = min(v[1] for v in tips)
@@ -24513,8 +24513,9 @@ def _leg_joints(b):
                         give += max(0.0, max(rows[far]) - min(rows[near]) + 1.0)     # still touching, corner to corner
                     share[n, far:] = give
                 most[n] = min(give, LEG_BEND_MOST * (abs(feet[n][2]) - sides[0]))
-                share[n] /= max(give, 1.0)
-        have = _leg_joint_cache[k] = (feet, most, share)
+                gives[n] = max(give, 1.0)
+                share[n] /= gives[n]
+        have = _leg_joint_cache[k] = (feet, most, share, gives)
     return have
 
 
@@ -24563,66 +24564,108 @@ def _way_down(b, x, y, z, up, gap, least, t):
     return t
 
 
+_leg_under_cache = {}
+
+
+def _leg_under(b):
+    """Of every leg the lowest voxels at each distance out: (where, which leg, how far out), and how far down each distance is
+    when all joints before it are bent as far as they hold together (8 legs x 16)."""
+    k = _drawn_shape_key(b)
+    have = _leg_under_cache.get(k)
+    if have is None:
+        cells, which = _leg_cells(b)
+        out = np.minimum(15, np.abs(cells[:, 2]).astype(int))
+        low = np.full((8, 16), 1e9)
+        np.minimum.at(low, (which, out), cells[:, 1])
+        on = cells[:, 1] == low[which, out]
+        share, give = _leg_joints(b)[2:]
+        have = _leg_under_cache[k] = (cells[on], which[on], out[on], share * give[:, None])
+    return have
+
+
+def _leg_room(b, m, most):
+    """How far down (looked at up to `most`) each piece of each leg can go until it is on the ground (8 legs x 16 voxels out). A piece further in stops where
+    one further out does, else the leg would fold back up."""
+    where, which, out, _far = _leg_under(b)
+    v = where @ m.T + (b.x, b.y, b.z)
+    down = np.arange(int(most) + 2.0)
+    x, y, z = (v[:, None, n] - m[n, 1] * down for n in range(3))
+    fx, fz = np.clip(x + 63.5, 0.0, 126.999), np.clip(z + 63.5, 0.0, 126.999)
+    i, k = fx.astype(int), fz.astype(int)
+    fx, fz = fx - i, fz - k
+    here, on = floor_height_np, floor_height_ext_np              # (next to the edge the ground goes on, as in terrain_sample)
+    c = [np.where(here[i + di, k + dk] < -500.0, on[i + di, k + dk], here[i + di, k + dk]) for di in (0, 1) for dk in (0, 1)]
+    none = np.maximum.reduce([here[i + di, k + dk] for di in (0, 1) for dk in (0, 1)]) < -500.0
+    gap = y - 0.5 - np.where(none, -1000.0, (c[0] * (1 - fz) + c[1] * fz) * (1 - fx) + (c[2] * (1 - fz) + c[3] * fz) * fx)
+    hit = gap < 0.0
+    n = hit.argmax(1)                                            # (the first whole voxel down that is in the ground)
+    r = np.arange(len(n))
+    a, z1 = gap[r, np.maximum(n - 1, 0)], gap[r, n]
+    free = np.where(hit.any(1), np.where(n > 0, n - 1 + a / np.maximum(a - z1, 1e-6), 0.0), 99.0)
+    room = np.full((8, 16), 99.0)
+    np.minimum.at(room, (which, out), free)
+    return np.minimum.accumulate(room[:, ::-1], axis=1)[:, ::-1]
+
+
 def _bend_legs(b):
     """TERRAIN: every leg bends down until its foot is on the ground (it stood on its highest feet, the others stuck out up to 11
-    voxels over a fold, user 2026-12-29). They only FOLLOW the body: its height and lean come from the straight legs, never from
-    these, else each would move the other = shaking. Drawing and hit rule both read b._leg_bend (whole voxels, see _leg_drops)."""
+    voxels over a fold, user 2026-12-29), and DRAPES over what is in between: each piece of it goes down only until it is on the ground
+    itself (only the foot was looked at: over the side of a flat top the upper leg went 3 voxels into it, user 2026-12-29).
+    They only FOLLOW the body: its height and lean come from the straight legs, never from these, else each would move the other =
+    shaking. b._leg_deep = how far down each piece is, b._leg_whole = the same in whole voxels: drawing and hit rule read that one."""
     state = getattr(b, '_leg_way', None)
     if state is None:
         state = b._leg_way = ([0.0] * 8, [0.0] * 8)              # how far down the ground is, how far the foot has gone
         b._leg_bend = [0] * 8
+        b._leg_deep, b._leg_whole = np.zeros((8, 16)), np.zeros((8, 16))
     ground, gone = state
     m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
     up = m[:, 1].tolist()
-    feet, reach, _share = _leg_joints(b)
+    feet, reach, share, _give = _leg_joints(b)
     stands = (physics_params.get("LEGS_BEND", 1.0) >= 0.5 and b.on_ground and up[1] > 0.5)
-    spots, least = [()] * 8, 1e9
+    spots, least = [None] * 8, 1e9
     if stands:
         rows = m.tolist()
-        for n, ends in enumerate(_foot_ends(b)):
-            for at, f in enumerate(ends):
-                x, y, z = (r[0] * f[0] + r[1] * f[1] + r[2] * f[2] for r in rows)
-                h = _foot_ground_now(b, b.x + x, b.z + z)
-                if h > -500.0:
-                    spots[n] += ((b.x + x, y, b.z + z, y - h),)
-                    if at == 0:                                  # (the middles set the level, a low tip must not pull the others down)
-                        least = min(least, y - h)
-    for n, f in enumerate(feet):
-        want = 0.0
-        if spots[n] and least < 1e8:
-            # (the first part of the foot to touch stops it)
-            ways = [_way_down(b, x, y, z, up, gap, least, ground[n]) for x, y, z, gap in spots[n]]
-            t = min((w for w in ways if w is not None), default=None)
-            if t is not None:
-                most = max(0.0, reach[n] - max(0.0, b.air_gap - 1.0))    # the higher it hops, the less they reach (no in-the-air switch: a
-                #                                                          hop of a voxel pulled them in and out again)
-                t = ground[n] = min(3.0 * reach[n], t)
-                want = t if t <= most else max(0.0, 2.0 * most - t)      # out of reach: it lets go again, bit by bit
-            else:
-                ground[n] = 0.0
-        else:
+        for n, f in enumerate(feet):
+            if f is None:
+                continue
+            x, y, z = (r[0] * f[0] + r[1] * f[1] + r[2] * f[2] for r in rows)
+            h = _foot_ground_now(b, b.x + x, b.z + z)
+            if h > -500.0:
+                spots[n] = (b.x + x, y, b.z + z, y - h)
+                least = min(least, y - h)
+    want = [0.0] * 8
+    for n, spot in enumerate(spots):
+        t = None if spot is None else _way_down(b, spot[0], spot[1], spot[2], up, spot[3], least, ground[n])
+        if t is None:
             ground[n] = 0.0
-        gone[n] += (want - gone[n]) * LEG_BEND_FOLLOW
-        if abs(gone[n] - b._leg_bend[n]) > 0.65:                 # (only when clearly past the middle: no flicker between two)
-            b._leg_bend[n] = int(round(gone[n]))
-
-
-def _leg_drops(b):
-    """How many voxels each foot is bent down right now, None = all legs straight."""
-    bend = getattr(b, '_leg_bend', None)
-    return bend if bend is not None and TERRAIN_ON and not b.is_falling and any(bend) else None
+            continue
+        most = max(0.0, reach[n] - max(0.0, b.air_gap - 1.0))    # the higher it hops, the less they reach (no in-the-air switch: a
+        #                                                          hop of a voxel pulled them in and out again)
+        t = ground[n] = min(3.0 * reach[n], t)
+        want[n] = t if t <= most else max(0.0, 2.0 * most - t)   # out of reach: it lets go again, bit by bit
+    deep = b._leg_deep
+    if max(want) < 0.01 and deep.max() < 0.01:
+        deep[:] = 0.0
+        b._leg_whole[:] = 0.0
+    else:
+        deep += (share * np.array(want)[:, None] - deep) * LEG_BEND_FOLLOW
+        far = _leg_under(b)[3]                                   # (how far down each place could be with every joint fully bent)
+        deep[:] = far + np.minimum(0.0, np.minimum.accumulate(np.minimum(deep, _leg_room(b, m, deep.max())) - far, axis=1))
+        new = np.where(np.abs(deep - b._leg_whole) > 0.65, np.rint(deep), b._leg_whole)  # (only when clearly past the middle: no flicker)
+        far = np.rint(far)
+        new = far + np.minimum(0.0, np.minimum.accumulate(np.maximum.accumulate(new, axis=1) - far, axis=1))
+        b._leg_whole = new
+    for n, f in enumerate(feet):
+        if f is not None:
+            c = min(15, int(abs(f[2])))
+            gone[n], b._leg_bend[n] = float(deep[n, c]), int(b._leg_whole[n, c])
 
 
 def _leg_table(b):
     """How many voxels each leg is bent down, by how far out (8 legs x 16 voxels): what the drawing and the hit rule use. None = straight."""
-    drops = _leg_drops(b)
-    if drops is None:
-        return None
-    key = (_drawn_shape_key(b), tuple(drops))
-    have = getattr(b, '_leg_rows', None)
-    if have is None or have[0] != key:
-        have = b._leg_rows = (key, np.floor(np.array(drops, dtype=float)[:, None] * _leg_joints(b)[2] + 0.5))
-    return have[1]
+    whole = getattr(b, '_leg_whole', None)
+    return whole if whole is not None and TERRAIN_ON and not b.is_falling and whole.any() else None
 
 
 _leg_near_cache = {}
@@ -24632,9 +24675,8 @@ def _leg_rest(b):
     """What the whole voxels of _leg_table leave over of each leg's bend, by place in the beetle's own space (side, 48 along, 16 out):
     the drawing adds it, so a foot glides. None = nothing to add."""
     way = getattr(b, '_leg_way', None)
-    if way is None or not TERRAIN_ON or b.is_falling or max(way[1]) < 0.01:
+    if way is None or not TERRAIN_ON or b.is_falling or b._leg_deep.max() < 0.01:
         return None
-    share = _leg_joints(b)[2]
     k = _drawn_shape_key(b)
     near = _leg_near_cache.get(k)
     if near is None:                                             # which leg is nearest to each place
@@ -24648,7 +24690,7 @@ def _leg_rest(b):
                 near[side] = w[(np.abs(gx[..., None] - c[:, 0]) + 3.0 * np.abs(gz[..., None] - np.abs(c[:, 2]))).argmin(-1)]
         _leg_near_cache[k] = near
     whole = _leg_table(b)
-    left = np.array(way[1])[:, None] * share - (0.0 if whole is None else whole)
+    left = b._leg_deep - (0.0 if whole is None else whole)
     return left[near, np.arange(16)].astype(np.float32)
 
 
@@ -26155,8 +26197,8 @@ def _posed_voxels(b):
     per step in the same pose: worked out once, until a turn or a joint changes."""
     shell = _shell_parts(b)
     parts = [(vox, _part_joints(b, name)) for name, vox in shell]
-    drops = _leg_drops(b)
-    key = (_drawn_shape_key(b), b.rotation, b.pitch, b.roll, tuple(drops) if drops else None,
+    drops = _leg_table(b)
+    key = (_drawn_shape_key(b), b.rotation, b.pitch, b.roll, None if drops is None else drops.tobytes(),
            tuple((px, py, dip, tuple((axis, angle) for axis, angle, _r in joints)) for _v, (px, py, joints, dip) in parts))
     have = getattr(b, '_posed', None)
     if have is not None and have[0] == key:
@@ -26164,7 +26206,7 @@ def _posed_voxels(b):
     m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
     out = []
     for (name, _v), (vox, (px, py, joints, dip)) in zip(shell, parts):
-        if drops and name == 'body':
+        if drops is not None and name == 'body':
             vox = _bent(b, vox, _leg_of(b, vox))
         rest = (px, py, 0.0)
         lift = (0.0, dip * joints[0][1], 0.0) if dip else (0.0, 0.0, 0.0)

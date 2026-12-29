@@ -14,9 +14,9 @@ def mk(t,x,z,r):
     b=ns['Beetle'](x,z,r,5); b.horn_type=t; b.horn_type_id=ns['HORN_TYPE_IDS'][t]; b.y=float(Sm(x,z))+1.; b.on_ground=True; b.active=True; return b
 ns['TERRAIN_ON']=True; PP=ns['physics_params']
 for t in ALL:       # one piece? (voxels of a leg connect through faces, edges or corners)
-    b=mk(t,0.,0.,0.); cells,which=ns['_leg_cells'](b); feet,most,_sh=ns['_leg_joints'](b); bad=[]
+    b=mk(t,0.,0.,0.); cells,which=ns['_leg_cells'](b); feet,most,_sh,*_g=ns['_leg_joints'](b); bad=[]
     for d in range(0,9):
-        b._leg_bend=[min(d,int(round(o))) for o in most]; V=np.rint(ns['_bent'](b,cells,which))
+        b._leg_bend=[min(d,int(round(o))) for o in most]; b._leg_whole=np.floor(np.array(b._leg_bend,float)[:,None]*_sh+.5); V=np.rint(ns['_bent'](b,cells,which))
         for n in range(8):
             Q=V[which==n]
             if not len(Q): continue

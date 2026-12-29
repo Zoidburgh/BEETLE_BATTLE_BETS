@@ -5,7 +5,7 @@ _s=_s[:_s.index('A,B=load(OLD)')].replace("'clear_beetles')","'clear_beetles','_
 B=load('beetle_physics.py'); B['TERRAIN_ON']=True; R=np.random.default_rng(3); T=B['HORN_TYPE_IDS']; worst=0
 for name,hid in T.items():
     B['rebuild_beetle'](0,12,5,4,6,12,7,8,name); ids=[int(i) for i in D.PLAYER_VOXEL_IDS[0][:3]]; b=B['Beetle'](0.,0.,0.,D.BEETLE_BLUE); b.horn_type=name; b.horn_type_id=hid; b.is_falling=False
-    try: feet,most,share=B['_leg_joints'](b)
+    try: feet,most,share,*_g=B['_leg_joints'](b)
     except Exception as e: print(name,'skipped',repr(e)[:80]); continue
     out={True:[],False:[]}; body=0.; lost=[]; off=[]; tm=[]; tr=[]; J={True:0,False:0}
     for pose in range(6):
@@ -17,7 +17,7 @@ for name,hid in T.items():
                 for n in range(8):
                     q=min(g,most[n]); b._leg_way[1][n]=q
                     if abs(q-b._leg_bend[n])>.65: b._leg_bend[n]=int(round(q))
-                w=B['_leg_table'](b); D.voxel_type.fill(0); B['place_beetle_kernels'][0](np.array([*base,*([0.]*128 if w is None else w.ravel())],dtype=np.float32))
+                b._leg_deep=np.array(b._leg_way[1])[:,None]*share; b._leg_whole=np.floor(np.array(b._leg_bend,float)[:,None]*share+.5); w=B['_leg_table'](b); D.voxel_type.fill(0); B['place_beetle_kernels'][0](np.array([*base,*([0.]*128 if w is None else w.ravel())],dtype=np.float32))
                 t0=time.perf_counter(); r=B['_leg_rest'](b) if glide else None; tr.append(time.perf_counter()-t0); renderer.set_leg_rest(0,None if r is None else m.astype(np.float32),r); tm.append(time.perf_counter()-t0)
                 renderer.num_voxels[None]=0; renderer.extract_voxels(D.voxel_type,128,0,1); N_=int(renderer.num_voxels[None]); P_=renderer.voxel_positions.to_numpy()[:N_]; C_=np.round(renderer.voxel_colors.to_numpy()[:N_],4)
                 loc=(P_-renderer.owner_rot_pivot_np[0])@m; f=[]
