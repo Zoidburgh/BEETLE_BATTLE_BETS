@@ -25770,7 +25770,9 @@ def _edge_look(b):
     have = getattr(b, '_edge_seen', None)
     if have is not None and have['step'] == physics_frame:
         return have
-    if getattr(b, '_all_on_board', -1) == physics_frame and getattr(b, '_leans', False):
+    # (only while the floor carries it: knocked up on its side at an edge all feet are above the board in plan, but its weight is past what it rests
+    # on; it falls and _edge_fall needs the real look. Crash, user 2026-12-30)
+    if getattr(b, '_all_on_board', -1) == physics_frame and getattr(b, '_leans', False) and not getattr(b, 'no_floor_below', False):
         ahead = _body_spread(b)[0]                                   # (stands with every foot on a flat board: nothing to look at)
         o = b._edge_seen = dict(step=physics_frame, weight=(b.x + ahead * math.cos(b.rotation), b.z + ahead * math.sin(b.rotation)), high=b.y,
                                 out=-1.0, way=(0.0, 0.0), rest=None, feet=1.0, deep=None, over=True, floor=0.0)
