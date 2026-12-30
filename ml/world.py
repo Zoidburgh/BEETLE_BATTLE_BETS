@@ -10,13 +10,13 @@ DT = 1.0 / 60.0
 # (how the statement starts, a text only that block has), in the order the loop runs them
 BLOCKS = [
     ('for _slot in range(active_player_count):', 'save_previous_state()'), ('for _ais in range(4):', 'spray_aim'),
-    ('_damp_cap =', ''), ('apply_weight_to_beetles()', ''), ('_new_hits =', ''), ('for _ob in beetles', '_own_v0'),
+    ('_damp_cap =', ''), ('apply_weight_to_beetles()', ''), ('for _ob in beetles', '_own_v0'),
     ('for slot in range(active_player_count):', 'beetle._walks = None'), ('on_ice =', ''), ('balls_on_ice =', ''),
     ('for _slot in range(active_player_count):', '_spin_about_weight('), ('POINT_OF_NO_RETURN =', ''), ('if EDGE_FALL_SLIDE:', ''),
     ('for slot in range(active_player_count):', 'geyser_save_t[slot] <= 0.0'), ('floor_y_by_slot =', ''), ('_lp_slots =', ''),
     ('for slot in range(active_player_count):', 'terrain_support('), ('_lp_vals =', ''), ('_lp_clear =', ''), ('if len(_lp_slots) >= 2', 'lowest_point_batch('),
     ('for slot in range(active_player_count):', 'MAX_FLOOR_CORRECTION'), ('_tip_scanned =', ''), ('for _slot in range(active_player_count):', 'spawn_immunity[_slot] -='),
-    ('for slot in range(active_player_count):', 'b.no_floor_below = floor_y_by_slot'), ('if _new_edges():', '_edge_floor('), ('_glide_before =', ''), ('if _new_hits:', 'predictive_push_x'),
+    ('for slot in range(active_player_count):', 'b.no_floor_below = floor_y_by_slot'), ('if _new_edges():', '_edge_floor('), ('_glide_before =', ''), ('for _hb in beetles', 'in_horn_collision'),
     ('if physics_frame > 30:', 'beetle_pairs_touch('), ('for _gs in range(active_player_count):', '_hit_glide_step('), ('physics_frame +=', '')]
 SAFE = {'float', 'int', 'max', 'min', 'dict', 'set', 'list', 'range', 'deque', 'frozenset', 'abs', 'tuple', 'sorted', 'len', 'round', 'sum', 'bool', 'zip', 'enumerate'}
 

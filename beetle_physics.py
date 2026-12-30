@@ -591,9 +591,7 @@ PERF_SYNC_MODE = '--perfsync' in sys.argv
 # RESPONSES still run every substep with fresh positions, so contact forces
 # stay continuous — only the detection set goes one substep stale. Full
 # quality whenever the framerate is healthy. --nospiral disables for A/B.
-BALL_SPIRAL_BREAKER = '--nospiral' not in sys.argv
 _prev_frame_iters = 0
-_ballpair_hit_prev = {}
 
 # --canary [seconds]: hands-off clip/perf canary. Implies --local4, drives ALL
 # 4 slots with bot AI (no human input), auto-starts from the title screen,
@@ -957,22 +955,6 @@ def _own_hist_shift(dx, dy, dz, dyaw, dvx, dvy, dvz):
         h[5] += dvx; h[6] += dvy; h[7] += dvz
 
 
-def _ufo_victim_code(obj):
-    """Encode an abduction victim for the network: beetle slot 0-3, game ball
-    4 + index (4-6), bomb 7, 255 = none."""
-    if obj is None:
-        return 255
-    for _vi in range(active_player_count):
-        if beetles[_vi] is obj:
-            return _vi
-    if obj is bomb_ball:
-        return 7
-    for _vb in balls:
-        if _vb is obj:
-            return 4 + _vb.index
-    return 255
-
-
 def _ufo_victim_from_code(code):
     if code < 4:
         return beetles[code] if code < active_player_count else None
@@ -1255,8 +1237,6 @@ _physics_timing = {
     # ball_misc = ball_physics minus the other five (integration/friction/
     # rest latch, goal detection, anti-teleport governor, dust spawns)
     'ball_batch_check': 0.0,
-    'ball_midtick_stamps': 0.0,
-    'ball_manifold': 0.0,
     'ball_responses': 0.0,
     'ball_ball': 0.0,
     'ball_misc': 0.0,
@@ -1311,7 +1291,6 @@ collision_stats = {
     'pairs_checked': 0,        # beetle_collision() calls
     'pairs_culled': 0,         # pair checks skipped by the >52 voxel distance cull
     'voxel_collisions': 0,     # calls where the voxel-overlap kernel fired
-    'predictive_pushes': 0,    # horn-tip predictive separation events
     'shaft_pushes': 0,         # shaft-cylinder separation events
     'shaft_penetration_fixes': 0,  # horn-side penetration responses (anti-clip)
     'shaft_vs_shaft_pushes': 0,    # base/shaft crossing separations (horn-vs-horn anti-clip)
@@ -1329,14 +1308,8 @@ collision_stats = {
     # P0 ball call counters (ball_perf_plan.md) — cumulative; the perf log
     # divides by ball_substeps for per-substep rates
     'ball_substeps': 0,        # substeps with >=1 active ball (rate denominator)
-    'ball_batch_launches': 0,  # substeps where the ball batch kernel ran
-    'ball_batch_rows': 0,      # (beetle, ball) rows submitted to the batch
-    'ball_stamps': 0,          # mid-tick clear_and_render_ball_fast launches
-    'ball_stamp_skips': 0,     # stamps skipped (parked / sub-quantization / exploded)
-    'ball_manifold_calls': 0,  # _ball_surface_contact calls
     'ball_resp_calls': 0,      # beetle_collision ball-pair calls
     'ball_ball_checks': 0,     # MB3 active-pair distance tests
-    'ball_spiral_skips': 0,    # substeps where the spiral breaker skipped batch+stamps
 }
 
 # Last physics step's batched pair-collision results: (i, j) -> 0/1.
@@ -1521,7 +1494,6 @@ def save_perf_log():
     w(f"  pairs_checked: {collision_stats['pairs_checked']} ({collision_stats['pairs_checked'] / pf:.2f}/frame)")
     w(f"  pairs_culled: {collision_stats['pairs_culled']} (too far apart to touch)")
     w(f"  voxel_collisions: {collision_stats['voxel_collisions']} ({collision_stats['voxel_collisions'] / pf * 100:.1f}% of frames)")
-    w(f"  predictive_tip_pushes: {collision_stats['predictive_pushes']}")
     w(f"  shaft_cylinder_pushes: {collision_stats['shaft_pushes']}")
     w(f"  shaft_penetration_fixes: {collision_stats['shaft_penetration_fixes']} (horn-side anti-clip responses)")
     w(f"  shaft_vs_shaft_pushes: {collision_stats['shaft_vs_shaft_pushes']} (base/shaft crossing separations)")
@@ -1544,7 +1516,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "COAST", "AIR_LEVEL", "THROW_SIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "COAST", "AIR_LEVEL", "THROW_SIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP_LIMIT", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_FOLLOWS_TILT", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -1563,12 +1535,8 @@ def save_perf_log():
         w("--- Ball Section P0 (ball_perf_plan.md; ms table is in Physics Breakdown above) ---")
         _bss = max(1, collision_stats['ball_substeps'])
         w(f"  ball_substeps: {collision_stats['ball_substeps']} (substeps with an active ball; rates below are per substep)")
-        w(f"  batch_check: {collision_stats['ball_batch_launches']} launches ({collision_stats['ball_batch_launches'] / _bss:.2f}), {collision_stats['ball_batch_rows']} rows ({collision_stats['ball_batch_rows'] / _bss:.2f})")
-        w(f"  midtick_stamps: {collision_stats['ball_stamps']} ({collision_stats['ball_stamps'] / _bss:.2f}), skipped {collision_stats['ball_stamp_skips']} (parked/sub-quantization/exploded)")
-        w(f"  manifold_calls: {collision_stats['ball_manifold_calls']} ({collision_stats['ball_manifold_calls'] / _bss:.2f})")
         w(f"  response_calls: {collision_stats['ball_resp_calls']} ({collision_stats['ball_resp_calls'] / _bss:.2f})")
         w(f"  ball_ball_checks: {collision_stats['ball_ball_checks']} ({collision_stats['ball_ball_checks'] / _bss:.2f}), hits {collision_stats.get('ball_ball_hits', 0)}")
-        w(f"  spiral_skips: {collision_stats['ball_spiral_skips']} ({collision_stats['ball_spiral_skips'] / _bss:.2f}) (batch+stamps skipped, prev-frame iters>2; --nospiral disables)")
         if PERF_SYNC_MODE:
             w("  --perfsync ON: midtick stamp ms include ti.sync (true GPU cost)")
         else:
@@ -1805,9 +1773,7 @@ BACKWARD_MAX_SPEED = 5.0  # Backward top speed (slower)
 ROTATION_SPEED = 2.5  # Rotation speed for controlled turning
 ANGULAR_FRICTION = 0.65  # How quickly spin slows down (lower value = more friction, less spin)
 MAX_ANGULAR_SPEED = 8.0  # Max spin speed (radians/sec) from collision impacts
-TORQUE_MULTIPLIER = 1.95  # Rotational forces on collision
 RESTITUTION = 0.025  # Bounce coefficient (0 = no bounce, 1 = full bounce)
-IMPULSE_MULTIPLIER = 0.7  # Linear momentum transfer
 MOMENT_OF_INERTIA_FACTOR = 1.15  # Resistance to rotation
 ARENA_RADIUS = 32.0  # 25% smaller for closer combat
 MAX_VERTICAL_VELOCITY = 20.0  # Maximum upward velocity to prevent outlier launches
@@ -3591,19 +3557,11 @@ PHYSICS_TIMESTEP = 1.0 / 60.0  # 60 Hz physics update rate (16.67ms per step)
 MAX_TIMESTEP_ACCUMULATOR = 0.25  # Max accumulator to prevent spiral of death
 
 # Horn rotation damping constants (Phase 2: Horn Clipping Prevention)
-HORN_DAMPING_INTO = 0.80      # Damping when rotating into collision (0.80 = 20% speed, high resistance when pushing into collision)
-HORN_DAMPING_AWAY = 0.15      # Damping when rotating away from collision (0.15 = 85% speed)
-HORN_DAMPING_NEUTRAL = 0.30   # Damping when not actively rotating
-HORN_DAMPING_SMOOTHING = 0.3  # Smoothing rate for damping changes (0-1, higher = faster)
 HORN_DAMPING_DECAY_RATE = 5.0 # Damping decay rate when no contact (per second)
-HORN_ENGAGEMENT_CONTACT_THRESHOLD = 20.0  # Voxel count for full engagement
-HORN_ENGAGEMENT_HEIGHT_WEIGHT = 0.4  # Weight of height vs contact count (0-1)
 
 # Collision normal smoothing (reduces jitter during sustained collisions)
-COLLISION_NORMAL_SMOOTHING = 0.3  # 30% blend per frame (0-1, higher = faster response, lower = smoother)
 
 # Body rotation damping constants (Phase 3: Directional Rotation Prevention)
-BODY_ROTATION_DAMPING_STRENGTH = 0.95  # 95% damping (5% speed) when rotating into spin direction
 BODY_ROTATION_DAMPING_DECAY = 2.0      # Decay rate per second (~0.5s duration at full strength)
 
 # Spawn downwash effect (dust + push when beetle drops onto arena)
@@ -3619,21 +3577,11 @@ SPAWN_AIR_GRIP = 30.0             # how fast it takes a rhino along (per second;
 SPAWN_AIR_PUFF = (1.3, 0.25)      # the last puff, when the beetle touches down and squeezes it out: so much faster and farther, over after so many seconds
 SPAWN_WIND_LEAD = 1.2             # it starts this long before the beetle is let go (user 2026-12-27)
 DOWNWASH_RADIUS = 26.0            # Push/tip effect radius
-DOWNWASH_DUST_INTERVAL = 0.033    # ~30Hz spawn rate for continuous stream
 DOWNWASH_DUST_COUNT = 27          # Particles per burst (overlapping = continuous look)
 DOWNWASH_LANDING_DUST_COUNT = 200 # Big explosive burst on impact
-DOWNWASH_FADE_TIME = 0.4          # Post-landing push fade
 
 # Arena tornado hazard
 TORNADO_RADIUS = 16.0             # Push/tip effect radius (covers horn reach)
-TORNADO_PULL_FORCE = 140.0        # Inward suction (was 100 OUTWARD push — tornado now captures; strongest at rim)
-TORNADO_LIFT_FORCE = 290.0        # Upward carry (was 180, then 240; strongest at core — ride up, get released high)
-TORNADO_EJECT_HEIGHT = 14.0       # Physics-y above which the ride ends: forces flip to outward fling
-TORNADO_EJECT_FORCE = 350.0       # Outward spit-out push at the top (combines with swirl = spiral toss)
-TORNADO_TIP_STRENGTH = 5000.0     # Torque to tip beetles
-TORNADO_TIP_SHARE = 0.55          # with HAZARD_TIP on: the tip always points outward now and adds up while spinning; this gives the old amount of tilt
-TORNADO_SPIN_FORCE = 85.0         # Tangential swirl push on beetles (was 120 — suction tightened orbits, old value spun too fast)
-TORNADO_YAW_STRENGTH = 8.0        # Yaw spin (rotation) applied to beetles (was 12)
 # New rule (HIT / BALL SYSTEM 1), instead of the forces above: how fast the air moves in the funnel
 TORNADO_AIR = (110.0, 120.0, 60.0, 17.0, 20.0)  # round and round / inward down low / up at the ground / up from 10 high on (slower = a longer ride = more turns) / outward at the top (the throw)
 TORNADO_GRIP = 20.0               # how fast it takes a rhino along (like AIR_GRIP): slow air with a firm grip = everyone rides it alike
@@ -3647,10 +3595,6 @@ TORNADO_DUST_COUNT = 35           # Particles per spawn burst
 TORNADO_HEIGHT = 35.0             # Visual funnel height (voxels above arena)
 
 # Arena sandstorm hazard
-SANDSTORM_FORCE = 150.0           # Lateral push strength (200 -> 130 -> 100 -> 125 -> 150, 2026-12-12)
-SANDSTORM_LIFT = 55.0             # Upward pop during gusts (55 -> 33 -> 40 -> 46 -> 55; kicks in above 20% intensity)
-SANDSTORM_TIP = 1440.0            # Tipping torque at strong gusts (2000 -> 800 -> 1000 -> 1200 -> 1440; tornado is 5000)
-SANDSTORM_YAW = 0.6               # Subtle yaw wobble from wind buffeting (was 1.5 before 2026-12-12 removal, re-added softer)
 # New rule (HIT / BALL SYSTEM 1), instead of the four above: how fast the air moves
 SANDSTORM_AIR = (8.4, 78.6)      # between the sand walls (at full storm) / while a wall crosses the board
 SANDSTORM_HUGS = 12.0             # slopes: this far above the ground the wind follows it only a third as much
@@ -3665,16 +3609,11 @@ UFO_ALTITUDE = 27.0              # Height above arena (world Y)
 UFO_ORBIT_SPEED = 0.12           # Path base speed
 UFO_ORBIT_BOUNDS = 30.0          # Orbit radius
 UFO_BEAM_RADIUS = 6.0            # Effect radius on ground for physics falloff
-UFO_PUSH_FORCE = 4500.0          # Per-tick horizontal push (6000 -> 3000 -> 4500, +50% 2026-12-15)
-UFO_LIFT_FORCE = 600.0           # Per-tick upward pop (800 -> 400 -> 600)
-UFO_TIP_STRENGTH = 15000.0       # Per-tick tipping torque (20000 -> 10000 -> 15000)
 UFO_LASER_WIDE = 2.5             # how far the drawn beam reaches from its middle: that is where it touches
 UFO_LASER_PRESS = 0.3            # coming down on top of somebody it presses with this share of that, the rest pushes sideways
 UFO_LASER_SPIN = 0.3             # so much of the turning that push would give
 UFO_LASER_BURST = (8.0, 127.0)   # new rule (HIT / BALL SYSTEM 1), instead of the forces here: the explosion: how far it reaches, speed it gives a rhino
 UFO_ABDUCT_CHANCE = 0.6          # Share of abductions: of every 5 attacks 3 are the beam and 2 the laser, see _ufo_beams (was 50/50)
-UFO_ABDUCT_PULL = 270.0          # Tractor suction toward the beam axis (per-tick, / weight)
-UFO_ABDUCT_LIFT = 350.0          # Tractor upward force (per-tick, / weight — heavies resist)
 # New rule, instead of pull / lift / hold height: the beam is a column of air. It keeps blowing while the saucer flies: whoever it comes across goes up too
 UFO_BEAM_AIR = (34.0, 52.0)      # how fast it moves toward the middle / up (up: less and less from halfway to the saucer, so heavy ones hang lower)
 UFO_BEAM_REACH = (9.0, 14.0)     # it lifts within the first of these from its middle, and sucks in along the floor out to the second
@@ -3684,12 +3623,8 @@ UFO_ABDUCT_CARRY_DIST = (4.0, 26.0)   # How far it carries: new every time, anyt
 UFO_ABDUCT_CARRY_SPEED = UFO_ABDUCT_CARRY_DIST[1] / UFO_ABDUCT_CARRY_TIME  # Farthest carry: 13 u/s (ufo_abduct_dir is shorter than 1 for the others)
 UFO_CARRY_TURN = (0.6, 40.0, 150.0)   # So many of the carries are a smooth turn, by this many degrees (from, to), left or right
 UFO_RING_FADE = 0.25             # The beam's rings fade in its last quarter second and are gone when it lets go (as long as in expire_buoyant_debris)
-UFO_ABDUCT_HOLD_Y = 19.0         # Dangle height under the saucer (was 15 — beam lift carried
                                  # you past it and the spring yanked you back DOWN, a visible
                                  # dip; 19 holds you right under the dome where the lift peaks)
-UFO_SHOVE_DURATION = 0.7         # Sustained push after beam contact
-UFO_SHOVE_FORCE = 1500.0         # Per-frame push during shove (2000 -> 1000 -> 1500)
-UFO_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 12500 — lingering tip kept the beetle turning after the visual hit ended; the instant beam tip stays)
 UFO_CRUISE_DURATION = 1.5
 UFO_TELEGRAPH_DURATION = 1.0
 UFO_FIRE_DURATION = 0.4          # the laser: 40% of it shooting down, 20% there, 40% going out (was 1.0: a slow beam for an instant hit, user 2026-12-28)
@@ -3702,7 +3637,6 @@ ICE_CIRCLE_RADIUS = 18.0         # radius of each ice circle (reaches arena edge
 ICE_CIRCLE_BOUNDS = 20.0         # how far circle centers wander from arena center
 ICE_CIRCLE_SPEED = 0.15          # base movement speed for Lissajous paths
 ICE_LINEAR_FRICTION = 1.0        # vs normal 0.88 — zero friction, no slowdown at all on ice
-ICE_BALL_FRICTION = 1.0         # vs normal BALL_ROLLING_FRICTION (0.99) — ball doesn't slow on ice
 
 # Moving Hole hazard — circular gap that wanders the arena on a Lissajous path
 HOLE_RADIUS = 16.0              # visual/tipping radius (11 -> 16 = 32 across, 2026-12-19 'no tiny holes')
@@ -3745,20 +3679,11 @@ COMET_IMPACT_RADIUS = 8.0          # (old floor knockback radius; floor impacts 
 COMET_VISUAL_SCALE = 1.2           # comet explosion spread (+20%, user 2026-12-20)
 COMET_BLAST_RADIUS = 15.0 * COMET_VISUAL_SCALE   # floor impact = a small MINE blast reaching the explosion's visual edge (18)
 COMET_BLAST_MULT = 1.0             # x the mine's push/lift/pop/tip/shove
-COMET_SMOKE_PUFFS = 28             # smoke puffs per comet explosion (a mine's blast has 50)
 COMET_HIT_RADIUS = 8.0             # XZ radius for ball hit during fall (beetles use voxel collision)
-COMET_PUSH_FORCE = 3750.0          # Sideways blast impulse (was 3000, +25% 2026-12-12; one-shot, no PHYSICS_TIMESTEP)
-COMET_LIFT_FORCE = 60.0            # Small upward pop (mostly sideways)
-COMET_TIP_STRENGTH = 8750.0        # Tipping torque impulse (10000 -> 7000 jerky-fix era; +25% 2026-12-15 — tilt read shy once the push got its real punch back)
-COMET_DIRECT_HIT_MULT = 1.5        # Multiplier for direct beetle hits vs floor splash
-COMET_BEETLE_KICK = 22.0           # Sane one-shot beetle velocity + knockback window (the raw
                                    # 3750 push was speed-cap-clamped to walk speed before it
                                    # ever integrated — comet hits on beetles felt weak)
-COMET_BEETLE_POP = 5.0             # pending_lift launch quantum (beetle vertical channel)
 COMET_BURST = (8.0, 69.0)          # new rule (HIT / BALL SYSTEM 1), instead of the numbers above: the explosion: how far it reaches, speed it gives a rhino
 COMET_SHOVE_DURATION = 0.4         # Seconds of sustained push after impact
-COMET_SHOVE_FORCE = 600.0          # Per-frame push force during shove (like sandstorm style)
-COMET_SHOVE_TIP = 0.0              # Sustained shove is slide-only (was 8000 — lingering tip kept beetles turning after the visual hit; instant tip stays, same fix as UFO 2026-12-12)
 
 # Arena bomb hazard (2026-12-12 Phase A): ball-physics bomb launched in an arc
 # from below a random board edge; rolls/bounces (beetles can shove it — it's a
@@ -3849,37 +3774,22 @@ GEYSER_FLING_DELAY = 0.11     # s after the pulse starts before the fling (the s
                               # visibly fill the column — the fling used to land before the jet looked there)
 GEYSER_FLING_WINDOW = 0.18    # s (after the delay) in which you get flung: 0.12-0.30s = the dense part of the
                               # jet (user 2026-12-21; was 0.1). Still ONCE per pulse per beetle/ball
-GEYSER_LATE_POWER = 0.5       # hit power at the END of the window (1.0 at its start = the dense gush), linear
-GEYSER_FLING_UP = 101.2       # upward fling, fully in the water (55 -> 110 -> 88 -> 101.2: +15%, user 2026-12-21)
-GEYSER_FLING_IN = 64.8        # fling back toward solid floor, fully in (24 -> 48 -> 72 -> 64.8: -10%, user 2026-12-21)
-GEYSER_FLING_TIP = 18.0       # one-shot tip on the wet end (partial dips: a horn over the hole) (9 -> 18)
-GEYSER_FLING_SPIN = 4.0       # rad/s tip on EVERY fling: the geyser side lifts -> ~45 deg as you fly back
 # New rule (HIT / BALL SYSTEM 1), instead of the four above + righting, tumble and late-power numbers: the jet is real water
 GEYSER_WATER = (95.0, 76.0)   # how fast the water goes: up / toward the board (or out to the side it is on, from a hole)
 WATER_GRIP = 65.0             # like AIR_GRIP: how fast water takes a rhino along (water is heavier than air)
 GEYSER_FULL_FRAC = 0.5        # (legacy; wetness is now measured by footprint, below)
-GEYSER_FULL_CELLS = 35.0      # outline cells (top-down) in the column that count as a FULL fling
-GEYSER_TIP_REF_LEVER = 10.0   # the wet-end kick uses only the DIRECTION of the wet part, at the strength
                               # an end dip ~10 from the body center got before (side = end = horn)
 # RESCUE (2026-12-20, user: caught mid-tip at the rim you tumbled between board
 # and geyser and fell): a beetle IN TROUBLE (tipping over the edge / no floor
 # under its weight / in the death fall) touching the water gets the FULL fling,
 # its tumble cancelled, and a sideways speed SOLVED to land on solid floor
-GEYSER_RESCUE = False         # aimed rescue (OFF, user 2026-12-20: too variable) — see GEYSER_RIGHTING
 GEYSER_SAVE_GRACE = 1.5       # s after a geyser fling: can't be re-flagged as falling and the floor can't be
                               # refused (the save used to be undone the NEXT step: still below -5 = falling
                               # again, falling beetles get no floor -> fell through the board)
 geyser_save_t = [0.0, 0.0, 0.0, 0.0]
 GEYSER_HAZARD_MIN_EXTRA = 2   # GEYSERS hazard on an arena WITH stage geysers: at least this many extras
-GEYSER_CENTER_DEAD = 2.0      # fallen in within this of the geyser center: use the nearest-solid-floor dir
-GEYSER_TUMBLE_IN_MULT = 1.7   # caught while TUMBLING (tipping over the edge / falling / spinning):
                               # the push back toward the board is this much stronger
-GEYSER_TUMBLE_MIN_WET = 0.6   # ...and counts at least this wet (a sliver in the water still saves you)
-GEYSER_TUMBLE_SPIN = 3.0      # rad/s of pitch/roll speed that also counts as "tumbling"
-GEYSER_RIGHTING = 6.0         # caught mid-tip / falling: the fling's tilt turns you back toward UPRIGHT
                               # (tilt speed = -angle x this, tumble cancelled) instead of the 45 deg tip
-GEYSER_RESCUE_MARGIN = 4.0    # land this far past the nearest solid floor edge
-GEYSER_RESCUE_MAX_IN = 60.0   # cap on the solved sideways speed        # wet share of GEYSER_FULL_VOXELS that already counts as a FULL fling
 GEYSER_RADIUS = 6.0           # column radius as DRAWN (ring, streaks, cap) (5 -> 6, user 2026-12-21)
 GEYSER_PUSH_RADIUS = 7.0      # column radius that PUSHES (1 wider than drawn) (6 -> 7, user 2026-12-21)
 GEYSER_HEIGHT = 26.0          # column height above the floor
@@ -3895,7 +3805,6 @@ GEYSER_MAX_RISE = 67.5        # the jet stops adding lift above this upward spee
 GEYSER_INWARD = 14.0          # drift back toward solid floor up to this speed...
 GEYSER_INWARD_ACCEL = 30.0    # ...building at this rate (x wet fraction)
 GEYSER_TIP = 180.0            # tip rate at the wet part (per second; partial = that end lifts) (120 -> 180: +50%)
-GEYSER_TIP_MAX_WET = 0.5      # tip only for a PARTIAL dip (horn/butt over the hole); mostly-in = carried up level
 GEYSER_TIP_MAX_TILT = 50.0    # ...and only while tilted less than this (stops end-over-end flips)
 GEYSER_BASE_Y = -5.0          # the spout's visible base (ring, foam, column start) sits this far below the floor (-4 -> -5)
 GEYSER_LAUNCH = GEYSER_MAX_RISE   # (legacy name)
@@ -3955,7 +3864,6 @@ BALL_MOMENTUM_TRANSFER = 0.96  # How much beetle velocity transfers to ball (0.0
 BALL_RESTITUTION = 0.2  # Bounciness coefficient (0=no bounce, 1=full bounce)
 BALL_MASS_RATIO = 0.6  # Ball weight vs beetle (0.1=very light, 2.0=heavy)
 BALL_ROLLING_FRICTION = 0.99  # Horizontal slowdown (0.80=high friction, 0.99=ice)
-BALL_GROUND_BOUNCE = 0.92  # 0.9->0.92 2026-07-18; Floor bounce coefficient (0.8→0.87→0.9 2026-07-16 "loses too much height"; height kept per bounce = coeff^2 = ~81%)
 BALL_PUSH_MULTIPLIER = 3.9  # How easily beetles can push the ball (1.0=normal, 3.0=very easy)
 BALL_SPIN_MULTIPLIER = 5.0  # How easily ball spins when hit (1.0=normal, 4.0=very spinny)
 BALL_ANGULAR_FRICTION = 0.99  # How quickly ball spin slows (0.9=fast stop, 0.99=long spin)
@@ -4085,8 +3993,6 @@ class Beetle:
         self.pending_yaw = 0.0     # Queued yaw torque, drained smoothly
 
         # Predictive collision smoothing (prevents horn clipping during fast spins)
-        self.predictive_push_x = 0.0
-        self.predictive_push_z = 0.0
 
         # Body rotation damping state (Phase 3: Directional Rotation Prevention)
         self.body_rotation_damping = 0.0  # Rotation resistance after collision (0.0-1.0)
@@ -4264,7 +4170,7 @@ class Beetle:
         # === GRAVITY SYSTEM (Phase 1) ===
         # Apply gravity (always on) - use global adjustable gravity
         self.vy -= physics_params["GRAVITY"] * dt
-        if self.airborne_h and self.horn_type != "ball" and _new_hits_on() and physics_frame - getattr(self, 'air_frame', -100) > 1:
+        if self.airborne_h and self.horn_type != "ball" and physics_frame - getattr(self, 'air_frame', -100) > 1:
             _air_drag(self, _hit_weight(self), dt)
 
         # FLOOR REST CLAMP (root fix, measured via --balltrace): grounded
@@ -4380,7 +4286,7 @@ class Beetle:
         if self.horn_type == "ball":
             ball_angular_friction = physics_params.get("BALL_ANGULAR_FRICTION", 0.98)
             self.angular_velocity *= ball_angular_friction
-        elif _new_hits_on() and (self.airborne_h or getattr(self, 'slip_timer', 0.0) > 0.0):
+        elif (self.airborne_h or getattr(self, 'slip_timer', 0.0) > 0.0):
             # new hit rule: feet that slip after a real hit (KNOCK SLIDE) or hang in the air cannot
             # stop the spin either; the normal grip ate 35% of it per step
             self.angular_velocity *= physics_params.get("NEW_TURN_SLIP", 0.99)
@@ -4434,7 +4340,7 @@ class Beetle:
             # (tipping over an edge: no spring there, so no brake either)
             if (getattr(self, 'hit_rock', False) and not _on_a_back(self)
                     and not (self._falls_tipped() and _new_edges())
-                    and not (self.vy - getattr(self, 'ground_vy', 0.0) > 0.0 and _new_hits_on())):
+                    and not (self.vy - getattr(self, 'ground_vy', 0.0) > 0.0)):
                 # The leveling spring below needs its matching brake: just enough that a hit
                 # rocks the beetle ONCE and it comes back level without swinging past it
                 # (critical damping). At 0.95 it swung to and fro like a pendulum
@@ -4607,7 +4513,7 @@ class Beetle:
         if self.horn_type != "ball":
             self.pitch += self.pitch_velocity * dt
             self.roll += self.roll_velocity * dt
-            if (abs(self.pitch) > 1.5 or abs(self.roll) > 1.5) and _new_hits_on():
+            if (abs(self.pitch) > 1.5 or abs(self.roll) > 1.5):
                 self._shortest_tilt()
 
         # Ground tilt limit: BLOCKS further outward rotation, never snaps
@@ -5933,7 +5839,6 @@ SPRAY_FAN_JITTER = 0.3  # (0.4 -> 0.3, -25% user 2026-12-19) Horizontal scatter 
 SPRAY_VERT_JITTER = 0.975  # (1.3 -> 0.975, -25% user 2026-12-19) Vertical body (spawn height + vy variance); 1.0 = old legacy amount
 SPRAY_PUSH_FORCE = 25.0  # Force applied to beetle when hit by spray
 SPRAY_KNOCKBACK_CAP = 12.0  # speed a spray shove may carry (walk clamp is 7/5; collisions use 12)
-SPRAY_CENTER_FLOOR = 1.5  # min push multiplier for bombardier hits (center hits were 1.0x, edge ~2x)
 
 # Bombardier charge system — ONE HIT, NO BANKING (2026-12-19): fire, then
 # the single charge refills over SPRAY_RECHARGE_TIME (the clock starts when
@@ -6100,7 +6005,6 @@ VENOM_BURST_PARTICLES = 20  # Particles per venom burst
 VENOM_PARTICLES_PER_FRAME = 3  # Particles spawned per frame (faster drip burst)
 VENOM_SPEED = 42.0  # Venom particle velocity (was 28 — +50% 2026-12-11; vertical aim component at spawn sites scaled to match)
 VENOM_FAN_HALF = 0.2    # Cone half-angle (rad, ≈11.5°) — the fan fills exactly this
-VENOM_FLIP_STRENGTH = 180.0  # Topple-away-from-shot torque per particle hit (÷ victim inertia)
 VENOM_FAN_JITTER = 0.15 # Residual randomness so the fan reads organic, not laser-etched
 VENOM_HIT_MULT = 1.95  # scorpion venom hit strength, ALL channels (push, lift, topple, spin, balls) — +50% then +30% user 2026-12-19
 # VENOM STAGGER WINDOW (2026-12-19, same idea as the spray's knockback
@@ -6477,71 +6381,7 @@ def apply_spray_impact(target_beetle, spray_idx, hit_x, hit_y, hit_z, spray_vx, 
         if target_beetle.vy > _vlim:
             target_beetle.vy = _vlim
 
-    if _new_hits_on():
-        _drop_hit(target_beetle, hit_x, hit_y - RENDER_Y_OFFSET, hit_z, push_dir_x, push_dir_z, is_venom, physics_params)
-    elif is_venom:
-        # === VENOM: Low push, high topple AWAY FROM THE SHOT ===
-        # Minimal horizontal push (venom destabilizes, doesn't push)
-        push_force = SPRAY_PUSH_FORCE * 0.15 * leverage_mult * VENOM_HIT_MULT
-        target_beetle.vx += push_dir_x * push_force / _hw
-        target_beetle.vz += push_dir_z * push_force / _hw
-
-        # Minimal vertical lift
-        target_beetle.vy += 0.05 * leverage_mult * VENOM_HIT_MULT / _hw
-        _stack_cap(VENOM_KNOCKBACK_CAP)
-
-        # Topple away from the shot. High hits on the body topple harder than shin hits.
-        height_mult = max(0.4, min(1.6, 1.0 + lever_y * 0.15))
-        tip_mag = VENOM_FLIP_STRENGTH * leverage_mult * height_mult * VENOM_HIT_MULT
-        _tip_away(target_beetle, push_dir_x, push_dir_z, tip_mag, physics_params.get("VENOM_TIP", 1.0))
-
-        # Moderate yaw spin for off-center hits (0.8 -> 1.2, user 2026-12-27: a bit more spin, +50%)
-        yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * leverage_mult * 1.2 * VENOM_HIT_MULT
-        target_beetle.angular_velocity += yaw_torque / target_beetle.moment_of_inertia
-
-        # STAGGER WINDOW: tilt-speed cap raised + knockback carry (see VENOM_STAGGER_TIME)
-        target_beetle.venom_stagger_timer = VENOM_STAGGER_TIME
-        _prev_vkb = getattr(target_beetle, 'knockback_cap_hit', 0.0) \
-            if getattr(target_beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
-        target_beetle.knockback_cap_hit = max(VENOM_KNOCKBACK_CAP, _prev_vkb)
-        target_beetle.knockback_timer = max(getattr(target_beetle, 'knockback_timer', 0.0),
-                                            VENOM_STAGGER_TIME)
-    else:
-        # === BOMBARDIER SPRAY: Strong push, moderate flip ===
-        # Strong horizontal push. Center-of-body hits get a FLOOR of 1.5x (user
-        # 2026-12-19: +50%, closer to edge hits; edge hits 1.5-2x+ unchanged)
-        push_force = SPRAY_PUSH_FORCE * max(SPRAY_CENTER_FLOOR, leverage_mult)
-        target_beetle.vx += push_dir_x * push_force / _hw
-        target_beetle.vz += push_dir_z * push_force / _hw
-        # KNOCKBACK WINDOW (2026-12-19): spray never opened it, so the walk
-        # speed clamp (7 fwd / 5 back) ate the push the next step — hits read
-        # as a nudge. Same carry window as collisions/bombs/mines: the speed
-        # ceiling rises to SPRAY_KNOCKBACK_CAP for the grace time (refreshed
-        # by each hitting particle) so the shove actually carries
-        _prev_skb = getattr(target_beetle, 'knockback_cap_hit', 0.0) \
-            if getattr(target_beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
-        target_beetle.knockback_cap_hit = max(SPRAY_KNOCKBACK_CAP, _prev_skb)
-        target_beetle.knockback_timer = max(getattr(target_beetle, 'knockback_timer', 0.0),
-                                            physics_params.get("KNOCKBACK_GRACE", 0.7))
-
-        # Yaw torque (horizontal spin)
-        # (0.15 -> 0.03, 2026-12-27: it lifts them, and in the air nothing stops a spin any more. Turns ~50% more than in the old game)
-        yaw_torque = (lever_x * push_dir_z - lever_z * push_dir_x) * push_force * 0.03
-        target_beetle.angular_velocity += yaw_torque / target_beetle.moment_of_inertia
-
-        # Vertical lift (based on spray's vertical velocity)
-        lift_force = max(0.0, spray_vy * 0.3) * leverage_mult
-        target_beetle.vy += (lift_force + 3.0) / _hw
-        _stack_cap(SPRAY_KNOCKBACK_CAP)
-
-        # Lifted at the spot that was hit: that side goes up
-        _st = physics_params.get("VENOM_TIP", 1.0)
-        if _st > 0.0:
-            target_beetle.pitch_velocity += lever_x * lift_force * 2.0 * _st / target_beetle.pitch_inertia
-            target_beetle.roll_velocity -= lever_z * lift_force * 2.0 * _st / target_beetle.roll_inertia
-        else:   # old: axes swapped
-            target_beetle.pitch_velocity += lever_z * lift_force * 2.0 / target_beetle.pitch_inertia
-            target_beetle.roll_velocity += lever_x * lift_force * 2.0 / target_beetle.roll_inertia
+    _drop_hit(target_beetle, hit_x, hit_y - RENDER_Y_OFFSET, hit_z, push_dir_x, push_dir_z, is_venom, physics_params)
 
     if fx_out is not None:
         # Batched path: explosion + kill happen in spray_hits_fx_batch
@@ -6741,7 +6581,7 @@ def _spray_landings(pack, slot_mask, fx_out):
         w[owner == _s] = 0.0   # never your own
         if not (w > 0.0).any():
             continue
-        if is_ball and _new_ball_on():
+        if is_ball:
             # drops bursting beside it: the same drops, weaker, flying from the spot at the ball
             for _j in np.nonzero(w > 0.0)[0].tolist():
                 n = np.array((b.x - px[_j], b.y - py[_j], b.z - pz[_j]), dtype=float)
@@ -6859,26 +6699,25 @@ def _spray_ball_and_mines_batched(pack, fx_out):
         _md2 = _mdx * _mdx + _mdy * _mdy + _mdz * _mdz
         if (((act > 0) & (_md2 < 3.24)) | ((act == 2) & (_md2 < _mine_r2))).any():  # within 1.8 (a landing burst: its reach)
             _m['chain'] = 0.0  # Detonates this substep via the chain path
-    if _new_ball_on():
-        _real, active_balls = active_balls, []
-        _gone = {int(_f[7]) for _f in fx_out}                # hit a beetle this step
-        for _ball in _real:
-            _near = np.abs(pos - np.array((_ball.x, _ball.y + RENDER_Y_OFFSET, _ball.z), dtype=np.float32)).max(axis=1) < _ball.radius + 4.0
-            for _idx in np.nonzero((act > 0) & _near)[0].tolist():
-                if _idx in _gone:
-                    continue
-                _r = pack[_idx].tolist()
-                _n = _drop_meets_ball(_ball, _r[1:4], _r[4:7])
-                if _n is None:
-                    continue
-                _gone.add(_idx)
-                _sown = (int(_r[0]) >> 8) - 1
-                if _sown >= 0:
-                    _ball.last_touch = (_sown, physics_frame)
-                _drop_on_ball(_ball, _n, _r[4:7], 1.0, _r[7] > _r[8], physics_params)
-                _spot = np.array((_ball.x, _ball.y + RENDER_Y_OFFSET, _ball.z)) - _n * _ball.radius
-                fx_out.append((float(_spot[0]), float(_spot[1]), float(_spot[2]), _r[7], _r[8], _r[9],
-                               1.5 if _r[8] > _r[7] else 1.0, float(_idx)))
+    _real, active_balls = active_balls, []
+    _gone = {int(_f[7]) for _f in fx_out}                # hit a beetle this step
+    for _ball in _real:
+        _near = np.abs(pos - np.array((_ball.x, _ball.y + RENDER_Y_OFFSET, _ball.z), dtype=np.float32)).max(axis=1) < _ball.radius + 4.0
+        for _idx in np.nonzero((act > 0) & _near)[0].tolist():
+            if _idx in _gone:
+                continue
+            _r = pack[_idx].tolist()
+            _n = _drop_meets_ball(_ball, _r[1:4], _r[4:7])
+            if _n is None:
+                continue
+            _gone.add(_idx)
+            _sown = (int(_r[0]) >> 8) - 1
+            if _sown >= 0:
+                _ball.last_touch = (_sown, physics_frame)
+            _drop_on_ball(_ball, _n, _r[4:7], 1.0, _r[7] > _r[8], physics_params)
+            _spot = np.array((_ball.x, _ball.y + RENDER_Y_OFFSET, _ball.z)) - _n * _ball.radius
+            fx_out.append((float(_spot[0]), float(_spot[1]), float(_spot[2]), _r[7], _r[8], _r[9],
+                           1.5 if _r[8] > _r[7] else 1.0, float(_idx)))
     if not active_balls:
         return
     # Eligible = live and past the grace period. (The old path read lifetime
@@ -6980,16 +6819,7 @@ spawn_wind = [[0.0, None, 1.0] for _ in range(4)]     # new hit system: [seconds
 drop_anchor = [None, None, None, None]
 # BACK LANDING (2026-12-21): a beetle dropping onto a grounded beetle's back
 # gets ONE impact (no standing on backs): fall arrested, slid + tipped off
-BACK_LAND_ON = True
-BACK_LAND_MIN_FALL = 6.0      # closing fall speed (u/s) that counts as landing on a back
 BACK_LAND_ABOVE = 3.0         # top beetle center must be this far above the bottom's
-BACK_LAND_BOUNCE = 0.0375      # share of the fall speed returned as a small upward bounce
-BACK_LAND_SLIDE = 4.0         # base sideways slide-off speed ...
-BACK_LAND_SLIDE_PER = 0.0625   # ... + this x the fall speed
-BACK_LAND_SLIDE_MAX = 8.0    # (bounce + slide -50%, then ALL forces -50% again, user 2026-12-21)
-BACK_LAND_TIP = 1.25          # tip-off spin on the top beetle (rad/s at a 20 u/s landing)
-BACK_LAND_JOLT = 0.6          # dip spin on the bottom beetle where it was landed on
-BACK_LAND_COOLDOWN = 0.3      # s: one impact per landing
 spawn_immunity[0] = 0.0  # Seconds of board break tipping immunity after spawn
 spawn_immunity[1] = 0.0
 SPAWN_IMMUNITY_DURATION = 3.0
@@ -7126,10 +6956,10 @@ def tick_blast_waves(dt):
         _w['t'] += dt
         _front = _w['radius'] * min(1.0, _w['t'] / _w['wt'])
         for _t in hazard_targets():
-            if id(_t) in _w['done'] or not _t.active or _t.is_falling or _w['new'] and _new_rule_for(_t, _w['new']):
+            if id(_t) in _w['done'] or not _t.active or _t.is_falling or _w['new']:
                 continue
             _far = math.dist((_t.x, _t.y, _t.z), (_w['x'], _w['y'], _w['z']))
-            if _far <= _front or _far <= _front + 30.0 and _new_rule_for(_t, 'mine') and _nearest_part(_t, _w['x'], _w['y'], _w['z']) <= _front:
+            if _far <= _front or _far <= _front + 30.0 and _nearest_part(_t, _w['x'], _w['y'], _w['z']) <= _front:
                 _w['done'].add(id(_t))
                 apply_radial_blast(_w['x'], _w['y'], _w['z'], _w['radius'], *_w['args'],
                                    edge_floor=_w['edge_floor'], only=_t)
@@ -7185,10 +7015,8 @@ def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove, edge_flo
         ddz = _t.z - bz
         ddy = _t.y - by
         _d = math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
-        _new = _new_rule_for(_t, 'mine')                        # (the bomb has its own way there: air_burst)
-        if _new:
-            _part = max(0.0, _nearest_part(_t, bx, by, bz) - MINE_REACH[0]) / (MINE_REACH[1] - MINE_REACH[0])
-        if _part >= 1.0 if _new else _d > radius:
+        _part = max(0.0, _nearest_part(_t, bx, by, bz) - MINE_REACH[0]) / (MINE_REACH[1] - MINE_REACH[0])
+        if _part >= 1.0:
             continue
         # edge_floor: minimum strength at the blast edge (bomb 0.3: the outer
         # ring of the visual used to do ~nothing; mines keep 0 = unchanged)
@@ -7198,36 +7026,10 @@ def apply_radial_blast(bx, by, bz, radius, push, lift, pop, tip, shove, edge_flo
             dir_x, dir_z = ddx / _dh, ddz / _dh
         else:
             dir_x, dir_z = math.cos(_t.rotation), math.sin(_t.rotation)
-        if _new:
-            falloff = 1.0 - _part * _part
-            # (above or below it: seen from the ground the bomb lies on, not from its middle, that pressed everyone down)
-            _blast_hit(_t, bx, by, bz, falloff, max(-1.0, min(1.0, (ddy + BOMB_RADIUS) / max(_d, 0.5))), push / BOMB_BLAST_PUSH, physics_params)
-            continue
-        _hw = hazard_weight(_t)
-        _push_applied = push * falloff / _hw
-        _t.vx += dir_x * _push_applied
-        _t.vz += dir_z * _push_applied
-        _vert = max(-1.0, min(1.0, ddy / max(_d, 0.5)))
-        _lift_m = 1.0 + (0.8 * _vert if _vert > 0.0 else 0.7 * _vert)
-        if _t.horn_type == "ball":
-            _t.vy += lift * falloff * _lift_m
-            if _vert < -0.3:
-                _t.vy -= 30.0 * (-_vert) * falloff
-        else:
-            _t.vy += min(lift * falloff * max(_lift_m, 0.0) / _hw, 18.0)
-            _t.pending_lift += pop * falloff * max(_lift_m, 0.0) / _hw
-            if _vert < -0.3:
-                _t.vy -= 26.0 * (-_vert) * falloff / _hw
-        if _t.horn_type != "ball":
-            tip_mag = tip * falloff
-            _tip_away(_t, dir_x, dir_z, tip_mag, physics_params.get("HAZARD_TIP", 1.0))
-            _prev_kb = getattr(_t, 'knockback_cap_hit', 0.0) \
-                if getattr(_t, 'knockback_timer', 0.0) > 0.0 else 0.0
-            _t.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _push_applied * 0.95, _prev_kb)
-            _t.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.7)
-            _t.turn_hold_time = 0.0
-            comet_shove_effects.append([_t, dir_x, dir_z, COMET_SHOVE_DURATION,
-                                        shove * falloff, 0.0])
+        falloff = 1.0 - _part * _part
+        # (above or below it: seen from the ground the bomb lies on, not from its middle, that pressed everyone down)
+        _blast_hit(_t, bx, by, bz, falloff, max(-1.0, min(1.0, (ddy + BOMB_RADIUS) / max(_d, 0.5))), push / BOMB_BLAST_PUSH, physics_params)
+        continue
 
 
 def spawn_mine():
@@ -7630,7 +7432,7 @@ def geyser_water(gi, gx, gz, foot, top, strength, dt, params):
         wet = (np.hypot(p[:, 0] - gx, p[:, 2] - gz) < GEYSER_PUSH_RADIUS) & (p[:, 1] < foot + top) & (p[:, 1] > foot + GEYSER_BOTTOM)
         return np.stack((side[:, 0], np.full(len(p), up), side[:, 1]), axis=1), wet * strength
     for t in _air_targets():
-        if not _new_rule_for(t, 'geyser') or math.hypot(t.x - gx, t.z - gz) > GEYSER_PUSH_RADIUS + 20.0 or (t.is_falling and t.y < GEYSER_SAVE_DEPTH):
+        if math.hypot(t.x - gx, t.z - gz) > GEYSER_PUSH_RADIUS + 20.0 or (t.is_falling and t.y < GEYSER_SAVE_DEPTH):
             continue
         if not _air_push(t, water, dt, params, WATER_GRIP):
             continue
@@ -7701,10 +7503,6 @@ def geyser_step(fx_frame):
         near = False
         for s in range(active_player_count):
             b = beetles[s]
-            if b.active and not _new_rule_for(b, 'geyser') and (b.x - gx) ** 2 + (b.z - gz) ** 2 < (GEYSER_PUSH_RADIUS + 30.0) ** 2 \
-                    and b.y > GEYSER_BOTTOM - 4.0:
-                near = True
-                break
         # PULSE: one-shot fling, only while the jet is shooting up
         if near and GEYSER_FLING_DELAY <= val < GEYSER_FLING_DELAY + GEYSER_FLING_WINDOW:
             geyser_column_scan(float(gx), float(gz), float(GEYSER_PUSH_RADIUS),
@@ -7713,139 +7511,10 @@ def geyser_step(fx_frame):
             for s in range(active_player_count):
                 b = beetles[s]
                 n = float(res[s, 0])   # float(): a float32 here turned the position float32 until respawn
-                if n < 1.0 or not b.active or id(b) in hit[1] or _new_rule_for(b, 'geyser'):
-                    continue
-                if b.is_falling and b.y < GEYSER_SAVE_DEPTH:
-                    continue   # past saving
-                hit[1].add(id(b))
-                f = min(1.0, n / GEYSER_FULL_CELLS)      # n = wet OUTLINE cells
-                # TIMING POWER: caught in the dense gush = full hit, later in the
-                # window = weaker, down to GEYSER_LATE_POWER (matches the jet thinning)
-                _tp = 1.0 - (1.0 - GEYSER_LATE_POWER) * min(1.0, max(0.0, (val - GEYSER_FLING_DELAY) / GEYSER_FLING_WINDOW))
-                # power folds into the weight divisor -> the up AND outward fling scale
-                hw = hazard_weight(b) / max(0.05, _tp)
-                _rescue = (b.is_falling or getattr(b, 'no_floor_below', False) or edge_lip_time[s] > 0.0)
-                if GEYSER_RESCUE and _rescue and _geyser_solid_pts is not None and len(_geyser_solid_pts):
-                    # RESCUE: full fling, tumble cancelled, AIMED at solid floor
-                    _vy0 = GEYSER_FLING_UP / hw
-                    b.vy = max(b.vy, 0.0) + _vy0
-                    b.launch_vy_cap = b.vy
-                    b.launch_vy_timer = 0.6
-                    _d2 = (_geyser_solid_pts[:, 0] - b.x) ** 2 + (_geyser_solid_pts[:, 1] - b.z) ** 2
-                    _k = int(np.argmin(_d2))
-                    _tx, _tz = float(_geyser_solid_pts[_k, 0]), float(_geyser_solid_pts[_k, 1])
-                    _dx, _dz = _tx - b.x, _tz - b.z
-                    _dl = max(1e-3, math.hypot(_dx, _dz))
-                    # flight time until back down at FLOOR height (y = 0): y + vy*t - g*t^2/2 = 0
-                    _g = max(1.0, physics_params.get("GRAVITY", 112.0))
-                    _disc = b.vy * b.vy + 2.0 * _g * float(b.y)
-                    _air = max(0.3, (b.vy + math.sqrt(max(0.0, _disc))) / _g)
-                    _vin = min(GEYSER_RESCUE_MAX_IN, (_dl + GEYSER_RESCUE_MARGIN) / _air)
-                    b.vx = _dx / _dl * _vin              # replaces the over-the-edge momentum
-                    b.vz = _dz / _dl * _vin
-                    b.pitch_velocity = 0.0               # cancel the tumble...
-                    b.roll_velocity = 0.0
-                    b.pitch_velocity += -(_dx / _dl) * GEYSER_FLING_SPIN    # ...then the clean ~45 deg tip
-                    b.roll_velocity += (_dz / _dl) * GEYSER_FLING_SPIN
-                    b.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _vin)
-                    b.knockback_timer = max(physics_params.get("KNOCKBACK_GRACE", 0.7), _air)
-                    b.on_ground = False
-                    edge_lip_time[s] = 0.0
-                    geyser_diag['rescues'] = geyser_diag.get('rescues', 0) + 1
-                    if b.is_falling:
-                        b.is_falling = False
-                        geyser_diag['saves'] += 1
-                    continue
-                # TUMBLING (2026-12-21): tipping over the edge, falling or spinning
-                # -> a stronger push back to the board (and a sliver counts)
-                _tumbling = _rescue or math.hypot(b.pitch_velocity, b.roll_velocity) > GEYSER_TUMBLE_SPIN
-                if _tumbling:
-                    f = max(f, GEYSER_TUMBLE_MIN_WET)
-                _in = GEYSER_FLING_IN * (GEYSER_TUMBLE_IN_MULT if _tumbling else 1.0)
-                # PUSH DIRECTION: away from the geyser center, toward THIS beetle
-                # (a hole geyser's far side used to throw you across / into it)
-                _rx, _rz = b.x - gx, b.z - gz
-                _rd = math.hypot(_rx, _rz)
-                _side = 1.0
-                if _tumbling or b.y < -1.0:
-                    # in the hole / tumbling: full push toward the solid floor NEAREST
-                    # THIS BEETLE (an edge geyser's outer half must not push you further out)
-                    _px, _pz = ix, iz
-                    if _geyser_solid_pts is not None and len(_geyser_solid_pts):
-                        _nd2 = (_geyser_solid_pts[:, 0] - b.x) ** 2 + (_geyser_solid_pts[:, 1] - b.z) ** 2
-                        _nk = int(np.argmin(_nd2))
-                        _nx, _nz = float(_geyser_solid_pts[_nk, 0]) - b.x, float(_geyser_solid_pts[_nk, 1]) - b.z
-                        _nl = math.hypot(_nx, _nz)
-                        if _nl > 0.5:
-                            _px, _pz = _nx / _nl, _nz / _nl
-                else:
-                    # standing / straddling at floor level: the closer your center is
-                    # to the geyser's, the less sideways (both sides cancel -> up)
-                    if _rd > 0.5:
-                        _px, _pz = _rx / _rd, _rz / _rd
-                    else:
-                        _px, _pz = ix, iz
-                    _side = min(1.0, _rd / (GEYSER_PUSH_RADIUS * 0.5))
-                # FLING: up + back toward solid floor, scaled by how wet you are
-                b.vy = max(b.vy, 0.0) + GEYSER_FLING_UP * f / hw
-                b.launch_vy_cap = b.vy                   # let the fling through the 20 outlier cap
-                b.launch_vy_timer = 0.6
-                b.vx += _px * _in * f * _side / hw
-                b.vz += _pz * _in * f * _side / hw
-                if _tumbling:
-                    geyser_diag['tumble_pushes'] = geyser_diag.get('tumble_pushes', 0) + 1
-                if _tumbling or b.y < 0.0:
-                    geyser_save_t[s] = GEYSER_SAVE_GRACE   # let the save STICK (see GEYSER_SAVE_GRACE)
-                    edge_lip_time[s] = 0.0
-                if _rescue:
-                    # RIGHTING: caught while tipping / falling -> the hit turns
-                    # you back toward upright (no 45 deg tip, no partial kick)
-                    def _wrap(_a):
-                        return (_a + math.pi) % (2.0 * math.pi) - math.pi
-                    b.pitch_velocity = -_wrap(b.pitch) * GEYSER_RIGHTING
-                    b.roll_velocity = -_wrap(b.roll) * GEYSER_RIGHTING
-                else:
-                    # TILT: the side facing the geyser lifts (~45 deg as you fly back)
-                    b.pitch_velocity += -_px * GEYSER_FLING_SPIN * f * _side * _tp
-                    b.roll_velocity += _pz * GEYSER_FLING_SPIN * f * _side * _tp
-                # partial dip (a horn / butt over the hole): that end kicks up
-                if f < GEYSER_TIP_MAX_WET and not _rescue:
-                    cxw, czw = float(res[s, 1]) / n, float(res[s, 3]) / n
-                    lx, lz = cxw - b.x, czw - b.z
-                    _ll = math.hypot(lx, lz)
-                    if _ll > 0.5:   # DIRECTION only, at the reference end-dip strength
-                        lx, lz = lx / _ll * GEYSER_TIP_REF_LEVER, lz / _ll * GEYSER_TIP_REF_LEVER
-                        b.pitch_velocity += lx * GEYSER_FLING_TIP * (1.0 - f) / max(b.pitch_inertia, 0.1)
-                        b.roll_velocity -= lz * GEYSER_FLING_TIP * (1.0 - f) / max(b.roll_inertia, 0.1)
-                _pkb = getattr(b, 'knockback_cap_hit', 0.0) if getattr(b, 'knockback_timer', 0.0) > 0.0 else 0.0
-                b.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _in * f * _side / hw, _pkb)
-                # carry window = the WHOLE flight (until back down at floor height):
-                # the 0.5s grace let the walk clamp cut the outward speed mid-air ->
-                # flung out, then dropped straight down (2026-12-21)
-                _gg = max(1.0, physics_params.get("GRAVITY", 112.0))
-                _flight = (b.vy + math.sqrt(max(0.0, b.vy * b.vy + 2.0 * _gg * float(b.y)))) / _gg
-                b.knockback_timer = max(physics_params.get("KNOCKBACK_GRACE", 0.7), _flight + 0.1)
-                b.on_ground = False
-                geyser_diag['launch_full' if f > 0.6 else 'launch_partial'] += 1
-                if b.is_falling:
-                    b.is_falling = False                 # SAVED: back to normal play
-                    edge_lip_time[s] = 0.0
-                    geyser_diag['saves'] += 1
+                continue
         # balls + bomb: center inside the column (stage launch: toward the far pad)
         for t in targets:
-            if t.horn_type != "ball" or not t.active or _new_rule_for(t, 'geyser'):
-                continue
-            if (GEYSER_FLING_DELAY <= val < GEYSER_FLING_DELAY + GEYSER_FLING_WINDOW and id(t) not in hit[1]
-                    and (t.x - gx) ** 2 + (t.z - gz) ** 2 < GEYSER_PUSH_RADIUS ** 2 and GEYSER_BOTTOM < t.y < GEYSER_HEIGHT):
-                hit[1].add(id(t))
-                geyser_diag['balls'] += 1
-                _btp = 1.0 - (1.0 - GEYSER_LATE_POWER) * min(1.0, max(0.0, (val - GEYSER_FLING_DELAY) / GEYSER_FLING_WINDOW))
-                t.vy = max(t.vy, 0.0) + GEYSER_FLING_UP * _btp
-                _brx, _brz = t.x - gx, t.z - gz
-                _brd = math.hypot(_brx, _brz)
-                _bpx, _bpz = (_brx / _brd, _brz / _brd) if _brd > GEYSER_CENTER_DEAD else (ix, iz)
-                t.vx += _bpx * GEYSER_FLING_IN * _btp
-                t.vz += _bpz * GEYSER_FLING_IN * _btp
+            continue
     if fx_rows:
         _foot_of = {(_s[0], _s[1]): _s[7] for _s in geyser_spots}
         fx_rows = [_q + (_foot_of[_q[0], _q[1]],) for _q in fx_rows]
@@ -8163,14 +7832,8 @@ def explode_bomb():
     # Visuals: core flash + a true shockwave radiating FROM the center out to
     # the blast radius (ground ring wave + rising dome, white-hot front)
     # (new rule: the round burst of air_burst instead)
-    if not _burst_shown('bomb'):
-        spawn_comet_impact(bx, by_render + 1.0, bz, 1.0)
-        spawn_spray_explosion(bx, by_render + 1.0, bz, 1.0, 0.45, 0.1, 1.0)
-        spawn_spray_explosion(bx, by_render + 4.0, bz, 1.0, 0.3, 0.05, 1.0)
     # Visual wave 20% wider than the physics radius (2026-12-16: reads right
     # with the twice-buffed blast strength)
-    if not _burst_shown('bomb'):
-        spawn_bomb_blast(bx, by_render, bz, BOMB_BLAST_RADIUS * BOMB_VISUAL_RATIO)
     # Final fuse eruption: the tip blows its last sparks far and wide at the
     # moment of detonation (urgency past 1 = extra-fast, extra-far; the one
     # rope voxel this also appends lands in a buffer that resets pre-render)
@@ -11585,43 +11248,6 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
     return contact
 
 
-@ti.kernel
-def check_collision_kernel(x1: ti.f32, z1: ti.f32, y1: ti.f32, x2: ti.f32, z2: ti.f32, y2: ti.f32, color1: ti.i32, color2: ti.i32) -> ti.i32:
-    """Fast GPU-based collision check - returns 1 if collision, 0 otherwise.
-    Single-pair fallback; the main loop uses beetle_pairs_touch."""
-    collision = 0
-
-    # Convert to grid coordinates
-    center1_x = int(x1 + simulation.n_grid / 2.0)
-    center1_z = int(z1 + simulation.n_grid / 2.0)
-    center2_x = int(x2 + simulation.n_grid / 2.0)
-    center2_z = int(z2 + simulation.n_grid / 2.0)
-
-    # Early rejection: If beetles too far apart, skip voxel scanning
-    dx = center1_x - center2_x
-    dz = center1_z - center2_z
-    dist_sq = dx * dx + dz * dz
-    too_far = 0
-    if dist_sq > 5776:  # (76 voxels)^2 = 2 * 38 voxel max reach
-        too_far = 1
-
-    # Scan only the intersection of the two beetles' reach boxes (+-38 voxels)
-    REACH = 38
-    x_min = ti.max(0, ti.max(center1_x, center2_x) - REACH)
-    x_max = ti.min(simulation.n_grid, ti.min(center1_x, center2_x) + REACH + 1)
-    z_min = ti.max(0, ti.max(center1_z, center2_z) - REACH)
-    z_max = ti.min(simulation.n_grid, ti.min(center1_z, center2_z) + REACH + 1)
-
-    for gx in range(x_min, x_max):
-        for gz in range(z_min, z_max):
-            # Skip remaining checks if collision already found OR beetles too far apart
-            if collision == 0 and too_far == 0:
-                if _column_pair_contact(gx, gz, y1, y2, color1, color2) == 1:
-                    collision = 1
-
-    return collision
-
-
 # Batched pair collision check: ONE kernel launch tests every active pair per
 # physics step. Per-pair launches cost ~0.8ms each on the CPU backend (mostly
 # launch/sync overhead, not scan work) — 6 pairs in 4P made this the top
@@ -11670,26 +11296,6 @@ def _pair_window_beetles(slot_a, slot_b, cx1, cz1, cx2, cz2):
     x1 = float(min(a[3], c[3]) + 3)  # inclusive max -> exclusive, +2 margin
     z0 = float(max(a[2], c[2]) - 2)
     z1 = float(min(a[5], c[5]) + 3)
-    return x0, max(x0, x1), z0, max(z0, z1)
-
-def _pair_window_ball(slot, ball_cx, ball_cz):
-    """XZ window for a ball-beetle pair: the old ball tile (+-12 around the
-    ball center, the proven occupancy guarantee) intersected with the
-    beetle's stamped AABB +2."""
-    bx0 = float(ball_cx - 12)
-    bx1 = float(ball_cx + 13)
-    bz0 = float(ball_cz - 12)
-    bz1 = float(ball_cz + 13)
-    b = _beetle_bounds_cache
-    if FULL_PAIR_WINDOW or b is None:
-        return bx0, bx1, bz0, bz1
-    a = b[slot]
-    if a[3] < a[0]:
-        return bx0, bx1, bz0, bz1
-    x0 = max(bx0, float(a[0] - 2))
-    x1 = min(bx1, float(a[3] + 3))
-    z0 = max(bz0, float(a[2] - 2))
-    z1 = min(bz1, float(a[5] + 3))
     return x0, max(x0, x1), z0, max(z0, z1)
 
 @ti.kernel
@@ -14417,20 +14023,7 @@ def _ball_on_bowl(ball, params):
     vn = ball.vx * nx + ball.vy * ny + ball.vz * nz
     if vn >= 0.0:
         return 0.0
-    if _new_ball_on():
-        return _ball_on_ground(ball, nx, ny, nz, params)
-    v0 = math.sqrt(2.0 * params["GRAVITY"] * params["BALL_GRAVITY_MULTIPLIER"] * max(0.001, params.get("BALL_FLOOR_MIN_DROP", 2.0)))
-    lively = max(0.0, min(1.0, (-vn - v0) / v0))       # same as the flat floor: small drops settle, real ones bounce
-    back = params["BALL_GROUND_BOUNCE"] * lively
-    # rolling drag every step, bounce grip only on a real bounce
-    keep = params.get("BOWL_BALL_ROLL", 0.99) / max(0.01, params["BALL_ROLLING_FRICTION"]) if edge is None else 1.0
-    keep = min(1.0 / 0.99, keep) * (1.0 - (1.0 - params.get("BALL_BOUNCE_GRIP", 0.899)) * lively)
-    ball.vx = (ball.vx - vn * nx) * keep - vn * back * nx
-    ball.vy = (ball.vy - vn * ny) * keep - vn * back * ny
-    ball.vz = (ball.vz - vn * nz) * keep - vn * back * nz
-    if lively > 0.0:
-        ball.on_ground = False
-    return -vn
+    return _ball_on_ground(ball, nx, ny, nz, params)
 
 
 def _down_a_goal(b):
@@ -14585,8 +14178,7 @@ def apply_bowl_slide(entity, params):
                         beetle_ball.squash_timer = BALL_SQUASH_DURATION
                         beetle_ball.squash_yaw = math.atan2(entity.z, entity.x)
                         beetle_ball.squash_horiz = True
-                        if _new_ball_on():
-                            _ball_squash(entity, (dir_x, 0.0, dir_z), outward_vel)
+                        _ball_squash(entity, (dir_x, 0.0, dir_z), outward_vel)
                 else:
                     # Dampen outward velocity (stronger dampening further out).
                     # RAMP MOMENTUM: the ball keeps most of its speed on the
@@ -15926,61 +15518,6 @@ scan_extra_rows = ti.field(ti.i32, shape=())
 
 
 @ti.func
-def _occupied_scan(world_x, world_z, beetle_color,
-                   occupied_x: ti.template(), occupied_z: ti.template(),
-                   occupied_count: ti.template()):
-    """Occupied-voxel scan body, shared by the legacy single-scan kernel and
-    the fused cluster_pair_kernel (perf_plan.md candidate #4)"""
-    center_x = int(world_x + simulation.n_grid / 2.0)
-    center_z = int(world_z + simulation.n_grid / 2.0)
-
-    # Reset count
-    occupied_count[None] = 0
-
-    # Scan area around beetle (40x40 area, height range based on render offset)
-    y_base = int(RENDER_Y_OFFSET)
-    x_min = ti.max(0, center_x - 20)
-    x_max = ti.min(simulation.n_grid, center_x + 20)
-    z_min = ti.max(0, center_z - 20)
-    z_max = ti.min(simulation.n_grid, center_z + 20)
-    y_min = ti.max(0, y_base - 5)
-    y_max = ti.min(simulation.n_grid, y_base + 30 + scan_extra_rows[None])
-
-    # Scan voxel grid on GPU
-    for i in range(x_min, x_max):
-        for k in range(z_min, z_max):
-            found_in_column = 0
-            for j in range(y_min, y_max):
-                if found_in_column == 1:
-                    break
-                vtype = simulation.voxel_type[i, j, k]
-                # Check if voxel belongs to target beetle/ball
-                if simulation.is_ball_color(beetle_color) == 1:  # Any ball
-                    if vtype == beetle_color:
-                        found_in_column = 1
-                # Any of the target player's parts except hook interiors,
-                # plus the shared stinger tip (matches the old per-color sets)
-                elif vtype == simulation.STINGER_TIP_BLACK:
-                    found_in_column = 1
-                elif simulation.beetle_owner(vtype) >= 0 and simulation.beetle_owner(vtype) == simulation.beetle_owner(beetle_color):  # hook voxels count as normal parts (hook system removed 2026-07-26)
-                    found_in_column = 1
-
-            # Add to occupied list if found (atomic increment to avoid race conditions)
-            if found_in_column == 1:
-                idx = ti.atomic_add(occupied_count[None], 1)
-                if idx < MAX_OCCUPIED_VOXELS:
-                    occupied_x[idx] = i
-                    occupied_z[idx] = k
-
-@ti.kernel
-def calculate_occupied_voxels_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32,
-                                     occupied_x: ti.template(), occupied_z: ti.template(),
-                                     occupied_count: ti.template()):
-    """Legacy single-scan wrapper (the hot path uses cluster_pair_kernel)"""
-    _occupied_scan(world_x, world_z, beetle_color, occupied_x, occupied_z, occupied_count)
-
-
-@ti.func
 def _collision_reset():
     # Reset collision data
     collision_point_x[None] = 0.0
@@ -16051,62 +15588,6 @@ def _collision_column(vx2, vz2, color1, color2):
             ti.atomic_add(collision_point_z[None], float(vz2) - simulation.n_grid / 2.0)
             ti.atomic_add(collision_point_y[None], float(vy_grid) - RENDER_Y_OFFSET)
             ti.atomic_add(collision_contact_count[None], 1)
-
-
-@ti.func
-def _collision_point_scan(color1, color2):
-    """OPTIMIZED: GPU-accelerated O(N+M) collision point calculation using spatial hash.
-    color1/color2: the pair's voxel color ids, used to attribute tip voxels
-    to a side (collision_tips_b1/b2) for the per-type TIP_FACTOR physics.
-    Body shared by the legacy kernel and cluster_pair_kernel."""
-    _collision_reset()
-
-    # PHASE 1: Mark beetle1 occupied XZ positions in spatial hash (O(N) operation)
-    # OPTIMIZATION: Direct indexing since n_grid=128 matches hash size exactly
-    for i in range(beetle1_occupied_count[None]):
-        vx1 = beetle1_occupied_x[i]
-        vz1 = beetle1_occupied_z[i]
-        collision_spatial_hash[vx1, vz1] = 1  # Mark as occupied
-
-    # PHASE 2: Check beetle2 positions against hash (O(M) operation)
-    # OPTIMIZATION: Since n_grid=128 and hash is 128x128, vx % 128 == vx (no hash collisions)
-    # This eliminates the O(N) verification loop, making this truly O(M)
-    for j in range(beetle2_occupied_count[None]):
-        vx2 = beetle2_occupied_x[j]
-        vz2 = beetle2_occupied_z[j]
-        # Direct lookup (no modulo needed since grid is exactly 128x128)
-        # Check if this XZ position overlaps with beetle1
-        if collision_spatial_hash[vx2, vz2] == 1:
-            _collision_column(vx2, vz2, color1, color2)
-
-    # PHASE 3: Clear spatial hash for next frame (O(N) operation)
-    # OPTIMIZATION: Direct indexing since n_grid=128 matches hash size exactly
-    for i in range(beetle1_occupied_count[None]):
-        vx1 = beetle1_occupied_x[i]
-        vz1 = beetle1_occupied_z[i]
-        collision_spatial_hash[vx1, vz1] = 0  # Reset
-
-    _collision_pack_out()
-
-
-@ti.kernel
-def calculate_collision_point_kernel(color1: ti.i32, color2: ti.i32):
-    """Legacy wrapper (the hot path uses cluster_pair_kernel)"""
-    _collision_point_scan(color1, color2)
-
-
-@ti.kernel
-def cluster_pair_kernel(x1: ti.f32, z1: ti.f32, c1: ti.i32,
-                        x2: ti.f32, z2: ti.f32, c2: ti.i32):
-    """Fused cluster pipeline (perf_plan.md candidate #4, 2026-07-24): both
-    occupied scans + the collision-point pass in ONE launch. The 3 separate
-    launches cost ~0.15ms of Python<->Taichi round trip EACH per colliding
-    pair per substep; the compute inside is trivial. Statements in a kernel
-    execute in order, so the scans complete before the collision-point
-    phases read their outputs — results are identical to the 3-launch path."""
-    _occupied_scan(x1, z1, c1, beetle1_occupied_x, beetle1_occupied_z, beetle1_occupied_count)
-    _occupied_scan(x2, z2, c2, beetle2_occupied_x, beetle2_occupied_z, beetle2_occupied_count)
-    _collision_point_scan(c1, c2)
 
 
 # Lever 4 (perf_bigwins_plan.md, 2026-12-16): contact-frame cluster BATCH.
@@ -16296,77 +15777,6 @@ def generate_sphere_voxels(radius):
                 if dist <= radius:
                     voxels.append((x, y, z))
     return voxels
-
-@ti.kernel
-def update_ball_physics(dt: ti.f32, gravity: ti.f32):
-    """Update ball physics with gravity, bounce, and friction (GPU kernel)"""
-    if simulation.ball_active[None] == 1:
-        # Apply gravity
-        simulation.ball_vel[None][1] -= gravity * dt
-
-        # Update position
-        simulation.ball_pos[None] += simulation.ball_vel[None] * dt
-
-        # Floor collision (bounce)
-        ball_y = simulation.ball_pos[None][1]
-        ball_radius = simulation.ball_radius[None]
-        if ball_y <= ball_radius:
-            simulation.ball_pos[None][1] = ball_radius
-            simulation.ball_vel[None][1] = -simulation.ball_vel[None][1] * BALL_BOUNCE_COEFFICIENT
-
-        # Apply friction (slow down horizontal velocity)
-        simulation.ball_vel[None][0] *= BALL_FRICTION
-        simulation.ball_vel[None][2] *= BALL_FRICTION
-
-@ti.kernel
-def check_ball_beetle_collision_kernel(beetle_x: ti.f32, beetle_y: ti.f32, beetle_z: ti.f32) -> ti.i32:
-    """Voxel-perfect ball-beetle collision detection (GPU kernel) - returns 1 if collision"""
-    collision = 0
-
-    if simulation.ball_active[None] == 1:
-        ball_x = simulation.ball_pos[None][0]
-        ball_y = simulation.ball_pos[None][1]
-        ball_z = simulation.ball_pos[None][2]
-        radius = simulation.ball_radius[None]
-
-        # Convert to grid coordinates
-        ball_grid_x = int(ball_x + simulation.n_grid / 2.0)
-        ball_grid_y = int(ball_y + RENDER_Y_OFFSET)
-        ball_grid_z = int(ball_z + simulation.n_grid / 2.0)
-
-        beetle_grid_x = int(beetle_x + simulation.n_grid / 2.0)
-        beetle_grid_y = int(beetle_y + RENDER_Y_OFFSET)
-        beetle_grid_z = int(beetle_z + simulation.n_grid / 2.0)
-
-        # Early rejection: if ball and beetle are too far apart
-        dx = ball_grid_x - beetle_grid_x
-        dy = ball_grid_y - beetle_grid_y
-        dz = ball_grid_z - beetle_grid_z
-        dist_sq = dx * dx + dy * dy + dz * dz
-
-        # Ball radius + beetle max radius (~20 voxels with horns)
-        max_dist = int(radius) + 25
-        if dist_sq < max_dist * max_dist:
-            # Check ball sphere volume for overlaps with beetle voxels
-            r_int = int(radius) + 1
-            for sphere_dx in range(-r_int, r_int + 1):
-                for sphere_dy in range(-r_int, r_int + 1):
-                    for sphere_dz in range(-r_int, r_int + 1):
-                        if collision == 0:  # Early exit if collision found
-                            sphere_dist_sq = sphere_dx*sphere_dx + sphere_dy*sphere_dy + sphere_dz*sphere_dz
-                            if sphere_dist_sq <= radius * radius:
-                                vx = ball_grid_x + sphere_dx
-                                vy = ball_grid_y + sphere_dy
-                                vz = ball_grid_z + sphere_dz
-
-                                if 0 <= vx < simulation.n_grid and 0 <= vy < simulation.n_grid and 0 <= vz < simulation.n_grid:
-                                    voxel = simulation.voxel_type[vx, vy, vz]
-                                    # Any player's beetle body/legs/tips/stripe/horn
-                                    # (hooks, venom bulbs and stinger excluded, as before)
-                                    if simulation.is_beetle_voxel(voxel) == 1 and simulation.voxel_part[voxel] <= simulation.PART_HORN_TIP:
-                                        collision = 1
-
-    return collision
 
 @ti.kernel
 def clear_ball():
@@ -16567,15 +15977,6 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
     rotation, pitch, roll = _rq, _pq, _lq
 
     restamp_ball(np.array([_bi, grid_x, grid_y, grid_z, ball.color, rotation, pitch, roll, 0.0], dtype=np.float32))
-
-def check_ball_beetle_collision(beetle_x, beetle_y, beetle_z, beetle_vx, beetle_vz):
-    """Check if ball collides with beetle using voxel-perfect detection and apply impulse"""
-    if simulation.ball_active[None] == 0:
-        return 0
-
-    # Use GPU-based voxel-perfect collision detection (like beetles do)
-    has_collision = check_ball_beetle_collision_kernel(beetle_x, beetle_y, beetle_z)
-    return has_collision
 
 def apply_ball_collision_response(beetle, multi_collision):
     """Apply collision response between ball and beetle (action-reaction)"""
@@ -16818,51 +16219,6 @@ def _stag_pincer_point(beetle, pitch_angle, yaw_angle, lx, ly, lz_signed):
     return (beetle.x + lxx * cr - yz * sr, beetle.y + lyy,
             beetle.z + lxx * sr + yz * cr)
 
-def _horn_push_radii(beetle, n):
-    """Per-segment halfwidths for the ball's analytic horn shapes — real
-    thickness where the voxels are MASSIVE blocks rather than rods
-    (push-face consistency): scorpion claw masses ~2.5, hercules jaws
-    1.8, everything else the shaft default 1.5. (A +0.5 "wider sweet
-    spot" was tried + reverted 2026-07-18 — carried balls floated off
-    the horn surface; aerial hittability comes from the Bounce Min Drop
-    gate instead.)"""
-    if beetle.horn_type == "scorpion" and n >= 2:
-        return [2.5, 2.5] + [1.5] * (n - 2)
-    if beetle.horn_type == "hercules":
-        return [1.8] * n
-    if beetle.horn_type == "atlas":
-        # ATLAS (2026-07-19): the cephalic horn is a 3x3 -> 3x2 BLADE —
-        # the thickest horn in the game — but used the 1.5 rod default, so
-        # side/tip contacts read ~a voxel shallow and the pen-scaled
-        # responses (bulldozer/carry/push-out) barely engaged while
-        # body-turning into the ball ("prongs still clipping, sometimes
-        # lifts a little instead of pushing"). Same real-thickness rule as
-        # the hercules jaws / scorpion claws above. The pronotum chords
-        # (segments 1+) are curved 2x2 horns whose straight chord sags ~a
-        # voxel off the arc mid-prong — split the difference
-        return [1.9] + [1.6] * (n - 1)
-    return [1.5] * n
-
-def _body_yaw_rate(beetle):
-    """TRUE kinematic yaw rate this substep (rad/s). Controlled turning
-    writes beetle.rotation DIRECTLY (input section) — angular_velocity is
-    only the physics-spin channel (tumbles) — so every contact-sweep term
-    reading angular_velocity saw 0 during player turns: the ball never
-    felt a body-turn sweep (2026-07-19 root cause: "yaw responds, body
-    turn doesn't"). The rotation delta captures ALL sources: input turn,
-    turn ramp, spin, arena forces. BALL CONTACTS ONLY — beetle-vs-beetle
-    deliberately keeps angular_velocity credit (the P3 controlled-turn
-    credit was reverted by user decision; do not re-add it there)."""
-    _d = beetle.rotation - getattr(beetle, 'prev_rotation', beetle.rotation)
-    while _d > math.pi:
-        _d -= 2.0 * math.pi
-    while _d < -math.pi:
-        _d += 2.0 * math.pi
-    _rate = _d / PHYSICS_TIMESTEP
-    # Spawn/teleport/correction snaps produce absurd deltas — clamp to
-    # ~3x the fastest ramped controlled turn
-    return max(-10.0, min(10.0, _rate))
-
 def _slot_of(beetle):
     """Slot index for a beetle object (color is a VOXEL ID, never compare
     to strings — see _giraffe_pivot_local)."""
@@ -17081,80 +16437,6 @@ def _leg_strut_capsules(beetle):
                          beetle.x + _fx * _cr - _z2 * _sr, beetle.y + 0.5,
                          beetle.z + _fx * _sr + _z2 * _cr, 1.2))
     return segs
-
-def _channel_sweep_velocity(beetle, rate, pivot_lx, pivot_ly, cx, cy, cz):
-    """World-space velocity at a contact point from a MOTION CHANNEL (plan
-    F2): geometry rotating at `rate` (rad/s) around a body-local pivot in
-    the body's X-Y plane — scorpion tail swing, bombardier aim tilt,
-    spider abdomen aim. One formula for every channel: a point at local
-    offset (rx, ry) from the pivot moves at rate * (-ry, +rx). The generic
-    articulation credit only differentiates horn pitch/yaw, which these
-    channels don't touch."""
-    _cr = math.cos(beetle.rotation)
-    _sr = math.sin(beetle.rotation)
-    _px = beetle.x + pivot_lx * _cr
-    _py = beetle.y + pivot_ly
-    _pz = beetle.z + pivot_lx * _sr
-    _rlx = (cx - _px) * _cr + (cz - _pz) * _sr
-    _rly = cy - _py
-    _vlx = -rate * _rly
-    _vly = rate * _rlx
-    return _vlx * _cr, _vly, _vlx * _sr
-
-def _articulating_credit_segment(beetle, segs, n_segs, seg_i, t_local, seg_dist, cx, cy, cz):
-    """(segment index, t, weight) to use for horn pitch/yaw MOTION credit
-    at a contact. The closest segment overall can be a STATIC piece parked
-    in the moving part's airspace — the atlas pronotum chords sit exactly
-    where an airborne ball meets the descending cephalic horn, and the
-    giraffe's fixed neck sits under its sweeping head — so static decoys
-    stole the strike credit and hits read dead (rhino never suffered: all
-    its segments articulate). If the contact's own segment articulates,
-    use it at full weight; otherwise use the nearest ARTICULATING segment,
-    weighted down the farther it is than the winner."""
-    if horn_segment_articulates(beetle, seg_i, n_segs):
-        return seg_i, t_local, 1.0
-    _best = -1
-    _bt = 0.0
-    _bd = 1e9
-    for _i in range(n_segs):
-        if horn_segment_articulates(beetle, _i, n_segs):
-            _c = closest_point_on_segment(cx, cy, cz, *segs[_i])
-            if _c[4] < _bd:
-                _bd = _c[4]
-                _best = _i
-                _bt = _c[3]
-    if _best < 0:
-        return -1, 0.0, 0.0
-    return _best, _bt, max(0.0, 1.0 - max(0.0, _bd - seg_dist) / 4.0)
-
-def _carry_toward(ball, svx, svz, grip, cap):
-    """Coulomb-capped carry friction: converge the ball's horizontal
-    velocity toward the surface's, but limit the transferred delta-v per
-    substep. Unlimited proportional drag = infinite friction — a fast horn
-    STRIKE entrained the ball into the sweep ("caught on the horn")
-    instead of releasing it. With the cap, slow relative motion converges
-    fully (carrying), fast relative motion gets only a friction-sized
-    nudge while the normal impulse sends the ball away (striking)."""
-    _dvx = (svx - ball.vx) * grip
-    _dvz = (svz - ball.vz) * grip
-    _m = math.sqrt(_dvx * _dvx + _dvz * _dvz)
-    if _m > cap:
-        _s = cap / _m
-        _dvx *= _s
-        _dvz *= _s
-    ball.vx += _dvx
-    ball.vz += _dvz
-
-def _tail_sweep_velocity(beetle, cx, cy, cz):
-    """Scorpion tail channel: swing around the rear pivot (a 50 deg/s
-    V-strike carries real momentum — the tail smash). Zero for
-    non-scorpions and still tails."""
-    _tv = getattr(beetle, 'tail_vel', 0.0)
-    if beetle.horn_type != "scorpion" or abs(_tv) <= 0.02:
-        return 0.0, 0.0, 0.0
-    _bl, _bb = _slot_body_dims(_slot_of(beetle))
-    return _channel_sweep_velocity(beetle, _tv, -float(_bl) + 1.0, float(_bb),
-                                   cx, cy, cz)
 
 def _giraffe_pivot_local(beetle):
     """Beetle-local (x, y) of the giraffe neck/head pivot from the beetle's
@@ -17413,264 +16695,6 @@ def _horn_collision_segments_impl(beetle, pitch=None, yaw=None):
         tx, ty, tz = calculate_horn_tip_position_with_both(beetle, _p, _y)
     return [(bx, by, bz, tx, ty, tz)]
 
-def horn_segment_param(beetle, seg_index, t_local, n_segs):
-    """Map a segment-local 0..1 param to the horn's global base->tip space.
-    Giraffe segments CHAIN (neck then head): global = (i+t)/n. Scorpion is
-    MIXED: segment 0 is the claw arm (full 0..1 alone) and segments 1-2 are
-    the CHAINED tail polyline (pivot->bulb->tip) — without chaining, a
-    contact at the bulb end of segment 1 read as param ~1.0 = "tip", so the
-    mid-tail fell into the tip-skip gates and clipped. Every other
-    multi-segment type is PARALLEL ARMS sharing one base — each arm spans
-    the full 0..1 by itself (a pincer-tip contact IS a tip contact)."""
-    if beetle.horn_type == "giraffe" and n_segs > 1:
-        return (seg_index + t_local) / n_segs
-    if beetle.horn_type == "rhino" and seg_index == 0 and physics_params.get("REAL_SHAPES", 2.0) >= 1.5:
-        # the shaft line ends at the FORK, not at the tip
-        _ln = _drawn_shape(beetle)[1]
-        return t_local * (_ln[0][1][0] - _ln[0][0][0]) / max(1.0, _ln[1][1][0] - _ln[1][0][0])
-    if beetle.horn_type == "scorpion" and n_segs == 4 and seg_index >= 2:
-        # Segments 0-1 are the claw arms (full 0..1 each); 2-3 chain as
-        # the tail polyline (pivot->bulb->tip)
-        return (seg_index - 2 + t_local) / 2.0
-    return t_local
-
-def horn_segment_articulates(beetle, seg_index, n_segs):
-    """Whether this segment moves with horn pitch/yaw input.
-    Giraffe: only the head (last) segment sweeps — the neck is fixed.
-    Atlas: only the cephalic horn (segment 0) — pronotum horns are body.
-    Scorpion: only the claw chord (segment 0) — the tail follows
-    tail_rotation_angle, not horn pitch/yaw, so its pitch/yaw-predicted
-    skeleton is identical to the current one (credit would always be 0;
-    returning False skips the wasted predicted-skeleton rebuild).
-    All other types: every arm articulates."""
-    if beetle.horn_type == "giraffe":
-        return seg_index == n_segs - 1
-    if beetle.horn_type == "atlas":
-        return seg_index == 0
-    if beetle.horn_type == "scorpion":
-        return seg_index <= 1  # both claw arms pivot with horn pitch/yaw
-    if beetle.horn_type == "spider":
-        return False  # prosoma is body-fixed; abdomen rides spider_aim (own channel)
-    return True
-
-def _body_spine_capsule(beetle):
-    """World-space body SPINE capsule (x0,y0,z0,x1,y1,z1,radius) — the same
-    spine the ball's analytic layer builds inside _ball_surface_contact,
-    duplicated spine-only for beetle-PAIR body separation (refactoring the
-    ball path risks its tuned feel). Per-type ramp offsets included; aim
-    channels (spider abdomen swing, bombardier body tilt) and per-type
-    extras (bombardier head block) deliberately skipped — body-vs-body
-    needs the dominant trunk shape only, and under-covering is the safe
-    direction (voxel impulse owns surface contact). Axis = offset +
-    half-height (abnormal_body_collision_plan.md gotcha #3)."""
-    global _COLOR_TO_SLOT
-    if _COLOR_TO_SLOT is None:
-        _COLOR_TO_SLOT = {simulation.BEETLE_BLUE: 0, simulation.BEETLE_RED: 1,
-                          simulation.BEETLE_P3: 2, simulation.BEETLE_P4: 3}
-    _bl, _bb = _slot_body_dims(_COLOR_TO_SLOT.get(beetle.color, 0))
-    _r = float(_bb) * 0.5
-    _rear_up = 0.0
-    _front_up = 0.0
-    if beetle.horn_type == "scorpion":
-        _rear_up = 4.0
-    elif beetle.horn_type == "bombardier":
-        _front_up = 4.0
-    elif beetle.horn_type == "giraffe":
-        _front_up = 2.0
-    _cr = math.cos(beetle.rotation)
-    _sr = math.sin(beetle.rotation)
-    _rx = -(float(_bl) - 1.0)
-    return (beetle.x + _rx * _cr, beetle.y + _rear_up + float(_bb) * 0.5,
-            beetle.z + _rx * _sr,
-            beetle.x + 3.0 * _cr, beetle.y + _front_up + float(_bb) * 0.5,
-            beetle.z + 3.0 * _sr, _r)
-
-def _ball_surface_contact(ball, beetle):
-    """Deepest analytic contact of the ball with a beetle's collision
-    shapes (horn/tail segments plus a simple body capsule): returns
-    (penetration_voxels, nx, ny, nz) — penetration can be negative (no
-    contact), and the normal is the unit radial from the closest point on
-    that shape to the ball center, i.e. the TRUE surface direction
-    (vertical-up fallback on degeneracy). Drives the ball's separation
-    taper and its collision normal. The voxel grid CANNOT provide either:
-    overlapping entities overwrite each other's cells (one cell = one
-    type), and the contact cluster's spatial hash is XZ-only, so neither
-    can tell a ball resting ON a surface from one buried in it."""
-    global _COLOR_TO_SLOT
-    if _COLOR_TO_SLOT is None:
-        _COLOR_TO_SLOT = {simulation.BEETLE_BLUE: 0, simulation.BEETLE_RED: 1,
-                          simulation.BEETLE_P3: 2, simulation.BEETLE_P4: 3}
-    _bl, _bb = _slot_body_dims(_COLOR_TO_SLOT.get(beetle.color, 0))
-    _r = float(_bb) * 0.5            # body capsule radius (half body height)
-    # SLANTED BACKS: some bodies are generated with a baked-in ramp
-    # (scorpion rear +4, bombardier front +4, giraffe front +2) — the
-    # capsule axis follows it so depth reads match the real surface
-    _rear_up = 0.0
-    _front_up = 0.0
-    if beetle.horn_type == "scorpion":
-        _rear_up = 4.0
-    elif beetle.horn_type == "bombardier":
-        _front_up = 4.0
-    elif beetle.horn_type == "giraffe":
-        _front_up = 2.0
-    _cr = math.cos(beetle.rotation)
-    _sr = math.sin(beetle.rotation)
-    # Local (front_x, front_y, rear_x, rear_y, radius)-style endpoint list:
-    # body spine capsule first, extra shapes per type below.
-    # The ramp offsets SHIFT the whole body column (voxels span
-    # offset..offset+height), so the spine axis = offset + half-height —
-    # NOT (height+offset)/2, which sat the ramped end ~2 voxels low and
-    # gave the bombardier an analytic belly hanging below the real one
-    _pts = [(-(float(_bl) - 1.0), _rear_up + float(_bb) * 0.5, 0.0,
-             3.0, _front_up + float(_bb) * 0.5, 0.0, _r)]
-    if beetle.horn_type == "spider":
-        # ABDOMEN AIM: silk aiming rotates the abdomen (voxels with dx < 3)
-        # around the pedicel pivot (3, 0) by up to ~30 deg — the fat rear
-        # swings ~7 voxels at the tip, previously invisible to the analytic
-        # layer. Rotate the capsule's REAR endpoint identically (the front
-        # endpoint sits at the pivot x and stays)
-        _sad = spider_aim[_slot_of(beetle)] * SPIDER_AIM_MAX
-        if abs(_sad) > 0.001:
-            _pp = _pts[0]
-            _rx0 = _pp[0] - 3.0
-            _ca0 = math.cos(_sad)
-            _sa0 = math.sin(_sad)
-            _pts[0] = (3.0 + _rx0 * _ca0 - _pp[1] * _sa0, _rx0 * _sa0 + _pp[1] * _ca0,
-                       _pp[2], _pp[3], _pp[4], _pp[5], _pp[6])
-    if beetle.horn_type == "bombardier":
-        # HEAD BLOCK: the bombardier's big elevated head (generation: dx 2..7,
-        # y 5..5+front_body_height+1, front height FIXED at 4 → y 5..10, does
-        # NOT scale with the back-body-height slider). Its mandible chord in
-        # horn_collision_segments runs along the head's BOTTOM edge (y=5), so
-        # a ball on the head top read NEGATIVE depth — it clipped in and sat
-        # there with no push-out and a center-normal fallback. Axis at the
-        # head's center height, radius = half its height
-        _pts.append((2.0, 7.5, 0.0, 6.0, 7.5, 0.0, 2.5))
-        # HEAD-TOP BAR: one transverse capsule across the head top at the
-        # antenna line (z -6..+6 at x~7) covering BOTH antennae and the
-        # head-top strip between them — two separate antenna capsules made
-        # a three-way seam with the head capsule that flickered the blend
-        _pts.append((7.0, 7.5, -6.0, 7.0, 7.5, 6.0, 1.4))
-        # AIM TILT: aiming the spray rotates the WHOLE stamped body around
-        # the rear pivot (placement kernel spray_aim_pitch, same pivot and
-        # formula). Rotate the analytic shapes identically — otherwise
-        # lowering the lifted front presses the real belly/head onto the
-        # ball while the math still thinks the front is up, so the ball
-        # clipped into the legs with no push-out
-        _aim = spray_aim[_COLOR_TO_SLOT.get(beetle.color, 0)] * SPRAY_AIM_MAX
-        if abs(_aim) > 0.001:
-            _pvx = -float(_bl)
-            _ca = math.cos(_aim)
-            _sa = math.sin(_aim)
-            _rp = []
-            for _ax, _ay, _az, _bx2, _by2, _bz2, _pr in _pts:
-                _rxa = _ax - _pvx
-                _rxb = _bx2 - _pvx
-                _rp.append((_pvx + _rxa * _ca - _ay * _sa, _rxa * _sa + _ay * _ca, _az,
-                            _pvx + _rxb * _ca - _by2 * _sa, _rxb * _sa + _by2 * _ca, _bz2, _pr))
-            _pts = _rp
-    segs = []
-    for _ax, _ay, _az, _bx2, _by2, _bz2, _pr in _pts:
-        segs.append((beetle.x + _ax * _cr - _az * _sr, beetle.y + _ay,
-                     beetle.z + _ax * _sr + _az * _cr,
-                     beetle.x + _bx2 * _cr - _bz2 * _sr, beetle.y + _by2,
-                     beetle.z + _bx2 * _sr + _bz2 * _cr, _pr))
-    # Leg struts for raised-stance types (generated from the leg
-    # constants; legs stay planted, so no aim rotation)
-    segs.extend(_leg_strut_capsules(beetle))
-    _n_base = len(segs)  # shapes before the horn segments (no articulation)
-    _hsegs = horn_collision_segments(beetle)
-    _n_horn = len(_hsegs)
-    _hradii = _horn_push_radii(beetle, _n_horn)
-    for _hi, _s in enumerate(_hsegs):
-        segs.append(_s + (_hradii[_hi],))
-    best_pen = -1e9
-    _cands = []
-    # MULTI-CONTACT manifold: every shape with REAL penetration, carrying
-    # its own contact point and its own articulation velocity — secondary
-    # contacts (beyond the deepest) resolve independently in the caller.
-    # This is what makes concave regions (stag cradle, hercules jaw gap)
-    # work without special cases: both walls act at once, and closing
-    # walls carry their own motion into their own contacts
-    _contacts = []
-    _pred = None
-    _hvel = (abs(beetle.horn_pitch_velocity) > 0.02
-             or abs(beetle.horn_yaw_velocity) > 0.02)
-    for _i, (ax, ay, az, bx, by, bz, seg_r) in enumerate(segs):
-        _cx, _cyy, _cz, _t, _d = closest_point_on_segment(ball.x, ball.y, ball.z,
-                                                          ax, ay, az, bx, by, bz)
-        _pen = (ball.radius + seg_r) - _d
-        if _pen > best_pen:
-            best_pen = _pen
-        _cands.append((_pen, ball.x - _cx, ball.y - _cyy, ball.z - _cz))
-        if _pen > -0.75:
-            # ENGAGEMENT ZONE: shapes enter the manifold slightly BEFORE
-            # touching. The rest logic parks a carried ball at pen ~= 0, so
-            # penetration-gated contacts flickered in/out at the cradle
-            # walls - stick-slip carry, and body-charge momentum barely
-            # transferred (stag vs rhino). Velocity transfer ramps across
-            # the band; positional push still needs true penetration
-            _avx = 0.0
-            _avz = 0.0
-            if _i >= _n_base and _hvel:
-                _hi2 = _i - _n_base
-                if horn_segment_articulates(beetle, _hi2, _n_horn):
-                    if _pred is None:
-                        _pred = horn_collision_segments(
-                            beetle,
-                            beetle.horn_pitch + beetle.horn_pitch_velocity * PHYSICS_TIMESTEP,
-                            beetle.horn_yaw + beetle.horn_yaw_velocity * PHYSICS_TIMESTEP)
-                    if _hi2 < len(_pred):
-                        _avx = _t * (_pred[_hi2][3] - _hsegs[_hi2][3]) / PHYSICS_TIMESTEP
-                        _avz = _t * (_pred[_hi2][5] - _hsegs[_hi2][5]) / PHYSICS_TIMESTEP
-            _contacts.append((_pen, ball.x - _cx, ball.y - _cyy, ball.z - _cz, _cx, _cz, _avx, _avz,
-                              1 if _i >= _n_base else 0, _t))  # MB-PERF hybrid: horn-arm flag + param (tip derivation)
-    # SEAM BLENDING: average the radials of every shape within 1 voxel of
-    # the deepest, weighted by how close each is to the max. Winner-takes-
-    # all flipped the normal per substep wherever two shapes trade the
-    # "deepest" title (head/antenna, belly/leg-strut, body/claw junctions)
-    # -> direction flicker = stick pockets and jitter
-    _cut = best_pen - 1.0
-    best_dx = 0.0
-    best_dy = 0.0
-    best_dz = 0.0
-    for _pen, _rdx, _rdy, _rdz in _cands:
-        if _pen > _cut:
-            _rl = math.sqrt(_rdx*_rdx + _rdy*_rdy + _rdz*_rdz)
-            if _rl > 0.05:
-                _w = (_pen - _cut) / _rl
-                best_dx += _rdx * _w
-                best_dy += _rdy * _w
-                best_dz += _rdz * _w
-    # SQUEEZE EJECTION: a grounded ball with the shape pressing from ABOVE
-    # gets a downward radial — pushing along it only drives the ball into
-    # the floor, which pins it there (belly-slamming the bombardier onto
-    # the ball left it clipped among the legs). Resolve horizontally
-    # instead: out from under the axis, or LATERALLY (the short way out,
-    # past the legs) when dead-centered under the spine
-    if best_pen > 0.0 and best_dy < 0.0 and getattr(ball, 'on_ground', False):
-        _h = math.sqrt(best_dx*best_dx + best_dz*best_dz)
-        if _h > 0.3:
-            return best_pen, best_dx / _h, 0.0, best_dz / _h, _contacts
-        _lz = -(ball.x - beetle.x) * _sr + (ball.z - beetle.z) * _cr
-        _side = 1.0 if _lz >= 0.0 else -1.0
-        return best_pen, -_sr * _side, 0.0, _cr * _side, _contacts
-    _dl = math.sqrt(best_dx*best_dx + best_dy*best_dy + best_dz*best_dz)
-    if _dl < 0.05:
-        return best_pen, 0.0, 1.0, 0.0, _contacts
-    return best_pen, best_dx / _dl, best_dy / _dl, best_dz / _dl, _contacts
-
-def _closest_on_horn_segments(segments, px, py, pz):
-    """Closest point to (px,py,pz) across a horn's segment list.
-    Returns (cx, cy, cz, seg_index, t_in_segment, dist)."""
-    best = None
-    for _i in range(len(segments)):
-        ax, ay, az, bx, by, bz = segments[_i]
-        cx, cy, cz, t, d = closest_point_on_segment(px, py, pz, ax, ay, az, bx, by, bz)
-        if best is None or d < best[5]:
-            best = (cx, cy, cz, _i, t, d)
-    return best
-
 def calculate_horn_shaft_base_position(beetle):
     """Calculate world position of horn shaft base (attachment point) for cylinder collision"""
     # Shaft base in local coordinates - where horn attaches to body
@@ -17828,33 +16852,6 @@ def point_to_line_segment_distance(px, py, pz, ax, ay, az, bx, by, bz):
     return math.sqrt(dx*dx + dy*dy + dz*dz)
 
 
-def closest_point_on_segment(px, py, pz, ax, ay, az, bx, by, bz):
-    """Closest point on segment AB to point P.
-
-    Returns (cx, cy, cz, t, dist) where t is the clamped parameter along AB.
-    """
-    abx = bx - ax
-    aby = by - ay
-    abz = bz - az
-    ab_len_sq = abx*abx + aby*aby + abz*abz
-    if ab_len_sq < 0.001:
-        dx = px - ax
-        dy = py - ay
-        dz = pz - az
-        return ax, ay, az, 0.0, math.sqrt(dx*dx + dy*dy + dz*dz)
-
-    t = ((px - ax)*abx + (py - ay)*aby + (pz - az)*abz) / ab_len_sq
-    t = max(0.0, min(1.0, t))
-
-    cx = ax + t * abx
-    cy = ay + t * aby
-    cz = az + t * abz
-    dx = px - cx
-    dy = py - cy
-    dz = pz - cz
-    return cx, cy, cz, t, math.sqrt(dx*dx + dy*dy + dz*dz)
-
-
 # HORN CROSSING DETECTOR state (horn_tunneling_plan.md T1): previous-step
 # side-sign per (slot1, slot2, arm1, arm2). Entries carry the physics_frame
 # they were computed on — a flip only counts against the IMMEDIATELY previous
@@ -17862,12 +16859,9 @@ def closest_point_on_segment(px, py, pz, ax, ay, az, bx, by, bz):
 horn_cross_sign_prev = {}
 horn_cross_prev_segs = {}  # (slot1, slot2) -> (physics_frame, segs1, segs2) of the last detector step
 stamp_pose = [None] * 4    # per slot: pose the beetle was last DRAWN (stamped) at
-horn_cross_fire_frame = {}  # (slot1, slot2) -> physics_frame of last fire (refire cooldown)
 # BALL CROSSING DETECTOR state (tunneling fix D, 2026-07-18): same pattern
 # for horn-vs-BALL — previous-step side-sign of the ball center against each
 # horn segment's vertical plane, per (owner slot, ball index, segment).
-ball_cross_sign_prev = {}
-ball_cross_fire_frame = {}  # (owner slot, ball index) -> last fire frame
 _CROSSING_TYPES = ("rhino", "stag", "hercules", "atlas",
                    "spider", "bombardier", "scorpion", "giraffe")
 
@@ -19799,40 +18793,6 @@ def spawn_spin_dust_puff(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
             _life_trim = 1.0 - (speed_mult - 1.0) * 0.25
             simulation.debris_lifetime[idx] = (1.0 + ti.random() * 0.1) * _life_trim
 
-@ti.kernel
-def spawn_downwash_dust(pos_x: ti.f32, pos_z: ti.f32, strength: ti.f32):
-    """Spawn continuous dust stream at beetle's ground projection during descent.
-    Strength 0-1 scales radius and speed (lazy when high, energetic near ground)."""
-    color_r = 0.50
-    color_g = 0.44
-    color_b = 0.38
-    floor_y = 33.5  # RENDER_Y_OFFSET + 0.5 (arena surface)
-    max_radius = 6.8 + strength * 20.4  # Grows as beetle descends (3.4x original)
-    base_speed = 3.4 + strength * 13.6  # Faster near ground (3.4x original)
-
-    for i in range(27):  # DOWNWASH_DUST_COUNT
-        idx = ti.atomic_add(simulation.num_debris[None], 1)
-        if idx < simulation.MAX_DEBRIS:
-            simulation.debris_active[idx] = 1
-            ti.atomic_add(simulation.debris_active_count[None], 1)
-            # Random angle and radius (fills area, not a discrete ring)
-            angle = ti.random() * 2.0 * 3.14159
-            radius = 3.4 + ti.random() * (max_radius - 3.4)
-            spawn_x = pos_x + ti.cos(angle) * radius
-            spawn_z = pos_z + ti.sin(angle) * radius
-            simulation.debris_pos[idx] = ti.math.vec3(spawn_x, floor_y, spawn_z)
-            # Outward radial velocity + slight upward puff
-            particle_speed = base_speed * (0.7 + ti.random() * 0.6)
-            vx = ti.cos(angle) * particle_speed
-            vz = ti.sin(angle) * particle_speed
-            vy = particle_speed * 0.3 * (0.6 + ti.random() * 0.8)
-            simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
-            # Brownish-gray with slight variation
-            color_var = 0.85 + ti.random() * 0.3
-            simulation.debris_material[idx] = ti.math.vec3(
-                color_r * color_var, color_g * color_var, color_b * color_var)
-            simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.3
-
 @ti.func
 def _dust_floor(x, z, floor_y):
     """Height (drawn) of the floor at a spot, floor_y where the board is flat or ends."""
@@ -19892,35 +18852,6 @@ def stir_rotor_dust(mode: ti.i32, cx: ti.f32, cz: ti.f32, floor_y: ti.f32, middl
             if now < 0.5:
                 simulation.debris_radius[idx] = ti.max(0.011, simulation.debris_radius[idx] * ti.max(0.0, now - dt) / ti.max(1e-4, ti.min(was, 0.5)))
 
-
-@ti.kernel
-def spawn_downwash_landing_burst(pos_x: ti.f32, pos_z: ti.f32):
-    """Satisfying dust burst on beetle landing impact."""
-    color_r = 0.50
-    color_g = 0.44
-    color_b = 0.38
-    floor_y = 33.5  # RENDER_Y_OFFSET + 0.5
-
-    for i in range(200):  # DOWNWASH_LANDING_DUST_COUNT
-        idx = ti.atomic_add(simulation.num_debris[None], 1)
-        if idx < simulation.MAX_DEBRIS:
-            simulation.debris_active[idx] = 1
-            ti.atomic_add(simulation.debris_active_count[None], 1)
-            angle = ti.random() * 2.0 * 3.14159
-            radius = ti.random() * 12.0
-            spawn_x = pos_x + ti.cos(angle) * radius
-            spawn_z = pos_z + ti.sin(angle) * radius
-            simulation.debris_pos[idx] = ti.math.vec3(spawn_x, floor_y, spawn_z)
-            # Explosive outward + strong upward kick
-            particle_speed = 32.0 + ti.random() * 20.0
-            vx = ti.cos(angle) * particle_speed
-            vz = ti.sin(angle) * particle_speed
-            vy = particle_speed * 0.6 * (0.7 + ti.random() * 0.6)
-            simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
-            color_var = 0.85 + ti.random() * 0.3
-            simulation.debris_material[idx] = ti.math.vec3(
-                color_r * color_var, color_g * color_var, color_b * color_var)
-            simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.3
 
 @ti.kernel
 def spawn_tornado_dust(pos_x: ti.f32, pos_z: ti.f32, time_val: ti.f32, foot: ti.f32):
@@ -22244,41 +21175,6 @@ def render_ufo_beam(beam_x: ti.f32, ufo_y: ti.f32, beam_z: ti.f32, ground: ti.f3
 # UFO beam collision result fields
 ufo_beam_hit = ti.field(ti.i32, shape=4)  # Per player slot
 
-@ti.kernel
-def check_ufo_beam_collision(target_x: ti.f32, target_z: ti.f32, beam_bottom_y: ti.f32):
-    """Check beam voxels against beetle body parts (3x3x3 neighborhood).
-    beam_bottom_y = how far above floor the beam head has descended (0 = floor level).
-    Sets ufo_beam_hit[slot] = 1 if any beetle body part found near beam."""
-    for s in range(4):
-        ufo_beam_hit[s] = 0
-    beam_radius = 2
-    cx = int(target_x + simulation.n_grid / 2.0)
-    cz = int(target_z + simulation.n_grid / 2.0)
-    base_y = int(RENDER_Y_OFFSET)
-    start_y = int(beam_bottom_y)  # Beam exists from this height upward
-    # Check from beam head up to 20 voxels (beetle height range)
-    for dy in range(start_y, ti.min(start_y + 20, 40)):
-        gy = base_y + dy
-        if 0 <= gy < simulation.n_grid:
-            for dx in range(-beam_radius, beam_radius + 1):
-                for dz in range(-beam_radius, beam_radius + 1):
-                    gx = cx + dx
-                    gz = cz + dz
-                    if 0 <= gx < simulation.n_grid and 0 <= gz < simulation.n_grid:
-                        # Check 3x3x3 neighborhood
-                        for nx in range(-1, 2):
-                            for ny in range(-1, 2):
-                                for nz in range(-1, 2):
-                                    check_x = gx + nx
-                                    check_y = gy + ny
-                                    check_z = gz + nz
-                                    if 0 <= check_x < simulation.n_grid and 0 <= check_y < simulation.n_grid and 0 <= check_z < simulation.n_grid:
-                                        vtype = simulation.voxel_type[check_x, check_y, check_z]
-                                        # Any player's beetle part (all parts)
-                                        owner = simulation.beetle_owner(vtype)
-                                        if owner >= 0:
-                                            ufo_beam_hit[owner] = 1
-
 # Comet collision result fields (hit flags + exact hit position like spray system)
 comet_hit = ti.field(ti.i32, shape=4)                     # Per player slot
 comet_hit_pos = ti.Vector.field(3, dtype=ti.f32, shape=4)  # Per player slot
@@ -22952,159 +21848,6 @@ def stir_smoke(cx: ti.f32, cz: ti.f32, cy: ti.f32, grow: ti.f32, spin: ti.f32):
             p = (simulation.debris_pos[idx] - c) * grow
             simulation.debris_pos[idx] = c + ti.math.vec3(p.x * ti.cos(spin) - p.z * ti.sin(spin), p.y, p.x * ti.sin(spin) + p.z * ti.cos(spin))
 
-
-@ti.kernel
-def spawn_comet_smoke(cx: ti.f32, cy: ti.f32, cz: ti.f32, blast_r: ti.f32):
-    """A bit of smoke for a comet impact: the bomb/mine smoke puffs (dark,
-    not glow-flagged -> the renderer's grey-fade dissolves them), scaled to
-    blast_r exactly like spawn_bomb_blast scales a mine's, fewer of them and
-    straight outward (no spiral: that vortex axis is the last bomb's)."""
-    fx_s = blast_r / 38.4
-    for i in range(COMET_SMOKE_PUFFS):
-        idx = ti.atomic_add(simulation.num_debris[None], 1)
-        if idx < simulation.MAX_DEBRIS:
-            simulation.debris_active[idx] = 1
-            ti.atomic_add(simulation.debris_active_count[None], 1)
-            ang = ti.cast(i, ti.f32) * 0.3833 * 6.2832 + ti.random() * 0.3
-            _sr = (3.0 + ti.random() * 9.0) * fx_s
-            simulation.debris_pos[idx] = ti.math.vec3(cx + ti.cos(ang) * _sr,
-                                                      cy + 1.0 + ti.random() * 2.5 * fx_s,
-                                                      cz + ti.sin(ang) * _sr)
-            _drift = (24.0 + ti.random() * 18.0) * fx_s
-            simulation.debris_vel[idx] = ti.math.vec3(ti.cos(ang) * _drift,
-                                                      (4.0 + ti.random() * 5.0) * fx_s,
-                                                      ti.sin(ang) * _drift)
-            _g = 0.16 + ti.random() * 0.1
-            simulation.debris_material[idx] = ti.math.vec3(_g, _g, _g * 1.05)
-            simulation.debris_glow[idx] = 0
-            simulation.debris_vortex[idx] = 3
-            simulation.debris_radius[idx] = 0.3 + ti.random() * 0.15
-            simulation.debris_lifetime[idx] = 0.6 + ti.random() * 0.5
-
-
-@ti.kernel
-def spawn_comet_impact(x: ti.f32, y: ti.f32, z: ti.f32, scale: ti.f32):
-    """Massive explosion on comet impact — big ring + fast sparks + upward column.
-    scale widens the horizontal spread (comets 1.2 = COMET_VISUAL_SCALE; the
-    bomb's core flash 1.0)."""
-    floor_y = y
-    # Expanding ring burst — 30 particles, wider radius, faster
-    ring_radius = 8.0 * scale
-    for i in range(30):
-        idx = ti.atomic_add(simulation.num_debris[None], 1)
-        if idx < simulation.MAX_DEBRIS:
-            simulation.debris_active[idx] = 1
-            ti.atomic_add(simulation.debris_active_count[None], 1)
-            angle = float(i) / 30.0 * 6.2832
-            r = ring_radius * (0.6 + 0.6 * ti.random())
-            simulation.debris_pos[idx] = ti.math.vec3(
-                x + ti.cos(angle) * r * 0.3,
-                floor_y + ti.random() * 1.5,
-                z + ti.sin(angle) * r * 0.3)
-            out_speed = (8.0 + ti.random() * 6.0) * scale
-            simulation.debris_vel[idx] = ti.math.vec3(
-                ti.cos(angle) * out_speed + (ti.random() - 0.5) * 4.0 * scale,
-                4.0 + ti.random() * 8.0,
-                ti.sin(angle) * out_speed + (ti.random() - 0.5) * 4.0 * scale)
-            cr = 1.0
-            cg = 0.4 + ti.random() * 0.5
-            cb = 0.05 + ti.random() * 0.1
-            simulation.debris_material[idx] = ti.math.vec3(cr, cg, cb)
-            simulation.debris_lifetime[idx] = 0.4 + ti.random() * 0.4
-    # High-speed sparks — 20 fast particles shooting out
-    for i in range(20):
-        idx = ti.atomic_add(simulation.num_debris[None], 1)
-        if idx < simulation.MAX_DEBRIS:
-            simulation.debris_active[idx] = 1
-            ti.atomic_add(simulation.debris_active_count[None], 1)
-            angle = ti.random() * 6.2832
-            speed = (15.0 + ti.random() * 30.0) * scale
-            simulation.debris_pos[idx] = ti.math.vec3(
-                x + (ti.random() - 0.5) * 2.0,
-                floor_y + ti.random() * 1.0,
-                z + (ti.random() - 0.5) * 2.0)
-            simulation.debris_vel[idx] = ti.math.vec3(
-                ti.cos(angle) * speed,
-                10.0 + ti.random() * 20.0,
-                ti.sin(angle) * speed)
-            cr = 1.0
-            cg = 0.8 + ti.random() * 0.2
-            cb = 0.3 + ti.random() * 0.5
-            simulation.debris_material[idx] = ti.math.vec3(cr, cg, cb)
-            simulation.debris_lifetime[idx] = 0.2 + ti.random() * 0.2
-    # Upward fireball column — 15 particles shooting straight up
-    for i in range(15):
-        idx = ti.atomic_add(simulation.num_debris[None], 1)
-        if idx < simulation.MAX_DEBRIS:
-            simulation.debris_active[idx] = 1
-            ti.atomic_add(simulation.debris_active_count[None], 1)
-            simulation.debris_pos[idx] = ti.math.vec3(
-                x + (ti.random() - 0.5) * 3.0,
-                floor_y + ti.random() * 2.0,
-                z + (ti.random() - 0.5) * 3.0)
-            simulation.debris_vel[idx] = ti.math.vec3(
-                (ti.random() - 0.5) * 8.0 * scale,
-                20.0 + ti.random() * 25.0,
-                (ti.random() - 0.5) * 8.0 * scale)
-            cr = 1.0
-            cg = 0.3 + ti.random() * 0.4
-            cb = 0.02 + ti.random() * 0.08
-            simulation.debris_material[idx] = ti.math.vec3(cr, cg, cb)
-            simulation.debris_lifetime[idx] = 0.3 + ti.random() * 0.3
-
-def apply_comet_knockback(impact_x, impact_z, radius, force_mult=1.0):
-    """Apply radial knockback from a comet impact — one-shot impulse (no PHYSICS_TIMESTEP)"""
-    # ALL active player slots (2026-12-15: was hardcoded beetles[0]/[1] — the
-    # long-flagged bug where comet floor splash missed 4P slots 2/3)
-    for beetle in [beetles[_cs] for _cs in range(active_player_count)]:
-        if beetle.active and not beetle.is_falling:
-            dx = beetle.x - impact_x
-            dz = beetle.z - impact_z
-            dist = math.sqrt(dx * dx + dz * dz)
-            if dist < radius:
-                falloff = 1.0 - (dist / radius)
-                if dist > 0.5:
-                    dir_x, dir_z = dx / dist, dz / dist
-                else:
-                    dir_x = math.cos(beetle.rotation)
-                    dir_z = math.sin(beetle.rotation)
-                _hw = hazard_weight(beetle)
-                # Engine-language hit: sane kick + knockback window (cap rides
-                # the hit) + pending_lift pop — raw huge velocity was clamped
-                # to walk speed before integrating (the "weak comet" feel)
-                _ckick = COMET_BEETLE_KICK * falloff * force_mult / _hw
-                beetle.vx += dir_x * _ckick
-                beetle.vz += dir_z * _ckick
-                beetle.vy += min(COMET_LIFT_FORCE * falloff * force_mult / _hw, 16.0)
-                beetle.pending_lift += COMET_BEETLE_POP * falloff * force_mult / _hw
-                _prev_ckb = getattr(beetle, 'knockback_cap_hit', 0.0) \
-                    if getattr(beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
-                beetle.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _ckick * 0.95, _prev_ckb)
-                beetle.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.7)
-                beetle.turn_hold_time = 0.0
-                # Tipping torque
-                tip_mag = COMET_TIP_STRENGTH * falloff * force_mult
-                _tip_away(beetle, dir_x, dir_z, tip_mag, physics_params.get("HAZARD_TIP", 1.0))
-                # Sustained shove from floor explosion
-                comet_shove_effects.append([beetle, dir_x, dir_z, COMET_SHOVE_DURATION, COMET_SHOVE_FORCE * falloff * force_mult, COMET_SHOVE_TIP * falloff * force_mult])
-                # Visual explosion at beetle
-                spawn_spray_explosion(beetle.x, beetle.y + RENDER_Y_OFFSET, beetle.z, 1.0, 0.5, 0.1, 1.0)
-    # Ball knockback (3x force like UFO) — ALL balls + the bomb (was ball #1 only)
-    for _kb in balls + [bomb_ball]:
-        if not _kb.active or _kb.is_falling:
-            continue
-        dx = _kb.x - impact_x
-        dz = _kb.z - impact_z
-        dist = math.sqrt(dx * dx + dz * dz)
-        if dist < radius:
-            falloff = 1.0 - (dist / radius)
-            if dist > 0.5:
-                dir_x, dir_z = dx / dist, dz / dist
-            else:
-                dir_x, dir_z = 1.0, 0.0
-            _kb.vx += dir_x * COMET_PUSH_FORCE * 3.0 * falloff * force_mult
-            _kb.vz += dir_z * COMET_PUSH_FORCE * 3.0 * falloff * force_mult
-            _kb.vy += COMET_LIFT_FORCE * 3.0 * falloff * force_mult
 
 boot_mark("module code: silk/ladybug/UFO")
 # ============== BOARD BREAK HAZARD FUNCTIONS ==============
@@ -24935,82 +23678,12 @@ def foot_on_ground(b, leg_id):
     return (b.x + x, b.z + z) if h > -500.0 and b.y + y - h < FOOT_TOUCHES else None
 
 
-def calculate_horn_damping(beetle, collision_x, collision_y, collision_z, engagement_factor):
-    """Calculate separate pitch and yaw damping based on their own rotation directions (Phase 2: Horn Clipping Prevention)"""
-    # Get horn tip position
-    horn_tip_x, horn_tip_y, horn_tip_z = calculate_horn_tip_position(beetle)
-
-    # Vector from horn tip to collision point
-    to_collision_x = collision_x - horn_tip_x
-    to_collision_y = collision_y - horn_tip_y
-    to_collision_z = collision_z - horn_tip_z
-
-    # === PITCH DAMPING (R/Y controls - vertical movement) ===
-    rotating_up = beetle.horn_pitch_velocity > 0.1
-    rotating_down = beetle.horn_pitch_velocity < -0.1
-    collision_above_tip = to_collision_y > 0.0
-
-    # Calculate if pitch is rotating toward or away from collision
-    pitch_toward = (rotating_up and collision_above_tip) or (rotating_down and not collision_above_tip)
-    pitch_away = (rotating_up and not collision_above_tip) or (rotating_down and collision_above_tip)
-
-    if pitch_toward:
-        target_pitch_damping = HORN_DAMPING_INTO * engagement_factor
-    elif pitch_away:
-        target_pitch_damping = HORN_DAMPING_AWAY * engagement_factor
-    else:
-        target_pitch_damping = HORN_DAMPING_NEUTRAL * engagement_factor
-
-    # === YAW DAMPING (V/B controls - horizontal spread) ===
-    # Calculate horizontal direction to collision relative to beetle facing
-    cos_r = math.cos(beetle.rotation)
-    sin_r = math.sin(beetle.rotation)
-    # Transform collision offset to beetle-local coordinates
-    local_collision_x = to_collision_x * cos_r + to_collision_z * sin_r
-
-    rotating_open = beetle.horn_yaw_velocity > 0.1   # Opening pincers / yawing outward
-    rotating_close = beetle.horn_yaw_velocity < -0.1  # Closing pincers / yawing inward
-    collision_outside = local_collision_x > 0.0  # Collision is in front/outside of horn arc
-
-    # Calculate if yaw is rotating toward or away from collision
-    yaw_toward = (rotating_open and collision_outside) or (rotating_close and not collision_outside)
-    yaw_away = (rotating_open and not collision_outside) or (rotating_close and collision_outside)
-
-    if yaw_toward:
-        target_yaw_damping = HORN_DAMPING_INTO * engagement_factor
-    elif yaw_away:
-        target_yaw_damping = HORN_DAMPING_AWAY * engagement_factor
-    else:
-        target_yaw_damping = HORN_DAMPING_NEUTRAL * engagement_factor
-
-    # Smooth interpolation to avoid jerky feel
-    new_pitch_damping = beetle.horn_pitch_damping + (target_pitch_damping - beetle.horn_pitch_damping) * HORN_DAMPING_SMOOTHING
-    new_yaw_damping = beetle.horn_yaw_damping + (target_yaw_damping - beetle.horn_yaw_damping) * HORN_DAMPING_SMOOTHING
-
-    return new_pitch_damping, new_yaw_damping
-
-
 # Combat weight of a type's tip-FLAGGED voxels (abnormal_body_plan F3):
 # the flags drive tip COLORING, so pseudo-weapons (bombardier antennae/
 # mandibles, spider fangs, scorpion claw/tail tips) are flagged like real
 # horn tips and used to escalate contacts into full horn-joust physics
 # (0.65 engagement floor, full leverage, tip lock). Scale that escalation
 # per type instead: a bombardier head-bump is mostly a body shove.
-TIP_FACTOR = {"bombardier": 0.3, "spider": 0.6, "scorpion": 0.7}
-
-
-def _body_tilt_point(b, x, y, z):
-    """Move a yaw-only world point of beetle b to where it is DRAWN: body pitch
-    (about world z), then roll (about world x), around the beetle's center - same
-    order as place_animated_beetle. No-op when level or HORN_FOLLOWS_TILT is 0."""
-    if (abs(b.pitch) < 1e-4 and abs(b.roll) < 1e-4) \
-            or physics_params.get("HORN_FOLLOWS_TILT", 1.0) < 0.5:
-        return x, y, z
-    dx, dy, dz = x - b.x, y - b.y, z - b.z
-    cp, sp = math.cos(b.pitch), math.sin(b.pitch)
-    cr, sr = math.cos(b.roll), math.sin(b.roll)
-    y2 = dx * sp + dy * cp
-    return b.x + dx * cp - dy * sp, b.y + y2 * cr - dz * sr, b.z + y2 * sr + dz * cr
 
 
 def _body_tilt_segs(b, segs):
@@ -25577,7 +24250,7 @@ def _slope_momentum_step(b, forward, on_board, dt):
 
 
 def _coast_on():
-    return physics_params.get("COAST", 0.14) > 0.0 and physics_params.get("CHARGE_RUN", 1.0) > 0.0 and _new_hits_on()
+    return physics_params.get("COAST", 0.14) > 0.0 and physics_params.get("CHARGE_RUN", 1.0) > 0.0
 
 
 def _coast(b, friction, dt):
@@ -25623,7 +24296,7 @@ def _charge_run(b, hold, way, slow, dt):
     only holds, below it drains, stopped dead a full one is gone in CHARGE_STOP.
     Its pace is measured against its own plain walking right there: what its legs reach without any charge, a heavy one less, in silk
     less (slow), uphill less (the same limit and pull as the drive's: a hill is not something that stops it). hold = the charge so far in seconds of running -> the new one."""
-    k = physics_params.get("CHARGE_RUN", 1.0) if _new_hits_on() else 0.0
+    k = physics_params.get("CHARGE_RUN", 1.0)
     if k <= 0.0:
         return hold + dt
     st = BEETLE_TYPE_STATS[b.horn_type_id]
@@ -25736,7 +24409,7 @@ def _hit_glide_step(b, slot, before):
     gp[2] -= b.prev_z - pz
     # New hit rule: it is pushed out exactly as far as needed, so whatever glides is drawn INSIDE the other one. Contact
     # (pushes up to 0.4 voxel) is drawn as it is, only the rest of a rare bigger jump glides
-    drawn_now = 0.4 if _new_hits_on() else 0.0
+    drawn_now = 0.4
     push = math.sqrt((b.x - x0) ** 2 + (b.z - z0) ** 2)
     if push > 1e-4:
         dx, dz = b.x - px, b.z - pz
@@ -25902,138 +24575,12 @@ def _crossing_is_real(b1, b2, s1, s2, prev, now1, now2, i, j, frac):
     return False
 
 
-def _note_body_clip(owner, victim, seg):
-    """Log only: how deep the horn's center line sits inside the victim's body
-    capsule, both as drawn (tilt + height). Keeps the 5 deepest separate clips."""
-    cap = _body_tilt_segs(victim, [_body_spine_capsule(victim)])[0]
-    depth = cap[6] - closest_points_between_segments(*seg[:6], *cap[:6])[8]
-    if depth <= 0.0:
-        return
-    collision_stats['body_clip_steps'] = collision_stats.get('body_clip_steps', 0) + 1
-    tilt = lambda b: math.degrees(math.acos(max(-1.0, min(1.0, math.cos(b.pitch) * math.cos(b.roll)))))
-    rec = (depth, physics_frame, f"{owner.horn_type}->{victim.horn_type}", cap[6],
-           tilt(owner), tilt(victim), bool(owner.airborne_h), bool(victim.airborne_h))
-    top = collision_stats.setdefault('body_clip_top', [])
-    for i, t in enumerate(top):
-        if t[2] == rec[2] and abs(t[1] - physics_frame) < 60:   # same clip: keep its deepest step
-            if depth > t[0]:
-                top[i] = rec
-            break
-    else:
-        top.append(rec)
-    top.sort(key=lambda t: -t[0])
-    del top[5:]
-
-
-def _hit_spin(torque, imp_x, imp_z, inertia, params, is_ball):
-    """Spin a hit gives a beetle (rad/s). The old rule, torque / inertia, sized the
-    hit as if it landed dead center and then added the full lever on top: 10 voxels
-    out, the struck point left ~8x faster than the hit itself (the one-step spin
-    snaps). A real solid gives way there, which adds a lever^2 term below the line:
-    spin still grows with the hit, but the struck point's extra speed levels off at
-    HIT_SPIN times the speed the hit gives the beetle. 1 = rigid body, 20 = old
-    rule exactly. Ball contacts keep the old rule (tuned separately)."""
-    tm = params["TORQUE_MULTIPLIER"]
-    k = params.get("HIT_SPIN", 20.0)
-    j2 = imp_x * imp_x + imp_z * imp_z
-    if is_ball or k >= 20.0 or j2 < 1e-12:
-        return (torque / inertia) * tm
-    arm2 = torque * torque / j2
-    return torque * tm / (inertia + tm * arm2 / max(k, 0.1))
-
-
-def _turn_kept(b, other, turn, scoop_ok=True):
-    """HORN PUSH: a horn touch turned the head with no push behind it (= the head snaps).
-    Returns the share of that turn (rad/s) b keeps; the rest is noted on b and becomes
-    speed away from the horn in _horn_push. A scoop (other raising its horn) keeps its
-    full tip. Slider HORN_PUSH: 0 = old, 1 = all of it pushes."""
-    k = min(1.0, max(0.0, physics_params.get("HORN_PUSH", 0.5)))
-    if scoop_ok and other.horn_pitch_velocity > 0.3:
-        return 1.0
-    # 0.35: a queued turn is fed in over several steps against the brake, so the head only
-    # ever reached about a third of it; only that much energy was really there
-    b.turn_lost = getattr(b, 'turn_lost', 0.0) + abs(turn) * k * 0.35
-    return 1.0 - k
-
-
-def _horn_push(b1, b2, nx, nz, toward1, toward2):
-    """The turn _turn_kept took off comes back as speed with the same energy
-    (speed = turn x the body's spread), along the contact normal (b2 -> b1), mostly for the
-    one being run into. Raises the parting speed TO that value, never adds: a long touch
-    cannot pile it up."""
-    lost1, lost2 = getattr(b1, 'turn_lost', 0.0), getattr(b2, 'turn_lost', 0.0)
-    b1.turn_lost = b2.turn_lost = 0.0
-    nl = math.sqrt(nx * nx + nz * nz)
-    if lost1 + lost2 < 1e-6 or nl < 1e-3:
-        return
-    nx, nz = nx / nl, nz / nl
-    parting = max(0.0, (b1.vx - b2.vx) * nx + (b1.vz - b2.vz) * nz)
-    share1 = (toward2 + 0.5) / (toward1 + toward2 + 1.0)
-    for b, lost, share, sgn in ((b1, lost1, share1, 1.0), (b2, lost2, 1.0 - share1, -1.0)):
-        _drawn_shape(b)
-        up = max(0.0, lost * math.sqrt(_drawn_mass_cache[_drawn_shape_key(b)][2]) * 2.0 * share - parting)
-        b.vx += sgn * nx * up
-        b.vz += sgn * nz * up
-
-
-def _add_lift_tilt(b, lev_x, lev_z, f, old_pitch, old_roll):
-    """Queue the tilt from a contact that RAISES beetle b at world offset
-    (lev_x, lev_z) from its center (strength f).
-    pitch/roll are WORLD-axis tilts (placement: yaw, then pitch about world z,
-    then roll about world x -> dy = dx*pitch - dz*roll), so the lever must be the
-    WORLD one. The old code fed the beetle-LOCAL lever: the same head-on scoop went
-    nose up / nose down / sideways depending on the compass heading
-    (plans/combat_audit_findings.md #1). Same strength either way.
-    Slider TILT_DIRECTION: 1 = true direction, 0 = old (old_pitch / old_roll)."""
-    if physics_params.get("TILT_DIRECTION", 1.0) >= 0.5:
-        b.pending_pitch += lev_x * f / b.pitch_inertia
-        b.pending_roll -= lev_z * f / b.roll_inertia
-    else:
-        b.pending_pitch += old_pitch
-        b.pending_roll += old_roll
-
 # TIP SMOOTHING state (2026-07-20 smoothness audit): per-pair EMA of the
 # tip/shaft leverage blend. has_horn_tips is a per-substep binary from the
 # voxel kernel, and tip vs shaft leverage is a 2.5x force swing — contact
 # sliding along a horn (or strobing) flipped the whole lift/tumble/spin
 # stack 2.5x per substep. Keyed by object ids; beetles persist, so this
 # stays tiny.
-_pair_tip_blend = {}
-
-def _hit_tilt(b, cx, cy, cz, jx, jy, jz):
-    """A real hit TIPS a beetle: it got the speed (jx, jy, jz) through the point (cx, cy, cz),
-    so it turns about its own middle by lever x speed / spread^2 (a rigid body; middle and
-    spread measured from the drawn voxels). Pushed above the middle = tips away from the hit,
-    below = tips toward it, thrown up at the nose = nose up. Only balls had this before,
-    beetles slid back flat (~1 deg, plans/combat_audit_tools/head_snap.py).
-    Slider HIT_TILT: 1 = the real amount, 0 = old."""
-    k = physics_params.get("HIT_TILT", 0.5)
-    if k <= 0.0:
-        return
-    _drawn_shape(b)
-    fwd, mid, sp_nose, sp_side = _drawn_mass_cache[_drawn_shape_key(b)]
-    c, s = math.cos(b.rotation), math.sin(b.rotation)
-    ry = cy - (b.y + mid)
-    rf = (cx - b.x) * c + (cz - b.z) * s - fwd        # forward / side levers and speeds
-    rs = (cz - b.z) * c - (cx - b.x) * s
-    jf, js = jx * c + jz * s, jz * c - jx * s
-    # an off-center hit gives way at the struck point (+ lever^2, same rule as _hit_spin):
-    # without it the full push counted for the center AND the lever, ordinary hits tipped 70 deg
-    tn, ts = rf * jy - ry * jf, ry * js - rs * jy
-    nose = k * tn / max(1.0, sp_nose + tn * tn / max(jf * jf + jy * jy, 1e-6))
-    side = k * ts / max(1.0, sp_side + ts * ts / max(js * js + jy * jy, 1e-6))
-    dp, dr = nose * c + side * s, side * c - nose * s   # pitch / roll turn about WORLD z / x
-    # Like the throw up: a hit brings the tilt speed UP TO its value, it does not add to what
-    # an earlier hit in the same clash already gave (one clash = many contacts = piled up)
-    d2 = dp * dp + dr * dr
-    if d2 < 1e-12:
-        return
-    have = ((b.pitch_velocity + b.pending_pitch) * dp + (b.roll_velocity + b.pending_roll) * dr) / d2
-    need = max(0.0, 1.0 - max(0.0, have))
-    b.pending_pitch += dp * need
-    b.pending_roll += dr * need
-    b.hit_rock = True
-
 
 def _hit_throw_up(b, up):
     """HIT POP's upward part. It stopped at MAX_VERTICAL_VELOCITY (20, a guard against
@@ -26052,8 +24599,7 @@ def _hit_throw_up(b, up):
 
 
 # ================= NEW HIT RULE (plans/hit_system_plan.md) =================
-# One physical hit for beetle vs beetle. Used INSTEAD of beetle_collision while the HIT SYSTEM slider is 1.
-# The ball keeps the old rule.
+# One physical hit for beetle vs beetle.
 WINDUP_STOP = 0.04               # seconds from full speed to standing: let go or pressing the other way, both the same
 
 
@@ -26063,7 +24609,7 @@ def _windup(b, what, want, seconds, dt):
     its full charge), so tapping back and forth hit as hard as a real swing (user 2026-12-30). seconds 0 = old."""
     have = b.__dict__.setdefault('_wind', {})
     seconds *= BEETLE_TYPE_STATS[b.horn_type_id]["weight"]
-    if seconds <= 0.0 or not _new_hits_on():
+    if seconds <= 0.0:
         have[what] = float(want)
         return have[what]
     s = have.get(what, 0.0)
@@ -26075,13 +24621,6 @@ def _windup(b, what, want, seconds, dt):
         s = max(-1.0, min(1.0, s + want * dt / seconds))
     have[what] = s
     return s
-
-
-def _new_hits_on():
-    """Never online: the switch is not sent, host and guest could differ (send it before it ships)."""
-    if physics_params.get("HIT_SYSTEM", 0) < 0.5:
-        return False
-    return not (network_manager and network_manager.connected)
 
 
 # ---------------------------------------------------------------- S1: how fast is that bit of beetle moving
@@ -26929,13 +25468,6 @@ def _air_targets():
     return [t for t in hazard_targets() if t.active and id(t) not in hanging]
 
 
-OLD_HAZARDS = ()   # hazards put back on their old rule: any of 'sandstorm', 'tornado', 'comet', 'laser', 'beam', 'geyser' (goes away with the old rules)
-
-
-def _new_rule_for(t, hazard):
-    if hazard in OLD_HAZARDS:
-        return False
-    return _new_ball_on() if t.horn_type == "ball" else _new_hits_on()
 
 
 def _ufo_carry_dir(turn=0.0):
@@ -26992,7 +25524,7 @@ def ufo_beam_air(x0, z0, vx, vz, dt, params):
         return np.stack((vx + dx * to_middle, up, vz + dz * to_middle), axis=1), np.clip((reach - d) / 3.0, 0.0, 1.0)
     held = 0
     for t in _air_targets():
-        if t.is_falling or math.hypot(t.x - x0, t.z - z0) > reach + 20.0 or not _new_rule_for(t, 'beam'):
+        if t.is_falling or math.hypot(t.x - x0, t.z - z0) > reach + 20.0:
             continue
         if _air_push(t, air, dt, params) and t.air_gap > 3.0 and math.hypot(t.x - x0, t.z - z0) < core:
             held += 1
@@ -27029,11 +25561,6 @@ def step_smoke_swirl(dt):
 BURST_COLOR = {'comet': (1.0, 0.45, 0.08), 'laser': (0.2, 1.0, 0.3), 'bomb': (1.0, 0.42, 0.08)}
 
 
-def _burst_shown(hazard):
-    """True = air_burst draws this explosion (else the old rule's effects do)."""
-    return hazard not in OLD_HAZARDS and (_new_hits_on() or _new_ball_on())
-
-
 def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=(0.0, 0.0), on_ball=0.4, sparks=1, tidy=0, look=None, show=None):
     """New rule: something explodes at (x, y, z), it was flying along flight (level). Everyone near gets ONE hit from it when the wave gets
     there (_burst_step). shot: marks who got it (the laser stays on): one full hit per shot for each. show: where it is drawn (None = there). rise: a big one on the floor is thrown back up by it, so much of
@@ -27044,19 +25571,18 @@ def air_burst(x, y, z, reach, power, hazard, shot=None, flight=(0.0, 0.0), rise=
     low = max(0.0, 1.0 - max(0.0, y - floor) / 12.0)
     blast_waves.append(dict(burst=(x, y, z), reach=reach, power=power, hazard=hazard, shot=shot, flight=flight, t=0.0, got=set(),
                             rise=(rise[0] * low, rise[1] * low), on_ball=on_ball))
-    if _burst_shown(hazard):
-        floor += RENDER_Y_OFFSET
-        sx, sy, sz = show or (x, y, z)
-        spawn_burst(float(sx), float(sy + RENDER_Y_OFFSET), float(sz), floor, look or reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks, tidy, float(hazard == 'laser'))
-        if tidy:
-            start_smoke_swirl(x, y + RENDER_Y_OFFSET, z, floor, look or reach + BURST_TOUCH)
+    floor += RENDER_Y_OFFSET
+    sx, sy, sz = show or (x, y, z)
+    spawn_burst(float(sx), float(sy + RENDER_Y_OFFSET), float(sz), floor, look or reach + BURST_TOUCH, BURST_WAVE, random.uniform(0.0, 6.28318), *BURST_COLOR[hazard], sparks, tidy, float(hazard == 'laser'))
+    if tidy:
+        start_smoke_swirl(x, y + RENDER_Y_OFFSET, z, floor, look or reach + BURST_TOUCH)
 
 
 def _burst_step(w, dt, params):
     """The wave of an air_burst spreads. False = it is over."""
     w['t'] += dt
     for b in _air_targets():
-        if id(b) in w['got'] or b.is_falling or not _new_rule_for(b, w['hazard']):
+        if id(b) in w['got'] or b.is_falling:
             continue
         if math.dist((b.x, b.y, b.z), w['burst']) > w['reach'] + 30.0:
             continue
@@ -27205,7 +25731,7 @@ def sandstorm_air(dx, dz, storm, wall, dt, params):
         along = air / np.sqrt(1.0 + up * up)
         return np.stack((dx * along, up * along + SANDSTORM_RISE * air, dz * along), axis=1), np.ones(len(p))
     for t in _air_targets():
-        if _new_rule_for(t, 'sandstorm') and not t.is_falling:
+        if not t.is_falling:
             _air_push(t, wind, dt, params)
 
 
@@ -27227,7 +25753,7 @@ def tornado_air(x0, z0, dt, params):
         return (np.stack((dx * out - dz * turn * k, up, dz * out + dx * turn * k), axis=1),
                 np.clip(((TORNADO_RADIUS + 4.0) * wide - d) / 8.0, 0.0, 1.0))
     for t in _air_targets():
-        if _new_rule_for(t, 'tornado') and not t.is_falling and math.hypot(t.x - x0, t.z - z0) < TORNADO_RADIUS + 20.0:
+        if not t.is_falling and math.hypot(t.x - x0, t.z - z0) < TORNADO_RADIUS + 20.0:
             _air_push(t, air, dt, params, TORNADO_GRIP)
 
 
@@ -27236,7 +25762,7 @@ SPAWN_QUICK_DELAY = 1.0          # seconds gone when the spawn animation is off
 
 def _quick_spawn():
     """Slider "Spawn Animation" at 0 (for testing): back after a second, standing at the spawn point. No assembly, flying in, drop or wind."""
-    return physics_params.get("SPAWN_ANIM", 1) < 0.5 and _new_hits_on()
+    return physics_params.get("SPAWN_ANIM", 1) < 0.5
 
 
 def _hover_spawns():
@@ -27372,7 +25898,7 @@ def _spawn_air_push(slot, strength, dt, params):
     fast, reach = SPAWN_AIR[0], _spawn_air_reach(slot, strength)
     top = _spawn_air_top(slot)
     for t in _air_targets():
-        if t is me or t.is_falling or not _new_rule_for(t, 'spawn'):
+        if t is me or t.is_falling:
             continue
         dx, dz = t.x - x0, t.z - z0
         d = math.hypot(dx, dz)
@@ -27678,7 +26204,7 @@ def _low_end_on_floor(b, params, m=None):
 
 def _on_a_back(b):
     """Stands on another beetle (new hit rule only; it bobs a little, so a few steps count)."""
-    return physics_frame - getattr(b, 'on_back_frame', -100000) <= 6 and _new_hits_on()
+    return physics_frame - getattr(b, 'on_back_frame', -100000) <= 6
 
 
 def _way_out(b1, b2, ang, on=0, m=None):
@@ -28151,14 +26677,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
 
 
 # ================= THE BALL ON THE SAME RULE (plans/ball_hit_plan.md) =================
-# Used INSTEAD of beetle_collision for balls (and the bomb) while the BALL SYSTEM slider is 1.
-def _new_ball_on():
-    """Never online, like _new_hits_on: the switch is not sent."""
-    if physics_params.get("BALL_SYSTEM", 0) < 0.5:
-        return False
-    return not (network_manager and network_manager.connected)
-
-
+# Balls and the bomb.
 def _ball_spin(ball):
     """How the ball turns: (about east, up, south), right-handed. Kept in the three speeds everything else already uses
     (rolling, ball against ball, hazards): rolling east is pitch_velocity < 0, rolling south roll_velocity < 0."""
@@ -28286,10 +26805,8 @@ BALL_TOP_SPEED = 80.0     # new ball rule: safety stop only (1.3 voxels a step),
 
 
 def _ball_gravity(ball, params):
-    """New ball rule: a ball falls like everything else. The old one falls 1.8 times as fast."""
-    if _new_ball_on():
-        return params["GRAVITY"]
-    return params["GRAVITY"] * params["BALL_GRAVITY_MULTIPLIER"]
+    """New ball rule: a ball falls like everything else."""
+    return params["GRAVITY"]
 
 
 def _bounce_back(closing, bounce, params):
@@ -28607,3324 +27124,6 @@ def ball_hit(b, ball, params):
     b.x, b.y, b.z = b.x - float(n[0]) * deep, b.y - float(n[1]) * deep, b.z - float(n[2]) * deep
     return True
 
-
-def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pack=None, surface=None):
-    """Handle collision with voxel-perfect detection, pushing, and horn leverage.
-
-    precomputed_pack: this pair's cluster results row (lever 4 batch — the
-    caller ran contact_pairs_kernel for all colliding pairs and
-    read ONE packed field; None = legacy per-pair launch + sync here).
-    precomputed_collision: result from the batched beetle_pairs_touch
-    (main loop); None falls back to a standalone single-pair kernel launch."""
-    collision_stats['pairs_checked'] += 1
-    # Detect if this is a ball collision (ball uses different, gentler physics)
-    is_ball_collision = (b1.horn_type == "ball" or b2.horn_type == "ball")
-
-    # PUSH ONLY ON TOUCH: the helper layers below (predictive tips, shaft cylinder,
-    # body separation, leg cage) use fat approximate shapes and used to push beetles
-    # that visibly were not touching. The grid's exact contact now decides IF they may
-    # push, the shapes only HOW MUCH. (precomputed None = no answer yet: old behaviour)
-    _helpers_on = (is_ball_collision or precomputed_collision is None
-                   or bool(precomputed_collision)
-                   or params.get("PUSH_ONLY_ON_TOUCH", 1.0) < 0.5)
-
-    # PREDICTIVE COLLISION CHECK: Prevent horn clipping during fast spins
-    # Check if horn tips WILL BE close next frame, apply gentle preventive push
-    # Only run when beetles are actually moving/spinning (prevents false positives at rest)
-    b1_is_moving = abs(b1.angular_velocity) > 0.1 or abs(b1.vx) > 0.1 or abs(b1.vz) > 0.1
-    b2_is_moving = abs(b2.angular_velocity) > 0.1 or abs(b2.vx) > 0.1 or abs(b2.vz) > 0.1
-    either_moving = b1_is_moving or b2_is_moving
-
-    if not is_ball_collision and either_moving and _helpers_on:
-        dt = PHYSICS_TIMESTEP
-        predictive_threshold = params.get("PREDICTIVE_COLLISION_DIST", 8.0)
-        predictive_push = params.get("PREDICTIVE_COLLISION_PUSH", 0.3)
-
-        # Calculate predicted angles for both beetles (current + velocity * dt)
-        pred_pitch1 = b1.horn_pitch + b1.horn_pitch_velocity * dt
-        pred_yaw1 = b1.horn_yaw + b1.horn_yaw_velocity * dt
-        pred_rotation1 = b1.rotation + b1.angular_velocity * dt
-
-        pred_pitch2 = b2.horn_pitch + b2.horn_pitch_velocity * dt
-        pred_yaw2 = b2.horn_yaw + b2.horn_yaw_velocity * dt
-        pred_rotation2 = b2.rotation + b2.angular_velocity * dt
-
-        # Get predicted tip positions (use function then apply predicted body rotation)
-        # For b1: calculate tip with predicted pitch/yaw
-        tip1_x, tip1_y, tip1_z = calculate_horn_tip_position_with_both(b1, pred_pitch1, pred_yaw1)
-        # Adjust for predicted body rotation (undo current rotation, apply predicted)
-        rel1_x = tip1_x - b1.x
-        rel1_z = tip1_z - b1.z
-        cos_curr1 = math.cos(b1.rotation)
-        sin_curr1 = math.sin(b1.rotation)
-        # Undo current rotation
-        local1_x = rel1_x * cos_curr1 + rel1_z * sin_curr1
-        local1_z = -rel1_x * sin_curr1 + rel1_z * cos_curr1
-        # Apply predicted rotation
-        cos_pred1 = math.cos(pred_rotation1)
-        sin_pred1 = math.sin(pred_rotation1)
-        pred_tip1_x = b1.x + local1_x * cos_pred1 - local1_z * sin_pred1
-        pred_tip1_z = b1.z + local1_x * sin_pred1 + local1_z * cos_pred1
-        pred_tip1_y = tip1_y
-        pred_tip1_x, pred_tip1_y, pred_tip1_z = _body_tilt_point(b1, pred_tip1_x, pred_tip1_y, pred_tip1_z)
-
-        # For b2: same process
-        tip2_x, tip2_y, tip2_z = calculate_horn_tip_position_with_both(b2, pred_pitch2, pred_yaw2)
-        rel2_x = tip2_x - b2.x
-        rel2_z = tip2_z - b2.z
-        cos_curr2 = math.cos(b2.rotation)
-        sin_curr2 = math.sin(b2.rotation)
-        local2_x = rel2_x * cos_curr2 + rel2_z * sin_curr2
-        local2_z = -rel2_x * sin_curr2 + rel2_z * cos_curr2
-        cos_pred2 = math.cos(pred_rotation2)
-        sin_pred2 = math.sin(pred_rotation2)
-        pred_tip2_x = b2.x + local2_x * cos_pred2 - local2_z * sin_pred2
-        pred_tip2_z = b2.z + local2_x * sin_pred2 + local2_z * cos_pred2
-        pred_tip2_y = tip2_y
-        pred_tip2_x, pred_tip2_y, pred_tip2_z = _body_tilt_point(b2, pred_tip2_x, pred_tip2_y, pred_tip2_z)
-
-        # Check 3D distance between predicted tips
-        dx = pred_tip1_x - pred_tip2_x
-        dy = pred_tip1_y - pred_tip2_y
-        dz = pred_tip1_z - pred_tip2_z
-        tip_dist = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        # If tips will be close, apply gentle preventive separation
-        if tip_dist < predictive_threshold and tip_dist > 0.1:
-            collision_stats['predictive_pushes'] += 1
-            # Normalize direction
-            nx = dx / tip_dist
-            ny = dy / tip_dist
-            nz = dz / tip_dist
-
-            # Gentle push - scale by how close they'll be (closer = stronger push)
-            target_push = predictive_push * (1.0 - tip_dist / predictive_threshold)
-
-            # Smooth the push (ramp up gradually instead of instant)
-            smoothing = params.get("PREDICTIVE_COLLISION_SMOOTHING", 0.3)
-            b1.predictive_push_x = b1.predictive_push_x * (1.0 - smoothing) + (nx * target_push) * smoothing
-            b1.predictive_push_z = b1.predictive_push_z * (1.0 - smoothing) + (nz * target_push) * smoothing
-            b2.predictive_push_x = b2.predictive_push_x * (1.0 - smoothing) + (-nx * target_push) * smoothing
-            b2.predictive_push_z = b2.predictive_push_z * (1.0 - smoothing) + (-nz * target_push) * smoothing
-
-            # Apply smoothed push
-            b1.x += b1.predictive_push_x
-            b1.z += b1.predictive_push_z
-            b2.x += b2.predictive_push_x
-            b2.z += b2.predictive_push_z
-        else:
-            # Decay push when not needed (smooth ramp down)
-            decay = 0.8
-            b1.predictive_push_x *= decay
-            b1.predictive_push_z *= decay
-            b2.predictive_push_x *= decay
-            b2.predictive_push_z *= decay
-    else:
-        # Beetles not moving - decay any existing push values
-        decay = 0.8
-        b1.predictive_push_x *= decay
-        b1.predictive_push_z *= decay
-        b2.predictive_push_x *= decay
-        b2.predictive_push_z *= decay
-
-    # SHAFT/HEAD CYLINDER COLLISION CHECK: Catch shaft/attachment collisions that voxels miss
-    # Check if opponent's body center is within a cylinder around each beetle's horn shaft
-    # For spider/bombardier, this covers their forward head/prosoma area
-    # Skip for first 30 physics frames to let geometry initialize
-    if not is_ball_collision and physics_frame > 30 and _helpers_on:
-        shaft_cylinder_radius = params.get("SHAFT_CYLINDER_RADIUS", 6.0)
-        shaft_cylinder_push = params.get("SHAFT_CYLINDER_PUSH", 0.25)
-
-        # All beetle types (scorpion claws treated like forward head area)
-        b1_has_shaft = b1.horn_type in ("rhino", "stag", "hercules", "atlas", "spider", "bombardier", "scorpion", "giraffe")
-        b2_has_shaft = b2.horn_type in ("rhino", "stag", "hercules", "atlas", "spider", "bombardier", "scorpion", "giraffe")
-
-        # Larger radius for hornless/short-reach types to prevent body clipping
-        # (Giraffe used to get +2.0 to fudge its bad straight-chord segment;
-        # the two-segment model covers the real neck+head now, so standard
-        # +1.5 like the other special types)
-        b1_radius = shaft_cylinder_radius + 1.5 if b1.horn_type in ("spider", "bombardier", "scorpion", "giraffe") else shaft_cylinder_radius
-        b2_radius = shaft_cylinder_radius + 1.5 if b2.horn_type in ("spider", "bombardier", "scorpion", "giraffe") else shaft_cylinder_radius
-
-        if b1_has_shaft or b2_has_shaft:
-            # Check b2's body against b1's shaft/head cylinder
-            if b1_has_shaft:
-                b1_shaft_cx, b1_shaft_cy, b1_shaft_cz, _b1_seg, _b1_t, dist_to_b1_shaft = \
-                    _closest_on_horn_segments(_pair_horn_segments(b1), b2.x, b2.y, b2.z)
-                if dist_to_b1_shaft < b1_radius:
-                    collision_stats['shaft_pushes'] += 1
-                    # Push b2 away from b1's shaft/head
-                    push_strength = shaft_cylinder_push * (1.0 - dist_to_b1_shaft / b1_radius)
-                    # Direction: perpendicular out of the shaft (closest point on
-                    # shaft toward b2's center). Center-to-center points along the
-                    # horn, which lets sideways motion slide through.
-                    dx = b2.x - b1_shaft_cx
-                    dz = b2.z - b1_shaft_cz
-                    dist = math.sqrt(dx*dx + dz*dz)
-                    if dist < 0.1:
-                        # Degenerate (center on shaft axis): fall back to center-to-center
-                        dx = b2.x - b1.x
-                        dz = b2.z - b1.z
-                        dist = math.sqrt(dx*dx + dz*dz)
-                    if dist > 0.1:
-                        nx = dx / dist
-                        nz = dz / dist
-                        b2.x += nx * push_strength
-                        b2.z += nz * push_strength
-                        b1.x -= nx * push_strength * 0.3  # Slight counter-push
-                        b1.z -= nz * push_strength * 0.3
-
-            # Check b1's body against b2's shaft/head cylinder
-            if b2_has_shaft:
-                b2_shaft_cx, b2_shaft_cy, b2_shaft_cz, _b2_seg, _b2_t, dist_to_b2_shaft = \
-                    _closest_on_horn_segments(_pair_horn_segments(b2), b1.x, b1.y, b1.z)
-                if dist_to_b2_shaft < b2_radius:
-                    collision_stats['shaft_pushes'] += 1
-                    # Push b1 away from b2's shaft/head (perpendicular out of the shaft)
-                    push_strength = shaft_cylinder_push * (1.0 - dist_to_b2_shaft / b2_radius)
-                    dx = b1.x - b2_shaft_cx
-                    dz = b1.z - b2_shaft_cz
-                    dist = math.sqrt(dx*dx + dz*dz)
-                    if dist < 0.1:
-                        # Degenerate (center on shaft axis): fall back to center-to-center
-                        dx = b1.x - b2.x
-                        dz = b1.z - b2.z
-                        dist = math.sqrt(dx*dx + dz*dz)
-                    if dist > 0.1:
-                        nx = dx / dist
-                        nz = dz / dist
-                        b1.x += nx * push_strength
-                        b1.z += nz * push_strength
-                        b2.x -= nx * push_strength * 0.3  # Slight counter-push
-                        b2.z -= nz * push_strength * 0.3
-
-    # HORN CROSSING DETECTOR (horn_tunneling_plan.md T1): fast spins / pitch
-    # flicks sweep a horn tip ~2.7 voxels per step — thin horns pass ENTIRELY
-    # through each other between checks, so no static layer (voxel kernel,
-    # shaft-vs-body, SVS) ever sees contact. Track which SIDE of horn B horn A
-    # sits on (sign of the offset along the mutual perpendicular of the two
-    # segment lines); a sign flip between consecutive frames while the
-    # segments are near and interior is a geometrically CERTAIN pass-through.
-    # This can never ghost-fire on proximity — the P3 lesson (expanded-window
-    # detection was reverted for pushing beetles that visibly weren't
-    # touching). Runs OUTSIDE the voxel-contact gate by necessity: during a
-    # tunnel step there IS no voxel contact.
-    # Gates (canary-tuned 2026-07-16 — first cut fired 965x/75s on bot
-    # grinds): (1) voxel contact this step means the normal response stack
-    # owns the frame — crossed shafts OSCILLATING across each other's plane
-    # in a grind are real intersections, not tunnels; (2) a true tunnel is
-    # FAST by definition (slow crossings get voxel contact mid-way), so the
-    # plane sweep must exceed ~1.2 voxels in one step; (3) per-pair refire
-    # cooldown so the response can't ping-pong the sign into a fire loop.
-    _cross_range = params.get("CROSSING_RANGE", 4.0)
-    if (_cross_range > 0.0 and not is_ball_collision and physics_frame > 30
-            and b1.horn_type in _CROSSING_TYPES and b2.horn_type in _CROSSING_TYPES
-            and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < PAIR_REACH ** 2):
-        _cr_segs1 = _pair_horn_segments(b1)  # memoized per substep
-        _cr_segs2 = _pair_horn_segments(b2)
-        _cr_s1 = _slot_of(b1)
-        _cr_s2 = _slot_of(b2)
-        _cr_fire = None  # (dist, nx, ny, nz oriented toward b2's PREVIOUS side, closest-result, seg i, seg j, crossing moment 0..1)
-        _cr_prev_segs = horn_cross_prev_segs.get((_cr_s1, _cr_s2))
-        horn_cross_prev_segs[(_cr_s1, _cr_s2)] = (physics_frame, _cr_segs1, _cr_segs2)
-        for _ci in range(len(_cr_segs1)):
-            _sa = _cr_segs1[_ci]
-            _dax, _day, _daz = _sa[3] - _sa[0], _sa[4] - _sa[1], _sa[5] - _sa[2]
-            for _cj in range(len(_cr_segs2)):
-                _sb = _cr_segs2[_cj]
-                _dbx, _dby, _dbz = _sb[3] - _sb[0], _sb[4] - _sb[1], _sb[5] - _sb[2]
-                _ck = (_cr_s1, _cr_s2, _ci, _cj)
-                _nx = _day * _dbz - _daz * _dby
-                _ny = _daz * _dbx - _dax * _dbz
-                _nz = _dax * _dby - _day * _dbx
-                _nlen = math.sqrt(_nx * _nx + _ny * _ny + _nz * _nz)
-                _dalen = math.sqrt(_dax * _dax + _day * _day + _daz * _daz)
-                _dblen = math.sqrt(_dbx * _dbx + _dby * _dby + _dbz * _dbz)
-                # Near-parallel: the sign is numerically undefined and n
-                # sweeping through zero flips it WITHOUT a crossing — drop
-                # state instead of storing garbage (parallel grinds belong
-                # to SVS anyway)
-                if _nlen < 0.15 * _dalen * _dblen or _dalen < 0.5 or _dblen < 0.5:
-                    horn_cross_sign_prev.pop(_ck, None)
-                    continue
-                _s_now = ((_sb[0] - _sa[0]) * _nx + (_sb[1] - _sa[1]) * _ny
-                          + (_sb[2] - _sa[2]) * _nz) / _nlen
-                _prev = horn_cross_sign_prev.get(_ck)
-                horn_cross_sign_prev[_ck] = (physics_frame, _s_now)
-                if _prev is None or _prev[0] != physics_frame - 1:
-                    continue
-                if _prev[1] * _s_now >= 0.0:
-                    continue
-                # Lines crossed since last frame. Confirm the physical
-                # SEGMENTS did (near each other + crossing interior to both
-                # horns, not on their infinite extensions)
-                _res = closest_points_between_segments(*_sa, *_sb)
-                if _res[8] > _cross_range:
-                    continue
-                if not (0.02 < _res[6] < 0.98 and 0.02 < _res[7] < 0.98):
-                    continue
-                # Sweep magnitude: a genuine tunnel blows through the plane
-                # (>1.2 voxels in one step); grind oscillations move ~0.2-0.5
-                if abs(_prev[1]) + abs(_s_now) < 1.2:
-                    collision_stats['horn_crossing_supp_mag'] = \
-                        collision_stats.get('horn_crossing_supp_mag', 0) + 1
-                    continue
-                if _cr_fire is None or _res[8] < _cr_fire[0]:
-                    _sgn = 1.0 if _prev[1] > 0.0 else -1.0
-                    _cr_fire = (_res[8], _sgn * _nx / _nlen, _sgn * _ny / _nlen,
-                                _sgn * _nz / _nlen, _res, _ci, _cj,
-                                _prev[1] / (_prev[1] - _s_now))
-        # Voxel contact this step = the normal response stack owns the frame
-        # (grind oscillations across the plane are intersections, not
-        # tunnels). Checked at fire time so the suppression is countable.
-        if _cr_fire is not None and precomputed_collision:
-            collision_stats['horn_crossing_supp_contact'] = \
-                collision_stats.get('horn_crossing_supp_contact', 0) + 1
-            _cr_fire = None
-        _cr_cd_key = (_cr_s1, _cr_s2)
-        if _cr_fire is not None and (physics_frame -
-                horn_cross_fire_frame.get(_cr_cd_key, -99)) < 9:
-            _cr_fire = None  # refire cooldown (~0.15s per pair)
-        if (_cr_fire is not None and params.get("CROSSING_CONFIRM", 1.0) >= 0.5
-                and _cr_prev_segs is not None and _cr_prev_segs[0] == physics_frame - 1
-                and not _crossing_is_real(b1, b2, _cr_s1, _cr_s2, _cr_prev_segs,
-                                          _cr_segs1, _cr_segs2, *_cr_fire[5:8])):
-            collision_stats['horn_crossing_ghosts'] = \
-                collision_stats.get('horn_crossing_ghosts', 0) + 1
-            _cr_fire = None  # centre lines crossed, the drawn horns never met
-        if _cr_fire is not None:
-            horn_cross_fire_frame[_cr_cd_key] = physics_frame
-            collision_stats['horn_crossing_fires'] = \
-                collision_stats.get('horn_crossing_fires', 0) + 1
-            _cr_d, _cnx, _cny, _cnz, _cres = _cr_fire[:5]
-            # RESPONSE (motion restore, no new forces):
-            # 1. Positional un-cross along the crossing normal: b2 back
-            #    toward its previous side (+n), b1 the other way. Horizontal
-            #    is positional (like SVS); vertical rides the capped-velocity
-            #    pattern from smoothness S1 (never pushes grounded down).
-            _cr_push = min(_cr_d + 2.0, 3.0) * 0.5
-            b1.x -= _cnx * _cr_push
-            b1.z -= _cnz * _cr_push
-            b2.x += _cnx * _cr_push
-            b2.z += _cnz * _cr_push
-            _svs_vcap = params.get("SVS_LIFT_CAP", 8.0)
-            for _cb, _cvy in ((b1, -_cny * _cr_push), (b2, _cny * _cr_push)):
-                if _cvy < 0.0 and _cb.air_gap <= 1.0:
-                    continue  # never push a grounded beetle down
-                _cvv = max(-_svs_vcap, min(_svs_vcap, _cvy / PHYSICS_TIMESTEP))
-                if _cvv > 0.0:
-                    _cb.vy = max(_cb.vy, _cvv)
-                elif _cvv < 0.0:
-                    _cb.vy = min(_cb.vy, _cvv)
-            # 2. Reverse the relative linear velocity component that is still
-            #    carrying them through each other (mild restitution)
-            _vreln = ((b2.vx - b1.vx) * _cnx + (b2.vy - b1.vy) * _cny
-                      + (b2.vz - b1.vz) * _cnz)
-            if _vreln < 0.0:
-                _dv = -_vreln * 1.3 * 0.5
-                b1.vx -= _cnx * _dv
-                b1.vz -= _cnz * _dv
-                b2.vx += _cnx * _dv
-                b2.vz += _cnz * _dv
-            # 3. The spin "hit" something: feed horn_burial so the existing
-            #    depth-aware turn clamp + engagement resistance own the next
-            #    steps (no new spin mechanic), and damp body spin once
-            for _cb in (b1, b2):
-                if getattr(_cb, 'horn_burial', 0.0) < 4.0:
-                    _cb.horn_burial = 4.0
-                _cb.angular_velocity *= 0.5
-
-    # BALL CROSSING DETECTOR (tunneling fix D 2026-07-18, mirrors T1 above):
-    # a fast yaw sweep can put a thin horn on the OTHER side of the ball
-    # between substeps — on the tunnel step there's no voxel contact, so no
-    # response layer ever sees it ("horn clicks fully through the ball").
-    # Track which side of each horn segment's vertical plane the ball center
-    # sits on; a sign flip on consecutive frames while the segment is inside
-    # the ball's volume is a certain pass-through. Response: put the ball
-    # back on its PREVIOUS side (= the side the horn was sweeping toward)
-    # and deliver the exit velocity the strike should have given it.
-    if is_ball_collision and physics_frame > 30:
-        _bcd_bt = b2 if b1.horn_type == "ball" else b1
-        _bcd_pb = b1 if b1.horn_type == "ball" else b2
-        if _bcd_bt.horn_type in _CROSSING_TYPES:
-            _bcd_slot = _slot_of(_bcd_bt)
-            _bcd_segs = horn_collision_segments(_bcd_bt)
-            _bcd_fire = None
-            for _bci in range(len(_bcd_segs)):
-                _bsg = _bcd_segs[_bci]
-                _bsdx = _bsg[3] - _bsg[0]
-                _bsdz = _bsg[5] - _bsg[2]
-                _bsdl = math.sqrt(_bsdx * _bsdx + _bsdz * _bsdz)
-                _bk = (_bcd_slot, _bcd_pb.index, _bci)
-                if _bsdl < 0.5:  # near-vertical segment: plane undefined
-                    ball_cross_sign_prev.pop(_bk, None)
-                    continue
-                _bpnx = -_bsdz / _bsdl  # horizontal perpendicular of the segment
-                _bpnz = _bsdx / _bsdl
-                _bs_now = (_bcd_pb.x - _bsg[0]) * _bpnx + (_bcd_pb.z - _bsg[2]) * _bpnz
-                _bprev = ball_cross_sign_prev.get(_bk)
-                ball_cross_sign_prev[_bk] = (physics_frame, _bs_now)
-                if _bprev is None or _bprev[0] != physics_frame - 1:
-                    continue
-                if _bprev[1] * _bs_now >= 0.0:
-                    continue  # no flip
-                # True tunnels blow through the plane fast; grind
-                # oscillations move fractions of a voxel (T1 gate)
-                if abs(_bprev[1]) + abs(_bs_now) < 1.2:
-                    continue
-                # The segment must be inside the ball's volume NOW —
-                # passing in front of / behind / above the ball flips the
-                # plane sign too, with no tunnel
-                _bccx, _bccy, _bccz, _bcct, _bccd = closest_point_on_segment(
-                    _bcd_pb.x, _bcd_pb.y, _bcd_pb.z,
-                    _bsg[0], _bsg[1], _bsg[2], _bsg[3], _bsg[4], _bsg[5])
-                if _bccd > _bcd_pb.radius + 1.5 or not (0.03 < _bcct < 0.97):
-                    continue
-                if _bcd_fire is None or _bccd < _bcd_fire[0]:
-                    _bsgn = 1.0 if _bprev[1] > 0.0 else -1.0
-                    _bcd_fire = (_bccd, _bsgn * _bpnx, _bsgn * _bpnz,
-                                 _bccx, _bccz)
-            # Voxel contact this step = the normal response stack owns the
-            # frame (oscillating grind contacts are intersections, not
-            # tunnels — same suppression as T1)
-            if _bcd_fire is not None and precomputed_collision:
-                _bcd_fire = None
-            if _bcd_fire is not None and (physics_frame -
-                    ball_cross_fire_frame.get((_bcd_slot, _bcd_pb.index), -99)) < 9:
-                _bcd_fire = None  # refire cooldown (~0.15s per pair)
-            if _bcd_fire is not None:
-                ball_cross_fire_frame[(_bcd_slot, _bcd_pb.index)] = physics_frame
-                collision_stats['ball_crossing_fires'] = \
-                    collision_stats.get('ball_crossing_fires', 0) + 1
-                _bfd, _bfnx, _bfnz, _bfcx, _bfcz = _bcd_fire
-                # Un-cross: horizontal positional restore to the previous
-                # side (vertical belongs to the floor/bounce systems)
-                _bf_push = min((_bcd_pb.radius + 1.0) - _bfd + 1.0, 2.5)
-                _bcd_pb.x += _bfnx * _bf_push
-                _bcd_pb.z += _bfnz * _bf_push
-                # Deliver the strike: exit at least at the horn's
-                # contact-point sweep speed along the un-cross direction
-                _bcd_om = _body_yaw_rate(_bcd_bt)  # true rate (ball path)
-                _bswx = -(_bfcz - _bcd_bt.z) * _bcd_om
-                _bswz = (_bfcx - _bcd_bt.x) * _bcd_om
-                _bswm = abs(_bswx * _bfnx + _bswz * _bfnz)
-                _bvn = _bcd_pb.vx * _bfnx + _bcd_pb.vz * _bfnz
-                if _bvn < _bswm:
-                    _bfdv = min(_bswm - _bvn, 25.0)
-                    _bcd_pb.vx += _bfnx * _bfdv
-                    _bcd_pb.vz += _bfnz * _bfdv
-
-    # BODY-BODY ANALYTIC SEPARATION (2026-07-16 audit): grounded body overlap
-    # had NO positional response — vertical separation is airborne-only, and
-    # the velocity impulse only opposes CLOSING motion, so two shoving
-    # beetles ground into each other until force equilibrium (the visible
-    # body clipping). Worse, deep overlap ERASES voxel contact (entities
-    # overwrite each other's grid cells), so the voxel-driven response
-    # weakens exactly as clipping deepens. Depth comes from the analytic
-    # spine capsules instead (grid-independent). Push is horizontal-only
-    # (vertical belongs to floor/lift systems), with a dead zone so surface
-    # contact stays owned by the normal impulse stack.
-    if (not is_ball_collision and physics_frame > 30 and _helpers_on
-            and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < 900.0):  # 30^2: spines can't overlap beyond
-        _bsp_rate = params.get("BODY_SEP_RATE", 0.2)
-        if _bsp_rate > 0.0:
-            _bcap1 = _body_tilt_segs(b1, [_body_spine_capsule(b1)])[0]
-            _bcap2 = _body_tilt_segs(b2, [_body_spine_capsule(b2)])[0]
-            _bres = closest_points_between_segments(
-                _bcap1[0], _bcap1[1], _bcap1[2], _bcap1[3], _bcap1[4], _bcap1[5],
-                _bcap2[0], _bcap2[1], _bcap2[2], _bcap2[3], _bcap2[4], _bcap2[5])
-            _bpen = (_bcap1[6] + _bcap2[6]) - _bres[8] - params.get("BODY_SEP_DEADZONE", 1.0)
-            if _bpen > 0.0:
-                _bdx = _bres[3] - _bres[0]   # closest point on b1's spine -> b2's
-                _bdz = _bres[5] - _bres[2]
-                _bh = math.sqrt(_bdx * _bdx + _bdz * _bdz)
-                if _bh > 0.3:  # stacked-on-top is degenerate: leave it to lift/floor
-                    _bnx = _bdx / _bh
-                    _bnz = _bdz / _bh
-                    _bpush = min(_bpen * _bsp_rate, 0.5) * 0.5
-                    b1.x -= _bnx * _bpush
-                    b1.z -= _bnz * _bpush
-                    b2.x += _bnx * _bpush
-                    b2.z += _bnz * _bpush
-                    # Damp remaining closing velocity along the push axis
-                    _bcl = (b1.vx - b2.vx) * _bnx + (b1.vz - b2.vz) * _bnz
-                    if _bcl > 0.0:
-                        _bdv = _bcl * params.get("BODY_SEP_VEL_DAMP", 0.3) * 0.5
-                        b1.vx -= _bnx * _bdv
-                        b1.vz -= _bnz * _bdv
-                        b2.vx += _bnx * _bdv
-                        b2.vz += _bnz * _bdv
-                    collision_stats['body_sep_pushes'] = \
-                        collision_stats.get('body_sep_pushes', 0) + 1
-
-    # LEG-CAGE CONTACT (2026-07-16, spider-legs audit option b): legs are
-    # voxel-thin and the cage is mostly air, so an opponent's horn sails
-    # through silently — worst for the spider's stilted stance, where horns
-    # reached the body core untouched (hercules->spider led the deep-clip
-    # table). Reuse the analytic leg-strut capsules (built for the ball
-    # layer; static stance pose): the deepest horn-vs-strut overlap per
-    # side gets a SOFT spring response — a nudge and a mild closing damp,
-    # scaled by LEG_CONTACT_FORCE. Deliberately NO burial feed and no big
-    # forces: legs deflect, they don't block.
-    if (not is_ball_collision and physics_frame > 30 and _helpers_on
-            and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < PAIR_REACH ** 2):
-        _lc_push = params.get("LEG_CAGE_PUSH", 0.12)
-        if _lc_push > 0.0:
-            _lc_scale = params.get("LEG_CONTACT_FORCE", 0.6)
-            for _lv, _la in ((b1, b2), (b2, b1)):  # _lv's legs vs _la's horn
-                if _la.horn_type not in _CROSSING_TYPES:
-                    continue
-                _la_segs = _pair_horn_segments(_la)  # memoized
-                # Cheap reject: is this horn segment anywhere near the leg
-                # owner's stance circle? (1 closest-point test skips up to
-                # 8 strut tests)
-                _lv_reach = 6.0 + float(_slot_leg_length(_slot_of(_lv))) * 1.3
-                _lc_best = None
-                _lv_struts = None
-                for _hs in _la_segs:
-                    _hcx, _hcy, _hcz, _ht2, _hd2 = closest_point_on_segment(
-                        _lv.x, _lv.y, _lv.z,
-                        _hs[0], _hs[1], _hs[2], _hs[3], _hs[4], _hs[5])
-                    if _hd2 > _lv_reach:
-                        continue
-                    if _lv_struts is None:
-                        _lv_struts = _body_tilt_segs(_lv, _leg_strut_capsules(_lv))
-                    for _ls in _lv_struts:
-                        _lres = closest_points_between_segments(
-                            _hs[0], _hs[1], _hs[2], _hs[3], _hs[4], _hs[5],
-                            _ls[0], _ls[1], _ls[2], _ls[3], _ls[4], _ls[5])
-                        # strut radius + ~1.2 horn thickness
-                        _lpen = (_ls[6] + 1.2) - _lres[8]
-                        if _lpen > 0.0 and (_lc_best is None or _lpen > _lc_best[0]):
-                            _lc_best = (_lpen, _lres)
-                if _lc_best is not None:
-                    _lpen, _lres = _lc_best
-                    # Push the horn owner away from the strut (horizontal
-                    # only; a leg brushing a horn must never lift anyone)
-                    _ldx = _lres[0] - _lres[3]
-                    _ldz = _lres[2] - _lres[5]
-                    _lh = math.sqrt(_ldx * _ldx + _ldz * _ldz)
-                    if _lh > 0.2:
-                        _lnx = _ldx / _lh
-                        _lnz = _ldz / _lh
-                        _amt = min(_lpen * _lc_push, 0.35) * _lc_scale
-                        _la.x += _lnx * _amt
-                        _la.z += _lnz * _amt
-                        _lv.x -= _lnx * _amt * 0.5
-                        _lv.z -= _lnz * _amt * 0.5
-                        _rvn = (_la.vx - _lv.vx) * _lnx + (_la.vz - _lv.vz) * _lnz
-                        if _rvn < 0.0:  # still closing through the cage
-                            _ldv = -_rvn * 0.15 * _lc_scale
-                            _la.vx += _lnx * _ldv
-                            _la.vz += _lnz * _ldv
-                            _lv.vx -= _lnx * _ldv * 0.5
-                            _lv.vz -= _lnz * _ldv * 0.5
-                        collision_stats['leg_cage_contacts'] = \
-                            collision_stats.get('leg_cage_contacts', 0) + 1
-
-    # Voxel-overlap check: normally precomputed by the batched pairs kernel
-    # (one launch for all pairs in the main loop); standalone kernel otherwise.
-    # NOTE (2026-07-16): batching the CLUSTER kernels across pairs was tried
-    # and REVERTED — it replaced the hash-based O(N+M) per-pair scan with a
-    # brute-force box scan and DOUBLED collision cost (the July-7 floor-
-    # batching lesson again: batch mandatory overhead, not clever algorithms)
-    if precomputed_collision is None:
-        _sync_exact_contact()
-        has_collision = check_collision_kernel(b1.x, b1.z, b1.y, b2.x, b2.z, b2.y, b1.color, b2.color)
-    else:
-        has_collision = precomputed_collision
-
-    # NOTE (2026-07-18): a "low-horn analytic rescue" briefly lived here
-    # (segment-inside-sphere => has_collision, for the atlas-low case the
-    # voxel column test can't see). REVERTED same day: ghost pushes
-    # everywhere — the v1 analytic-detection lesson AGAIN. The analytic
-    # segments do not match visual voxels closely enough to gate detection,
-    # at ANY threshold that also catches the real contacts. The atlas-low
-    # detection gap needs a GRID-side fix instead (see 4_player_steam.md /
-    # ball plans).
-    if has_collision:
-        _lift_winner = 0
-        _ball_pre = None
-        if is_ball_collision:
-            # MB-PERF HYBRID (2026-07-18): detection stays VOXEL (the batch
-            # check — the safety net that catches analytic blind spots; the
-            # analytic-only detector shipped ghost pushes + clipping and was
-            # reverted same day). Only the CLUSTER kernels are replaced:
-            # under confirmed voxel contact, contact point / count / tips
-            # come from the analytic manifold — the expensive per-contact
-            # occupied+cluster+sync (~1ms/pair/substep) becomes pure Python.
-            _pb2 = b1 if b1.horn_type == "ball" else b2
-            _bt2 = b2 if b1.horn_type == "ball" else b1
-            _t_mani = time.perf_counter()
-            _ball_pre = _ball_surface_contact(_pb2, _bt2)
-            _physics_timing['ball_manifold'] += (time.perf_counter() - _t_mani) * 1000
-            collision_stats['ball_manifold_calls'] += 1
-            _amani = _ball_pre[4]
-            _deep_mc = None
-            _pen_cnt = 0
-            has_horn_tips = 0
-            for _mc in _amani:
-                if _mc[0] > 0.0:
-                    _pen_cnt += 1
-                if _deep_mc is None or _mc[0] > _deep_mc[0]:
-                    _deep_mc = _mc
-                if _mc[8] == 1 and _mc[9] > 0.8 and _mc[0] > -0.2:
-                    has_horn_tips = 1
-            if _deep_mc is not None:
-                collision_x = _pb2.x - _deep_mc[1]
-                collision_y = _pb2.y - _deep_mc[2]
-                collision_z = _pb2.z - _deep_mc[3]
-            else:
-                collision_x = (b1.x + b2.x) * 0.5
-                collision_y = (b1.y + b2.y) * 0.5
-                collision_z = (b1.z + b2.z) * 0.5
-            contact_count = max(_pen_cnt, 1)
-            pair_tip_factor = TIP_FACTOR.get(_bt2.horn_type, 1.0) if has_horn_tips else 0.0
-            # TIP BONUS extended to the BALL path too (2026-07-26, after the
-            # beetle-combat test felt better): at 0 no contact anywhere gets
-            # tip-graded force. NOTE: ball launch strength was tuned WITH tip
-            # physics live — if scoops/volleys feel weak now, retune Scoop
-            # Lift / ball feel sliders rather than reviving the tip bonus
-            pair_tip_factor *= params.get("TIP_BONUS", 1.0)
-            leg_contact_scale = 1.0  # ball impulse branch never uses it
-        else:
-            if precomputed_pack is not None:
-                # Lever 4: cluster already ran in the caller's batch — this
-                # pair's row, zero launches/syncs here
-                _cpk = precomputed_pack
-            else:
-                # GPU-ACCELERATED, FUSED (perf_plan.md #4): both occupied scans +
-                # collision point in ONE launch instead of three
-                cluster_pair_kernel(float(b1.x), float(b1.z), int(b1.color),
-                                    float(b2.x), float(b2.z), int(b2.color))
-
-                # Read ALL results in ONE sync (packed field; the old per-scalar
-                # [None] reads were ~8 round-trips per colliding pair)
-                _cpk = read_small(collision_pack)
-            collision_x = float(_cpk[0])
-            collision_y = float(_cpk[1])
-            collision_z = float(_cpk[2])
-            contact_count = int(_cpk[3])
-            has_horn_tips = int(_cpk[4])
-            # Leg-only contact -> scaled response (legs are springy grazers,
-            # not battering rams). Any body/horn voxel restores full force.
-            leg_contact_scale = 1.0 if _cpk[8] > 0.5 else params.get("LEG_CONTACT_FORCE", 0.35)
-            # Pair tip weight: strongest TIP_FACTOR among sides with tip
-            # voxels in this contact
-            pair_tip_factor = 0.0
-            if _cpk[5] > 0.5:
-                pair_tip_factor = TIP_FACTOR.get(b1.horn_type, 1.0)
-            if _cpk[6] > 0.5:
-                pair_tip_factor = max(pair_tip_factor, TIP_FACTOR.get(b2.horn_type, 1.0))
-            # TIP BONUS experiment (2026-07-26): global scale on the whole
-            # tip-vs-shaft system for BEETLE combat. At 0, tip contacts grade
-            # exactly like shaft everywhere downstream (leverage blend, spin
-            # bias, engagement floor, mini-separation) — "points don't hit
-            # harder". 1.0 = old full 2.5x tip system. BALL path (16776)
-            # deliberately NOT scaled — scoop/flick tuning rides it.
-            pair_tip_factor *= params.get("TIP_BONUS", 1.0)
-            if _cpk[7] < 0.5 and contact_count > collision_stats['max_contact_no_hook']:
-                collision_stats['max_contact_no_hook'] = contact_count
-
-        collision_stats['voxel_collisions'] += 1
-        if contact_count > collision_stats['max_contact_count']:
-            collision_stats['max_contact_count'] = contact_count
-
-        # Collision detected! Calculate 3D collision geometry
-        dx = b1.x - b2.x
-        dz = b1.z - b2.z
-        dist = math.sqrt(dx**2 + dz**2)
-
-        if dist <= 0.001:
-            # PERFECTLY STACKED (e.g. double-booked spawn point): the whole
-            # response block below needs a direction, so idle stacked bodies
-            # never separated until an input broke the tie. Synthesize a
-            # deterministic direction from the pair's voxel ids
-            _tie_ang = float(b1.color) * 1.7 + float(b2.color) * 0.9
-            dx = math.cos(_tie_ang) * 0.01
-            dz = math.sin(_tie_ang) * 0.01
-            dist = 0.01
-
-        if dist > 0.001:
-            # Use GPU-calculated collision point or fallback to midpoint
-            if contact_count > 0:
-                collision_x /= contact_count
-                collision_z /= contact_count
-                collision_y /= contact_count
-            else:
-                collision_x = (b1.x + b2.x) / 2.0
-                collision_z = (b1.z + b2.z) / 2.0
-                collision_y = (b1.y + b2.y) / 2.0
-                if (surface is not None and surface[3] > 0.5
-                        and params.get("HIT_DIRECTION", 0.5) > 0.0):
-                    # Side-by-side touch (no shared grid column, ~1 in 5 contacts):
-                    # use where they really touch, not halfway between the centers
-                    collision_x = float(surface[0])
-                    collision_y = float(surface[1])
-                    collision_z = float(surface[2])
-
-            # Calculate 3D collision normal (from b2 to b1)
-            # Include vertical component based on contact geometry
-            dy = b1.y - b2.y
-            if not is_ball_collision:
-                # TERRAIN: height ABOVE each beetle's own floor (side by side on a
-                # slope shoves like flat ground); flat arenas: floor_h 0 = unchanged
-                dy -= getattr(b1, 'floor_h', 0.0) - getattr(b2, 'floor_h', 0.0)
-            dist_3d = math.sqrt(dx**2 + dy**2 + dz**2)
-
-            if dist_3d > 0.001:
-                instant_normal_x = dx / dist_3d
-                instant_normal_y = dy / dist_3d
-                instant_normal_z = dz / dist_3d
-            else:
-                # Fallback to horizontal normal
-                instant_normal_x = dx / dist
-                instant_normal_y = 0.0
-                instant_normal_z = dz / dist
-
-            # HIT DIRECTION: push along the surface that was struck, not from one
-            # beetle's center to the other's (that was off by ~40 deg and turned the
-            # victim the wrong way in ~1/3 of contacts). Only the horizontal
-            # heading changes; the up/down share stays as it was. 0 = old
-            _hdk = params.get("HIT_DIRECTION", 0.5)
-            _surface_hit = False
-            if not is_ball_collision and surface is not None and _hdk > 0.0 and surface[3] > 0.5:
-                _sdx = float(surface[4])
-                _sdz = float(surface[6])
-                _sdl = math.sqrt(_sdx * _sdx + _sdz * _sdz)
-                _ohl = math.sqrt(instant_normal_x ** 2 + instant_normal_z ** 2)
-                if _sdl > 0.05 and _ohl > 0.001:
-                    _mx = instant_normal_x / _ohl * (1.0 - _hdk) + _sdx / _sdl * _hdk
-                    _mz = instant_normal_z / _ohl * (1.0 - _hdk) + _sdz / _sdl * _hdk
-                    _ml = math.sqrt(_mx * _mx + _mz * _mz)
-                    if _ml > 0.05:
-                        instant_normal_x = _mx / _ml * _ohl
-                        instant_normal_z = _mz / _ml * _ohl
-                        _surface_hit = True
-
-            # BALL SURFACE NORMAL: bend the ball's collision normal toward
-            # the true surface radial (closest point on the beetle's capsule
-            # set -> ball center). The center-to-center normal made the ball
-            # bounce as if it hit the beetle's CENTER — visibly wrong
-            # geometry on the tail/horns (deflections ignoring the surface
-            # actually struck). Slider BALL_SURFACE_NORMAL: 1 = full surface
-            # normal, 0 = old center normal. Also yields the analytic
-            # penetration reused by the separation taper below.
-            _ball_pen_raw = -1e9
-            if is_ball_collision:
-                _sn_ball = b1 if b1.horn_type == "ball" else b2
-                _sn_btl = b2 if b1.horn_type == "ball" else b1
-                # MB-PERF hybrid: reuse the synth-time analytic result
-                # (was a second full _ball_surface_contact per pair)
-                _ball_pen_raw, _rnx, _rny, _rnz, _ball_contacts = _ball_pre
-                _sn_mix = params.get("BALL_SURFACE_NORMAL", 1.0)
-                if _sn_mix > 0.0 and _ball_pen_raw > -2.0:
-                    # Normal convention is b2 -> b1; radial is surface -> ball
-                    _sgn = 1.0 if b1.horn_type == "ball" else -1.0
-                    _bnx = instant_normal_x * (1.0 - _sn_mix) + _sgn * _rnx * _sn_mix
-                    _bny = instant_normal_y * (1.0 - _sn_mix) + _sgn * _rny * _sn_mix
-                    _bnz = instant_normal_z * (1.0 - _sn_mix) + _sgn * _rnz * _sn_mix
-                    _bnl = math.sqrt(_bnx*_bnx + _bny*_bny + _bnz*_bnz)
-                    if _bnl > 0.05:
-                        instant_normal_x = _bnx / _bnl
-                        instant_normal_y = _bny / _bnl
-                        instant_normal_z = _bnz / _bnl
-                # MULTI-CONTACT SECONDARY PASS (stag_physics_plan P1 — the
-                # general mechanism that replaced the rejected pocket
-                # special case): every shape penetrating the ball BEYOND
-                # the deepest resolves INDEPENDENTLY — capped horizontal
-                # push-out + closing-velocity transfer along its own
-                # radial, with that shape's own articulation velocity.
-                # Concave cradles confine from both walls at once, and the
-                # stag squeeze-shot EMERGES: each arm's inward normal
-                # tilts forward by the splay angle, so two closing walls
-                # wedge the ball out the opening. Vertical stays with the
-                # primary paths (on-top branch / grounded gate / floor)
-                _ball_pinched = False
-                if BALL_TRACE:
-                    _bt_dbg['contacts'] = len(_ball_contacts)
-                if len(_ball_contacts) > 1:
-                    _deep_i = 0
-                    for _ci in range(1, len(_ball_contacts)):
-                        if _ball_contacts[_ci][0] > _ball_contacts[_deep_i][0]:
-                            _deep_i = _ci
-                    _mc_push = params.get("SHAFT_PENETRATION_PUSHOUT", 0.35)
-                    _mc_damp = params.get("SHAFT_PENETRATION_VEL_DAMP", 0.5)
-                    _dpx = _ball_contacts[_deep_i][1]
-                    _dpz = _ball_contacts[_deep_i][3]
-                    for _ci in range(len(_ball_contacts)):
-                        if _ci == _deep_i:
-                            continue  # deepest = the primary response's job
-                        _cp, _crx, _cry, _crz, _ccx3, _ccz3, _cavx, _cavz = _ball_contacts[_ci][:8]
-                        _chl = math.sqrt(_crx * _crx + _crz * _crz)
-                        if _chl < 0.3:
-                            continue  # directly above/below: no lateral role
-                        # Engagement ramp: 0 at pen=-0.75 -> 1 at pen=0
-                        _act = min(max((_cp + 0.75) / 0.75, 0.0), 1.0)
-                        # PINCH detection: this contact's horizontal radial
-                        # opposes the deepest's = a true two-wall squeeze
-                        # (real penetration only)
-                        if _cp > 0.0 and _crx * _dpx + _crz * _dpz < -0.3 * _chl:
-                            _ball_pinched = True
-                        _hnx = _crx / _chl
-                        _hnz = _crz / _chl
-                        # VELOCITY transfer along the FULL 3D radial — the
-                        # wedge's natural up-and-forward pop arrives as
-                        # bounded velocity, not positional teleport
-                        _c3l = math.sqrt(_crx * _crx + _cry * _cry + _crz * _crz)
-                        _n3x = _crx / _c3l
-                        _n3y = _cry / _c3l
-                        _n3z = _crz / _c3l
-                        # surface velocity at THIS contact: body linear +
-                        # turn sweep + the shape's own articulation
-                        _msx = _sn_btl.vx - (_ccz3 - _sn_btl.z) * _sn_btl.angular_velocity + _cavx
-                        _msz = _sn_btl.vz + (_ccx3 - _sn_btl.x) * _sn_btl.angular_velocity + _cavz
-                        _mcl = ((_msx - _sn_ball.vx) * _n3x
-                                + ((0.0 if _sn_btl.on_ground else _sn_btl.vy) - _sn_ball.vy) * _n3y
-                                + (_msz - _sn_ball.vz) * _n3z)
-                        if _mcl > 0.0:
-                            _sn_ball.vx += _n3x * _mcl * _mc_damp * _act
-                            _sn_ball.vy += _n3y * _mcl * _mc_damp * _act
-                            _sn_ball.vz += _n3z * _mcl * _mc_damp * _act
-                        # POSITIONAL push stays horizontal (no levitation)
-                        # and needs TRUE penetration
-                        if _cp > 0.0:
-                            _mp = min(_cp, 1.0) * _mc_push
-                            _sn_ball.x += _hnx * _mp
-                            _sn_ball.z += _hnz * _mp
-
-            # Apply exponential moving average to smooth collision normal (reduces jitter)
-            # This prevents rapid oscillation when beetles are locked horn-to-horn
-            # Also smooths Y to prevent jarring "jump" on first contact during horn pitch
-            b1.contact_normal_x += (instant_normal_x - b1.contact_normal_x) * COLLISION_NORMAL_SMOOTHING
-            b1.contact_normal_y += (instant_normal_y - b1.contact_normal_y) * COLLISION_NORMAL_SMOOTHING
-            b1.contact_normal_z += (instant_normal_z - b1.contact_normal_z) * COLLISION_NORMAL_SMOOTHING
-            b2.contact_normal_x += (-instant_normal_x - b2.contact_normal_x) * COLLISION_NORMAL_SMOOTHING
-            b2.contact_normal_y += (-instant_normal_y - b2.contact_normal_y) * COLLISION_NORMAL_SMOOTHING
-            b2.contact_normal_z += (-instant_normal_z - b2.contact_normal_z) * COLLISION_NORMAL_SMOOTHING
-
-            # Use smoothed normal for all collision forces (prevents first-contact jump)
-            normal_x = b1.contact_normal_x
-            normal_y = b1.contact_normal_y
-            normal_z = b1.contact_normal_z
-            # NORMALIZE the smoothed normal (2026-07-19): the EMA starts
-            # near zero on fresh contact, so until it converges the "normal"
-            # had length < 1 AND lagged direction — every fresh contact
-            # (and run-into stick-slip makes each pulse fresh) delivered a
-            # weakened, DIAGONAL impulse = part of the choppy sideways-jerk
-            # feel. Direction smoothing is preserved; magnitude is honest
-            _nrm_len = math.sqrt(normal_x * normal_x + normal_y * normal_y + normal_z * normal_z)
-            if _nrm_len > 0.05:
-                normal_x /= _nrm_len
-                normal_y /= _nrm_len
-                normal_z /= _nrm_len
-
-            # HORN-SHAFT PENETRATION RESPONSE: stop bodies sliding sideways
-            # through a horn shaft. The main impulse below acts along the
-            # center-to-center normal, which has no component opposing motion
-            # perpendicular to a horn — so a beetle driving into the side of a
-            # horn slides straight through. When the voxel contact point sits
-            # on a horn shaft (real overlap only — no ghost contacts), push
-            # the other beetle perpendicularly out of the shaft, transfer
-            # closing momentum, and apply natural lift/tilt from the shove.
-            # Tip battles (tip voxels in contact, in front of the victim)
-            # keep their existing physics untouched.
-            # The BALL is covered too (as intruder only): a horn spearing the
-            # ball gets the same perpendicular push-out + momentum transfer
-            # (the ball previously had NO anti-clip coverage at all).
-            if contact_count > 0:
-                shaft_contact_dist = params.get("SHAFT_CONTACT_DIST", 4.5)
-                shaft_pushout = params.get("SHAFT_PENETRATION_PUSHOUT", 0.35)
-                shaft_vel_damp = params.get("SHAFT_PENETRATION_VEL_DAMP", 0.5)
-                shaft_tilt = params.get("SHAFT_PENETRATION_TILT", 0.15)
-                shaft_lift = params.get("SHAFT_PENETRATION_LIFT", 0.25)
-                for shaft_owner, intruder in ((b1, b2), (b2, b1)):
-                    if shaft_owner.horn_type not in ("rhino", "stag", "hercules", "atlas",
-                                                     "spider", "bombardier", "scorpion", "giraffe"):
-                        continue
-                    _hseg_fn = (horn_collision_segments if intruder.horn_type == "ball"
-                                else _pair_horn_segments)
-                    _so_segs = _hseg_fn(shaft_owner)
-                    _scx, _scy, _scz, _sseg, _st_local, _sdist = _closest_on_horn_segments(
-                        _so_segs, collision_x, collision_y, collision_z)
-                    # SEGMENT HYSTERESIS: multi-arm skeletons fork (rhino
-                    # midline + prongs, stag both pincers) and the closest-
-                    # segment winner flips between arms frame to frame —
-                    # every downstream value (push direction, rest height)
-                    # alternated between two targets. Keep last substep's
-                    # segment unless another is CLEARLY closer. Was ball-
-                    # only; extended to beetle intruders per stag plan P2
-                    # audit (inside the concave pincer gap the winner
-                    # alternated between the two WALLS, flipping the wall
-                    # push direction every step)
-                    _latch = getattr(intruder, 'seg_latch', None)
-                    if (_latch is not None and _latch[0] == shaft_owner.color
-                            and _latch[1] != _sseg and _latch[1] < len(_so_segs)):
-                        _lseg = _so_segs[_latch[1]]
-                        _lcx, _lcy, _lcz, _lt, _ld = closest_point_on_segment(
-                            collision_x, collision_y, collision_z,
-                            _lseg[0], _lseg[1], _lseg[2], _lseg[3], _lseg[4], _lseg[5])
-                        if _ld <= _sdist + 0.75:
-                            _scx, _scy, _scz = _lcx, _lcy, _lcz
-                            _sseg = _latch[1]
-                            _st_local = _lt
-                            _sdist = _ld
-                    intruder.seg_latch = (shaft_owner.color, _sseg)
-                    if intruder.horn_type == "ball":
-                        # Response geometry from the BALL CENTER, not the
-                        # voxel contact cluster: the cluster average jumps
-                        # whole voxels as animated stamping shifts columns,
-                        # and on a pitched horn that jitter walks the
-                        # closest point (and thus the rest target) up and
-                        # down the slope every frame — the residual micro
-                        # hops. The ball's center is smooth. (_sdist keeps
-                        # the cluster-based value for the contact gate)
-                        _bseg = _so_segs[_sseg]
-                        _bcx, _bcy, _bcz, _bt, _bd2 = closest_point_on_segment(
-                            intruder.x, intruder.y, intruder.z,
-                            _bseg[0], _bseg[1], _bseg[2], _bseg[3], _bseg[4], _bseg[5])
-                        _scx, _scy, _scz = _bcx, _bcy, _bcz
-                        _st_local = _bt
-                    _nseg = len(_so_segs)
-                    _st = horn_segment_param(shaft_owner, _sseg, _st_local, _nseg)  # global 0..1 along the horn
-                    # Tip of the CONTACT segment (arm), not the last in the list
-                    so_tip_x, so_tip_y, so_tip_z = _so_segs[_sseg][3], _so_segs[_sseg][4], _so_segs[_sseg][5]
-                    # Contact must sit on the shaft (base through mid included —
-                    # that's where bodies slip through; tip end has own handling)
-                    if _sdist > shaft_contact_dist or _st < 0.02:
-                        continue
-                    # TIP-END GATE, BEETLES ONLY (2026-07-19): "tip end has
-                    # own handling" is a JOUST rule — tip battles run their
-                    # own physics. The BALL doesn't joust: skipping the last
-                    # 5% of the horn skipped ALL sideways machinery (carry,
-                    # bulldozer, faded lift) exactly when a low horn buries
-                    # its TIP in the ball's underside — pitch-up launched
-                    # (main response, vertical) but sideways turns did
-                    # nothing. The side path's own tip gates (_pdist > 4
-                    # skip) still keep normal tip STRIKES with the main hit
-                    if _st > 0.95 and intruder.horn_type != "ball":
-                        continue
-                    _px = intruder.x - _scx
-                    _pz = intruder.z - _scz
-                    _pdist = math.sqrt(_px*_px + _pz*_pz)
-                    # Direct clip-depth signal: how close the shaft got to the
-                    # victim's body center (core radius ~7-8; <5 = buried).
-                    # Ball excluded: its radius is ~4, so ordinary surface
-                    # contact would pollute the beetle clip metrics.
-                    if intruder.horn_type != "ball":
-                        if _pdist < collision_stats['min_shaft_center_dist']:
-                            collision_stats['min_shaft_center_dist'] = _pdist
-                        if _pdist < 5.0:
-                            collision_stats['deep_clip_events'] += 1
-                            _clip_key = f"{shaft_owner.horn_type}->{intruder.horn_type}"
-                            collision_stats['deep_clip_by_type'][_clip_key] = \
-                                collision_stats['deep_clip_by_type'].get(_clip_key, 0) + 1
-                        # Same check in 3D (the count above ignores height)
-                        if _pdist < 8.0:
-                            _note_body_clip(shaft_owner, intruder, _so_segs[_sseg])
-                    # Track the OWNER's horn burial: drives the depth-aware
-                    # turn clamp (turning stays free at surface contact, the
-                    # hard wall returns as the horn buries into a body —
-                    # radial push-out can't oppose a tangential base sweep)
-                    _burial_now = max(0.0, 8.0 - _pdist)
-                    if _burial_now > getattr(shaft_owner, 'horn_burial', 0.0):
-                        shaft_owner.horn_burial = _burial_now
-                    # BALL ON TOP: when the ball sits on/above the shaft, the
-                    # horizontal offset is degenerate noise — the horizontal-
-                    # only push jerked it ~1.5 vox/substep in a random flipping
-                    # direction ("can't find the center"). Vertical-dominant
-                    # contact resolves UP like a soft bounce instead
-                    _ball_seg_pen = 1.0  # beetles: no extra scaling below
-                    _sg_flat = 1.0       # 1 = horizontal segment, 0 = vertical
-                    if intruder.horn_type == "ball":
-                        # Segment steepness: lift/on-top logic assumes a
-                        # roughly HORIZONTAL shaft under the ball. Applied to
-                        # a near-vertical one (scorpion tail pivot->bulb) it
-                        # became a conveyor: horizontal press-in speed turned
-                        # into vy every substep, sucking the ball up the tail
-                        # and ejecting it at the stinger
-                        _sg_dx = _so_segs[_sseg][3] - _so_segs[_sseg][0]
-                        _sg_dy = _so_segs[_sseg][4] - _so_segs[_sseg][1]
-                        _sg_dz = _so_segs[_sseg][5] - _so_segs[_sseg][2]
-                        _sg_len = math.sqrt(_sg_dx*_sg_dx + _sg_dy*_sg_dy + _sg_dz*_sg_dz)
-                        _sg_vert = abs(_sg_dy) / _sg_len if _sg_len > 0.001 else 0.0
-                        _sg_flat = max(0.0, 1.0 - _sg_vert)
-                        _py = intruder.y - _scy
-                        # GROUNDED gate (push-face consistency): a rod beside
-                        # a grounded ball's lower quarter cannot lift it —
-                        # only a shaft actually UNDER the center column can.
-                        # Without this, a ball cradled between the stag's low
-                        # arms was levitated 1.2/substep and rolled over the
-                        # top backward mid-dribble. Airborne dribbling on top
-                        # of horns is unchanged
-                        # HYSTERESIS on the on-top/side split: the hard
-                        # switch at py == pdist flip-flopped per substep for
-                        # a ball resting slightly off the horn's crest —
-                        # alternating vertical resolves and horizontal pushes
-                        # ("doesn't know which way to go" skips). Once
-                        # on-top, stay until clearly off the side
-                        _ot_ratio = _py / max(_pdist, 0.001)
-                        _ot_gate = 0.8 if getattr(intruder, 'ontop_latch', False) else 1.0
-                        _is_ontop = (_py > 0.0 and _ot_ratio >= _ot_gate and _sg_vert < 0.7
-                                     and (not intruder.on_ground or _pdist < 1.5))
-                        intruder.ontop_latch = _is_ontop
-                        if _is_ontop:
-                            _p3d = math.sqrt(_pdist * _pdist + _py * _py)
-                            _pen = (intruder.radius + 1.5) - _p3d
-                            if _pen > 0.0:
-                                # During a PINCH (two opposing walls), the
-                                # positional lift is nearly disabled — the
-                                # wedge must eject via VELOCITY (the multi-
-                                # contact pass), or the teleport-up beat the
-                                # forward squirt and the ball just perched.
-                                # LOW-HORN LIFT FADE (2026-07-19): amount
-                                # computed here, APPLIED after the surface
-                                # velocity is known — a GROUND-LEVEL horn
-                                # sweeping fast pushes sideways instead of
-                                # levitating the ball (user rule: lift only
-                                # when actually moving it up); resting and
-                                # carry-height riding keep full lift
-                                _ot_lift = min(_pen, 0.3 if _ball_pinched else 1.2)
-                                # MOVING-SURFACE FRAME: bounce/settle against
-                                # the shaft's OWN vertical motion (body +
-                                # horn articulation + aim/tail channel), not
-                                # the world — a rising horn trampolines the
-                                # ball, and a settling ball RIDES the surface
-                                # instead of freezing at vy=0 while the
-                                # surface moves underneath it
-                                # Articulation + channel motion as a FULL 3D
-                                # vector — the horizontal part was dropped at
-                                # first, so yawing the horn side-to-side
-                                # under a resting ball moved the surface with
-                                # zero carry (ball wouldn't follow)
-                                _art_vx = 0.0
-                                _art_vy = 0.0
-                                _art_vz = 0.0
-                                _cseg2, _ct2, _cw2 = _articulating_credit_segment(
-                                    shaft_owner, _so_segs, _nseg, _sseg, _st_local, _sdist,
-                                    collision_x, collision_y, collision_z)
-                                if _cseg2 >= 0 and _cw2 > 0.0 and (
-                                        abs(shaft_owner.horn_pitch_velocity) > 0.02 or
-                                        abs(shaft_owner.horn_yaw_velocity) > 0.02):
-                                    _ps = horn_collision_segments(
-                                        shaft_owner,
-                                        shaft_owner.horn_pitch + shaft_owner.horn_pitch_velocity * PHYSICS_TIMESTEP,
-                                        shaft_owner.horn_yaw + shaft_owner.horn_yaw_velocity * PHYSICS_TIMESTEP)
-                                    if _cseg2 < len(_ps):
-                                        _art_vx = _ct2 * _cw2 * (_ps[_cseg2][3] - _so_segs[_cseg2][3]) / PHYSICS_TIMESTEP
-                                        _art_vy = _ct2 * _cw2 * (_ps[_cseg2][4] - _so_segs[_cseg2][4]) / PHYSICS_TIMESTEP
-                                        _art_vz = _ct2 * _cw2 * (_ps[_cseg2][5] - _so_segs[_cseg2][5]) / PHYSICS_TIMESTEP
-                                if shaft_owner.horn_type == "bombardier":
-                                    _sav2 = getattr(shaft_owner, 'spray_aim_vel', 0.0)
-                                    if abs(_sav2) > 0.02:
-                                        _chx2, _chy2, _chz2 = _channel_sweep_velocity(
-                                            shaft_owner, _sav2,
-                                            -float(_slot_body_dims(_slot_of(shaft_owner))[0]), 0.0,
-                                            _scx, _scy, _scz)
-                                        _art_vx += _chx2
-                                        _art_vy += _chy2
-                                        _art_vz += _chz2
-                                elif shaft_owner.horn_type == "scorpion" and _sseg >= 2:
-                                    _chx2, _chy2, _chz2 = _tail_sweep_velocity(shaft_owner, _scx, _scy, _scz)
-                                    _art_vx += _chx2
-                                    _art_vy += _chy2
-                                    _art_vz += _chz2
-                                elif shaft_owner.horn_type == "spider" and _sseg == 1:
-                                    # Abdomen swing (the missing on-top entry:
-                                    # a grounded ball behind the spider
-                                    # classifies on-top, so up/down butt
-                                    # flicks transferred NOTHING here)
-                                    _spv3 = getattr(shaft_owner, 'spider_aim_vel', 0.0)
-                                    if abs(_spv3) > 0.02:
-                                        _chx2, _chy2, _chz2 = _channel_sweep_velocity(
-                                            shaft_owner, _spv3, 3.0, 0.0, _scx, _scy, _scz)
-                                        _art_vx += _chx2
-                                        _art_vy += _chy2
-                                        _art_vz += _chz2
-                                # GROUNDED body vy is the floor-settle
-                                # sawtooth (measured: gravity ramps to -8
-                                # then snaps back every ~7 substeps, +-0.5
-                                # voxels at ~34Hz, hidden by integer-Y
-                                # beetle rendering) — pure noise. Real
-                                # vertical surface motion of a grounded
-                                # beetle comes only through articulation
-                                _surf_vy = (0.0 if shaft_owner.on_ground else shaft_owner.vy) + _art_vy
-                                # Surface horizontal velocity at the contact
-                                # (linear + turn sweep + articulation/channel)
-                                # True kinematic yaw rate (ball-only branch —
-                                # controlled turns never set angular_velocity)
-                                _eff_om2 = _body_yaw_rate(shaft_owner)
-                                _sfvx = shaft_owner.vx - (intruder.z - shaft_owner.z) * _eff_om2 + _art_vx
-                                _sfvz = shaft_owner.vz + (intruder.x - shaft_owner.x) * _eff_om2 + _art_vz
-                                # Deferred on-top lift, LOW-HORN FADED
-                                # (2026-07-19 user rule: a super-low horn
-                                # pushes SIDEWAYS, lift only when actually
-                                # moving it up): full lift when the horn is
-                                # at carry height (_scy) OR the surface is
-                                # slow (resting/riding both keep the old
-                                # behavior); fades out when a GROUND-LEVEL
-                                # horn sweeps fast — the bulldozer below
-                                # owns that contact sideways. Covers body
-                                # turn AND horn yaw alike (both live in
-                                # _sfv* via sweep + articulation). Slider
-                                # LOW HORN LIFT, 1 = old always-lift
-                                _sfm2 = math.sqrt(_sfvx * _sfvx + _sfvz * _sfvz)
-                                _sw_f3 = min(1.0, max(0.0, (_sfm2 - 3.0) / 4.0))
-                                _low_f2 = min(1.0, max(0.0, (_scy - 1.5) / 2.0))
-                                _lift_f = max(_low_f2, 1.0 - _sw_f3,
-                                              params.get("LOW_HORN_LIFT_KEEP", 1.0))
-                                if _ot_lift > 0.0 and _lift_f > 0.0:
-                                    intruder.y += _ot_lift * _lift_f
-                                    if intruder.prev_y < intruder.y:
-                                        intruder.prev_y = intruder.y  # clamp interp, no pop
-                                # SWEEP BULLDOZER, on-top flavor (2026-07-18,
-                                # the atlas-low case): this branch's only
-                                # horizontal coupling was the Coulomb-CAPPED
-                                # carry friction — a fast sweep moves the
-                                # horn surface far beyond the cap, so a low
-                                # horn under the ball's center column rotated
-                                # through it ("super low horn + turn = clip").
-                                # Same principle as the side-path bulldozer:
-                                # while penetrated, the ball rides
-                                # POSITIONALLY with the moving surface,
-                                # penetration-scaled — resting balls on slow
-                                # horns get a negligible nudge, sweeps that
-                                # out-run the ball get proportional correction
-                                _bdz3 = params.get("SWEEP_BULLDOZE", 1.0)
-                                if _bdz3 > 0.0:
-                                    # _sfm2/_sw_f3 precomputed at the lift
-                                    # fade above (same surface velocity)
-                                    if _sfm2 > 3.0:
-                                        # Same smoothness pass as the side
-                                        # flavor: faded speed gate + low-pass
-                                        # penetration (own attr — on-top and
-                                        # side contacts are distinct regimes)
-                                        _otp_rec = getattr(intruder, 'bdz_pen_ot', None)
-                                        _otp_s = (_otp_rec[1] if _otp_rec is not None
-                                                  and _otp_rec[0] >= physics_frame - 1 else 0.0)
-                                        _otp_s += (min(_pen / 1.5, 1.0) - _otp_s) * 0.4
-                                        intruder.bdz_pen_ot = (physics_frame, _otp_s)
-                                        # proportional, same as side flavor
-                                        _amt3 = (min(1.2, _sfm2 * PHYSICS_TIMESTEP * 1.6)
-                                                 * _otp_s * _bdz3 * _sw_f3)
-                                        intruder.x += (_sfvx / _sfm2) * _amt3
-                                        intruder.z += (_sfvz / _sfm2) * _amt3
-                                # (A "low-sweep pop" — sideways sweep on a
-                                # below-equator contact converts to lift via
-                                # the 3D radial normal — lived here briefly
-                                # on 2026-07-18 and was REMOVED same day by
-                                # user call: didn't read well in play)
-                                _bb_rel = _surf_vy - intruder.vy  # closing onto the shaft
-                                _bb_g = params["GRAVITY"] * params["BALL_GRAVITY_MULTIPLIER"]
-                                # Real-drop cutoff (relative frame); slider 0 = old feel
-                                _bb_min = max(3.0, math.sqrt(2.0 * _bb_g * params.get("BALL_BOUNCE_MIN_DROP", 2.0)))
-                                if BALL_TRACE:
-                                    _bt_dbg['branch'] = 'ontop'
-                                    _bt_dbg['seg'] = _sseg
-                                    _bt_dbg['pen'] = round(_pen, 3)
-                                    _bt_dbg['surf_vy'] = round(_surf_vy, 2)
-                                    _bt_dbg['pinched'] = int(_ball_pinched)
-                                if _bb_rel > _bb_min:
-                                    if BALL_TRACE:
-                                        _bt_dbg['branch'] = 'bounce'
-                                    # Real relative impact: bounce in the
-                                    # surface frame + tangential scrub. Own
-                                    # grip, MUCH stickier than the floor's:
-                                    # big dribble skips get one transfer per
-                                    # bounce, and at the floor's 10%/bounce
-                                    # the ball lagged a moving beetle and
-                                    # missed the landing (lower = grippier)
-                                    intruder.vy = _surf_vy + _bb_rel * params.get("BALL_BEETLE_BOUNCE", 0.45)
-                                    _grip = params.get("BALL_BEETLE_BOUNCE_GRIP", 0.6)
-                                    intruder.vx = _sfvx + (intruder.vx - _sfvx) * _grip
-                                    intruder.vz = _sfvz + (intruder.vz - _sfvz) * _grip
-                                    beetle_ball.squash_amount = min(0.44, 0.05 + (_bb_rel - _bb_min) / 35.0 * 0.39)
-                                    beetle_ball.squash_timer = BALL_SQUASH_DURATION
-                                    beetle_ball.squash_horiz = False
-                                else:
-                                    # Settle riding the surface — SYMMETRIC
-                                    # within a small band: the old one-sided
-                                    # raise RECTIFIED the beetle's (render-
-                                    # hidden) floor-settle vy buzz into
-                                    # upward pumping = micro hops. Real
-                                    # motion exceeds the band and rides as
-                                    # before
-                                    if intruder.vy - _surf_vy < 2.0:
-                                        intruder.vy = _surf_vy
-                                    # CARRY FRICTION (Coulomb-capped): a
-                                    # resting/dribbled ball converges toward
-                                    # the surface's motion — walking carries,
-                                    # spinning slings (slider 0 = frictionless)
-                                    _cg = params.get("BALL_CARRY_GRIP", 0.25)
-                                    if _cg > 0.0:
-                                        _carry_toward(intruder, _sfvx, _sfvz, _cg,
-                                                      params.get("BALL_CARRY_MAX_DV", 2.5))
-                                    # SMOOTH REST HEIGHT: converge gently
-                                    # BOTH WAYS to the analytic surface
-                                    # height. The stamped horn steps +-1
-                                    # voxel row with walk animation, and
-                                    # lift-only correction rode each highest
-                                    # step up then dropped off it — the
-                                    # vertical micro hops. The segment
-                                    # surface moves smoothly (no rounding)
-                                    _rest_y = _scy + math.sqrt(max(
-                                        (intruder.radius + 1.5) ** 2 - _pdist * _pdist, 0.25))
-                                    if BALL_TRACE:
-                                        _bt_dbg['branch'] = 'settle'
-                                        _bt_dbg['rest_y'] = round(_rest_y, 3)
-                                    _dy_rest = (_rest_y - intruder.y) * 0.3
-                                    if _dy_rest > 0.0:
-                                        # low-horn lift fade (2026-07-19):
-                                        # the rest-height pull is also an
-                                        # upward lift when the horn is at
-                                        # ground level — same fade as the
-                                        # positional lift above
-                                        _dy_rest *= _lift_f
-                                    if _dy_rest < 0.0:
-                                        # DOWNWARD smoothing only when truly
-                                        # centered on the crest (the micro-hop
-                                        # case). Off-center, the flank target
-                                        # is LOWER — pulling down there flushed
-                                        # the ball off the horn on every turn
-                                        # before the carry could re-center it
-                                        _dy_rest *= max(0.0, 1.0 - _pdist / 2.0)
-                                    intruder.y += max(-0.25, min(0.4, _dy_rest))
-                                    if intruder.prev_y < intruder.y:
-                                        intruder.prev_y = intruder.y
-                                collision_stats['shaft_penetration_fixes'] += 1
-                            continue
-                        # SIDE/BELOW contact: only respond when the segment
-                        # truly penetrates the ball in 3D, scaled by depth.
-                        # The horizontal-only gates below let a tail segment
-                        # several voxels ABOVE the ball shove and lift it —
-                        # phantom pushes that ratcheted the ball from the
-                        # back up to the stinger tip
-                        _bp3d = math.sqrt(_pdist * _pdist + _py * _py)
-                        _bpen = (intruder.radius + 1.5) - _bp3d
-                        if _bpen <= 0.0:
-                            continue
-                        _ball_seg_pen = min(_bpen / 1.5, 1.0)
-                    if _pdist < 0.1:
-                        continue
-                    # Tip voxels in the contact normally mean a tip battle
-                    # (existing physics handles it) — EXCEPT when the horn is
-                    # burying in from behind the victim, the shaft already
-                    # sits near their body center (deep clip), or the victim
-                    # is FLANKED by two opposing arms (a clamp is not a
-                    # joust — stag plan P2: the frontal-tip gate suppressed
-                    # the pincer WALL pushes on a clamped victim whenever it
-                    # sat >5 from an arm, which is exactly where a boxed
-                    # body sits). Flank test is generic multi-arm geometry:
-                    # another arm of the same owner within body reach whose
-                    # push direction OPPOSES this one's.
-                    if has_horn_tips == 1:
-                        if intruder.horn_type == "ball":
-                            # Tips striking the ball are the normal hit (main
-                            # ball response handles them) — only rescue when
-                            # the shaft is speared into the ball's core
-                            if _pdist > 4.0:
-                                continue
-                        else:
-                            _icos = math.cos(intruder.rotation)
-                            _isin = math.sin(intruder.rotation)
-                            _int_front = ((collision_x - intruder.x) * _icos +
-                                          (collision_z - intruder.z) * _isin)
-                            _flank_opposed = False
-                            if _nseg > 1:
-                                for _oi in range(_nseg):
-                                    if _oi == _sseg:
-                                        continue
-                                    _os = _so_segs[_oi]
-                                    _ocx, _ocy, _ocz, _ot2, _od2 = closest_point_on_segment(
-                                        intruder.x, intruder.y, intruder.z,
-                                        _os[0], _os[1], _os[2], _os[3], _os[4], _os[5])
-                                    if _od2 > 10.0:
-                                        continue
-                                    if ((intruder.x - _scx) * (intruder.x - _ocx)
-                                            + (intruder.z - _scz) * (intruder.z - _ocz)) < 0.0:
-                                        _flank_opposed = True
-                                        break
-                            if _int_front > -1.0 and _pdist > 5.0 and not _flank_opposed:
-                                continue  # genuine frontal tip contact — leave it alone
-                    _pnx = _px / _pdist
-                    _pnz = _pz / _pdist
-                    # Horn articulation motion at the contact: pitching/yawing
-                    # the horn moves the shaft too, not just body motion.
-                    # Differentiate numerically via the predicted-tip helper
-                    # (same one predictive collision trusts) — the shaft point
-                    # at parameter t moves ~t times the tip's motion, since the
-                    # base is the pivot and barely moves.
-                    _horn_vx = 0.0
-                    _horn_vy = 0.0
-                    _horn_vz = 0.0
-                    # Articulation credit: which segment actually MOVES with
-                    # horn input, per horn_segment_articulates (was hardcoded
-                    # "last segment" — correct only for giraffe, INVERTED for
-                    # atlas which put it on the stationary pronotum, and it
-                    # dropped credit for non-last arms of rhino/stag/hercules).
-                    _cseg, _ct, _cw = _articulating_credit_segment(
-                        shaft_owner, _so_segs, _nseg, _sseg, _st_local, _sdist,
-                        collision_x, collision_y, collision_z)
-                    if _cseg >= 0 and _cw > 0.0 and (abs(shaft_owner.horn_pitch_velocity) > 0.02 or
-                            abs(shaft_owner.horn_yaw_velocity) > 0.02):
-                        # Rebuild the skeleton at PREDICTED angles and take the
-                        # CREDIT arm's tip (nearest articulating segment — the
-                        # contact's own segment when it moves, the moving
-                        # neighbor when a static decoy won the contact)
-                        _pred_segs = _hseg_fn(
-                            shaft_owner,
-                            shaft_owner.horn_pitch + shaft_owner.horn_pitch_velocity * PHYSICS_TIMESTEP,
-                            shaft_owner.horn_yaw + shaft_owner.horn_yaw_velocity * PHYSICS_TIMESTEP)
-                        if _cseg < len(_pred_segs):
-                            _horn_vx = _ct * _cw * (_pred_segs[_cseg][3] - _so_segs[_cseg][3]) / PHYSICS_TIMESTEP
-                            _horn_vy = _ct * _cw * (_pred_segs[_cseg][4] - _so_segs[_cseg][4]) / PHYSICS_TIMESTEP
-                            _horn_vz = _ct * _cw * (_pred_segs[_cseg][5] - _so_segs[_cseg][5]) / PHYSICS_TIMESTEP
-                    # MOTION-CHANNEL SWEEPS (plan F2): body-geometry DOFs the
-                    # horn pitch/yaw credit above can't see, all via the one
-                    # rate-x-lever formula in _channel_sweep_velocity.
-                    # Bombardier: aim tilts head+mandibles around the rear
-                    # pivot (digging the rising head under the ball lifts).
-                    # Scorpion: tail V-strike (segs 2-3) smashes.
-                    # Spider: abdomen aim (seg 1) swings the fat rear.
-                    _chvx = _chvy = _chvz = 0.0
-                    if shaft_owner.horn_type == "bombardier":
-                        _sav = getattr(shaft_owner, 'spray_aim_vel', 0.0)
-                        if abs(_sav) > 0.02:
-                            _chvx, _chvy, _chvz = _channel_sweep_velocity(
-                                shaft_owner, _sav,
-                                -float(_slot_body_dims(_slot_of(shaft_owner))[0]), 0.0,
-                                _scx, _scy, _scz)
-                    elif shaft_owner.horn_type == "scorpion" and _sseg >= 2:
-                        _chvx, _chvy, _chvz = _tail_sweep_velocity(shaft_owner, _scx, _scy, _scz)
-                    elif shaft_owner.horn_type == "spider" and _sseg == 1:
-                        _spv = getattr(shaft_owner, 'spider_aim_vel', 0.0)
-                        if abs(_spv) > 0.02:
-                            _chvx, _chvy, _chvz = _channel_sweep_velocity(
-                                shaft_owner, _spv, 3.0, 0.0, _scx, _scy, _scz)
-                    _horn_vx += _chvx
-                    _horn_vy += _chvy
-                    _horn_vz += _chvz
-
-                    # Closing speed at the contact: how fast the shaft (body
-                    # motion + turn sweep + horn articulation) and the intruder's
-                    # body are approaching along the outward normal. Positive = closing.
-                    # Ball contacts use the TRUE kinematic yaw rate — see
-                    # _body_yaw_rate (controlled turns never set
-                    # angular_velocity; beetle intruders keep the old term
-                    # per the P3 revert decision)
-                    _eff_om = (_body_yaw_rate(shaft_owner)
-                               if intruder.horn_type == "ball"
-                               else shaft_owner.angular_velocity)
-                    _own_cvx = shaft_owner.vx - (_scz - shaft_owner.z) * _eff_om + _horn_vx
-                    _own_cvz = shaft_owner.vz + (_scx - shaft_owner.x) * _eff_om + _horn_vz
-                    _int_cvx = intruder.vx - (_scz - intruder.z) * intruder.angular_velocity
-                    _int_cvz = intruder.vz + (_scx - intruder.x) * intruder.angular_velocity
-                    _closing = (_own_cvx - _int_cvx) * _pnx + (_own_cvz - _int_cvz) * _pnz
-                    # TANGENTIAL CARRY (ball, side contacts): a ROTATING horn
-                    # slid sideways under the ball with zero drag — momentum
-                    # transfer below only acts along the push normal. Drag
-                    # the ball's tangential velocity toward the shaft's
-                    # contact-point motion (body + turn sweep + articulation,
-                    # already in _own_cv*), scaled by real penetration
-                    if intruder.horn_type == "ball":
-                        _cg2 = params.get("BALL_CARRY_GRIP", 0.25)
-                        if _cg2 > 0.0:
-                            # Tangential-only target (normal handled by the
-                            # momentum transfer below), Coulomb-capped so a
-                            # fast side-of-horn STRIKE releases the ball
-                            # instead of entraining it into the sweep
-                            _relx = _own_cvx - intruder.vx
-                            _relz = _own_cvz - intruder.vz
-                            _reln = _relx * _pnx + _relz * _pnz
-                            _carry_toward(intruder,
-                                          intruder.vx + (_relx - _reln * _pnx),
-                                          intruder.vz + (_relz - _reln * _pnz),
-                                          _cg2 * _ball_seg_pen,
-                                          params.get("BALL_CARRY_MAX_DV", 2.5))
-                    # SWEEP BULLDOZER (tunneling fix B, 2026-07-18): the horn
-                    # is KINEMATIC — input advances it through space every
-                    # substep no matter what — while the ball's escape is
-                    # velocity-based and capped, so a fast sweep OUT-RUNS the
-                    # response and passes through. Worst with a LOWERED horn:
-                    # contact is on the ball's bottom hemisphere, the radial
-                    # normal points up, and the push POPS the ball (loft-
-                    # amplified) instead of clearing it sideways. While the
-                    # sweep is driving into the ball, displace the ball
-                    # POSITIONALLY along the sweep tangent — it stays ahead
-                    # of the blade like dirt ahead of a bulldozer. The
-                    # anti-teleport governor still caps the total. Slider
-                    # SWEEP BULLDOZE, 0 = off (old behavior)
-                    if intruder.horn_type == "ball":
-                        _bdz_scale = params.get("SWEEP_BULLDOZE", 1.0)
-                        if _bdz_scale > 0.0 and _ball_seg_pen > 0.05:
-                            _swpx = -(_scz - shaft_owner.z) * _eff_om + _horn_vx
-                            _swpz = (_scx - shaft_owner.x) * _eff_om + _horn_vz
-                            _swpm = math.sqrt(_swpx * _swpx + _swpz * _swpz)
-                            # Any inward drive counts (turn-carry included —
-                            # the old 0.3 alignment gate missed tangential
-                            # prong grinds). SMOOTHNESS PASS (2026-07-18,
-                            # "a little choppy"): three HARD edges made the
-                            # carry pulse — the on/off speed gate toggling
-                            # at the turn ramp, the alignment gate toggling
-                            # as the ball rides around, and RAW penetration
-                            # scaling the shove (pen oscillates in the
-                            # push/re-penetrate loop = limit cycle). All
-                            # three are now continuous ramps + a low-pass on
-                            # penetration; steady-state strength unchanged.
-                            # The frame-continuity check restarts the
-                            # low-pass at 0 on a NEW contact, so first touch
-                            # ramps in over ~4 substeps instead of kicking
-                            _swal = (_swpx * _pnx + _swpz * _pnz) / _swpm if _swpm > 1e-6 else 0.0
-                            if _swpm > 3.0 and _swal > 0.0:
-                                _sw_speed_f = min(1.0, (_swpm - 3.0) / 4.0)
-                                _sw_align_f = min(1.0, _swal / 0.2)
-                                _bp_rec = getattr(intruder, 'bdz_pen_s', None)
-                                _bp_s = (_bp_rec[1] if _bp_rec is not None
-                                         and _bp_rec[0] >= physics_frame - 1 else 0.0)
-                                _bp_s += (_ball_seg_pen - _bp_s) * 0.4
-                                intruder.bdz_pen_s = (physics_frame, _bp_s)
-                                _swux = _swpx / _swpm
-                                _swuz = _swpz / _swpm
-                                # PROPORTIONAL displacement (2026-07-18 fix:
-                                # the old +0.3 constant dwarfed the actual
-                                # horn advance at low sweep speeds — a MICRO
-                                # turn shoved the ball a disproportionate
-                                # chunk, "teleports on a micro turn". Now the
-                                # push tracks the horn's real motion with a
-                                # 60% catch-up margin: micro turns micro-push)
-                                _bdz_amt = (min(1.2, _swpm * PHYSICS_TIMESTEP * 1.6)
-                                            * _bp_s * _bdz_scale
-                                            * _sw_speed_f * _sw_align_f)
-                                intruder.x += _swux * _bdz_amt
-                                intruder.z += _swuz * _bdz_amt
-                                # Keep pace: converge tangential velocity
-                                # toward the sweep's so the next substep
-                                # starts ahead — capped, not a power buff
-                                _swvn = intruder.vx * _swux + intruder.vz * _swuz
-                                if _swvn < _swpm:
-                                    _swdv = (min((_swpm - _swvn) * 0.5 * _bp_s, 3.0)
-                                             * _sw_speed_f * _sw_align_f)
-                                    intruder.vx += _swux * _swdv
-                                    intruder.vz += _swuz * _swdv
-                                # CARRY HANDOFF (2026-07-20): the bulldozer
-                                # keeps the ball ahead of the blade, so raw
-                                # penetration — which scales the scoop lift
-                                # below — is engineered near-zero exactly
-                                # when the anti-clip system engages ("turning
-                                # into the ball is a jerky tap, no contact
-                                # time to lift"). Record the carry engagement
-                                # so the lift path can treat an active carry
-                                # as sustained contact
-                                intruder.sweep_carry = (physics_frame,
-                                                        _sw_speed_f * _sw_align_f * min(1.0, _bp_s))
-                                if BALL_TRACE:
-                                    _bt_dbg['swpm'] = round(_swpm, 2)
-                    if _closing > 0.0:
-                        # Momentum transfer: driving or sweeping a horn into a
-                        # body shoves it, with a reaction on the horn owner.
-                        # Resistance is natural — an intruder moving/turning
-                        # away from the shaft reduces the closing speed.
-                        # (A smooth-push velocity-matching blend was tried
-                        # here 2026-07-19 and REVERTED same day — user:
-                        # "the older horn interactions might have been
-                        # better". Smooth push stays BODY-ONLY.)
-                        intruder.vx += _pnx * _closing * shaft_vel_damp
-                        intruder.vz += _pnz * _closing * shaft_vel_damp
-                        # Reaction on the horn owner — but NOT from the ball
-                        # (2026-07-18): the ball is light, and during a
-                        # turn-carry this reaction fired every substep,
-                        # nudging the beetle back = camera jitter while
-                        # turning against the ball. The main impulse path
-                        # already scales beetle recoil via BALL_BEETLE_RECOIL;
-                        # the shaft path now follows the same rule: the turn
-                        # pushes the ball, the ball doesn't push the turn
-                        if intruder.horn_type != "ball":
-                            shaft_owner.vx -= _pnx * _closing * shaft_vel_damp * 0.3
-                            shaft_owner.vz -= _pnz * _closing * shaft_vel_damp * 0.3
-
-                        # NATURAL TILT: an off-center shove tips the body away
-                        # from the contact (same local-frame pattern as the
-                        # horn tipping torque above). Ball skips tilt (its
-                        # pitch/roll are rolling animation, not posture).
-                        if intruder.horn_type != "ball":
-                            _tcos = math.cos(intruder.rotation)
-                            _tsin = math.sin(intruder.rotation)
-                            _wlx = collision_x - intruder.x
-                            _wlz = collision_z - intruder.z
-                            _loc_x = _wlx * _tcos + _wlz * _tsin
-                            _loc_z = _wlz * _tcos - _wlx * _tsin
-                            _tilt_f = min(_closing, 15.0) * shaft_tilt
-                            _add_lift_tilt(intruder, _wlx, _wlz, _tilt_f,
-                                           _loc_z * _tilt_f / intruder.pitch_inertia, -_loc_x * _tilt_f / intruder.roll_inertia)
-
-                    # NATURAL LIFT: a shaft below the body's midline levers it
-                    # upward. Vertical closing counts horn articulation (flicking
-                    # the horn up under a body lifts even with no horizontal
-                    # approach) plus relative body vertical motion. Uses the
-                    # smoothed pending drain so it reads as a heave, not a pop.
-                    # Ball: below-center check and a direct vy kick (the ball
-                    # doesn't drain pending_lift) - scooping it launches it.
-                    _vert_closing = _vy_on_ground(shaft_owner) + _horn_vy - _vy_on_ground(intruder)
-                    _below_mid = intruder.y if intruder.horn_type == "ball" else intruder.y + 4.0
-                    if _scy < _below_mid and (_closing > 0.0 or _vert_closing > 0.5):
-                        _lift_speed = max(_closing, 0.0) + max(_vert_closing, 0.0)
-                        if intruder.horn_type == "ball":
-                            # Scaled by real 3D segment penetration AND by how
-                            # horizontal the segment is — a level horn scoops,
-                            # a vertical tail must not act as a lift conveyor.
-                            # LOW-HORN LIFT FADE (2026-07-19): _closing is
-                            # HORIZONTAL closing — converting it to lift is
-                            # the wedge effect, which needs the horn under
-                            # the ball at wedge HEIGHT. At ground level a
-                            # sideways sweep pushes, it doesn't levitate
-                            # ("lifting even though I'm not moving it up").
-                            # TRUE upward motion (_vert_closing: pitching
-                            # the horn up, rising body) always lifts.
-                            # Slider LOW HORN LIFT, 1 = old always-lift
-                            _low_fs = min(1.0, max(0.0, (_scy - 1.5) / 2.0))
-                            _low_fs = max(_low_fs, params.get("LOW_HORN_LIFT_KEEP", 1.0))
-                            _lift_speed = (max(_closing, 0.0) * _low_fs
-                                           + max(_vert_closing, 0.0))
-                            # SWEEP CARRY LIFT (2026-07-20): during an active
-                            # bulldozer carry the ball rides ahead of the
-                            # blade, so true penetration stays near zero and
-                            # the lift starved (see carry handoff above).
-                            # Lift scales by the LARGER of true penetration
-                            # and the carry engagement — a sweeping horn that
-                            # is also pitching up lifts the ball it is
-                            # carrying. 0 = bulldozer-starved behavior
-                            _cr = getattr(intruder, 'sweep_carry', None)
-                            _cf = (_cr[1] if _cr is not None
-                                   and _cr[0] >= physics_frame - 1 else 0.0)
-                            _lift_pen = max(_ball_seg_pen,
-                                            params.get("SWEEP_CARRY_LIFT", 0.6) * _cf)
-                            intruder.vy += min(_lift_speed * shaft_lift, 4.0) * _lift_pen * _sg_flat
-                            if BALL_TRACE:
-                                _bt_dbg['lspd'] = round(_lift_speed, 2)
-                                _bt_dbg['lpen'] = round(_lift_pen, 3)
-                                _bt_dbg['carry'] = round(_cf, 3)
-                        else:
-                            # Cap matched to the horn-lift per-step cap (this
-                            # was 4.0 = 3x horn lift — an oversized queued pop)
-                            intruder.pending_lift += min(_lift_speed * shaft_lift,
-                                                         params.get("SHAFT_PEN_LIFT_CAP", 1.5))
-                    # Depth-proportional positional separation per step: a
-                    # barely-touching shaft gets the gentle base push (mirrors
-                    # the floor's capped push-out), a buried one (near the body
-                    # center) gets up to ~4x so it's expelled in a few steps
-                    # instead of ~20
-                    _burial = max(0.0, 8.0 - _pdist)
-                    # _ball_seg_pen: 1.0 for beetles; for the ball it scales
-                    # the shove by real 3D segment penetration
-                    _push_amt = shaft_pushout * (1.0 + _burial * 0.4) * _ball_seg_pen
-                    intruder.x += _pnx * _push_amt
-                    intruder.z += _pnz * _push_amt
-                    shaft_owner.x -= _pnx * _push_amt * 0.3
-                    shaft_owner.z -= _pnz * _push_amt * 0.3
-                    collision_stats['shaft_penetration_fixes'] += 1
-
-                # SHAFT-VS-SHAFT RESPONSE: base/shaft crossings (horn-vs-horn
-                # with no tips in contact) previously had NO dedicated
-                # separation - everything above resolves horn-vs-BODY, and
-                # the center-to-center impulse can't oppose a tangential base
-                # sweep, so bases ground through each other when turning or
-                # articulating. Push both shafts apart along their closest-
-                # point line, damp the closing velocity (incl. turn sweep +
-                # horn articulation), and feed the crossing depth into
-                # horn_burial so the depth-aware turn clamp engages on
-                # base-vs-base grinds too.
-                if not is_ball_collision:
-                    _svs_types = ("rhino", "stag", "hercules", "atlas",
-                                  "spider", "bombardier", "scorpion", "giraffe")
-                    if b1.horn_type in _svs_types and b2.horn_type in _svs_types:
-                        # Closest crossing across all segment combos (1x1 for
-                        # ordinary horns; the giraffe contributes neck + head
-                        # segments so elbow-region crossings are covered too)
-                        _segs1 = _pair_horn_segments(b1)
-                        _segs2 = _pair_horn_segments(b2)
-                        _svs_best = None
-                        for _i1 in range(len(_segs1)):
-                            for _i2 in range(len(_segs2)):
-                                _res = closest_points_between_segments(
-                                    *_segs1[_i1], *_segs2[_i2])
-                                if _svs_best is None or _res[8] < _svs_best[0][8]:
-                                    _svs_best = (_res, _i1, _i2)
-                        (_c1x, _c1y, _c1z, _c2x, _c2y, _c2z,
-                         _ss_s_loc, _ss_t_loc, _ss_d) = _svs_best[0]
-                        # Map to global 0..1 along each whole horn so the
-                        # base->tip taper and tip-crossing limits keep meaning
-                        _ss_s = horn_segment_param(b1, _svs_best[1], _ss_s_loc, len(_segs1))
-                        _ss_t = horn_segment_param(b2, _svs_best[2], _ss_t_loc, len(_segs2))
-                        # Canary metric: horn-vs-horn proximity, recorded BEFORE
-                        # the response gates so gated dead zones still count
-                        if _ss_d < collision_stats['min_shaft_shaft_dist']:
-                            collision_stats['min_shaft_shaft_dist'] = _ss_d
-                        if _ss_d < 2.0:
-                            collision_stats['horn_cross_clip_events'] += 1
-                            _hh_key = f"{b1.horn_type}X{b2.horn_type}"
-                            collision_stats['horn_cross_by_type'][_hh_key] = \
-                                collision_stats['horn_cross_by_type'].get(_hh_key, 0) + 1
-                        # Shafts are thicker at the base: taper the crossing
-                        # threshold from ~6.5 voxels (base-vs-base) to ~4
-                        # toward the tips
-                        _svs_far = max(_ss_s, _ss_t)
-                        _svs_thick = params.get("SHAFT_VS_SHAFT_DIST", 6.5) - 2.5 * _svs_far
-                        # Tip-end crossings (s or t near 1) belong to the tip
-                        # physics. When tip voxels are in the contact, only
-                        # clearly BASAL crossings fire (a tip touching
-                        # something must not disable base separation - that
-                        # blanket gate was why base merges slipped through)
-                        _svs_param_limit = 0.7 if has_horn_tips == 1 else 0.9
-                        if _ss_d < _svs_thick and _ss_s < _svs_param_limit and _ss_t < _svs_param_limit:
-                            _svs_depth = _svs_thick - _ss_d
-                            for _bb in (b1, b2):
-                                if _svs_depth > getattr(_bb, 'horn_burial', 0.0):
-                                    _bb.horn_burial = _svs_depth
-                            # TRUE 3D separation axis between crossing points
-                            # (Phase 2): a horn lying across another separates
-                            # vertically instead of a sideways body shove.
-                            # SVS_VERTICAL_SCALE 0 restores horizontal-only.
-                            _vscale = params.get("SVS_VERTICAL_SCALE", 1.0)
-                            _sepx = _c2x - _c1x
-                            _sepy = (_c2y - _c1y) * _vscale
-                            _sepz = _c2z - _c1z
-                            _seph = math.sqrt(_sepx*_sepx + _sepy*_sepy + _sepz*_sepz)
-                            if _seph < 0.05:
-                                # Segments essentially INTERSECT (the old code
-                                # excluded this case entirely -> perfectly
-                                # crossed shafts got no response). Axis = the
-                                # mutual perpendicular of the two horn
-                                # directions, oriented from b1 toward b2
-                                _s1 = _segs1[_svs_best[1]]
-                                _s2 = _segs2[_svs_best[2]]
-                                _d1x, _d1y, _d1z = _s1[3]-_s1[0], _s1[4]-_s1[1], _s1[5]-_s1[2]
-                                _d2x, _d2y, _d2z = _s2[3]-_s2[0], _s2[4]-_s2[1], _s2[5]-_s2[2]
-                                _sepx = _d1y * _d2z - _d1z * _d2y
-                                _sepy = (_d1z * _d2x - _d1x * _d2z) * _vscale
-                                _sepz = _d1x * _d2y - _d1y * _d2x
-                                _seph = math.sqrt(_sepx*_sepx + _sepy*_sepy + _sepz*_sepz)
-                                if _seph > 0.05 and (_sepx * (b2.x - b1.x) + _sepy * (b2.y - b1.y)
-                                                     + _sepz * (b2.z - b1.z)) < 0.0:
-                                    _sepx, _sepy, _sepz = -_sepx, -_sepy, -_sepz
-                            if _seph < 0.05:
-                                # Parallel AND coincident - last resort:
-                                # center-to-center horizontal
-                                _sepx = b2.x - b1.x
-                                _sepy = 0.0
-                                _sepz = b2.z - b1.z
-                                _seph = math.sqrt(_sepx*_sepx + _sepz*_sepz)
-                            if _seph > 0.05:
-                                _hx = _sepx / _seph
-                                _hy = _sepy / _seph
-                                _hz = _sepz / _seph
-                                # Contact-point velocities: body + turn sweep +
-                                # horn articulation (numeric tip diff x param).
-                                # Articulation credit goes to segments that
-                                # actually move with horn input (all arms for
-                                # pincer/jaw/prong types; head-only for giraffe,
-                                # cephalic-only for atlas) — velocity measured
-                                # on the CONTACT arm's own tip, so a left
-                                # pincer no longer inherits the right tip's
-                                # mirrored (wrong-direction) sweep
-                                _svs_as = _ss_s_loc if horn_segment_articulates(b1, _svs_best[1], len(_segs1)) else 0.0
-                                _svs_at = _ss_t_loc if horn_segment_articulates(b2, _svs_best[2], len(_segs2)) else 0.0
-                                _a1vx = _a1vy = _a1vz = _a2vx = _a2vy = _a2vz = 0.0
-                                if _svs_as > 0.0 and (abs(b1.horn_pitch_velocity) > 0.02 or
-                                        abs(b1.horn_yaw_velocity) > 0.02):
-                                    _adv1 = _pair_horn_segments(
-                                        b1, b1.horn_pitch + b1.horn_pitch_velocity * PHYSICS_TIMESTEP,
-                                        b1.horn_yaw + b1.horn_yaw_velocity * PHYSICS_TIMESTEP)
-                                    _si1 = _svs_best[1]
-                                    if _si1 < len(_adv1):
-                                        _a1vx = _svs_as * (_adv1[_si1][3] - _segs1[_si1][3]) / PHYSICS_TIMESTEP
-                                        _a1vy = _svs_as * (_adv1[_si1][4] - _segs1[_si1][4]) / PHYSICS_TIMESTEP
-                                        _a1vz = _svs_as * (_adv1[_si1][5] - _segs1[_si1][5]) / PHYSICS_TIMESTEP
-                                if _svs_at > 0.0 and (abs(b2.horn_pitch_velocity) > 0.02 or
-                                        abs(b2.horn_yaw_velocity) > 0.02):
-                                    _adv2 = _pair_horn_segments(
-                                        b2, b2.horn_pitch + b2.horn_pitch_velocity * PHYSICS_TIMESTEP,
-                                        b2.horn_yaw + b2.horn_yaw_velocity * PHYSICS_TIMESTEP)
-                                    _si2 = _svs_best[2]
-                                    if _si2 < len(_adv2):
-                                        _a2vx = _svs_at * (_adv2[_si2][3] - _segs2[_si2][3]) / PHYSICS_TIMESTEP
-                                        _a2vy = _svs_at * (_adv2[_si2][4] - _segs2[_si2][4]) / PHYSICS_TIMESTEP
-                                        _a2vz = _svs_at * (_adv2[_si2][5] - _segs2[_si2][5]) / PHYSICS_TIMESTEP
-                                # SCORPION TAIL SWEEP on horn-vs-horn
-                                # crossings: tail segments ignore pitch/yaw,
-                                # so the predicted-skeleton diff above reads
-                                # zero — credit the tail_vel sweep directly
-                                for _cb, _cseg, _ccx, _ccy, _ccz, _is1 in (
-                                        (b1, _svs_best[1], _c1x, _c1y, _c1z, True),
-                                        (b2, _svs_best[2], _c2x, _c2y, _c2z, False)):
-                                    _cvx = _cvy = _cvz = 0.0
-                                    if _cb.horn_type == "scorpion" and _cseg >= 2:
-                                        _cvx, _cvy, _cvz = _tail_sweep_velocity(_cb, _ccx, _ccy, _ccz)
-                                    elif _cb.horn_type == "spider" and _cseg == 1:
-                                        _spv2 = getattr(_cb, 'spider_aim_vel', 0.0)
-                                        if abs(_spv2) > 0.02:
-                                            _cvx, _cvy, _cvz = _channel_sweep_velocity(
-                                                _cb, _spv2, 3.0, 0.0, _ccx, _ccy, _ccz)
-                                    elif _cb.horn_type == "bombardier":
-                                        # Aim sweeps BOTH its segments (chord +
-                                        # head) around the rear pivot — was
-                                        # credited in the shaft path but not
-                                        # here, so aim-tilting into a locked
-                                        # horn cross transferred nothing
-                                        _bav = getattr(_cb, 'spray_aim_vel', 0.0)
-                                        if abs(_bav) > 0.02:
-                                            _cvx, _cvy, _cvz = _channel_sweep_velocity(
-                                                _cb, _bav,
-                                                -float(_slot_body_dims(_slot_of(_cb))[0]), 0.0,
-                                                _ccx, _ccy, _ccz)
-                                    if _is1:
-                                        _a1vx += _cvx
-                                        _a1vy += _cvy
-                                        _a1vz += _cvz
-                                    else:
-                                        _a2vx += _cvx
-                                        _a2vy += _cvy
-                                        _a2vz += _cvz
-                                _v1x = b1.vx - (_c1z - b1.z) * b1.angular_velocity + _a1vx
-                                _v1y = _vy_on_ground(b1) + _a1vy
-                                _v1z = b1.vz + (_c1x - b1.x) * b1.angular_velocity + _a1vz
-                                _v2x = b2.vx - (_c2z - b2.z) * b2.angular_velocity + _a2vx
-                                _v2y = _vy_on_ground(b2) + _a2vy
-                                _v2z = b2.vz + (_c2x - b2.x) * b2.angular_velocity + _a2vz
-                                # Closing along the (3D) separation axis (b1 -> b2)
-                                _svs_cl = ((_v1x - _v2x) * _hx + (_v1y - _v2y) * _hy
-                                           + (_v1z - _v2z) * _hz)
-                                # Depth-scaled like the horn-vs-body push-out:
-                                # gentle at first touch, ~2.4x when deep
-                                _svs_push = params.get("SHAFT_PENETRATION_PUSHOUT", 0.35) * (1.0 + _svs_depth * 0.4)
-                                # Vertical is VELOCITY with a speed cap (was a
-                                # position teleport up to ~25 u/s equivalent —
-                                # grounded beetles visibly "skipped up" a
-                                # sub-voxel per step while shafts crossed).
-                                # max()/min() set a separation-speed floor
-                                # instead of accumulating, so repeated contact
-                                # steps can't stack into a launch. Still never
-                                # pushes a grounded beetle down (the floor
-                                # just fights it)
-                                _p1y = -_hy * _svs_push * 0.5
-                                _p2y = _hy * _svs_push * 0.5
-                                if _p1y < 0.0 and b1.air_gap <= 1.0:
-                                    _p1y = 0.0
-                                if _p2y < 0.0 and b2.air_gap <= 1.0:
-                                    _p2y = 0.0
-                                _svs_vcap = params.get("SVS_LIFT_CAP", 8.0)
-                                _v1y = max(-_svs_vcap, min(_svs_vcap, _p1y / PHYSICS_TIMESTEP))
-                                _v2y = max(-_svs_vcap, min(_svs_vcap, _p2y / PHYSICS_TIMESTEP))
-                                if _v1y > 0.0:
-                                    b1.vy = max(b1.vy, getattr(b1, 'ground_vy', 0.0) + _v1y)
-                                elif _v1y < 0.0:
-                                    b1.vy = min(b1.vy, _v1y)
-                                if _v2y > 0.0:
-                                    b2.vy = max(b2.vy, getattr(b2, 'ground_vy', 0.0) + _v2y)
-                                elif _v2y < 0.0:
-                                    b2.vy = min(b2.vy, _v2y)
-                                b1.x -= _hx * _svs_push * 0.5
-                                b1.z -= _hz * _svs_push * 0.5
-                                b2.x += _hx * _svs_push * 0.5
-                                b2.z += _hz * _svs_push * 0.5
-                                if _svs_cl > 0.0:
-                                    _svs_damp = params.get("SHAFT_PENETRATION_VEL_DAMP", 0.5) * 0.5
-                                    b1.vx -= _hx * _svs_cl * _svs_damp
-                                    b1.vz -= _hz * _svs_cl * _svs_damp
-                                    b2.vx += _hx * _svs_cl * _svs_damp
-                                    b2.vz += _hz * _svs_cl * _svs_damp
-                                collision_stats['shaft_vs_shaft_pushes'] += 1
-
-            # HORN LEVERAGE: Strong vertical lift when contact is high (horn collision)
-            # Ball collisions now treated like beetle collisions for consistent physics
-            center_y = (b1.y + b2.y) / 2.0
-            contact_height_above_center = collision_y - center_y
-
-            # Check if collision is in front of either beetle (where horns are)
-            # If collision is behind BOTH beetles, it's body-to-body
-            if not is_ball_collision:
-                # Get collision position in each beetle's local space
-                world_dx1 = collision_x - b1.x
-                world_dz1 = collision_z - b1.z
-                cos_r1 = math.cos(b1.rotation)
-                sin_r1 = math.sin(b1.rotation)
-                local_x1 = world_dx1 * cos_r1 + world_dz1 * sin_r1  # front/back
-
-                world_dx2 = collision_x - b2.x
-                world_dz2 = collision_z - b2.z
-                cos_r2 = math.cos(b2.rotation)
-                sin_r2 = math.sin(b2.rotation)
-                local_x2 = world_dx2 * cos_r2 + world_dz2 * sin_r2  # front/back
-
-                # Horn contact if collision is in front of EITHER beetle
-                is_horn_contact = local_x1 > 0 or local_x2 > 0
-            else:
-                is_horn_contact = False
-
-            if is_horn_contact:
-                # Mark beetles as in horn collision (blocks rotation during contact)
-                # For ball collisions, only mark the beetle (not the ball)
-                if is_ball_collision:
-                    # Only block rotation on the beetle, not the ball
-                    if b1.horn_type != "ball":
-                        b1.in_horn_collision = True
-                    if b2.horn_type != "ball":
-                        b2.in_horn_collision = True
-                else:
-                    b1.in_horn_collision = True
-                    b2.in_horn_collision = True
-
-                # === PHASE 2: HORN ROTATION DAMPING ===
-                # Calculate engagement factor (how much horn contact exists)
-                normalized_contact_count = min(contact_count / HORN_ENGAGEMENT_CONTACT_THRESHOLD, 1.0)
-                height_factor = min((contact_height_above_center - 2.0) / 8.0, 1.0)
-                engagement_factor = (normalized_contact_count * (1.0 - HORN_ENGAGEMENT_HEIGHT_WEIGHT) +
-                                    height_factor * HORN_ENGAGEMENT_HEIGHT_WEIGHT)
-
-                # Boost engagement for tip collisions - tips should feel solid even with few voxels
-                # Scaled by the pair's TIP_FACTOR: pseudo-weapon tips
-                # (bombardier head etc.) get a proportionally lower floor
-                MIN_TIP_ENGAGEMENT = 0.65  # Minimum engagement when horn tips are involved
-                if has_horn_tips == 1:
-                    engagement_factor = max(engagement_factor, MIN_TIP_ENGAGEMENT * pair_tip_factor)
-
-                # Expose engagement for the input-side turn resistance (light
-                # contact turns near full speed, deep lock turns at the floor)
-                if not is_ball_collision:
-                    b1.horn_engagement = engagement_factor
-                    b2.horn_engagement = engagement_factor
-
-                # Calculate separate pitch and yaw damping for beetles (not ball) based on their rotation directions
-                if b1.horn_type != "ball":
-                    b1.horn_pitch_damping, b1.horn_yaw_damping = calculate_horn_damping(
-                        b1, collision_x, collision_y, collision_z, engagement_factor)
-                if b2.horn_type != "ball":
-                    b2.horn_pitch_damping, b2.horn_yaw_damping = calculate_horn_damping(
-                        b2, collision_x, collision_y, collision_z, engagement_factor)
-
-                # Skip lift/leverage combat physics for ball collisions (ball has its own physics below)
-                # Only apply beetle-vs-beetle lift physics when no ball is involved
-                if not is_ball_collision:
-                    # Scale up vertical component based on height - logarithmic scaling for diminishing returns
-                    # Clamp to 0 minimum to prevent math.log domain error for low collisions
-                    raw_leverage = max(contact_height_above_center / 3.0, 0.0)
-                    horn_leverage = min(math.log(raw_leverage + 1.0) * 2.0, 2.5)
-
-                    # TIP vs SHAFT: Tips have full leverage, shaft hits have reduced leverage
-                    # Shaft hits (no tip voxels) have less mechanical advantage.
-                    # Pseudo-weapon tips (TIP_FACTOR < 1) get proportionally
-                    # shaft-like leverage instead of a real horn's full lift
-                    shaft_leverage_mult = params.get("SHAFT_LEVERAGE_MULT", 0.4)
-                    # TIP SMOOTHING (2026-07-20): the tip/shaft blend used to
-                    # switch instantly with the per-substep has_horn_tips
-                    # binary — a 2.5x swing on lift_impulse (and everything
-                    # downstream: lift height, tumble, spin) that strobed as
-                    # contact slid along the horn. EMA the blend instead:
-                    # TIP_SMOOTH = per-substep retention (0 = old instant
-                    # flip, 0.8 ~ 0.08s settle). Same forces, no flicker
-                    if has_horn_tips == 0:
-                        _tb_target = shaft_leverage_mult
-                    else:
-                        _tb_target = shaft_leverage_mult + (1.0 - shaft_leverage_mult) * pair_tip_factor
-                    _tsr = params.get("TIP_SMOOTH", 0.8)
-                    if _tsr > 0.01:
-                        _tkey = (id(b1), id(b2))
-                        _tb_prev = _pair_tip_blend.get(_tkey, _tb_target)
-                        _tb_target = _tb_prev * _tsr + _tb_target * (1.0 - _tsr)
-                        _pair_tip_blend[_tkey] = _tb_target
-                    horn_leverage *= _tb_target
-
-                    # Upward bias on the collision normal, leverage-scaled.
-                    # NOTE (2026-07-17): for horn contacts impulse_y is
-                    # ZEROED below (pending_lift owns vertical), so this
-                    # bias contributes NOTHING to toss height — its only
-                    # effect there is SHRINKING the horizontal push after
-                    # renormalization. 2.5 (hardcoded since the lift era)
-                    # collapsed backward shove to ~16% at max leverage;
-                    # 1.5 ≈ 26% — "thrown up AND a tad back". Slider.
-                    normal_y += horn_leverage * params.get("LIFT_NORMAL_BIAS", 1.5)
-
-                    # Re-normalize
-                    norm_len = math.sqrt(normal_x**2 + normal_y**2 + normal_z**2)
-                    if norm_len > 0.001:
-                        normal_x /= norm_len
-                        normal_y /= norm_len
-                        normal_z /= norm_len
-
-                    # SIMPLIFIED SYMMETRIC LIFTING - PURE VELOCITY (for debugging)
-                    # Whoever is pressing their lift key (R/U) lifts the opponent
-                    lift_impulse = horn_leverage * 30.0  # Upward kick
-
-                    # Calculate where the collision is relative to each beetle's center
-                    collision_above_b1 = collision_y - b1.y
-                    collision_above_b2 = collision_y - b2.y
-
-                    # PURE VELOCITY ADVANTAGE - who's actively pressing R or U?
-                    # Positive velocity = tilting horn UP = you lift opponent
-                    # Blue pressing R: b1.horn_pitch_velocity = +2.0
-                    # Red pressing U: b2.horn_pitch_velocity = +2.0
-
-                    # FIX: Some beetles have horn parts that don't move - detect which part is colliding
-                    # and set velocity to 0 for fixed parts, or invert for opposite-moving parts
-                    b1_effective_vel = b1.horn_pitch_velocity
-                    b2_effective_vel = b2.horn_pitch_velocity
-                    # (A "lift hold credit" — virtual pitch velocity for
-                    # holding UP at the cap — was added and REVERTED within
-                    # the hour 2026-07-19, user: "you shouldn't get a bonus
-                    # for holding the button, that's not how physics works".
-                    # The braced-holder problem needs a FORCE-side answer —
-                    # grounded beetles absorbing downward contact force
-                    # through their stance — not phantom velocity.)
-
-                    # Helper to get collision point in beetle's local space
-                    def get_local_collision(beetle, col_x, col_y, col_z):
-                        cos_r = math.cos(beetle.rotation)
-                        sin_r = math.sin(beetle.rotation)
-                        local_x = (col_x - beetle.x) * cos_r + (col_z - beetle.z) * sin_r
-                        local_y = col_y - beetle.y
-                        local_z = (col_z - beetle.z) * cos_r - (col_x - beetle.x) * sin_r
-                        return local_x, local_y, local_z
-
-                    if b1.horn_type_id == 3:  # Scorpion - left claw moves opposite
-                        _, _, rel_z = get_local_collision(b1, collision_x, collision_y, collision_z)
-                        if rel_z < -1.0:  # Left claw - inverted motion
-                            b1_effective_vel = -b1.horn_pitch_velocity
-                    elif b1.horn_type_id == 2:  # Hercules - top horn uses yaw velocity
-                        rel_x, rel_y, _ = get_local_collision(b1, collision_x, collision_y, collision_z)
-                        is_bottom_horn = rel_y < 5 or (rel_y < 8 and rel_x >= 10.0)
-                        if not is_bottom_horn:  # Top horn - use yaw movement as effective velocity
-                            b1_effective_vel = abs(b1.horn_yaw_velocity) * 0.4
-                    elif b1.horn_type_id == 4:  # Atlas - side horns are fixed
-                        _, _, rel_z = get_local_collision(b1, collision_x, collision_y, collision_z)
-                        if abs(rel_z) > 1.5:  # Side pronotum horns - no velocity
-                            b1_effective_vel = 0.0
-
-                    if b2.horn_type_id == 3:  # Scorpion - left claw moves opposite
-                        _, _, rel_z = get_local_collision(b2, collision_x, collision_y, collision_z)
-                        if rel_z < -1.0:  # Left claw - inverted motion
-                            b2_effective_vel = -b2.horn_pitch_velocity
-                    elif b2.horn_type_id == 2:  # Hercules - top horn uses yaw velocity
-                        rel_x, rel_y, _ = get_local_collision(b2, collision_x, collision_y, collision_z)
-                        is_bottom_horn = rel_y < 5 or (rel_y < 8 and rel_x >= 10.0)
-                        if not is_bottom_horn:  # Top horn - use yaw movement as effective velocity
-                            b2_effective_vel = abs(b2.horn_yaw_velocity) * 0.4
-                    elif b2.horn_type_id == 4:  # Atlas - side horns are fixed
-                        _, _, rel_z = get_local_collision(b2, collision_x, collision_y, collision_z)
-                        if abs(rel_z) > 1.5:  # Side pronotum horns - no velocity
-                            b2_effective_vel = 0.0
-
-                    # LIFT LEVER (2026-07-20): a pitching horn's contact point
-                    # moves at pitch_velocity x distance from the pivot — the
-                    # tip of a long horn is genuinely faster than its base,
-                    # but lift was lever-blind (long-horn types like hercules/
-                    # atlas got zero payoff for reach; report in
-                    # plans/combat_smoothing_retrospective.md era). Scale each
-                    # beetle's effective velocity by how far FORWARD of the
-                    # horn pivot (local x=3) their contact sits; the winner's
-                    # delivered lift scales by the same factor below.
-                    # Factor: 1.0 at/behind the pivot, up to 1+1.5*gain at
-                    # 15+ voxels out. LIFT_LEVER 0 = old lever-blind feel
-                    _lgain = params.get("LIFT_LEVER", 0.5)
-                    _lev1 = 1.0
-                    _lev2 = 1.0
-                    if _lgain > 0.0:
-                        _lx1, _, _ = get_local_collision(b1, collision_x, collision_y, collision_z)
-                        _lx2, _, _ = get_local_collision(b2, collision_x, collision_y, collision_z)
-                        _lev1 = 1.0 + _lgain * min(max(_lx1 - 3.0, 0.0) / 8.0, 1.5)
-                        _lev2 = 1.0 + _lgain * min(max(_lx2 - 3.0, 0.0) / 8.0, 1.5)
-                        b1_effective_vel *= _lev1
-                        b2_effective_vel *= _lev2
-
-                    lift_advantage = b1_effective_vel - b2_effective_vel
-
-                    # DEBUG: Print collision info
-                    # print(f"HORN COLLISION:")
-                    # print(f"  Blue: vel={b1.horn_pitch_velocity:.2f}, y={b1.y:.1f}")
-                    # print(f"  Red:  vel={b2.horn_pitch_velocity:.2f}, y={b2.y:.1f}")
-                    # print(f"  Lift advantage: {lift_advantage:.2f} (>0 = Blue lifts Red, <0 = Red lifts Blue)")
-
-                    # Very low threshold - almost any velocity difference triggers
-                    ADVANTAGE_THRESHOLD = 0.5
-                    LIFT_COOLDOWN_DURATION = 0.1  # Seconds between lift applications
-
-                    # Calculate height penalty (reduces lift when beetles are already airborne)
-                    # (Juggle-bracing variant tried + REVERTED 2026-07-17 —
-                    # user preferred the original feel; see git history at
-                    # c6d2c48..revert for the directional-bracing version)
-                    NORMAL_HEIGHT = 2.0  # Height where lifts start weakening (lower = earlier penalty)
-                    HEIGHT_PENALTY_FACTOR = params.get("HEIGHT_TAX", 0.35)  # Live slider 2026-07-20: how quickly lift weakens with height (higher = steeper, 0 = no height penalty)
-                    avg_height = (b1.y - getattr(b1, 'floor_h', 0.0) + b2.y - getattr(b2, 'floor_h', 0.0)) / 2.0   # above own floor (terrain)
-                    height_penalty = 1.0
-                    if avg_height > NORMAL_HEIGHT:
-                        height_above_normal = avg_height - NORMAL_HEIGHT
-                        height_penalty = 1.0 / (1.0 + height_above_normal * HEIGHT_PENALTY_FACTOR)
-
-                    # Detect "pressing down" scenario: one beetle lowering horn into idle opponent
-                    # In this case, the presser should have reduced self-effect and push the opponent
-                    b1_pressing_down = b1_effective_vel < -0.3 and abs(b2_effective_vel) < 0.3
-                    b2_pressing_down = b2_effective_vel < -0.3 and abs(b1_effective_vel) < 0.3
-                    PRESS_DOWN_SELF_MULT = 0.15  # Reduced self-lift when pressing down (15% of normal)
-                    PRESS_DOWN_PUSH_MULT = 0.5   # How much force transfers to opponent as push
-
-                    # Check if both beetles are off cooldown before applying lift forces
-                    # DELIVERY SPLIT (2026-07-07): the press-down wedge and the
-                    # evenly-matched push are CONTINUOUS per-step forces now.
-                    # They were 0.1s-cooldown pulse trains - pressing your tip
-                    # down onto an idle opponent's tip made you hop in
-                    # awkward, delayed jumps. Same average force (one pulse
-                    # spread over the ~6 steps the cooldown covered), applied
-                    # smoothly from the first contact step, no cooldown. The
-                    # true advantage LAUNCH (lifting the opponent) stays
-                    # pulsed - that one should feel like an event.
-                    LIFT_STEP_DIV = 9.0  # Higher = gentler continuous lifts (6 = exact old average force)
-                    _lcap = params.get("LIFT_CAP", 12.0)  # per-tick lift ceiling (anti-carry clamp). Aerial contact is BRIEF (few ticks vs sustained ground lifts), so this cap dominates aerial lift totals
-                    lift_force_full = lift_impulse * params.get("HORN_LIFT_STRENGTH", 0.195) * height_penalty
-                    tumble_mult = params.get("TUMBLE_MULTIPLIER", 3.0)
-
-                    if lift_advantage > ADVANTAGE_THRESHOLD and b2_pressing_down:
-                        # b2 presses down onto passive b1: smooth self-wedge
-                        # up for b2, continuous horizontal push on b1
-                        _f = lift_force_full * _lev2 / LIFT_STEP_DIV
-                        b2.pending_lift += min(_f * PRESS_DOWN_SELF_MULT, _lcap / LIFT_STEP_DIV)
-                        push_h = _f * PRESS_DOWN_PUSH_MULT
-                        b1.vx += normal_x * push_h
-                        b1.vz += normal_z * push_h
-                        world_lever_x = collision_x - b2.x
-                        world_lever_z = collision_z - b2.z
-                        cos_r = math.cos(b2.rotation)
-                        sin_r = math.sin(b2.rotation)
-                        local_x = world_lever_x * cos_r + world_lever_z * sin_r
-                        local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        _add_lift_tilt(b2, world_lever_x, world_lever_z, (_f * tumble_mult * PRESS_DOWN_SELF_MULT) * (1.0 if is_ball_collision else _turn_kept(b2, b1, math.hypot(world_lever_x, world_lever_z) * (_f * tumble_mult * PRESS_DOWN_SELF_MULT) / b2.pitch_inertia)),
-                                       (local_z * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b2.pitch_inertia, (local_x * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b2.roll_inertia)
-
-                    elif lift_advantage < -ADVANTAGE_THRESHOLD and b1_pressing_down:
-                        # b1 presses down onto passive b2 (mirror)
-                        _f = lift_force_full * _lev1 / LIFT_STEP_DIV
-                        b1.pending_lift += min(_f * PRESS_DOWN_SELF_MULT, _lcap / LIFT_STEP_DIV)
-                        push_h = _f * PRESS_DOWN_PUSH_MULT
-                        b2.vx -= normal_x * push_h
-                        b2.vz -= normal_z * push_h
-                        world_lever_x = collision_x - b1.x
-                        world_lever_z = collision_z - b1.z
-                        cos_r = math.cos(b1.rotation)
-                        sin_r = math.sin(b1.rotation)
-                        local_x = world_lever_x * cos_r + world_lever_z * sin_r
-                        local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        _add_lift_tilt(b1, world_lever_x, world_lever_z, (_f * tumble_mult * PRESS_DOWN_SELF_MULT) * (1.0 if is_ball_collision else _turn_kept(b1, b2, math.hypot(world_lever_x, world_lever_z) * (_f * tumble_mult * PRESS_DOWN_SELF_MULT) / b1.pitch_inertia)),
-                                       (local_z * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b1.pitch_inertia, (local_x * _f * tumble_mult * PRESS_DOWN_SELF_MULT) / b1.roll_inertia)
-
-                    elif abs(lift_advantage) <= ADVANTAGE_THRESHOLD:
-                        # Evenly matched - smooth continuous mutual push
-                        _f = lift_impulse * 0.06 * height_penalty / LIFT_STEP_DIV
-                        _f_cap = min(_f, _lcap / LIFT_STEP_DIV)
-                        b1.pending_lift += _f_cap
-                        b2.pending_lift += _f_cap
-
-                        world_lever_x1 = collision_x - b1.x
-                        world_lever_z1 = collision_z - b1.z
-                        cos_r1 = math.cos(b1.rotation)
-                        sin_r1 = math.sin(b1.rotation)
-                        local_x1 = world_lever_x1 * cos_r1 + world_lever_z1 * sin_r1
-                        local_z1 = world_lever_z1 * cos_r1 - world_lever_x1 * sin_r1
-                        _add_lift_tilt(b1, world_lever_x1, world_lever_z1, (_f) * (1.0 if is_ball_collision else _turn_kept(b1, b2, math.hypot(world_lever_x1, world_lever_z1) * (_f) / b1.pitch_inertia)),
-                                       (-local_z1 * _f) / b1.pitch_inertia, (local_x1 * _f) / b1.roll_inertia)
-
-                        world_lever_x2 = collision_x - b2.x
-                        world_lever_z2 = collision_z - b2.z
-                        cos_r2 = math.cos(b2.rotation)
-                        sin_r2 = math.sin(b2.rotation)
-                        local_x2 = world_lever_x2 * cos_r2 + world_lever_z2 * sin_r2
-                        local_z2 = world_lever_z2 * cos_r2 - world_lever_x2 * sin_r2
-                        _add_lift_tilt(b2, world_lever_x2, world_lever_z2, (_f) * (1.0 if is_ball_collision else _turn_kept(b2, b1, math.hypot(world_lever_x2, world_lever_z2) * (_f) / b2.pitch_inertia)),
-                                       (-local_z2 * _f) / b2.pitch_inertia, (local_x2 * _f) / b2.roll_inertia)
-
-                    elif lift_advantage > ADVANTAGE_THRESHOLD:
-                        # ADVANTAGE LIFT (continuous, 2026-07-07): b1 actively
-                        # out-lifts b2. Also converted from the 0.1s pulse to
-                        # a per-step stream - same force per unit time, and
-                        # it responds every step instead of waiting out a
-                        # cooldown mid-battle. Whole lift system is smooth now.
-                        _f = lift_force_full * _lev1 / LIFT_STEP_DIV
-                        b2.pending_lift += min(_f, _lcap / LIFT_STEP_DIV)
-                        b1.vy -= lift_impulse * 0.03 / LIFT_STEP_DIV  # Reaction
-                        _lift_winner = 1  # b1 braced under the load — reduced recoil
-                        # (Continuous lift-shove tried + REVERTED same day
-                        # 2026-07-18 — "too reactive"; git history if revisited)
-
-                        world_lever_x = collision_x - b2.x
-                        world_lever_z = collision_z - b2.z
-                        cos_r = math.cos(b2.rotation)
-                        sin_r = math.sin(b2.rotation)
-                        local_x = world_lever_x * cos_r + world_lever_z * sin_r
-                        local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        _add_lift_tilt(b2, world_lever_x, world_lever_z, (_f * tumble_mult) * (1.0 if is_ball_collision else _turn_kept(b2, b1, math.hypot(world_lever_x, world_lever_z) * (_f * tumble_mult) / b2.pitch_inertia)),
-                                       (local_z * _f * tumble_mult) / b2.pitch_inertia, (local_x * _f * tumble_mult) / b2.roll_inertia)
-                    else:
-                        # b2 actively out-lifts b1 (mirror, continuous)
-                        _f = lift_force_full * _lev2 / LIFT_STEP_DIV
-                        b1.pending_lift += min(_f, _lcap / LIFT_STEP_DIV)
-                        b2.vy -= lift_impulse * 0.03 / LIFT_STEP_DIV  # Reaction
-                        _lift_winner = 2  # b2 braced under the load — reduced recoil
-
-                        world_lever_x = collision_x - b1.x
-                        world_lever_z = collision_z - b1.z
-                        cos_r = math.cos(b1.rotation)
-                        sin_r = math.sin(b1.rotation)
-                        local_x = world_lever_x * cos_r + world_lever_z * sin_r
-                        local_z = world_lever_z * cos_r - world_lever_x * sin_r
-                        _add_lift_tilt(b1, world_lever_x, world_lever_z, (_f * tumble_mult) * (1.0 if is_ball_collision else _turn_kept(b1, b2, math.hypot(world_lever_x, world_lever_z) * (_f * tumble_mult) / b1.pitch_inertia)),
-                                       (local_z * _f * tumble_mult) / b1.pitch_inertia, (local_x * _f * tumble_mult) / b1.roll_inertia)
-
-                    # Add horizontal spin based on where horn hit BOTH beetles
-                    # Calculate lever arms from beetle centers to collision point
-                    dx_to_b1 = collision_x - b1.x
-                    dz_to_b1 = collision_z - b1.z
-                    dx_to_b2 = collision_x - b2.x
-                    dz_to_b2 = collision_z - b2.z
-
-                    # Calculate tangential velocity at collision point (perpendicular to normal)
-                    # This captures rotation effects even when linear velocity is small
-                    # (rotation convention: world = R(th)*local with R=[[c,-s],[s,c]],
-                    # so a point at offset (dx, dz) moves at omega*(-dz, +dx))
-                    v1_at_collision_x = b1.vx - dz_to_b1 * b1.angular_velocity
-                    v1_at_collision_z = b1.vz + dx_to_b1 * b1.angular_velocity
-                    v2_at_collision_x = b2.vx - dz_to_b2 * b2.angular_velocity
-                    v2_at_collision_z = b2.vz + dx_to_b2 * b2.angular_velocity
-
-                    # Relative velocity at collision point
-                    rel_vx = v1_at_collision_x - v2_at_collision_x
-                    rel_vz = v1_at_collision_z - v2_at_collision_z
-
-                    # Calculate tangential component (perpendicular to normal) for spin torque
-                    # Project onto tangent direction (perpendicular to normal)
-                    tangent_x = -normal_z
-                    tangent_z = normal_x
-                    rel_vel_tangent = rel_vx * tangent_x + rel_vz * tangent_z
-
-                    # Hybrid approach: base torque from geometry + velocity modulation
-                    # This ensures torque always exists but scales with collision dynamics
-                    base_torque_b1 = dx_to_b1 * normal_z - dz_to_b1 * normal_x
-                    base_torque_b2 = dx_to_b2 * normal_z - dz_to_b2 * normal_x
-
-                    # Modulate by tangential velocity (captures rotation into each other)
-                    # Add baseline factor to ensure minimum torque even when stationary
-                    velocity_factor = 1.0 + abs(rel_vel_tangent) * 0.5
-
-                    torque_b1 = base_torque_b1 * velocity_factor
-                    torque_b2 = base_torque_b2 * velocity_factor
-
-                    # AIR TURN SMOOTHING (2026-07-20, own dial like the other
-                    # smoothing channels): yaw injections fire per contact
-                    # event at near-fixed strength, so an AIRBORNE beetle in
-                    # strobing contact gets spun in jerky increments. For
-                    # airborne recipients only, scale received yaw (geometric
-                    # torque AND away-bias below) by closing speed along the
-                    # normal — slow grazes barely turn you mid-air, real hits
-                    # spin full. Grounded yaw feel untouched. 0 = off/old
-                    _ats = params.get("AIR_TURN_SMOOTH", 6.0)
-                    _ay1 = 1.0
-                    _ay2 = 1.0
-                    if _ats > 0.05:
-                        _ayf = min(1.0, abs(rel_vx * normal_x + rel_vz * normal_z) / _ats)
-                        if b1.airborne_h:
-                            _ay1 = _ayf
-                        if b2.airborne_h:
-                            _ay2 = _ayf
-
-                    # Apply angular impulses with horn leverage (smoothed)
-                    angular_impulse_b1 = (torque_b1 / b1.moment_of_inertia) * horn_leverage * 1.3
-                    angular_impulse_b2 = (torque_b2 / b2.moment_of_inertia) * horn_leverage * 1.3
-                    b1.pending_yaw += angular_impulse_b1 * _ay1 * (1.0 if is_ball_collision else _turn_kept(b1, b2, angular_impulse_b1 * _ay1, False))
-                    b2.pending_yaw -= angular_impulse_b2 * _ay2 * (1.0 if is_ball_collision else _turn_kept(b2, b1, angular_impulse_b2 * _ay2, False))
-
-                    # AWAY-FROM-ATTACKER BIAS: Ensure hit beetle spins away from attacker
-                    # This fixes counterintuitive behavior where shaft hits cause turning INTO attacker
-                    # Velocity AT the contact point, so sweeping your horn into
-                    # someone by turning counts as attacking, not just driving
-                    b1_toward_bias = v1_at_collision_x * (-normal_x) + v1_at_collision_z * (-normal_z)
-                    b2_toward_bias = v2_at_collision_x * normal_x + v2_at_collision_z * normal_z
-                    b1_toward_bias = max(b1_toward_bias, 0.0)
-                    b2_toward_bias = max(b2_toward_bias, 0.0)
-
-                    bias_strength = params.get("COLLISION_SPIN_BIAS", 0.8)
-
-                    # TIP vs SHAFT: Shaft hits need MORE spin bias to counteract wrong-direction torque
-                    # (pseudo-weapon tips blend toward the shaft treatment)
-                    shaft_spin_mult = params.get("SHAFT_SPIN_BIAS_MULT", 2.0)
-                    if has_horn_tips == 0:
-                        bias_strength *= shaft_spin_mult
-                    else:
-                        bias_strength *= 1.0 + (shaft_spin_mult - 1.0) * (1.0 - pair_tip_factor)
-
-                    # b1 is attacking b2 - make b2 spin away from b1
-                    if b1_toward_bias > b2_toward_bias + 0.5:
-                        # Calculate angle from b2 to b1 (attack direction)
-                        attack_angle = math.atan2(-normal_z, -normal_x)
-                        victim_facing = b2.rotation
-                        angle_diff = attack_angle - victim_facing
-                        # Normalize to [-pi, pi]
-                        while angle_diff > math.pi: angle_diff -= TWO_PI
-                        while angle_diff < -math.pi: angle_diff += TWO_PI
-
-                        # Spin direction to turn nose away from attacker
-                        away_spin = -1.0 if angle_diff > 0 else 1.0
-
-                        # Scale by momentum difference
-                        momentum_factor = (b1_toward_bias - b2_toward_bias) / (b1_toward_bias + b2_toward_bias + 0.01)
-                        bias_torque = away_spin * bias_strength * momentum_factor * horn_leverage
-                        b2.pending_yaw += bias_torque / b2.moment_of_inertia * _ay2 * (1.0 if is_ball_collision else _turn_kept(b2, b1, bias_torque / b2.moment_of_inertia * _ay2, False))
-
-                    # b2 is attacking b1 - make b1 spin away from b2
-                    elif b2_toward_bias > b1_toward_bias + 0.5:
-                        attack_angle = math.atan2(normal_z, normal_x)
-                        victim_facing = b1.rotation
-                        angle_diff = attack_angle - victim_facing
-                        while angle_diff > math.pi: angle_diff -= TWO_PI
-                        while angle_diff < -math.pi: angle_diff += TWO_PI
-
-                        away_spin = -1.0 if angle_diff > 0 else 1.0
-
-                        momentum_factor = (b2_toward_bias - b1_toward_bias) / (b1_toward_bias + b2_toward_bias + 0.01)
-                        bias_torque = away_spin * bias_strength * momentum_factor * horn_leverage
-                        b1.pending_yaw += bias_torque / b1.moment_of_inertia * _ay1 * (1.0 if is_ball_collision else _turn_kept(b1, b2, bias_torque / b1.moment_of_inertia * _ay1, False))
-
-            # Separation/tipping to prevent stuck collisions
-            separation_force = params["SEPARATION_FORCE"]
-
-            # DEPTH-SCALED BALL SEPARATION: positional shoves on the ball
-            # taper with its analytic penetration into the beetle's collision
-            # shapes (segments + body capsule). A resting ball reads ~0 depth
-            # -> no per-substep teleport-stepping (the floaty micro-shifts
-            # and the ride-up-the-tail ratchet); a buried ball still gets
-            # full push-out. BALL_SEP_DEPTH = voxels of penetration for full
-            # force; 0 disables the taper (old always-full behavior)
-            _ball_sep_ref = params.get("BALL_SEP_DEPTH", 3.0)
-            _ball_depth_scale = 1.0
-            if is_ball_collision and _ball_sep_ref > 0.0:
-                # _ball_pen_raw computed with the surface normal above
-                _ball_depth_scale = min(max(_ball_pen_raw, 0.0) / _ball_sep_ref, 1.0)
-
-            if is_horn_contact and not is_ball_collision:
-                # HORN COLLISION: Apply tipping torque instead of full separation
-                # Use separate cooldown from lift forces (0.1 seconds)
-                if b1.tip_cooldown <= 0.0 and b2.tip_cooldown <= 0.0:
-                    tip_strength = params.get("HORN_TIP_STRENGTH", 2.0)
-
-                    # MOMENTUM-BASED TIPPING: Beetle with more momentum tips the other more
-                    # Momentum measured at the contact point: horn sweeps from turning
-                    # count, and a victim rotating with the blow yields less
-                    tip_cv1_x = b1.vx - (collision_z - b1.z) * b1.angular_velocity
-                    tip_cv1_z = b1.vz + (collision_x - b1.x) * b1.angular_velocity
-                    tip_cv2_x = b2.vx - (collision_z - b2.z) * b2.angular_velocity
-                    tip_cv2_z = b2.vz + (collision_x - b2.x) * b2.angular_velocity
-                    b1_toward = tip_cv1_x * (-normal_x) + tip_cv1_z * (-normal_z)
-                    b2_toward = tip_cv2_x * normal_x + tip_cv2_z * normal_z
-                    b1_toward = max(b1_toward, 0.0)
-                    b2_toward = max(b2_toward, 0.0)
-                    total_momentum = b1_toward + b2_toward + 0.01
-
-                    # b1 gets tipped by b2's momentum, b2 gets tipped by b1's momentum
-                    # Range from 0.5x to 1.5x base tip strength
-                    b1_tip_received = tip_strength * (0.5 + (b2_toward / total_momentum))
-                    b2_tip_received = tip_strength * (0.5 + (b1_toward / total_momentum))
-
-                    # Lever arms in beetle's LOCAL space (not arena coords)
-                    # Beetle 1
-                    world_lever1_x = collision_x - b1.x
-                    world_lever1_z = collision_z - b1.z
-                    cos_r1 = math.cos(b1.rotation)
-                    sin_r1 = math.sin(b1.rotation)
-                    local1_x = world_lever1_x * cos_r1 + world_lever1_z * sin_r1  # left/right
-                    local1_z = world_lever1_z * cos_r1 - world_lever1_x * sin_r1  # front/back
-
-                    # Beetle 2
-                    world_lever2_x = collision_x - b2.x
-                    world_lever2_z = collision_z - b2.z
-                    cos_r2 = math.cos(b2.rotation)
-                    sin_r2 = math.sin(b2.rotation)
-                    local2_x = world_lever2_x * cos_r2 + world_lever2_z * sin_r2  # left/right
-                    local2_z = world_lever2_z * cos_r2 - world_lever2_x * sin_r2  # front/back
-
-                    # Pitch torque (collision in front tips nose up - both beetles tip back)
-                    _add_lift_tilt(b1, world_lever1_x, world_lever1_z, (b1_tip_received) * (1.0 if is_ball_collision else _turn_kept(b1, b2, math.hypot(world_lever1_x, world_lever1_z) * (b1_tip_received) / b1.pitch_inertia)),
-                                   local1_z * b1_tip_received / b1.pitch_inertia, -local1_x * b1_tip_received / b1.roll_inertia)
-                    _add_lift_tilt(b2, world_lever2_x, world_lever2_z, (b2_tip_received) * (1.0 if is_ball_collision else _turn_kept(b2, b1, math.hypot(world_lever2_x, world_lever2_z) * (b2_tip_received) / b2.pitch_inertia)),
-                                   local2_z * b2_tip_received / b2.pitch_inertia, -local2_x * b2_tip_received / b2.roll_inertia)
-
-
-                    # Yaw torque (tangential spin) - disabled for now, already handled by horn leverage
-                    yaw_factor = 0.0
-                    b1.angular_velocity += (local1_x * normal_z - local1_z * normal_x) * b1_tip_received * yaw_factor
-                    b2.angular_velocity -= (local2_x * normal_z - local2_z * normal_x) * b2_tip_received * yaw_factor
-
-                    # Set tip cooldown (separate from lift forces)
-                    b1.tip_cooldown = 0.03
-                    b2.tip_cooldown = 0.03
-
-                # HORN PUSH: what the two blocks above took off the turning moves the bodies
-                _horn_push(b1, b2, normal_x, normal_z,
-                           max(0.0, -((b1.vx - (collision_z - b1.z) * b1.angular_velocity) * normal_x
-                                      + (b1.vz + (collision_x - b1.x) * b1.angular_velocity) * normal_z)),
-                           max(0.0, (b2.vx - (collision_z - b2.z) * b2.angular_velocity) * normal_x
-                               + (b2.vz + (collision_x - b2.x) * b2.angular_velocity) * normal_z))
-
-                # Reduced separation for horns (20% of normal to prevent complete overlap)
-                # Applied every frame regardless of cooldown
-                # TIP vs SHAFT: Shaft hits need MORE separation to prevent clipping
-                shaft_sep_mult = params.get("SHAFT_SEPARATION_MULT", 0.5)
-                if has_horn_tips == 1:
-                    # Real tips lock (20% separation); pseudo-weapon tips
-                    # blend toward the shaft separation so they don't lock
-                    mini_sep = separation_force * (0.2 * pair_tip_factor
-                                                   + shaft_sep_mult * (1.0 - pair_tip_factor))
-                else:
-                    mini_sep = separation_force * shaft_sep_mult  # Shaft: more separation to prevent clip
-
-                # MOMENTUM-BASED SEPARATION: Moving beetle pushes stationary one more
-                # Measured at the contact point so horn sweeps from turning push too
-                sep_cv1_x = b1.vx - (collision_z - b1.z) * b1.angular_velocity
-                sep_cv1_z = b1.vz + (collision_x - b1.x) * b1.angular_velocity
-                sep_cv2_x = b2.vx - (collision_z - b2.z) * b2.angular_velocity
-                sep_cv2_z = b2.vz + (collision_x - b2.x) * b2.angular_velocity
-                b1_toward = sep_cv1_x * (-normal_x) + sep_cv1_z * (-normal_z)  # b1 moving toward b2
-                b2_toward = sep_cv2_x * normal_x + sep_cv2_z * normal_z        # b2 moving toward b1
-
-                # Clamp to positive (only count forward momentum)
-                b1_toward = max(b1_toward, 0.0)
-                b2_toward = max(b2_toward, 0.0)
-
-                # Calculate momentum ratio (who's pushing harder)
-                total_momentum = b1_toward + b2_toward + 0.01  # small epsilon to avoid div by zero
-
-                # Harder approach pushes harder: scale separation with closing
-                # momentum (capped at 2x) instead of a constant-strength shove
-                mini_sep *= 1.0 + min(total_momentum * params.get("SEPARATION_MOMENTUM_SCALE", 0.06), 1.0)
-                b1_push_ratio = b1_toward / total_momentum  # 0-1, how much b1 is pushing
-                b2_push_ratio = b2_toward / total_momentum  # 0-1, how much b2 is pushing
-
-                # Distribute separation: pusher gets less pushback, pushed gets more
-                # Range from 0.3x to 1.7x of base separation
-                b1_sep = mini_sep * (1.7 - b1_push_ratio * 1.4)
-                b2_sep = mini_sep * (1.7 - b2_push_ratio * 1.4)
-                # The push above has a fixed size: up to 0.6 voxels EACH per touch,
-                # largest with nobody moving, so barely touching horns were thrown
-                # apart and bounced in and out of contact. Move them apart by what
-                # really overlaps instead (same split: the pusher yields less)
-                _hsk = params.get("HORN_PUSH_OVERLAP", 1.0)
-                # (touching in two separate places can leave no surface at the average
-                # point: no direction = no overlap reading, keep the old push)
-                if (not is_ball_collision and surface is not None and _hsk > 0.0 and surface[3] > 0.5
-                        and surface[4] ** 2 + surface[6] ** 2 > 0.0025):
-                    _share = b1_sep / max(b1_sep + b2_sep, 1e-6)
-                    _ovl = float(surface[7])
-                    b1_sep += (_ovl * _share - b1_sep) * _hsk
-                    b2_sep += (_ovl * (1.0 - _share) - b2_sep) * _hsk
-
-                b1.x += normal_x * b1_sep
-                b1.z += normal_z * b1_sep
-                b2.x -= normal_x * b2_sep
-                b2.z -= normal_z * b2_sep
-            else:
-                # BODY COLLISION or BALL: Keep full separation behavior with momentum
-                b1_toward = b1.vx * (-normal_x) + b1.vz * (-normal_z)
-                b2_toward = b2.vx * normal_x + b2.vz * normal_z
-
-                # For ball collisions, include angular velocity contribution to momentum
-                # This ensures rotating the horn into the ball transfers momentum properly
-                if is_ball_collision:
-                    horn_reach = 15.0  # Distance from beetle center to horn tip
-                    # Check which beetle is the ball
-                    if b1.horn_type != "ball":
-                        # b1 is the beetle - add its rotation momentum
-                        tip_tangent = abs(b1.angular_velocity) * horn_reach
-                        b1_toward = max(b1_toward, tip_tangent * 0.7)
-                    if b2.horn_type != "ball":
-                        # b2 is the beetle - add its rotation momentum
-                        tip_tangent = abs(b2.angular_velocity) * horn_reach
-                        b2_toward = max(b2_toward, tip_tangent * 0.7)
-
-                b1_toward = max(b1_toward, 0.0)
-                b2_toward = max(b2_toward, 0.0)
-                total_momentum = b1_toward + b2_toward + 0.01
-                b1_push_ratio = b1_toward / total_momentum
-                b2_push_ratio = b2_toward / total_momentum
-
-                # Body-to-body: 70% weaker separation (0.3x), ball keeps full separation
-                body_sep_mult = 0.3 if not is_ball_collision else 1.0
-                b1_sep = separation_force * body_sep_mult * (1.7 - b1_push_ratio * 1.4)
-                b2_sep = separation_force * body_sep_mult * (1.7 - b2_push_ratio * 1.4)
-                if is_ball_collision:
-                    # A PLANTED beetle is an anchor: positional separation
-                    # bypasses ground friction, so 50/50 (even 25%) shoving
-                    # slid a stationary beetle backward tick after tick while
-                    # it poked the ball. Grounded beetle takes ZERO positional
-                    # push from the ball; airborne keeps a light share
-                    _recoil = params.get("BALL_BEETLE_RECOIL", 0.25)
-                    _beetle_e = b2 if b1.horn_type == "ball" else b1
-                    _bsep_scale = _recoil if _beetle_e.airborne_h else 0.0
-                    if b1.horn_type == "ball":
-                        b1_sep *= _ball_depth_scale
-                        b2_sep *= _bsep_scale
-                    else:
-                        b1_sep *= _bsep_scale
-                        b2_sep *= _ball_depth_scale
-
-                b1.x += normal_x * b1_sep
-                b1.z += normal_z * b1_sep
-                b2.x -= normal_x * b2_sep
-                b2.z -= normal_z * b2_sep
-
-                # RIM SQUEEZE: a beetle pressing the ball OUTWARD into the
-                # bowl band fought the inward slide in a positional
-                # stalemate (mushy pin, no resolution). Rotate the outward
-                # part of the ball's just-applied separation onto the rim
-                # TANGENT so it squirts along the boards — same pattern as
-                # the under-belly squeeze. Goal lanes exempt (no rim there)
-                if is_ball_collision:
-                    _bsq = b1 if b1.horn_type == "ball" else b2
-                    _bsq_sep = b1_sep if _bsq is b1 else b2_sep
-                    _bsq_d = math.sqrt(_bsq.x ** 2 + _bsq.z ** 2)
-                    _rim_start = ARENA_RADIUS + params.get("BOWL_BALL_GRACE", 8.0) - 2.0
-                    if (_bsq_sep > 0.0 and _bsq_d > _rim_start and not _on_ball_bowl()
-                            and not _in_goal_lane(_bsq.x, _bsq.z)):
-                        _outx = _bsq.x / _bsq_d
-                        _outz = _bsq.z / _bsq_d
-                        _pshx = normal_x if _bsq is b1 else -normal_x
-                        _pshz = normal_z if _bsq is b1 else -normal_z
-                        _outc = _pshx * _outx + _pshz * _outz
-                        # 0.3 -> 0.15 (2026-07-18): angled pins fell through
-                        # the redirect and ground straight into the boards
-                        # (edge horn clipping) — catch them too
-                        if _outc > 0.15:
-                            _tx = _pshx - _outc * _outx
-                            _tz = _pshz - _outc * _outz
-                            _tl = math.sqrt(_tx * _tx + _tz * _tz)
-                            if _tl > 0.05:
-                                _tux = _tx / _tl
-                                _tuz = _tz / _tl
-                            else:
-                                # Dead-radial push: pick the tangent the ball
-                                # is already drifting toward
-                                _tux = -_outz
-                                _tuz = _outx
-                                if _bsq.vx * _tux + _bsq.vz * _tuz < 0.0:
-                                    _tux = -_tux
-                                    _tuz = -_tuz
-                            _shift = _bsq_sep * _outc
-                            _bsq.x += (-_outx + _tux) * _shift
-                            _bsq.z += (-_outz + _tuz) * _shift
-
-                # BODY COLLISION TILT: Bodies tilt in opposite directions on impact
-                # (scaled down for leg-only contacts — a leg tap shouldn't rock the body)
-                if not is_ball_collision:
-                    body_tilt_strength = params.get("BODY_TILT_STRENGTH", 1.2) * leg_contact_scale
-
-                    # TILT SMOOTHING (re-added 2026-07-20 from the rewind,
-                    # with its OWN threshold this time): this block fires
-                    # every overlap substep at fixed strength, so sustained
-                    # low-speed pushing fed both bodies slam-grade tilt
-                    # continuously (rocking during bulldozes). Below
-                    # TILT_SMOOTH_SPEED closing along the contact normal,
-                    # tilt injection scales down proportionally; slams at/
-                    # above it tumble exactly like before. 0 = off/old
-                    _tss = params.get("TILT_SMOOTH_SPEED", 4.0)
-                    if _tss > 0.05:
-                        _rvn = ((b1.vx - b2.vx) * normal_x
-                                + (_vy_on_ground(b1) - _vy_on_ground(b2)) * normal_y
-                                + (b1.vz - b2.vz) * normal_z)
-                        body_tilt_strength *= min(1.0, abs(_rvn) / _tss)
-
-                    # Calculate lever arms in each beetle's local space
-                    world_lever1_x = collision_x - b1.x
-                    world_lever1_z = collision_z - b1.z
-                    cos_r1 = math.cos(b1.rotation)
-                    sin_r1 = math.sin(b1.rotation)
-                    local1_x = world_lever1_x * cos_r1 + world_lever1_z * sin_r1  # left/right
-                    local1_z = world_lever1_z * cos_r1 - world_lever1_x * sin_r1  # front/back
-
-                    world_lever2_x = collision_x - b2.x
-                    world_lever2_z = collision_z - b2.z
-                    cos_r2 = math.cos(b2.rotation)
-                    sin_r2 = math.sin(b2.rotation)
-                    local2_x = world_lever2_x * cos_r2 + world_lever2_z * sin_r2
-                    local2_z = world_lever2_z * cos_r2 - world_lever2_x * sin_r2
-
-                    # Scale tilt by momentum (pusher tips less, pushed tips more)
-                    b1_tilt = body_tilt_strength * (1.5 - b1_push_ratio)
-                    b2_tilt = body_tilt_strength * (1.5 - b2_push_ratio)
-
-                    # Pitch: opposite directions (one tips forward, other tips back).
-                    # Routed through the pending drain (was a direct velocity
-                    # write every overlap step — up to ~2.9 rad/s per step
-                    # bypassing the smoothing every other combat torque gets)
-                    _add_lift_tilt(b1, world_lever1_x, world_lever1_z, b1_tilt,
-                                   local1_z * b1_tilt / b1.pitch_inertia, -local1_x * b1_tilt / b1.roll_inertia)
-                    _add_lift_tilt(b2, world_lever2_x, world_lever2_z, b2_tilt,
-                                   -local2_z * b2_tilt / b2.pitch_inertia, local2_x * b2_tilt / b2.roll_inertia)
-
-
-            # BACK LANDING (beetle dome response): airborne beetle coming DOWN on
-            # a grounded beetle's back. The vertical matrix below had no branch
-            # for it (fell INTO the body, then the anti-clip snapped both apart).
-            # One discrete impact: arrest + small bounce, slide + tip off the
-            # side it landed on (dead center: its facing), bottom beetle jolts
-            if (BACK_LAND_ON and not is_ball_collision and b1.on_ground != b2.on_ground
-                    and not b1.is_falling and not b2.is_falling):
-                _top, _bot = (b2, b1) if b1.on_ground else (b1, b2)
-                _fall = -_top.vy
-                if (_top.y > _bot.y + BACK_LAND_ABOVE and _fall > BACK_LAND_MIN_FALL
-                        and physics_frame - getattr(_top, 'back_land_frame', -100000)
-                        > BACK_LAND_COOLDOWN / PHYSICS_TIMESTEP):
-                    _top.back_land_frame = physics_frame
-                    _hx, _hz = _top.x - _bot.x, _top.z - _bot.z
-                    _hl = math.sqrt(_hx * _hx + _hz * _hz)
-                    if _hl > 0.5:
-                        _hx, _hz = _hx / _hl, _hz / _hl
-                    else:
-                        _hx, _hz = math.cos(_top.rotation), math.sin(_top.rotation)
-                    # arrest the fall: a small bounce off the back
-                    _top.vy = _fall * BACK_LAND_BOUNCE
-                    # slide off that side (knockback window so the walk clamp keeps it)
-                    _sl = min(BACK_LAND_SLIDE + _fall * BACK_LAND_SLIDE_PER, BACK_LAND_SLIDE_MAX)
-                    _sl /= max(0.3, hazard_weight(_top))
-                    _top.vx += _hx * _sl
-                    _top.vz += _hz * _sl
-                    _prev_bl = getattr(_top, 'knockback_cap_hit', 0.0) \
-                        if getattr(_top, 'knockback_timer', 0.0) > 0.0 else 0.0
-                    _top.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), _sl, _prev_bl)
-                    _top.knockback_timer = max(getattr(_top, 'knockback_timer', 0.0),
-                                               params.get("KNOCKBACK_GRACE", 0.7))
-                    # tip: the side over the back lifts, rolling it off (world-axis tilt)
-                    _tip = BACK_LAND_TIP * min(2.0, _fall / 20.0)
-                    _top.pitch_velocity += -_hx * _tip
-                    _top.roll_velocity += _hz * _tip
-                    # bottom: dips toward where it was landed on
-                    _jol = BACK_LAND_JOLT * min(2.0, _fall / 20.0) / max(0.3, hazard_weight(_bot))
-                    _bot.pitch_velocity += -_hx * _jol
-                    _bot.roll_velocity += _hz * _jol
-                    # a respawn drop pinned to its spot would cancel the slide
-                    for _bls in range(active_player_count):
-                        if beetles[_bls] is _top:
-                            drop_anchor[_bls] = None
-                    collision_stats['back_landings'] = collision_stats.get('back_landings', 0) + 1
-
-            # VERTICAL SEPARATION - only when both beetles are airborne
-            # This prevents floor voxel destruction and maintains symmetry
-            if not b1.on_ground and not b2.on_ground:
-                b1.y += normal_y * separation_force * (_ball_depth_scale if b1.horn_type == "ball" else 1.0)
-                b2.y -= normal_y * separation_force * (_ball_depth_scale if b2.horn_type == "ball" else 1.0)
-                # Update prev positions to prevent interpolation choppiness from position corrections
-                # (Ball especially needs this for smooth vertical motion during collisions)
-                if is_ball_collision:
-                    if b1.horn_type == "ball":
-                        b1.prev_y = b1.y
-                    if b2.horn_type == "ball":
-                        b2.prev_y = b2.y
-            elif is_ball_collision and ((b1.horn_type == "ball" and not b1.on_ground)
-                                        or (b2.horn_type == "ball" and not b2.on_ground)):
-                # Airborne ball vs GROUNDED beetle: the both-airborne gate
-                # skipped this entirely, so an on-top ball only ever got
-                # horizontal shoves. Move just the BALL vertically (pushing
-                # the grounded beetle down only makes the floor fight it)
-                if b1.horn_type == "ball":
-                    b1.y += normal_y * separation_force * _ball_depth_scale
-                    b1.prev_y = b1.y
-                else:
-                    b2.y -= normal_y * separation_force * _ball_depth_scale
-                    b2.prev_y = b2.y
-                # BODY BOUNCE: a ball landing ON a beetle's back bounces
-                # (deader than floor) instead of rolling off. Velocity-only
-                # reflection along world-vertical = displacement-safe. Gated
-                # to true on-top contact (ball clearly above the beetle)
-                _bb_ball = b1 if b1.horn_type == "ball" else b2
-                _bb_beetle = b2 if b1.horn_type == "ball" else b1
-                # Gate widened by a small band (+2): the strict `<` made the
-                # settle one-sided — it RECTIFIED the beetle's render-hidden
-                # floor-settle vy buzz into upward pumping (micro hops on
-                # backs). Within the band the settle assignment follows the
-                # surface BOTH ways; real bounces still need the impact gate
-                _bb_svy = 0.0 if _bb_beetle.on_ground else _bb_beetle.vy  # grounded body vy = settle sawtooth noise
-                if _bb_ball.y > _bb_beetle.y + 3.0 and _bb_ball.vy < _bb_svy + 2.0:
-                    # MOVING-SURFACE FRAME: impact measured against the
-                    # beetle's own vertical motion and the result rides it —
-                    # a rising back trampolines the ball; settling matches
-                    # the surface instead of freezing at vy=0 while the
-                    # beetle moves underneath
-                    _bb_impact = _bb_svy - _bb_ball.vy
-                    _bb_g = params["GRAVITY"] * params["BALL_GRAVITY_MULTIPLIER"]
-                    # Same real-drop cutoff as the shaft branch: impacts below
-                    # ~a BALL_BOUNCE_MIN_DROP-voxel fall settle instead of
-                    # popping (kills the mini-bounce chatter). Slider 0 = old
-                    _bb_min = max(3.0, math.sqrt(2.0 * _bb_g * params.get("BALL_BOUNCE_MIN_DROP", 2.0)))
-                    # Surface velocity at the contact (linear + turn sweep)
-                    _bb_om = _body_yaw_rate(_bb_beetle)  # true rate (ball path)
-                    _bsvx = _bb_beetle.vx - (_bb_ball.z - _bb_beetle.z) * _bb_om
-                    _bsvz = _bb_beetle.vz + (_bb_ball.x - _bb_beetle.x) * _bb_om
-                    if _bb_impact > _bb_min:
-                        _bb_ball.vy = _bb_svy + _bb_impact * params.get("BALL_BEETLE_BOUNCE", 0.45)
-                        # Tangential scrub: the bounce inherits part of the
-                        # moving back's horizontal motion (own grip, stickier
-                        # than floor — see the shaft branch note)
-                        _grip = params.get("BALL_BEETLE_BOUNCE_GRIP", 0.6)
-                        _bb_ball.vx = _bsvx + (_bb_ball.vx - _bsvx) * _grip
-                        _bb_ball.vz = _bsvz + (_bb_ball.vz - _bsvz) * _grip
-                        beetle_ball.squash_amount = min(0.44, 0.05 + (_bb_impact - _bb_min) / 35.0 * 0.39)
-                        beetle_ball.squash_timer = BALL_SQUASH_DURATION
-                        beetle_ball.squash_horiz = False
-                    else:
-                        _bb_ball.vy = _bb_svy  # settle riding the surface
-                        # CARRY FRICTION (Coulomb-capped): a resting ball
-                        # converges toward the back's motion — walking
-                        # carries it, spinning slings it off (slider 0 = old)
-                        _cg = params.get("BALL_CARRY_GRIP", 0.25)
-                        if _cg > 0.0:
-                            _carry_toward(_bb_ball, _bsvx, _bsvz, _cg,
-                                          params.get("BALL_CARRY_MAX_DV", 2.5))
-            elif is_ball_collision:
-                # BEETLE LANDING ON THE BALL (airborne beetle, grounded ball):
-                # the vertical-separation matrix had NO branch here, and the
-                # ball is not floor — a dropping beetle fell straight THROUGH
-                # the ball's volume ("swallowed" it) until its own floor
-                # support caught it, then the squeeze slowly spat the ball
-                # out. Give the beetle the DOME response: ride up/off along
-                # the surface normal and arrest the fall against the ball;
-                # the off-axis dome normal + existing horizontal separation
-                # roll the beetle off while the squeeze evacuates the ball
-                _lb_ball = b1 if b1.horn_type == "ball" else b2
-                _lb_beetle = b2 if b1.horn_type == "ball" else b1
-                if not _lb_beetle.on_ground:
-                    # Normal convention is b2 -> b1; orient it ball -> beetle
-                    _dn = 1.0 if _lb_beetle is b1 else -1.0
-                    _dny = normal_y * _dn
-                    if _dny > 0.2:  # ball genuinely below the beetle
-                        _lb_beetle.y += _dny * separation_force
-                        _closing_fall = _lb_ball.vy - _lb_beetle.vy
-                        if _closing_fall > 0.0:
-                            # Arrest most of the fall; the ball takes a
-                            # squash-out share downward into the floor
-                            _lb_beetle.vy += _closing_fall * 0.6
-                            # TIP OFF THE DOME: an off-center landing on a
-                            # ball is unstable — tip the body away from the
-                            # support point (same local-frame pattern and
-                            # tunable as the shaft contact tilt), scaled by
-                            # the landing impact
-                            _tcos = math.cos(_lb_beetle.rotation)
-                            _tsin = math.sin(_lb_beetle.rotation)
-                            _wlx = _lb_ball.x - _lb_beetle.x
-                            _wlz = _lb_ball.z - _lb_beetle.z
-                            _loc_x = _wlx * _tcos + _wlz * _tsin
-                            _loc_z = _wlz * _tcos - _wlx * _tsin
-                            _tilt_f = min(_closing_fall, 15.0) * params.get("SHAFT_PENETRATION_TILT", 0.15)
-                            _add_lift_tilt(_lb_beetle, _wlx, _wlz, _tilt_f,
-                                           _loc_z * _tilt_f / _lb_beetle.pitch_inertia, -_loc_x * _tilt_f / _lb_beetle.roll_inertia)
-
-            # Safety clamp to prevent going below floor voxel layer
-            # (Main floor collision handles proper positioning above floor).
-            # GOAL ROBBERY FIX (consistency plan ph3): the BALL is exempt in
-            # the goal lanes — the pit has no floor, and this clamp snapped a
-            # scoring ball back to y=0.5 with vy=0 whenever a beetle touched
-            # it on the way down into the goal
-            MIN_Y = 0.5  # Minimum Y to prevent center going below floor at y=0
-            for _mb in (b1, b2):
-                # TERRAIN: ground goes down to -2; there every touch lifted the beetle
-                # ~1 voxel and stopped its vertical speed (hit pops too)
-                _min_y = MIN_Y
-                if TERRAIN_ON and _mb.horn_type != "ball" and params.get("SLOPE_FIXES", 1.0) >= 0.5:
-                    _min_y += min(0.0, getattr(_mb, 'floor_h', 0.0))
-                if _mb.y < _min_y:
-                    if _mb.horn_type == "ball" and (_in_goal_lane(_mb.x, _mb.z)
-                                                    or getattr(_mb, 'is_bomb', False)):
-                        # Bomb also exempt: a beetle touching a bomb falling off
-                        # ANY edge must not snap it back onto the board
-                        continue
-                    _mb.y = _min_y
-                    _mb.vy = 0.0
-
-            # Calculate 3D relative velocity
-            rel_vx = b1.vx - b2.vx
-            rel_vy = _vy_on_ground(b1) - _vy_on_ground(b2)
-            rel_vz = b1.vz - b2.vz
-            vel_along_normal = rel_vx * normal_x + rel_vy * normal_y + rel_vz * normal_z
-
-            # For ball collisions: allow redirection even when ball is moving away (airborne hits)
-            # For beetle collisions: only apply impulse if moving toward each other
-            apply_impulse = vel_along_normal < 0  # Default: only when approaching
-            if is_ball_collision and vel_along_normal >= 0:
-                # Ball is moving away - still apply a redirection impulse based on beetle velocity
-                # This allows "steering" the ball mid-air by hitting it from a new angle
-                apply_impulse = True
-                # Use beetle's velocity projected onto collision normal as the impulse basis
-                # This makes the ball respond to where the beetle is pushing, not relative motion
-                if b1.horn_type == "ball":
-                    beetle = b2
-                    ball = b1
-                    beetle_vel_along_normal = -(beetle.vx * normal_x + beetle.vz * normal_z)
-                else:
-                    beetle = b1
-                    ball = b2
-                    beetle_vel_along_normal = beetle.vx * normal_x + beetle.vz * normal_z
-                
-                # Also consider horn tip velocity from rotation
-                # When beetle rotates, horn tip moves even if beetle center doesn't
-                # Tip velocity = angular_velocity * distance_from_center (perpendicular to radius)
-                horn_reach = 15.0  # Approximate horn length
-                # Tangential velocity at horn tip from rotation
-                tip_tangent_speed = abs(beetle.angular_velocity) * horn_reach
-                # If rotating significantly, treat as active movement toward ball
-                if tip_tangent_speed > 1.0:
-                    beetle_vel_along_normal = max(abs(beetle_vel_along_normal), tip_tangent_speed * 0.5)
-
-                # Horn ARTICULATION counts as push too: pitching/yawing the
-                # horn moves the contact even with the body planted. This was
-                # invisible here, so a pure horn flick delivered ~zero impulse
-                # to the ball (only the beetle's recoil showed — felt backward)
-                artic_tip_speed = (abs(beetle.horn_pitch_velocity)
-                                   + abs(beetle.horn_yaw_velocity)) * horn_reach
-                if artic_tip_speed > 1.0:
-                    # 0.1 (was 0.5): full tip-speed credit made flicks rocket
-                    # the ball — a flick is a nudge, not a body charge
-                    beetle_vel_along_normal = max(abs(beetle_vel_along_normal), artic_tip_speed * 0.1)
-                
-                # Override vel_along_normal with beetle's push direction (negative = toward ball)
-                if abs(beetle_vel_along_normal) > 0.3:  # Lower threshold, rotation counts
-                    vel_along_normal = -abs(beetle_vel_along_normal) * 0.8  # Treat as approaching
-                else:
-                    # Receding ball + beetle not pushing: leave it alone.
-                    # Applying the impulse formula to a POSITIVE (separating)
-                    # velocity yields a NEGATIVE impulse = suction that pulled
-                    # the ball back in, eating fresh bounces (vertical surface
-                    # normal) and adding drag-stick on rolls (old normal)
-                    apply_impulse = False
-
-            if apply_impulse:
-                # BALL BOUNCE BUDGET (2026-12-12): capture pre-impulse state.
-                # Post-collision ball speed gets capped at (incoming speed +
-                # beetle contact-point contribution x weight punch + slack) —
-                # redirection is free, amplification must be EARNED by motion.
-                # A stationary beetle can redirect a fast ball but never adds
-                # energy (the old weight-punch + moving-away redirect could).
-                # Scoop/flick/ram-pop live elsewhere and are untouched.
-                _bbb_ball = None
-                _bbb_pre = 0.0
-                _bbb_contact = 0.0
-                if is_ball_collision:
-                    _bbb_ball = b1 if b1.horn_type == "ball" else b2
-                    _bbb_beetle = b2 if b1.horn_type == "ball" else b1
-                    _bbb_pre = math.sqrt(_bbb_ball.vx ** 2 + _bbb_ball.vy ** 2 + _bbb_ball.vz ** 2)
-                    # Beetle contribution at the contact: body speed, or horn
-                    # tip speed from body spin / horn articulation (same
-                    # credit factors as the redirect block above: 0.5 / 0.1)
-                    _bbb_contact = math.sqrt(_bbb_beetle.vx ** 2 + _bbb_beetle.vz ** 2)
-                    _bbb_contact = max(_bbb_contact,
-                                       abs(_bbb_beetle.angular_velocity) * 15.0 * 0.5,
-                                       (abs(_bbb_beetle.horn_pitch_velocity)
-                                        + abs(_bbb_beetle.horn_yaw_velocity)) * 15.0 * 0.1)
-                    # Weight punch applies to the beetle's EARNED contribution
-                    # (heavies still punt harder — when they're actually moving)
-                    _bbb_wt = 1.0 if _bbb_beetle.horn_type == "ball" else max(0.05, BEETLE_TYPE_STATS[_bbb_beetle.horn_type_id]["weight"])
-                    _bbb_contact *= _bbb_wt ** params.get("WEIGHT_PUNCH", 1.0)
-                # Impulse magnitude (use ball-specific restitution for ball collisions)
-                if is_ball_collision:
-                    # Ball collision: use ball restitution and momentum transfer
-                    restitution = params["BALL_RESTITUTION"]
-                    impulse = -(1 + restitution) * vel_along_normal * params["BALL_MOMENTUM_TRANSFER"]
-                else:
-                    # Beetle collision: use beetle combat physics
-                    # (leg-only contacts push at leg strength, not body strength)
-                    impulse = -(1 + params["RESTITUTION"]) * vel_along_normal * params["IMPULSE_MULTIPLIER"] * leg_contact_scale
-
-                # Apply 3D linear impulse
-                impulse_x = impulse * normal_x
-                impulse_z = impulse * normal_z
-                # GRIP: with a true surface direction, a glancing hit would only pass
-                # on its straight-into-the-shell part, as if shells were ice. Shells
-                # grip: part of the sliding motion is passed on too - never more than
-                # HIT_GRIP x the hit itself (friction), nor than the sliding there is
-                _grip = params.get("HIT_GRIP", 0.5)
-                if _surface_hit and _grip > 0.0 and impulse > 0.0:
-                    _hn2 = normal_x * normal_x + normal_z * normal_z
-                    _vh = (rel_vx * normal_x + rel_vz * normal_z) / max(_hn2, 1e-6)
-                    _tvx = rel_vx - _vh * normal_x
-                    _tvz = rel_vz - _vh * normal_z
-                    _tvl = math.sqrt(_tvx * _tvx + _tvz * _tvz)
-                    if _tvl > 1e-3:
-                        _jt = min(_grip * impulse, _tvl * params["IMPULSE_MULTIPLIER"] * leg_contact_scale) * _hdk
-                        impulse_x -= _tvx / _tvl * _jt
-                        impulse_z -= _tvz / _tvl * _jt
-
-                # For horn contact, lifting logic handles vertical forces explicitly
-                # Only apply vertical impulse for non-horn collisions
-                if is_ball_collision:
-                    # BALL: full 3D impulse along the analytic surface normal
-                    # (2026-07-17). The horn-contact vertical zeroing below is
-                    # a BEETLE rule (pending-lift owns beetle vertical) — for
-                    # the ball its "lifting logic" is just the scoop, capped
-                    # at 4 u/s ≈ a 0.05-voxel hop, so zeroing here meant horn
-                    # strikes pushed the ball FLAT no matter where they hit.
-                    # The ball's normal is honest (real surface contact), so
-                    # hitting its lower half now launches it upward at hit
-                    # strength. (The beetle body-ram Y cap must not apply to
-                    # the ball either — it flattened body hits to 3 u/s.)
-                    # BALL_LOFT (2026-07-18): vertical-ONLY gain — horizontal
-                    # push stays byte-identical; hits that earn upward
-                    # geometry get amplified height (an inflated ball is
-                    # genuinely bouncier vertically). 1.0 = pure momentum
-                    impulse_y = impulse * normal_y * params.get("BALL_LOFT", 1.35)
-                elif is_horn_contact:
-                    # AIR NUDGE (2026-07-17, natural juggling — NO dedicated
-                    # mechanic): zero vertical is correct for GROUNDED
-                    # recipients (pending_lift owns grounded vertical), but
-                    # the lift system fades with height, so airborne victims
-                    # had NO vertical owner — mid-air hits transferred zero
-                    # up/down momentum and beetles were un-nudgeable in
-                    # flight. Same rule as the ball loft fix, capped small:
-                    # a nudge, not a launch. Applied PER SIDE at the impulse
-                    # application (grounded side still gets zero). Beetle
-                    # mass does the rest — restitution 0.025, gravity, no
-                    # trampoline — so chains die naturally
-                    _nudge_cap = params.get("AIR_NUDGE_CAP", 5.0)
-                    impulse_y = max(-_nudge_cap, min(_nudge_cap, impulse * normal_y))
-                else:
-                    # Capped: the smoothed normal carries the horn_leverage*2.5
-                    # up-bias, so a hard body ram could dump a large one-step
-                    # vy pop (only the global 20 cap restrained it)
-                    _iy_cap = params.get("BODY_IMPULSE_Y_CAP", 3.0)
-                    impulse_y = max(-_iy_cap, min(_iy_cap, impulse * normal_y))
-
-                # Ball contacts: the beetle takes only a LIGHT recoil — the
-                # equal-and-opposite default treats beetle and ball as equal
-                # masses, so a horn poke shoved the beetle back as hard as it
-                # pushed the ball (user: turning/charging felt fine, horn-only
-                # contact felt like the force went into the beetle)
-                _b1_scale = 1.0
-                _b2_scale = 1.0
-                if is_ball_collision:
-                    _recoil = params.get("BALL_BEETLE_RECOIL", 0.25)
-                    if b1.horn_type == "ball":
-                        _b2_scale = _recoil
-                    else:
-                        _b1_scale = _recoil
-                # LIFT RECOIL (2026-07-18, equal-mass asymmetry fix): the
-                # active lift WINNER is braced under the load — it takes
-                # reduced recoil from this pair, the same pattern that fixed
-                # ball pokes shoving the poker (BALL_BEETLE_RECOIL). The
-                # victim's received force is UNCHANGED; the winner just stops
-                # being pushed back by its own throw. 1.0 = symmetric (off)
-                elif _lift_winner != 0:
-                    _lr = params.get("LIFT_RECOIL", 0.4)
-                    if _lift_winner == 1:
-                        _b1_scale = _lr
-                    else:
-                        _b2_scale = _lr
-                # PER-TYPE WEIGHT (2026-12-10, plans/beetle_identity_plan.md):
-                # each side's RECEIVED response divides by its OWN weight —
-                # the LIFT_RECOIL/BALL_BEETLE_RECOIL pattern, extended. One
-                # divisor feeds every channel through these scales (linear
-                # shove, air-nudge vy, knockback ceiling, ram pop), so heavy
-                # reads as heavy in all of them at once, never selectively.
-                # Attacker side untouched: hitting a heavy feels like a wall,
-                # the heavy's own hits land unchanged. Ball is weight 1.0
-                # (its mass feel is BALL_MASS_RATIO's job)
-                _wt1 = 1.0 if b1.horn_type == "ball" else max(0.05, BEETLE_TYPE_STATS[b1.horn_type_id]["weight"])
-                _wt2 = 1.0 if b2.horn_type == "ball" else max(0.05, BEETLE_TYPE_STATS[b2.horn_type_id]["weight"])
-                # TWO-SIDED (2026-12-10, WEIGHT PUNCH slider): the attacker's
-                # weight also multiplies what the victim receives — full mass
-                # ratio at 1 (equal weights cancel exactly: heavy mirrors
-                # fight like normal matches instead of mushing; heavies
-                # launch lights honestly). 0 = one-sided resist-only. Note
-                # heavy beetles also punt the BALL harder (ball side itself
-                # stays weight 1.0) — visually consistent, flag if disliked
-                _wpk = params.get("WEIGHT_PUNCH", 1.0)
-                _b1_scale *= (_wt2 ** _wpk) / _wt1
-                _b2_scale *= (_wt1 ** _wpk) / _wt2
-                _b1_spin_scale = _b1_scale
-                _b2_spin_scale = _b2_scale
-                # HIT POWER: a beetle is thrown harder by the share of the closing
-                # speed the OTHER one brought (measured at the contact, so horn
-                # sweeps count). The attacker's own recoil stays as it was, so
-                # strong hits throw the victim instead of bouncing both apart.
-                # Push only: scaling the spin too tripled the spin snaps
-                _hpw = params.get("HIT_POWER", 1.0)
-                _brought1 = _brought2 = 0.5   # share of the closing speed brought by b1 / b2
-                if not is_ball_collision:
-                    _hp1 = max(0.0, -((b1.vx - (collision_z - b1.z) * b1.angular_velocity) * normal_x
-                                      + (b1.vz + (collision_x - b1.x) * b1.angular_velocity) * normal_z))
-                    _hp2 = max(0.0, (b2.vx - (collision_z - b2.z) * b2.angular_velocity) * normal_x
-                               + (b2.vz + (collision_x - b2.x) * b2.angular_velocity) * normal_z)
-                    _hpt = _hp1 + _hp2
-                    if _hpt > 0.01:
-                        # CHARGE GUARD: your own speed into the hit counts against what it
-                        # does to you (extra throw back + throw up). Without it only the other
-                        # one's speed mattered: a full charge was popped like someone standing.
-                        # At 0.5: twice as fast = plow through, equal = about half, standing =
-                        # full. 0 = old
-                        _cg = params.get("CHARGE_GUARD", 0.5)
-                        _brought1 = max(0.0, _hp1 - _cg * _hp2) / _hpt
-                        _brought2 = max(0.0, _hp2 - _cg * _hp1) / _hpt
-                        _b1_scale *= 1.0 + (_hpw - 1.0) * _brought2
-                        _b2_scale *= 1.0 + (_hpw - 1.0) * _brought1
-                # Horn-contact vertical is PER SIDE: only airborne recipients
-                # take it (see AIR NUDGE above); grounded stays lift-owned
-                _iy1 = impulse_y
-                _iy2 = impulse_y
-                if is_horn_contact and not is_ball_collision:
-                    if not b1.airborne_h:
-                        _iy1 = 0.0
-                    if not b2.airborne_h:
-                        _iy2 = 0.0
-                # (Breakaway grip tried + REVERTED same day 2026-07-17 —
-                # "not good" in play; see git history if revisited)
-                # SMOOTH PUSH (2026-07-19): at walking-speed body contact
-                # the symmetric impulse OVER-BRAKES the pusher every pulse
-                # (stop -> gap -> re-accelerate -> slam = the run-into
-                # chop). Below PUSH_SMOOTH_SPEED closing, blend toward
-                # VELOCITY MATCHING along the normal — a true inelastic
-                # shove, momentum-conserving: the pusher keeps most of its
-                # speed and the pushed accelerates ahead (natural horn-less
-                # pushing/bulldozing; off-center yaw turning untouched).
-                # Fast closing = full impulse pop, unchanged. Beetles only
-                _pss = 1.0
-                if not is_ball_collision:
-                    _psr = params.get("PUSH_SMOOTH_SPEED", 3.7)
-                    if _psr > 0.05:
-                        _pss = min(1.0, abs(vel_along_normal) / _psr)
-                else:
-                    # BALL CARRY (2026-07-20, --balltrace session: "swiping
-                    # it to jerk away when we turn before we can get the
-                    # up"): the ball always took the full elastic impulse
-                    # pop, so a slow turn HIT the ball away instead of
-                    # carrying it. Below BALL_CARRY_SPEED closing, blend
-                    # the pop toward matching the ball to the horn surface
-                    # speed — it rides ahead of the turn, contact persists,
-                    # and the pitch-up scoop gets its chance. Fast hits and
-                    # shots (closing above threshold) pop exactly as before
-                    _bcs = params.get("BALL_CARRY_SPEED", 15.0)
-                    if _bcs > 0.05:
-                        # VERTICAL-AWARE (2026-07-20 follow-up: "hits a
-                        # bouncing ball many times, it gets hit to ground
-                        # and slides but stops — should have bounced and
-                        # went farther"): at high carry thresholds the
-                        # matching also captured REBOUNDS, confiscating the
-                        # bounce energy on every horn touch. A bouncing
-                        # ball has big relative vy; a ground-carry has ~0 —
-                        # gate on the larger of the two so rebounds keep
-                        # their elastic pop at any carry setting
-                        _bvrel = abs(b1.vy - b2.vy)
-                        _pss = min(1.0, max(abs(vel_along_normal), _bvrel) / _bcs)
-                if _pss >= 1.0:
-                    b1.vx += impulse_x * _b1_scale
-                    b1.vz += impulse_z * _b1_scale
-                    b2.vx -= impulse_x * _b2_scale
-                    b2.vz -= impulse_z * _b2_scale
-                elif is_ball_collision:
-                    # Matching, ball flavor: converge only the BALL toward
-                    # zero closing (ride the surface) — the beetle is not
-                    # dragged by the ball it is carrying
-                    _bcl = abs(vel_along_normal)
-                    _mbl = (1.0 - _pss) * params.get("PUSH_MATCH_RATE", 0.35)
-                    if b1.horn_type == "ball":
-                        b1.vx += impulse_x * _b1_scale * _pss + normal_x * _bcl * _mbl
-                        b1.vz += impulse_z * _b1_scale * _pss + normal_z * _bcl * _mbl
-                        b2.vx -= impulse_x * _b2_scale * _pss
-                        b2.vz -= impulse_z * _b2_scale * _pss
-                    else:
-                        b2.vx -= impulse_x * _b2_scale * _pss + normal_x * _bcl * _mbl
-                        b2.vz -= impulse_z * _b2_scale * _pss + normal_z * _bcl * _mbl
-                        b1.vx += impulse_x * _b1_scale * _pss
-                        b1.vz += impulse_z * _b1_scale * _pss
-                else:
-                    _v1n = b1.vx * normal_x + b1.vz * normal_z
-                    _v2n = b2.vx * normal_x + b2.vz * normal_z
-                    # WEIGHT-AWARE matching target: converge toward the
-                    # weighted average, so slow bulldozing respects weight
-                    # the same way impulse pops do (a light beetle moves
-                    # toward the heavy one's speed more than vice versa;
-                    # equal weights = the old 0.5 average exactly)
-                    _avgn = (_wt1 * _v1n + _wt2 * _v2n) / (_wt1 + _wt2)
-                    # PUSH MATCH RATE (2026-07-19): full per-substep matching
-                    # yanked the victim to average speed in ONE tick, so
-                    # raising the smooth threshold also made pushing more
-                    # DRAMATIC (threshold and strength were coupled). The
-                    # rate converges velocities over several ticks instead —
-                    # same smoothness, tunable shove strength
-                    _mbl = (1.0 - _pss) * params.get("PUSH_MATCH_RATE", 0.35)
-                    b1.vx += impulse_x * _b1_scale * _pss + (_avgn - _v1n) * normal_x * _mbl
-                    b1.vz += impulse_z * _b1_scale * _pss + (_avgn - _v1n) * normal_z * _mbl
-                    b2.vx -= impulse_x * _b2_scale * _pss - (_avgn - _v2n) * normal_x * _mbl
-                    b2.vz -= impulse_z * _b2_scale * _pss - (_avgn - _v2n) * normal_z * _mbl
-                # AERIAL VERTICAL SMOOTHING (re-added 2026-07-20 from the
-                # combat-smoothing rewind, this time with its OWN threshold
-                # per the retrospective — the shared threshold made tuning
-                # opaque): the vertical nudges are raw per-contact pulses,
-                # and mid-air contact strobes, so airborne tangles became
-                # streams of instant vy jolts. When BOTH beetles are
-                # airborne and relative vertical speed is below
-                # AIR_MATCH_SPEED, blend the pulses toward vertical
-                # velocity matching (drift together). Real launches have
-                # big relative vy => full pulse, unchanged; grounded pairs
-                # unchanged (the floor owns their vertical). 0 = off/old
-                _ams = params.get("AIR_MATCH_SPEED", 16.0)
-                _psv = 1.0
-                if (not is_ball_collision and _ams > 0.05
-                        and b1.airborne_h and b2.airborne_h):
-                    _psv = min(1.0, abs(b1.vy - b2.vy) / _ams)
-                if _psv >= 1.0:
-                    b1.vy += _iy1 * _b1_scale
-                    b2.vy -= _iy2 * _b2_scale
-                else:
-                    # Weighted average, same rationale as the horizontal match
-                    _avv = (_wt1 * b1.vy + _wt2 * b2.vy) / (_wt1 + _wt2)
-                    _vmb = (1.0 - _psv) * params.get("PUSH_MATCH_RATE", 0.35)
-                    b1.vy += _iy1 * _b1_scale * _psv + (_avv - b1.vy) * _vmb
-                    b2.vy -= _iy2 * _b2_scale * _psv - (_avv - b2.vy) * _vmb
-                # BALL BOUNCE BUDGET cap (see capture above): magnitude only,
-                # direction untouched. Slider BOUNCE_BUDGET: 1 = full cap,
-                # 0 = old behavior (free amplification off passive beetles)
-                _bbbk = params.get("BOUNCE_BUDGET", 1.0)
-                if _bbb_ball is not None and _bbbk > 0.05:
-                    _post = math.sqrt(_bbb_ball.vx ** 2 + _bbb_ball.vy ** 2 + _bbb_ball.vz ** 2)
-                    _budget = _bbb_pre + _bbb_contact + 2.0  # small slack: resting taps stay lively
-                    if _post > _budget and _post > 0.01:
-                        _bsc = 1.0 - (1.0 - _budget / _post) * _bbbk
-                        _bbb_ball.vx *= _bsc
-                        _bbb_ball.vy *= _bsc
-                        _bbb_ball.vz *= _bsc
-                # KNOCKBACK CARRY GRACE (air_feel_notes step B, 2026-07-17):
-                # a real hit opens a short window where the directional speed
-                # cap's floor rises (update_physics) — without it the clamp
-                # executed a toss's backward velocity within ~2 steps and
-                # launches popped up but never carried. Walking bumps
-                # (impulse < 6 u/s) don't qualify; ball has its own caps
-                # PER-HIT CEILING (2026-07-17 "speed should feel powerful"):
-                # the carry ceiling TRACKS the hit — max(KNOCKBACK_CAP, 95%
-                # of the transferred horizontal) — so a full-ramp charge
-                # carries its whole momentum instead of being clipped to the
-                # same 12 as a moderate hit. The cap's only remaining job is
-                # its legitimate one: chained hits take the MAX ceiling of
-                # the chain, never a sum — no accumulation
-                if not is_ball_collision:
-                    _imp_h = math.sqrt(impulse_x * impulse_x + impulse_z * impulse_z)
-                    _kb_grace = params.get("KNOCKBACK_GRACE", 0.7)
-                    _kb_floor = params.get("KNOCKBACK_CAP", 12.0)
-                    # RAM POP (2026-07-17): the duration-based lift system is
-                    # cap-saturated per step, so launch size = contact TIME —
-                    # a charge that blasts the victim away in 3 steps lifted
-                    # LESS than a patient grind. This one-shot quantum makes
-                    # kinetic energy count: a qualifying hit queues lift
-                    # proportional to the transferred momentum (through the
-                    # pending drain — a heave, not a teleport). Grind lifts
-                    # unchanged; 0 = off
-                    _ram_pop = params.get("RAM_POP", 0.4)
-                    _ram_cap = params.get("RAM_POP_CAP", 7.0)
-                    # HIT POP (2026-12-25, plans/hit_pop_plan.md): a real hit throws up as
-                    # well as back, both at once. The ram pop above is spread over ~15
-                    # steps and never beats gravity (1.87 u/s per step), so hits only
-                    # snapped back flat. Up speed = HIT_POP x sideways speed received
-                    # x (1 + up): horn under you > level > on top of you (measured
-                    # surface direction, points b2 -> b1). It raises vy TO that value and
-                    # never adds, so a train of contacts cannot stack: no timer needed.
-                    # Only from the speed the OTHER beetle brought: the attacker's own
-                    # recoil used to pop it off its feet just when it wanted to follow up.
-                    # 0 = old ram pop
-                    _hpop = params.get("HIT_POP", 0.9)
-                    _hup = 0.0
-                    if _hpop > 0.0:
-                        _ram_pop = 0.0
-                        if surface is not None and surface[3] > 0.5:
-                            _hul = math.sqrt(float(surface[4]) ** 2 + float(surface[5]) ** 2 + float(surface[6]) ** 2)
-                            if _hul > 0.05:
-                                _hup = float(surface[5]) / _hul
-                    # where they really touch (the averaged point counts whole columns)
-                    _hit_x, _hit_y, _hit_z = collision_x, collision_y, collision_z
-                    if surface is not None and surface[3] > 0.5:
-                        _hit_x, _hit_y, _hit_z = float(surface[0]), float(surface[1]), float(surface[2])
-                    if _imp_h * _b1_scale > 6.0:
-                        _prev1 = getattr(b1, 'knockback_cap_hit', 0.0) \
-                            if getattr(b1, 'knockback_timer', 0.0) > 0.0 else 0.0
-                        b1.knockback_cap_hit = max(_kb_floor, _imp_h * _b1_scale * 0.95, _prev1)
-                        # One pop per grace window: only a FRESH hit (no
-                        # active window) pops, so shove-trains can't pump
-                        if getattr(b1, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
-                            b1.pending_lift += min(_imp_h * _b1_scale * _ram_pop, _ram_cap)
-                        _up0 = b1.vy
-                        if _hpop > 0.0 and not b1.airborne_h:
-                            _hit_throw_up(b1, _imp_h * _b1_scale * _brought2 * _hpop * (1.0 + _hup))
-                        _hit_tilt(b1, _hit_x, _hit_y, _hit_z, impulse_x * _b1_scale,
-                                  b1.vy - max(_up0, 0.0) if b1.vy > _up0 else 0.0, impulse_z * _b1_scale)
-                        b1.knockback_timer = _kb_grace
-                        b1.knock_dir = (impulse_x / _imp_h, impulse_z / _imp_h)
-                        b1.slip_timer = _kb_grace
-                        b1.turn_hold_time = 0.0  # a real knock wipes the turn ramp
-                    if _imp_h * _b2_scale > 6.0:
-                        _prev2 = getattr(b2, 'knockback_cap_hit', 0.0) \
-                            if getattr(b2, 'knockback_timer', 0.0) > 0.0 else 0.0
-                        b2.knockback_cap_hit = max(_kb_floor, _imp_h * _b2_scale * 0.95, _prev2)
-                        if getattr(b2, 'knockback_timer', 0.0) <= 0.0 and _ram_pop > 0.0:
-                            b2.pending_lift += min(_imp_h * _b2_scale * _ram_pop, _ram_cap)
-                        _up0 = b2.vy
-                        if _hpop > 0.0 and not b2.airborne_h:
-                            _hit_throw_up(b2, _imp_h * _b2_scale * _brought1 * _hpop * (1.0 - _hup))
-                        _hit_tilt(b2, _hit_x, _hit_y, _hit_z, -impulse_x * _b2_scale,
-                                  b2.vy - max(_up0, 0.0) if b2.vy > _up0 else 0.0, -impulse_z * _b2_scale)
-                        b2.knockback_timer = _kb_grace
-                        b2.knock_dir = (-impulse_x / _imp_h, -impulse_z / _imp_h)
-                        b2.slip_timer = _kb_grace
-                        b2.turn_hold_time = 0.0  # a real knock wipes the turn ramp
-
-                # HORIZONTAL SQUISH (2026-07-18): a push compresses the ball
-                # along the impact axis (extract rotates the squash frame by
-                # yaw). Keyed on the HORIZONTAL COMPONENT of the impulse —
-                # the first cut gated on |normal_y| < 0.6, but the analytic
-                # normal is radial to the ball CENTER and beetles contact a
-                # big ball far below its equator, so the normal is steeply
-                # tilted and the gate never passed (user: "not seeing it at
-                # all"). Corner arbitration: bigger hit overrides
-                if is_ball_collision:
-                    _hs_h = impulse * math.sqrt(normal_x * normal_x + normal_z * normal_z)
-                    if _hs_h > 4.5:
-                        _hs_amt = min(0.44, 0.08 + (_hs_h - 4.5) / 14.0 * 0.36)
-                        if (beetle_ball.squash_timer <= 0.0
-                                or _hs_amt > beetle_ball.squash_amount):
-                            beetle_ball.squash_amount = _hs_amt
-                            beetle_ball.squash_timer = BALL_SQUASH_DURATION
-                            beetle_ball.squash_yaw = math.atan2(normal_z, normal_x)
-                            beetle_ball.squash_horiz = True
-
-                # RUN-INTO-BALL DUST (2026-07-17): a real beetle hit on the
-                # ball kicks a dust puff at the contact — same spawner and
-                # cooldown as the floor-bounce dust, scaling with hit
-                # strength. Near-ground only (a puff floating in the air at
-                # a mid-air volley would look wrong)
-                if is_ball_collision and impulse > 5.0:
-                    _bd_ball = b1 if b1.horn_type == "ball" else b2
-                    if (globals().get('ball_dust_cooldown', 0.0) <= 0.0
-                            and _bd_ball.y - _bd_ball.radius < 3.0):
-                        spawn_ball_bounce_dust(float(_bd_ball.x),
-                                               RENDER_Y_OFFSET + 0.5,
-                                               float(_bd_ball.z),
-                                               float(abs(impulse)), _bd_ball.radius, 5.0)
-                        globals()['ball_dust_cooldown'] = 0.15
-
-                # Calculate and apply torque (angular impulse)
-                # Torque = r × F (cross product in 2D: rx*Fz - rz*Fx)
-
-                # For beetle 1: collision point relative to its center
-                # (ball contacts: beetle-side torque recoil scaled down too)
-                r1_x = collision_x - b1.x
-                r1_z = collision_z - b1.z
-                torque1 = r1_x * impulse_z - r1_z * impulse_x
-                angular_impulse1 = _hit_spin(torque1, impulse_x, impulse_z, b1.moment_of_inertia,
-                                            params, is_ball_collision)
-                # BALL CARRY, angular half (2026-07-20: "the beetle is
-                # knocked to rotate opp dir" while turning into the ball):
-                # in the carry regime the BEETLE's torque recoil scales
-                # with the same _pss blend as its linear reaction — a
-                # carried ball stops counter-rotating its carrier every
-                # contact frame. Real hits (full _pss) recoil as before
-                _aq1 = _pss if (is_ball_collision and b1.horn_type != "ball") else 1.0
-                _aq2 = _pss if (is_ball_collision and b2.horn_type != "ball") else 1.0
-                b1.angular_velocity += angular_impulse1 * _b1_spin_scale * _aq1
-
-                # For beetle 2: collision point relative to its center
-                r2_x = collision_x - b2.x
-                r2_z = collision_z - b2.z
-                torque2 = r2_x * (-impulse_z) - r2_z * (-impulse_x)
-                angular_impulse2 = _hit_spin(torque2, impulse_x, impulse_z, b2.moment_of_inertia,
-                                            params, is_ball_collision)
-                b2.angular_velocity += angular_impulse2 * _b2_spin_scale * _aq2
-
-                # === BALL PHYSICS: TORQUE/LIFT/TIP (realistic contact-based forces) ===
-                # Apply special physics when ball is involved (hit from side = spin, from below = lift, from above = tip)
-                if is_ball_collision:
-                    # Identify which entity is the ball
-                    if b1.horn_type == "ball":
-                        ball = b1
-                        beetle = b2
-                        ball_is_b1 = True
-                    else:
-                        ball = b2
-                        beetle = b1
-                        ball_is_b1 = False
-
-                    # A beetle hit interrupts any leftover floor-bounce squash:
-                    # the 0.32s deformation window often overlapped the next
-                    # beetle contact and read as "squishing against the beetle"
-                    if beetle_ball.squash_timer > 0.05 and abs(impulse) > 2.0:
-                        beetle_ball.squash_timer = 0.05  # fast fade to round
-
-                    # Get push and spin multipliers for lighter/heavier ball feel
-                    push_mult = params["BALL_PUSH_MULTIPLIER"]
-                    spin_mult = params["BALL_SPIN_MULTIPLIER"]
-
-                    # Apply extra push force to ball based on push multiplier
-                    # This makes the ball feel lighter and easier to push
-                    # (scaled by _pss so the ball-carry matching regime isn't
-                    # undone by the lightness pop — full strength on real hits)
-                    if ball_is_b1:
-                        ball.vx += impulse_x * (push_mult - 1.0) * _pss  # Extra push on top of normal impulse
-                        ball.vz += impulse_z * (push_mult - 1.0) * _pss
-                    else:
-                        ball.vx -= impulse_x * (push_mult - 1.0) * _pss
-                        ball.vz -= impulse_z * (push_mult - 1.0) * _pss
-
-                    # Calculate contact offset from ball center (Y-axis for lift/tip)
-                    contact_offset_y = collision_y - ball.y
-                    # Trace only the ball the CSV rows describe (multi-ball
-                    # was logging another ball's scoop against beetle_ball's
-                    # row — a false "scoop fired but vy stayed 0")
-                    if BALL_TRACE and ball is beetle_ball:
-                        # Scoop diagnosis (2026-07-20): which vertical zone
-                        # the contact lands in + whether the beetle's pitch
-                        # velocity survives engagement damping
-                        _bt_dbg['zone'] = round(contact_offset_y, 2)
-                        _bt_dbg['hpv'] = round(beetle.horn_pitch_velocity, 2)
-                        _bt_dbg['pdamp'] = round(getattr(beetle, 'horn_pitch_damping', 0.0), 2)
-                        # Which part touched: 1 = horn/weapon voxels,
-                        # 0 = legs/body. Settles whether a low horn is
-                        # DETECTED at all vs merely landing in a bad zone
-                        _bt_dbg['ishorn'] = int(is_horn_contact)
-                        _bt_dbg['tips'] = int(has_horn_tips)
-                        _bt_dbg['btype'] = beetle.horn_type
-                        # THE decisive column: how far FORWARD of the beetle
-                        # center the contact sits (its own frame). Rhino horn
-                        # tip lives ~13-20 out, legs/body ~0-6 — so this says
-                        # whether the horn is touching the ball at all, and
-                        # 'chgt' says how high the contact is on the beetle
-                        _c_cos = math.cos(beetle.rotation)
-                        _c_sin = math.sin(beetle.rotation)
-                        _bt_dbg['fwd'] = round((collision_x - beetle.x) * _c_cos
-                                               + (collision_z - beetle.z) * _c_sin, 1)
-                        _bt_dbg['chgt'] = round(collision_y - beetle.y, 1)
-
-                    # HORN SCOOP LIFT: When beetle tilts horn UP while touching bottom of ball, lift it!
-                    # This mimics beetle-to-beetle combat where horn pitch velocity determines lift
-                    if contact_offset_y < ball.radius * 0.3:  # Contact at or below ball center (bottom 80%)
-                        # Check if beetle is actively tilting horn upward (positive horn_pitch_velocity)
-                        # Flick window (see update_physics): a swing counts for
-                        # a short decaying period, not just the exact substep
-                        _fpv = max(beetle.horn_pitch_velocity,
-                                   getattr(beetle, 'flick_peak', 0.0))
-                        if _fpv > 0.5 and beetle.lift_cooldown <= 0.0:  # Beetle is scooping up
-                            # Scale lift force by horn velocity (more aggressive scoop = more lift)
-                            scoop_strength = min(_fpv / 2.0, 1.5)  # Cap at 1.5x
-                            horn_scoop_lift = params["BALL_LIFT_STRENGTH"] * 2.0 * scoop_strength * push_mult
-                            # BAT MODEL (2026-07-20, --balltrace proof: 85 of
-                            # 161 scoops ended their frame below 5 vy despite
-                            # +29 added — the old `vy +=` FOUGHT the incoming
-                            # fall, so a flick merely arrested a dropping
-                            # ball; launches only happened when the ball was
-                            # already slow. A flick now SETS the launch
-                            # velocity: flick strength + SCOOP_REFLECT x the
-                            # fall speed (volley reflection, same physics as
-                            # the floor/body bounces). Reliable regardless of
-                            # incoming vy; a ball already rising faster than
-                            # the target is untouched (no stacking)
-                            _scoop_target = (horn_scoop_lift
-                                             + params.get("SCOOP_REFLECT", 0.5) * max(0.0, -ball.vy))
-                            if ball.vy < _scoop_target:
-                                ball.vy = _scoop_target
-                            beetle.lift_cooldown = 0.05  # Prevent rapid-fire ball scooping
-                            if BALL_TRACE and ball is beetle_ball:
-                                # vy_set = what the scoop actually installed;
-                                # compare against the row's vy (end of frame)
-                                # to see whether anything downstream ate it
-                                _bt_dbg['scoop'] = round(_scoop_target, 2)
-                                _bt_dbg['vyset'] = round(ball.vy, 2)
-                                _bt_dbg['bally'] = round(ball.y, 2)
-                                _bt_dbg['bgrnd'] = int(getattr(ball, 'on_ground', False))
-
-                    # PASSIVE LIFT: Hit from below (contact point is below ball center)
-                    # Base upward force when beetle pushes ball from below
-                    if contact_offset_y < -ball.radius * 0.35:  # Bottom 15% of ball
-                        lift_force = params["BALL_PASSIVE_LIFT_STRENGTH"] * push_mult
-                        ball.vy += lift_force
-
-                    # TIP: Hit from above (contact point is above ball center)
-                    # When beetle hits ball from above, push it down
-                    elif contact_offset_y > ball.radius * 0.2:  # Top 20% of ball
-                        # RISING-HORN EXEMPTION (2026-07-20, proven by
-                        # --balltrace): 54% of rhino sweep contacts land in
-                        # this top zone (the tall rhino tip touches the
-                        # ball's upper half) and the down-push fired on
-                        # geometry alone — avg pitch velocity during
-                        # down-pushes was 0.19, and active scoops were being
-                        # stuffed back down mid-lift. Fade the down-push as
-                        # the horn actively RISES (gone by pitch vel 1.0) —
-                        # a rising horn isn't smashing the ball down
-                        tip_force = params["BALL_TIP_STRENGTH"]
-                        tip_force *= max(0.0, 1.0 - max(0.0, beetle.horn_pitch_velocity,
-                                                        getattr(beetle, 'flick_peak', 0.0)))
-                        ball.vy -= tip_force
-                        if BALL_TRACE and tip_force > 0.01 and ball is beetle_ball:
-                            _bt_dbg['tipdn'] = round(tip_force, 2)
-
-                    # TORQUE: Hits create spin on all 3 axes based on contact point
-                    # Calculate offset from ball center (contact_offset_y already calculated above)
-                    contact_offset_x = collision_x - ball.x
-                    contact_offset_z = collision_z - ball.z
-
-                    # Apply rotational spin based on impact location
-                    # Torque = r × F (lever arm cross force)
-                    # Use spin_mult to make ball spin easier
-                    torque_strength = params["BALL_TORQUE_STRENGTH"] * spin_mult / ball.moment_of_inertia
-
-                    # YAW spin (around Y axis) - from horizontal offset
-                    ball_yaw_torque = contact_offset_x * impulse_z - contact_offset_z * impulse_x
-                    ball_yaw_impulse = ball_yaw_torque * torque_strength
-
-                    # PITCH spin (around Z axis) - from vertical offset with forward/back force
-                    # Hit from above + pushed forward = topspin (pitch forward)
-                    # Hit from below + pushed forward = backspin (pitch backward)
-                    ball_pitch_torque = contact_offset_y * impulse_x
-                    ball_pitch_impulse = ball_pitch_torque * torque_strength * 0.2
-
-                    # ROLL spin (around X axis) - from vertical offset with side force
-                    ball_roll_torque = contact_offset_y * impulse_z
-                    ball_roll_impulse = ball_roll_torque * torque_strength * 0.2
-
-                    # Apply all torques (add to existing angular velocity for realistic spin accumulation)
-                    if ball_is_b1:
-                        ball.angular_velocity += ball_yaw_impulse
-                        ball.pitch_velocity += ball_pitch_impulse
-                        ball.roll_velocity += ball_roll_impulse
-                    else:
-                        ball.angular_velocity -= ball_yaw_impulse  # Reverse sign for b2
-                        ball.pitch_velocity -= ball_pitch_impulse
-                        ball.roll_velocity -= ball_roll_impulse
-
-            # === PHASE 3: BODY ROTATION DAMPING ===
-            # Track collision-induced spin direction and set damping
-            # This prevents immediate rotation into collision direction, preventing horn clipping
-
-            # For beetle 1: if angular_velocity is significant, apply damping
-            if abs(b1.angular_velocity) > 0.3:  # Lower threshold for more responsiveness
-                # Store spin direction: 1 = clockwise (positive), -1 = counterclockwise (negative)
-                b1.collision_spin_direction = 1 if b1.angular_velocity > 0 else -1
-                # Apply full damping strength on any significant collision
-                b1.body_rotation_damping = BODY_ROTATION_DAMPING_STRENGTH
-
-            # For beetle 2: same logic
-            if abs(b2.angular_velocity) > 0.3:
-                b2.collision_spin_direction = 1 if b2.angular_velocity > 0 else -1
-                # Apply full damping strength on any significant collision
-                b2.body_rotation_damping = BODY_ROTATION_DAMPING_STRENGTH
-
-            # === CLAMP ANGULAR VELOCITY IMMEDIATELY ===
-            # Prevents huge rotation jumps on next frame before update_physics clamps
-            # Without this, angular_velocity can exceed MAX_ANGULAR_SPEED and cause
-            # jarring 180-degree spins when the unclamped value is applied to rotation
-            if abs(b1.angular_velocity) > MAX_ANGULAR_SPEED:
-                b1.angular_velocity = MAX_ANGULAR_SPEED if b1.angular_velocity > 0 else -MAX_ANGULAR_SPEED
-            if abs(b2.angular_velocity) > MAX_ANGULAR_SPEED:
-                b2.angular_velocity = MAX_ANGULAR_SPEED if b2.angular_velocity > 0 else -MAX_ANGULAR_SPEED
-    else:
-        # No collision - reset smoothed collision normals
-        b1.contact_normal_x = 0.0
-        b1.contact_normal_y = 0.0
-        b1.contact_normal_z = 0.0
-        b2.contact_normal_x = 0.0
-        b2.contact_normal_y = 0.0
-        b2.contact_normal_z = 0.0
 
 def normalize_angle(angle):
     """Normalize angle to [0, 2π)"""
@@ -33221,12 +28420,9 @@ print("="*40 + "\n")
 
 # Physics parameters dictionary (mutable for sliders)
 physics_params = {
-    "TORQUE_MULTIPLIER": TORQUE_MULTIPLIER,
-    "IMPULSE_MULTIPLIER": IMPULSE_MULTIPLIER,
     "RESTITUTION": RESTITUTION,
     "MOMENT_OF_INERTIA_FACTOR": MOMENT_OF_INERTIA_FACTOR,
     "GRAVITY": 112.0,  # Adjustable gravity (60→72→90→112 user tune 2026-12-09, heavier feel)
-    "SEPARATION_FORCE": 0.7,  # Gradual position separation on collision
     "FORWARD_SPEED": 12.5,  # Forward top speed (base before momentum bonus)
     "BACKWARD_SPEED": 7.0,  # Backward top speed (slower)
     "SPEED_RAMP_TIME": 2.0,  # Seconds of held forward/back to reach the full hold-speed bonus (was hardcoded 3.0)
@@ -33239,28 +28435,12 @@ physics_params = {
     "TILT_DRIVE_START": 0.2,  # Tilt (fraction of 90 deg) where drive starts fading — stacks with the air nerf, active grounded too
     "TILT_DRIVE_FLOOR": 0.0,  # Drive multiplier at full 90-deg tilt (0 = a sideways beetle can't push at all)
     "NERF_SPEED_CUT": 0.26,  # Extra SPEED CAP cut at max nerf, per source. Height + tilt STACK multiplicatively: 0.74^2 ≈ 45% total below base when both maxed. (Split air/tilt variant tried + REVERTED 2026-07-17 — user preferred this feel; the analysis that height-cut = anti-lethality, tilt-cut = anti-escape is in plans/air_feel_notes.md if revisited)
-    "LIFT_NORMAL_BIAS": 0.9,  # Up-bias multiplier on the impulse normal (was hardcoded 2.5; 1.5→1.1→0.9 2026-07-17 "easier to knock back while lifting"). Lower = more BACKWARD push survives a high-leverage toss; toss HEIGHT unaffected (lift system owns vertical; airborne recipients get the capped AIR_NUDGE)
     "KNOCKBACK_CAP": 12.0,  # FLOOR of the knockback carry ceiling. The ceiling TRACKS each hit (95% of transferred momentum, min this) — full charges carry fully, chained hits take the chain max (never additive). 2026-07-17
-    "RAM_POP": 0.4,  # One-shot lift per unit of transferred hit momentum (fresh hits only — one pop per grace window). Makes charge speed COUNT vertically; 0 = off
-    "RAM_POP_CAP": 7.0,  # Max queued lift from a single ram pop
-    "LIFT_RECOIL": 0.18,  # Recoil scale on the ACTIVE lift winner (braced under the load; ball-recoil pattern). 0.4→0.18 user tune 2026-07-18. 1.0 = old symmetric feel
     "STANCE_BRACE": 0.0,  # 2026-07-19: grounded weight-moment torque absorption (rad/s of pitch/roll delta absorbed per second) — light presses ground out through the legs; big hits punch through. USER CALL same day after tuning 4->3->5->7: DEFAULT OFF — "better without" for now; the mechanism + sliders stay (verified working via --bracetrace) for later tuning
     "STANCE_BRACE_CHARGE": 0.0,  # 2026-07-19: brace at FULL charge speed (linear ramp from STANCE_BRACE with ground speed). OFF with the base (user call, see above) — was 20 during tuning
-    "PUSH_SMOOTH_SPEED": 3.7,  # 2026-07-19: below this closing speed, beetle-beetle BODY impulses blend to VELOCITY MATCHING (smooth bulldoze pushing instead of the stick-slip run-into chop); above = full impulse pop (0 = old always-impulse). Horn/shaft path deliberately NOT smoothed (tried + reverted same day). Re-applied ALONE 2026-07-20 after the combat-smoothing rewind (see plans/combat_smoothing_retrospective.md); user re-tune post-rewind: 12 -> 3.7 (matching only for near-touch contact, real hits stay full pops)
-    "PUSH_MATCH_RATE": 0.35,  # 2026-07-19: how fast matched pushing converges per substep. 1.0 = instant lock (smoothest steady state, firm first-tick grab). User: 0.75 -> 0.35 (2026-07-20, softer grab; watch for return of steady-state chatter — locked velocities were WHY high rates felt smooth)
-    "HEIGHT_TAX": 0.0,  # 2026-07-20: steepness of the lift height penalty 1/(1 + tax*(avg pair height - 2)). 0.35 = the old hardcoded anti-juggle brake; 0 = lifts full-strength at any height (aerial re-hits/towers viable). USER TUNE: 0 — brake OFF, aerial re-hits knock up at full force
-    "LIFT_CAP": 12.0,  # 2026-07-20: per-tick horn-lift ceiling (anti-carry clamp), was hardcoded 12. Aerial contacts are brief so this cap dominates aerial lift totals — raise it to make short mid-air catches deliver real force; too high = horn-shelf carrying returns
-    "WEIGHT_PUNCH": 1.0,  # 2026-12-10 two-sided weight: attacker's weight^this multiplies the victim's received impulse (mass-ratio model). 1 = full ratio — heavy-vs-heavy cancels to a normal fight (fixes the mush), heavy hits launch lights honestly. 0 = old one-sided weight (resist only). Mass must flow ONLY through the weight stat (anti-entanglement rule, plans/customization_design.md)
     "ACCEL_MASS_LINK": 1.0,  # 2026-12-10: drive force divides by weight^this (F/m). 1 = honest physics — heavy types wind up slowly and can't chase (THE weight-OP guard); 0 = old uncoupled accel. Top speed cap untouched: heavies reach the same top, just later. accel stat stays pure "muscle" — never derive it from mass elsewhere
-    "LIFT_LEVER": 0.5,  # 2026-07-20: lever-length feed into lift — contact farther forward of the horn pivot (local x=3) moves faster, so it scores higher effective velocity AND delivers more lift (factor 1 at pivot, up to 1+1.5*this at 15+ voxels out). Fixes hercules/atlas getting zero payoff for reach. 0 = old lever-blind lift
-    "AIR_MATCH_SPEED": 16.0,  # 2026-07-20: aerial vertical smoothing threshold (OWN dial, deliberately NOT shared with PUSH_SMOOTH_SPEED — retrospective lesson). Both-airborne pairs below this relative vertical speed blend vy pulses toward velocity matching (drift together, no strobe jolts); launches exceed it and stay full pops. 0 = off/old raw pulses. Convergence shares PUSH_MATCH_RATE. User tune: 16 ("i kinda like this")
-    "TILT_SMOOTH_SPEED": 4.0,  # 2026-07-20: rotational smoothing threshold (own dial). Body-collision tilt scales with closing speed below this — sustained leans inject gentle tilt instead of slam-grade rocking; real impacts at/above it tumble full. 0 = off/old fixed-strength tilt. User tune: 4
-    "AIR_TURN_SMOOTH": 6.0,  # 2026-07-20: yaw smoothing for AIRBORNE recipients (own dial). Received yaw torque + away-bias scale with closing speed below this — slow mid-air grazes barely turn you, real hits spin full. Grounded yaw untouched. 0 = off/old
     "AIR_HYST": 0.2,  # 2026-07-20 audit fix: hysteresis band on the airborne flag — leave ground above AIR_GRACE_LIFT*(1+this), land below *(1-this). Stops a skimming beetle flipping friction/nudge/match/turn/recoil/traction every substep. 0 = old knife-edge
-    "TIP_SMOOTH": 0.8,  # 2026-07-20 audit fix: per-substep retention of the tip/shaft leverage blend EMA (tip vs shaft = 2.5x force swing that strobed as contact slid along the horn). 0 = old instant flip; 0.8 ~ 0.08s settle. Same forces, no flicker
-    "TIP_BONUS": 0.0,  # 2026-07-26 experiment: global scale on the beetle-combat tip-vs-shaft bonus. 1.0 = old full system (tips up to 2.5x shaft force), 0 = no bonus, tips grade like shaft everywhere (consistent-physics test). Ball path unaffected
     "KNOCKBACK_GRACE": 0.7,  # Seconds of raised cap floor after a real hit (impulse > 6 u/s)
-    "AIR_NUDGE_CAP": 8.25,  # Per-hit vertical impulse cap on AIRBORNE horn-contact recipients (natural mid-air nudges; 0 = old no-vertical behavior). User tune 2026-07-20: 5 -> 8.25 (aerial chain sprint)
     "AIR_GRACE_LIFT": 1.0,  # At/below this lift: full drive + board silk applies (small hops unchanged)
     "AIR_DEAD_LIFT": 2.5,  # At/above this lift: drive at the AIR_CONTROL floor until landing
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
@@ -33286,46 +28466,31 @@ physics_params = {
     "GROUND_TILT_SPEED": 8.0,  # Max pitch/roll speed when grounded (was hardcoded 8.0)
     "VISUAL_TILT_STEP": 10.0,  # Max DISPLAYED tilt change per RENDER frame (degrees) — render slew limiter, no-op at 60 FPS, halves the 30-FPS snap; 0 = off
     "GROUND_TILT_ANGLE": 92.0,  # Max tilt angle in degrees when TRULY grounded (air_gap-gated velocity wall; was 300 = no clamp since Nov 2025; 80→90→95→92 user tune 2026-07-18 — a touch past vertical for the teeter moment, without the over-the-back hang of 95)
-    "TUMBLE_MULTIPLIER": 6.2,  # Multiplier for pitch/roll torque when launching (creates dramatic flips) — 2026-07-12 tune
     "HORN_LIFT_STRENGTH": 1.36,  # Multiplier for horn combat lift force (higher = more intense lifts) — 2026-07-12 tune
     "HORN_TIP_STRENGTH": 1.5,  # Tipping torque strength for horn collisions (replaces separation)
-    "COLLISION_SPIN_BIAS": 0.8,  # Strength of away-from-attacker spin bias (prevents turning into collisions)
-    "BODY_TILT_STRENGTH": 1.8,  # How much bodies tilt on body-to-body collisions (opposite directions)
     # TIP vs SHAFT collision parameters
-    "SHAFT_LEVERAGE_MULT": 0.4,  # Shaft hits have 40% of tip leverage (less mechanical advantage)
-    "SHAFT_SPIN_BIAS_MULT": 2.0,  # Shaft hits get 2x spin bias (counteract wrong-direction torque)
-    "SHAFT_SEPARATION_MULT": 0.5,  # Shaft hits get 50% separation vs 20% for tips (prevent clipping)
     # Predictive collision (prevents horn clipping during fast spins).
     # Dialed way down 2026-07-08: at 5.0/0.18 it ghost-pushed tips apart
     # while visibly NOT touching and made tip approaches skip - the tip/
     # shaft responses own real contact now, this only backstops fast spins
-    "PREDICTIVE_COLLISION_DIST": 3.0,  # Check if tips will be within this distance next frame
-    "PREDICTIVE_COLLISION_PUSH": 0.08,  # Gentle preventive push strength
-    "PREDICTIVE_COLLISION_SMOOTHING": 0.3,  # How fast push ramps up (0.3 = 30% per frame)
     # Shaft cylinder collision (catches shaft/attachment area that voxels miss)
-    "SHAFT_CYLINDER_RADIUS": 7.0,  # Collision cylinder radius around horn shaft
-    "SHAFT_CYLINDER_PUSH": 0.25,  # Push strength when inside shaft cylinder
     # Engagement resistance tuning (replaces hard blocks; 0 / 1.0 = old hard-block feel)
     "HORN_LOCK_TURN_FACTOR": 0.35,  # Turn speed floor while horn-locked (0 = hard block like before)
     "HORN_DAMPING_CAP": 0.9,  # Max horn pitch/yaw damping during contact (1.0 = can fully freeze like before)
     # Yaw grind (holding horn left/right through contact) - was hardcoded 40/25/0.02
-    "YAW_GRIND_PUSH": 75.0,   # Forward shove on contacts while yaw-grinding (units/s) — 2026-07-12 tune
-    "YAW_GRIND_LIFT": 80.0,   # Lift on contacts while yaw-grinding (units/s) — 2026-07-12 tune
-    "BALL_SYSTEM": 1,  # Beetle vs ball: 0 = old rules, 1 = NEW physical rule (plans/ball_hit_plan.md). Local play only
     "BALL_WEIGHT": 0.3,  # new ball rule: weight, rhino = 1
     "BALL_HIT_BOUNCE": 0.824,  # new ball rule: how much of a hard hit bounces back, off anything (slow touches never do), 0..1
     "BALL_ROLL_DRAG": 0.19,  # new ball rule: rolling slows it by this share of gravity, 0 = never stops
     "BALL_SQUASH": 0.71,  # how strongly a hit squeezes the ball (looks only)
     "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
-    "HORN_WINDUP": 0.12,  # Seconds until horn / tail / aim move at full speed, x the type's weight (_windup, new hit system only). 0 = old: at once
+    "HORN_WINDUP": 0.12,  # Seconds until horn / tail / aim move at full speed, x the type's weight (_windup). 0 = old: at once
     "COAST": 0.14,  # Seconds until half the speed is gone after letting go, x the type's weight, and the charge fades with it (_coast, _charge_fades). 0 = old
     "AIR_LEVEL": 0.5,  # (user 2026-12-30) How much an invisible spring levels a beetle in the air: 1 = as always, 0 = none (real), it lands how it was thrown
     "TURN_WINDUP": 0.08,  # The same for turning
-    "HIT_SLIDE": 0.9,  # Seconds the feet slip after a hard hit (HIT_SLIDE_HARD), less / more with its strength (new hit system only). 0 = old: 0.7 for all
-    "CHARGE_RUN": 1.0,  # The charge comes from running, being stopped drains it (_charge_run, new hit system only). 0 = old: from holding the key
+    "HIT_SLIDE": 0.9,  # Seconds the feet slip after a hard hit (HIT_SLIDE_HARD), less / more with its strength. 0 = old: 0.7 for all
+    "CHARGE_RUN": 1.0,  # The charge comes from running, being stopped drains it (_charge_run). 0 = old: from holding the key
     "SPAWN_ANIM": 0,  # TEMPORARY 0 (user 2026-12-30: not in the way while testing): back at once, no assembly / drop / wind (_quick_spawn). BEFORE RELEASE: 1
-    "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
     "NEW_HIT_STRENGTH": 0.67,  # new rule: size of the whole hit, 1 = pure physics
     "NEW_FOOTING": 0.85,      # new rule: share of your own hit's kickback the ground takes while you stand (0 = none)
     "NEW_SWING_SLOW": 1.0,    # new rule: how much hitting something slows your horn and turn (0 = not at all)
@@ -33338,40 +28503,20 @@ physics_params = {
     "NEW_LIFT_TIP": 17.0,     # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
     "NEW_HOOK": 1.0,          # new rule: how well a rising horn pressed into a butt / side / front holds and lifts it (0 = only from under)
     "NEW_UNDER": 0.3,         # new rule: how much of the touch direction must be up to count as under (0.3 = 17 deg)
-    "HIT_DIRECTION": 0.5,  # Beetle hits push along: 1 = the surface really struck, 0 = old (center to center), 0.5 = user pick 2026-12-24
-    "HORN_PUSH_OVERLAP": 1.0,  # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
     "AIR_GRIP": 0.0,  # Drive a beetle keeps once knocked/lifted off the ground (fades out by 0.6 voxels up). 1 = old: full drive up to AIR_GRACE_LIFT
     "LAND_FULLY": 1.0,  # Flat arenas: popped beetles come all the way down. 0 = old (hung up to 1 voxel over the floor). No slider: bug fix
     "WEAPON_SPLASH": 0.25,  # Venom / bombardier shots landing NEAR you: share of a direct burst (0 = only the visual burst)
-    "CHARGE_GUARD": 0.5,  # Your own speed protects you in a hit: 0 = old (only the other one's speed counts), 1 = full difference
-    "HORN_PUSH": 0.5,  # Share of the head turning from horn touches that pushes the body instead: 0 = old (see _turn_kept)
     "VENOM_TIP": 1.0,  # Direct venom / bombardier hits tip the right way: strength (0 = old, wrong axes)
     "HAZARD_TIP": 1.0,  # Bombs, mines, comets, tornado, sandstorm, UFO, respawn wind tip beetles the way they push: strength (0 = old, depended on facing)
-    "HIT_TILT": 0.5,  # Hits tip the beetle by where they land (rigid body, see _hit_tilt). 1 = real amount, 0 = old (flat slide)
     "HIT_POP_LIMIT": 45.0,  # Fastest a real hit may throw a beetle up. 20 = old: every hard hit rose the same 1.6 voxels
-    "HIT_POP": 0.9,  # Real hits also throw the beetle UP: share of the sideways speed it got, more with the horn under it, less on top. 0 = old ram pop
-    "HIT_POWER": 2.2,  # How hard hits throw the beetle that gets hit (attacker recoil and spin unchanged), 1 = old
     "HIT_GLIDE": 0.6,  # PICTURE ONLY: share of an anti-clip pop still to glide after each step (0.6 = gone in ~4 steps), 0 = off
     "KNOCK_SLIDE": 0.99,  # Speed kept per step along a real hit, right after it (lost footing); fades to the normal grip over KNOCKBACK_GRACE. 0.88 = old ground grip
     "HIT_GRIP": 0.5,  # Shell grip on glancing hits (friction share; only with HIT_DIRECTION > 0), 0 = ice
-    "HIT_SPIN": 2.0,  # Spin from off-center hits: struck point gains at most this x the hit's speed. 1 = rigid body, 20 = old (no limit from the lever)
-    "CROSSING_CONFIRM": 1.0,  # 1 = horn-crossing shove only when the drawn horns really met, 0 = old (centre lines crossing is enough)
-    "PUSH_ONLY_ON_TOUCH": 1.0,  # 1 = anti-clip helper pushes need real contact, 0 = old (push at a distance)
     "HORN_FOLLOWS_TILT": 1.0,  # 1 = beetle-vs-beetle horn/body/leg shapes tilt with the body (as drawn), 0 = old (always level)
-    "TILT_DIRECTION": 1.0,  # 1 = hits tip beetles the way they were hit (world-axis levers), 0 = old (direction depended on compass heading)
-    "YAW_GRIND_TILT": 0.03,   # Pitch tilt per step on contacts while yaw-grinding (rad)
     # Smoothness caps (2026-07-16 plans/smoothness_plan.md S1 — kill single-step spikes)
-    "SVS_LIFT_CAP": 8.0,       # Max vertical separation SPEED (u/s) for shaft-vs-shaft (was a position teleport, up to ~25 u/s equivalent)
-    "SHAFT_PEN_LIFT_CAP": 1.5,  # Per-step pending_lift cap for shaft-under-body lever (was 4.0 — 3x the horn-lift cap)
-    "BODY_IMPULSE_Y_CAP": 3.0,  # Per-step vertical impulse cap on body-to-body contacts (normal carries a horn_leverage up-bias)
-    "CROSSING_RANGE": 4.0,  # Horn crossing detector proximity gate (horn_tunneling_plan.md T1); 0 = detector off
     # Body-body analytic separation (2026-07-16 body-clip audit)
-    "BODY_SEP_RATE": 0.2,  # Positional push per voxel of spine-capsule overlap per step (0 = off)
-    "BODY_SEP_DEADZONE": 1.0,  # Overlap depth ignored before pushing (surface contact stays impulse-owned)
-    "BODY_SEP_VEL_DAMP": 0.3,  # Closing-velocity damp along the push axis while overlapped
     "LEG_CONTACT_FORCE": 0.6,  # Response scale when the contact is LEG-ONLY (impulse + body tilt). Feel history 2026-07-16: 0.35 too weak in fights, 1.0 shoved still beetles too hard — 0.6 is the live middle; TUNE IN-GAME with the slider. NOTE: does NOT touch ball physics (ball has its own impulse branch)
     "EXACT_CONTACT": 1.0,  # 1 = beetle contact confirmed on the DRAWN voxels (no ghost pushes), 0 = old grid-neighbour rule
-    "LEG_CAGE_PUSH": 0.12,  # Analytic horn-vs-leg-strut spring (spider cage fix); push per voxel of overlap, 0 = off
     "RESTORING_STRENGTH": 35.0,  # How fast beetles level out when settled on ground
     "WEAK_RESTORING": 25.0,  # How fast beetles level out while bouncing
 
@@ -33381,14 +28526,11 @@ physics_params = {
     "BALL_RESTITUTION": BALL_RESTITUTION,  # Bounciness coefficient
     "BALL_MASS_RATIO": BALL_MASS_RATIO,  # Ball weight vs beetle
     "BALL_ROLLING_FRICTION": BALL_ROLLING_FRICTION,  # Horizontal slowdown
-    "BALL_GROUND_BOUNCE": BALL_GROUND_BOUNCE,  # Floor bounce coefficient
     # Edge (ice-ring) bounce feel, 2026-07-16 "scoots in instead of bouncing up":
     # BOWL_BOUNCE_NORMAL 1.0→0.5 halves the reflection normal's inward tilt
     # (~11 deg instead of the full 22 — bounce goes mostly UP with a modest
     # inward nudge) and BALL_ICE_BOUNCE 0.4→0.55 keeps more bounce energy
     "BALL_ICE_BOUNCE": 0.6,
-    "BALL_BALL_BOUNCE": 0.55,  # Ball-vs-ball restitution (MB3 billiards; livelier than beetle contacts)
-    "BALL_BALL_GRIP": 0.15,  # Spin exchange on ball-ball glances (fraction of tangential rel vel -> rolling spin)
     "BOWL_BOUNCE_NORMAL": 0.5,
     # Ball-on-BEETLE bounce, 2026-07-17 "not bouncy enough / sometimes no
     # bounce at all": restitution 0.45→0.65 (was HALF the floor's 0.9), and
@@ -33396,20 +28538,10 @@ physics_params = {
     # deadband settled (killed) every dribble and second-bounce on a back
     # or horn, an asymmetry the floor never had (floor reflects everything
     # down to 2 u/s). The max(3.0, ...) floor still kills micro-chatter.
-    "BALL_BEETLE_BOUNCE": 0.7,  # 0.65->0.7 2026-07-18 "bounce slightly more"
-    "BALL_LOFT": 1.35,  # Vertical-only gain on ball hit impulses (1.0 = pure momentum; horizontal untouched). 1.2->1.35 user tune 2026-07-18
-    "BALL_BOUNCE_MIN_DROP": 0.5,  # 0.75->0.5 2026-07-18: softer aerial touches count as volleys
     "BALL_FLOOR_MIN_DROP": 2.0,  # 2026-07-18 floor micro-bounce cut: drops below N voxels settle, restitution ramps to full by ~4N (0 = old flat restitution)
-    "SWEEP_BULLDOZE": 1.0,  # 2026-07-18 tunneling fix B: fast horn sweeps displace the penetrated ball positionally along the sweep tangent (0 = off/old)
-    "SWEEP_CARRY_LIFT": 0.6,  # 2026-07-20: lift credit during an active bulldozer carry — the bulldozer keeps true penetration ~0 (anti-clip), which starved the pen-scaled scoop lift ("turning into the ball = jerky tap, no lift"). Carry engagement counts as contact for lift. 0 = starved behavior
-    "BALL_CARRY_SPEED": 15.0,  # 2026-07-20 (--balltrace session): below this closing speed, horn/body contact CARRIES the ball (velocity matching, ball rides the surface, contact persists for scoops) instead of the full elastic pop. Real hits/shots above it pop as before. 0 = off/old always-pop. User tune 5->15; rebounds exempted via relative-vy gate (bouncing balls always pop)
-    "BOUNCE_BUDGET": 1.0,  # 2026-12-12: post-collision ball speed capped at incoming + beetle contact speed x weight punch + 2 slack — passive beetles redirect but never amplify (bomb bounced off bystanders harder than its launch). 1 = full cap, 0 = old free amplification
-    "SCOOP_REFLECT": 0.5,  # 2026-07-20 bat model: fraction of a falling ball's speed reflected upward on a scoop flick (volley). The flick SETS launch vy (strength + this reflection) instead of adding-vs-the-fall — the old += made scoop outcomes depend on catch timing. 0 = strength-only launch
     "SCOOP_FLICK_WINDOW": 0.05,  # 2026-07-20 (--balltrace: only 12% of ball contacts had the horn mid-swing, vs 59% with good geometry — a ~60deg horn range is ~0.5s of travel and contact strobes, so real flicks were missed): seconds a real upward swing keeps counting for the scoop, decaying to zero. NOT phantom velocity — the horn did move that fast; holding at the cap still earns nothing. 0 = old exact-substep gate. User tune 0.15->0.05 (2026-07-21) after the real lever turned out to be Scoop Lift strength
-    "LOW_HORN_LIFT_KEEP": 1.0,  # 2026-07-20 USER RETURN TO OLD: 1 = always-lift (tested "1 is good" — the 0 fade starved rhino sweep-lifts; the fade mechanism stays for re-tuning via slider)
     "GOAL_EDGE_BOUNCE": 0.3,  # 2026-07-18 dead-corner fix: damped pop for non-pitward landings in the near-pit band (0 = old dead stop)
     "LIP_GUARD_BOUNCE": 0.2,  # 2026-07-18: small vertical arc kept on same-substep rim+floor lip hits (0 = old flat)
-    "SHAFT_PENETRATION_LIFT": 0.32,  # Shaft-under-body/ball scoop strength (was .get-fallback 0.25; 2026-07-17 raised for ball scoops — beetle side stays bounded by SHAFT_PEN_LIFT_CAP)
     "BALL_PUSH_MULTIPLIER": BALL_PUSH_MULTIPLIER,  # How easily beetles can push the ball
     "BALL_SPIN_MULTIPLIER": BALL_SPIN_MULTIPLIER,  # How easily ball spins when hit
     "BALL_ANGULAR_FRICTION": BALL_ANGULAR_FRICTION,  # How quickly ball spin slows
@@ -33838,13 +28970,10 @@ boot_mark("warmup P0: renderer")
 # PHASE 1: Renderer LUT kernels + collision detection
 renderer.init_gradient_background()
 renderer.init_shimmer_lut()
-check_collision_kernel(0.0, 0.0, 0.0, 100.0, 100.0, 0.0, simulation.BEETLE_BLUE, simulation.BEETLE_RED)
 _gather_cross_voxels(0, 1, (0.0, -100.0, 0.0), 9.0)
 contact_pairs_kernel(1, 1, np.ones((1, CONTACT_COLS), dtype=np.float32))
 # Warm up the batched all-pairs kernel with the same pair
 beetle_pairs_touch(1)
-cluster_pair_kernel(0.0, 0.0, int(simulation.BEETLE_BLUE),
-                    0.0, 0.0, int(simulation.BEETLE_RED))
 update_loading(1)
 
 boot_mark("warmup P1: LUT + collision")
@@ -33971,8 +29100,6 @@ for _gs in range(4):
         _gl = ([], [], [], [], [], [], [])
     geo_upload_kernels[_gs](*stage_geometry_arrays(*_gl)[:5])
 boot_mark("  P2g geometry upload kernels x4")
-spawn_downwash_dust(0.0, -100.0, 0.5)
-spawn_downwash_landing_burst(0.0, -100.0)
 spawn_rotor_dust(10, 0.0, 0.0, -100.0, 7.0, 6.0, 3.0, 1, 0.3)
 stir_rotor_dust(10, 0.0, 0.0, -100.0, 7.0, 6.0, 3.0, 0.0, 0.0, 0.01, 0.0)
 spawn_tornado_dust(0.0, -100.0, 0.0, 0.0)
@@ -33994,7 +29121,6 @@ clear_ufo_bounded(0.0, -100.0, 0.0)
 place_ufo_kernel(0.0, -100.0, 0.0, 0.0)
 clear_ufo_beam_bounded(0.0, 0.0, 30.0)
 render_ufo_beam(0.0, 30.0, 0.0, 0.0, 1.0, 0.0, 0.0)
-check_ufo_beam_collision(0.0, 0.0, 30.0)
 clear_ufo_beam_bounded(0.0, 0.0, 30.0)  # Clean up beam voxels (arena floor clear no longer wipes full grid)
 spawn_ufo_telegraph(0.0, -100.0, 0.0)
 spawn_ufo_beam_impact(0.0, -100.0, 0.0)
@@ -34024,8 +29150,6 @@ hole_center_z[None] = 0.0
 # check_comet_collision — the per-comet kernels the batched comet path
 # replaced; nothing calls them any more)
 spawn_comet_body(0.0, -100.0, 0.0, 0.0, 0.0, 0.0)
-spawn_comet_impact(0.0, -100.0, 0.0, 1.0)
-spawn_comet_smoke(0.0, -100.0, 0.0, 18.0)   # warmup
 spawn_burst(0.0, -100.0, 0.0, -1000.0, 20.0, 200.0, 0.0, 1.0, 0.5, 0.1, 1, 0, 0.0)   # warmup
 spawn_smoke_swirl(0.0, -100.0, 0.0, 5.0, 1.5, 0.0, 0.1)   # warmup
 stir_smoke(0.0, 0.0, -100.0, 1.0, 0.0)   # warmup
@@ -35799,7 +30923,6 @@ try:
         # type changes, respawns and live Weight/Inertia slider edits always
         # land (12 plain attr writes — negligible)
         apply_weight_to_beetles()
-        _new_hits = _new_hits_on()
         for _ob in beetles[:active_player_count]:
             _ob._own_v0 = (_ob.vx, _ob.vz)   # speed before its own legs act this step (_legs_on_slope)
         for slot in range(active_player_count):
@@ -36242,39 +31365,6 @@ try:
                             # when yawing (was the fixed slot pairing - bots
                             # never felt this). Contact from last step's
                             # batched pair check (one step stale)
-                            for _yl in range(0 if _new_hits else active_player_count):   # (old hit rule only)
-                                if _yl == slot or not beetles[_yl].active:
-                                    continue
-                                if not pair_collision_last.get((min(slot, _yl), max(slot, _yl)), 0):
-                                    continue
-                                _ylb = beetles[_yl]
-                                # Apply push force to opponent (forward + lift)
-                                forward_x = math.cos(beetle.rotation)
-                                forward_z = math.sin(beetle.rotation)
-                                push_force = physics_params.get("YAW_GRIND_PUSH", 60.0) * PHYSICS_TIMESTEP
-                                _ylb.vx += forward_x * push_force
-                                _ylb.vz += forward_z * push_force
-                                # Lift rides the pending drain (was a raw vy
-                                # add with zero decay — a "skips up" source).
-                                # Tilt is a direct VELOCITY injection: small
-                                # per-step and sustained, so it's smooth by
-                                # construction (edge-tipping reasoning) — the
-                                # pending-pool version queued a backlog that
-                                # kept draining ~10 frames AFTER a launch,
-                                # pitching the thrown victim nose-up at the
-                                # airborne cap ("tosses horn back super
-                                # fast"). 0.71 compensates ground damping so
-                                # the sustained tilt rate matches the old
-                                # direct-angle feel; contact end = effect
-                                # ends (damping eats the residual in frames)
-                                _ylb.pending_lift += physics_params.get("YAW_GRIND_LIFT", 40.0) * PHYSICS_TIMESTEP
-                                _ygt = physics_params.get("YAW_GRIND_TILT", 0.03) / PHYSICS_TIMESTEP * 0.71
-                                if physics_params.get("TILT_DIRECTION", 1.0) >= 0.5:
-                                    # tip AWAY from the grinder (its side rises), world axes
-                                    _ylb.pitch_velocity -= forward_x * _ygt
-                                    _ylb.roll_velocity += forward_z * _ygt
-                                else:
-                                    _ylb.pitch_velocity -= _ygt  # old: always the same arena axis
                     elif _yawing > 0.0:
                         # B key INCREASES yaw = OPENS pincers (toward max_yaw_limit)
                         base_yaw_speed = HORN_YAW_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["yaw"]  # per-type yaw speed (BEETLE TUNING panel)
@@ -36289,39 +31379,6 @@ try:
 
                             # YAW LIFT: Apply lift to EVERY beetle in contact
                             # when yawing (see INPUT_HORN_LEFT)
-                            for _yl in range(0 if _new_hits else active_player_count):   # (old hit rule only)
-                                if _yl == slot or not beetles[_yl].active:
-                                    continue
-                                if not pair_collision_last.get((min(slot, _yl), max(slot, _yl)), 0):
-                                    continue
-                                _ylb = beetles[_yl]
-                                # Apply push force to opponent (forward + lift)
-                                forward_x = math.cos(beetle.rotation)
-                                forward_z = math.sin(beetle.rotation)
-                                push_force = physics_params.get("YAW_GRIND_PUSH", 60.0) * PHYSICS_TIMESTEP
-                                _ylb.vx += forward_x * push_force
-                                _ylb.vz += forward_z * push_force
-                                # Lift rides the pending drain (was a raw vy
-                                # add with zero decay — a "skips up" source).
-                                # Tilt is a direct VELOCITY injection: small
-                                # per-step and sustained, so it's smooth by
-                                # construction (edge-tipping reasoning) — the
-                                # pending-pool version queued a backlog that
-                                # kept draining ~10 frames AFTER a launch,
-                                # pitching the thrown victim nose-up at the
-                                # airborne cap ("tosses horn back super
-                                # fast"). 0.71 compensates ground damping so
-                                # the sustained tilt rate matches the old
-                                # direct-angle feel; contact end = effect
-                                # ends (damping eats the residual in frames)
-                                _ylb.pending_lift += physics_params.get("YAW_GRIND_LIFT", 40.0) * PHYSICS_TIMESTEP
-                                _ygt = physics_params.get("YAW_GRIND_TILT", 0.03) / PHYSICS_TIMESTEP * 0.71
-                                if physics_params.get("TILT_DIRECTION", 1.0) >= 0.5:
-                                    # tip AWAY from the grinder (its side rises), world axes
-                                    _ylb.pitch_velocity -= forward_x * _ygt
-                                    _ylb.roll_velocity += forward_z * _ygt
-                                else:
-                                    _ylb.pitch_velocity -= _ygt  # old: always the same arena axis
 
                     if _yawing and new_yaw == beetle.horn_yaw:
                         beetle._wind['yaw'] = 0.0        # at its end: it stands
@@ -36413,25 +31470,13 @@ try:
         # in the substep, after these results are consumed.
         # P0 (ball_perf_plan.md): snapshot the sub-timer accumulators so the
         # section end can compute ball_misc for THIS substep by difference
-        _bp0_snap = (_physics_timing['ball_batch_check'] + _physics_timing['ball_midtick_stamps']
-                     + _physics_timing['ball_manifold'] + _physics_timing['ball_responses']
+        _bp0_snap = (_physics_timing['ball_batch_check'] + _physics_timing['ball_responses']
                      + _physics_timing['ball_ball'])
         if any(_b.active and not _b.has_exploded for _b in balls):
             collision_stats['ball_substeps'] += 1
         _t_bp0 = time.perf_counter()
-        # Spiral breaker: on odd substeps of a spiraling frame, reuse the
-        # previous substep's detection instead of re-running the batch
-        _new_ball = _new_ball_on()
-        _spiral_skip = (BALL_SPIRAL_BREAKER and _prev_frame_iters > 2 and not _new_ball
-                        and (physics_iterations_this_frame % 2) == 1)
-        if _spiral_skip:
-            collision_stats['ball_spiral_skips'] += 1
-            _ballpair_hit = _ballpair_hit_prev
-            _ballpair_rows = []
-        else:
-            _ballpair_hit = {}
-            _ballpair_rows = []
-        for _pb in ([] if _spiral_skip else balls + [bomb_ball]):
+        _ball_close = set()          # (ball, beetle) near enough to touch; ball_hit finds the touch itself
+        for _pb in balls + [bomb_ball]:
             if not _pb.active or _pb.has_exploded:
                 continue
             for _ps in range(active_player_count):
@@ -36442,36 +31487,7 @@ try:
                 _pdy = _pb.y - _pbb.y
                 _pdz = _pb.z - _pbb.z
                 if _pdx * _pdx + _pdy * _pdy + _pdz * _pdz < 900.0:
-                    if _new_ball:
-                        _ballpair_hit[(_pb.index, _ps)] = 0    # ball_hit finds the touch itself: no grid check
-                        continue
-                    _row = len(_ballpair_rows)
-                    if _row >= MAX_COLLISION_PAIRS:
-                        break
-                    # P1 fill fix: stage in numpy (~ns/write), NOT the Taichi
-                    # fields (~26us/write through the runtime)
-                    _pair_np_data[_row, 0] = _pbb.x
-                    _pair_np_data[_row, 1] = _pbb.z
-                    _pair_np_data[_row, 2] = _pbb.y
-                    _pair_np_data[_row, 3] = _pb.x
-                    _pair_np_data[_row, 4] = _pb.z
-                    _pair_np_data[_row, 5] = _pb.y
-                    _pw = _pair_window_ball(_ps, int(_pb.x + 64.0), int(_pb.z + 64.0))
-                    _pair_np_data[_row, 6] = _pw[0]
-                    _pair_np_data[_row, 7] = _pw[1]
-                    _pair_np_data[_row, 8] = _pw[2]
-                    _pair_np_data[_row, 9] = _pw[3]
-                    _pair_np_colors[_row, 0] = _pbb.color
-                    _pair_np_colors[_row, 1] = _pb.color
-                    _ballpair_rows.append((_pb.index, _ps))
-        if _ballpair_rows:
-            _bp_results = beetle_pairs_touch(len(_ballpair_rows))   # window = the ball's tile (_pair_window_ball)
-            for _ri, (_rbi, _rps) in enumerate(_ballpair_rows):
-                _ballpair_hit[(_rbi, _rps)] = int(_bp_results[_ri])
-            collision_stats['ball_batch_launches'] += 1
-            collision_stats['ball_batch_rows'] += len(_ballpair_rows)
-        if not _spiral_skip:
-            _ballpair_hit_prev = _ballpair_hit
+                    _ball_close.add((_pb.index, _ps))
         _physics_timing['ball_batch_check'] += (time.perf_counter() - _t_bp0) * 1000
 
         for _mb_ball in balls + [bomb_ball]:  # MB1c: per-ball physics + goal + beetle collision (+ bomb, goal-gated)
@@ -36487,9 +31503,8 @@ try:
                 _mb_ball.y += _mb_ball.vy * PHYSICS_TIMESTEP
                 _mb_ball.x += _mb_ball.vx * PHYSICS_TIMESTEP
                 _mb_ball.z += _mb_ball.vz * PHYSICS_TIMESTEP
-                if _new_ball:
-                    _ball_turn(_mb_ball, PHYSICS_TIMESTEP)
-            elif _new_ball:
+                _ball_turn(_mb_ball, PHYSICS_TIMESTEP)
+            else:
                 _ball_fly(_mb_ball, PHYSICS_TIMESTEP, physics_params)
                 # what it rolls on: an ice circle hardly grips, silk brakes (as much a step as before)
                 _mb_ball.floor_grip = 0.05 if id(_mb_ball) in balls_on_ice else 1.0
@@ -36504,101 +31519,6 @@ try:
                                          float(_mb_ball.vx), float(_mb_ball.vz), float(_mb_ball.radius))
                 if _mb_ball is not bomb_ball or _on_ball_bowl():    # (players may knock the bomb off any edge)
                     apply_bowl_slide(_mb_ball, physics_params)   # (old BALL arena: its rim; BALL BOWL: chutes + last stop)
-            else:
-                _mb_ball.update_physics(PHYSICS_TIMESTEP)
-
-                # Apply extra gravity to ball for faster, more natural falling (on top of normal gravity)
-                extra_gravity = physics_params["GRAVITY"] * (physics_params["BALL_GRAVITY_MULTIPLIER"] - 1.0)
-                _mb_ball.vy -= extra_gravity * PHYSICS_TIMESTEP
-
-                # Airborne: gentle horizontal air drag so flights slow naturally
-                # (there was NONE — with the directional cap gone, hits flew
-                # flat forever). Vertical arc untouched
-                if not _mb_ball.on_ground and not getattr(_mb_ball, 'is_bomb', False):
-                    # (bomb exempt: dense iron flies true ballistic — drag made
-                    # the portal lob fall short of its solved landing spot)
-                    _air_drag = physics_params.get("BALL_AIR_DRAG", 0.99)
-                    _mb_ball.vx *= _air_drag
-                    _mb_ball.vz *= _air_drag
-
-                # Apply rolling friction to ball only when on ground (allows proper arc when airborne)
-                if _mb_ball.on_ground:
-                    # Silk makes ball stickier - reduce friction value (more stopping power)
-                    _this_ball_ice = id(_mb_ball) in balls_on_ice
-                    base_friction = ICE_BALL_FRICTION if _this_ball_ice else physics_params["BALL_ROLLING_FRICTION"]
-                    # silk_counts fetched once per frame before physics loop (GPU sync optimization)
-                    if silk_might_exist and silk_counts is not None:
-                        # Each silk ON ball adds 4% friction (stickier ball)
-                        silk_on_friction = 0.04 * silk_counts[8]
-                        # Each floor silk UNDER ball adds 2% friction (sticky floor)
-                        silk_under_friction = 0.02 * silk_counts[9]
-                        # Cap total silk friction bonus at 60% (prevents ball from stopping instantly)
-                        total_silk_friction = min(0.60, silk_on_friction + silk_under_friction)
-                        adjusted_friction = base_friction - total_silk_friction
-                    else:
-                        adjusted_friction = base_friction  # No silk = no extra friction
-
-                    if getattr(_mb_ball, 'is_bomb', False):
-                        # Iron bomb: extra rolling drag so it settles where it
-                        # lands instead of touring off the far edge
-                        adjusted_friction -= 0.02
-
-                    _mb_ball.vx *= adjusted_friction
-                    _mb_ball.vz *= adjusted_friction
-
-                    # Natural rolling: ground contact makes ball spin to match movement
-                    # Rolling without slipping: angular_vel = linear_vel / radius
-                    # Signs are negative because positive pitch/roll rotate opposite to movement direction
-                    # (front goes DOWN when rolling forward, not up)
-                    roll_blend = 0.02 if _this_ball_ice else 0.15  # Ice: almost no ground grip, ball slides freely
-                    target_pitch_vel = -_mb_ball.vx / _mb_ball.radius  # +X movement = negative pitch (front dips down)
-                    target_roll_vel = -_mb_ball.vz / _mb_ball.radius   # +Z movement = negative roll (front dips down)
-
-                    _mb_ball.pitch_velocity += (target_pitch_vel - _mb_ball.pitch_velocity) * roll_blend
-                    _mb_ball.roll_velocity += (target_roll_vel - _mb_ball.roll_velocity) * roll_blend
-
-                    # REST LATCH: a grounded ball that isn't translating stops
-                    # spinning FAST (contact friction) — the 0.99 "Spin Retain"
-                    # kept residual spin alive for many seconds at rest, and
-                    # ongoing micro-rotation reads as shimmer/vibration. Decay
-                    # hard while parked, then snap trace motion to a dead stop
-                    if _mb_ball.vx * _mb_ball.vx + _mb_ball.vz * _mb_ball.vz < 0.02:
-                        _mb_ball.vx = 0.0
-                        _mb_ball.vz = 0.0
-                        _mb_ball.angular_velocity *= 0.85
-                        _mb_ball.pitch_velocity *= 0.85
-                        _mb_ball.roll_velocity *= 0.85
-                        if abs(_mb_ball.angular_velocity) < 0.05:
-                            _mb_ball.angular_velocity = 0.0
-                        if abs(_mb_ball.pitch_velocity) < 0.05:
-                            _mb_ball.pitch_velocity = 0.0
-                        if abs(_mb_ball.roll_velocity) < 0.05:
-                            _mb_ball.roll_velocity = 0.0
-
-                    # (Yaw angular friction is applied once per step inside
-                    # update_physics — re-applying it here doubled the decay)
-
-                    # Dust trail when ball rolls on ground
-                    ball_ground_speed = math.sqrt(_mb_ball.vx**2 + _mb_ball.vz**2)
-                    if ball_ground_speed > 4.0:
-                        spawn_ball_roll_dust(
-                            _mb_ball.x, RENDER_Y_OFFSET + 0.2, _mb_ball.z,
-                            _mb_ball.vx, _mb_ball.vz, _mb_ball.radius)
-
-                # Apply bowl slide to ball (slippery perimeter pushes toward center).
-                # BOMB EXEMPT: it follows plain geometry — players may knock it
-                # off any edge (counterplay/dud), no stay-in-play force
-                if not getattr(_mb_ball, 'is_bomb', False):
-                    apply_bowl_slide(_mb_ball, physics_params)
-
-                # Update ball rotation from angular velocity (all 3 axes for full 3D spin)
-                if _new_ball:
-                    _ball_turn(_mb_ball, PHYSICS_TIMESTEP)
-                else:
-                    _mb_ball.rotation += _mb_ball.angular_velocity * PHYSICS_TIMESTEP
-                    _mb_ball.rotation = normalize_angle(_mb_ball.rotation)
-                    _mb_ball.pitch += _mb_ball.pitch_velocity * PHYSICS_TIMESTEP
-                    _mb_ball.roll += _mb_ball.roll_velocity * PHYSICS_TIMESTEP
 
             # Score detection - check if ball fell through goal pit
             # Ball Y is in physics space where floor is at ~0, so check well below
@@ -36649,89 +31569,19 @@ try:
             BALL_COLLISION_THRESHOLD_SQ = 30.0 * 30.0  # 900 = 30 units squared
 
             # Check distance from ball to each beetle (fast squared distance)
-            # Closeness + hit results come from the pre-substep batch
-            close_to_ball = [(_mb_ball.index, slot) in _ballpair_hit
+            close_to_ball = [(_mb_ball.index, slot) in _ball_close
                              for slot in range(active_player_count)]
 
-            # Re-render ball only if any beetle is close (OPTIMIZATION)
             if any(close_to_ball):
-                # PARKED ball: skip the mid-tick physics re-stamp — it wrote
-                # the ball at its transiently gravity-dipped y with raw
-                # (non-interpolated) coords every substep, fighting the render
-                # stamp by ~0.03 voxels = the sub-sub-voxel rest vibration.
-                # Its voxels are already in the grid for collision
-                _ball_parked_p = (_mb_ball.on_ground
-                                  and _mb_ball.vx == 0.0 and _mb_ball.vz == 0.0
-                                  and _mb_ball.angular_velocity == 0.0
-                                  and _mb_ball.pitch_velocity == 0.0
-                                  and _mb_ball.roll_velocity == 0.0)
-                # Movement gate (FPS fix #2): a mid-tick re-stamp below the
-                # stamp's own voxel quantization is 2 wasted kernel launches
-                # per ball per substep — skip until it moves/rotates enough
-                # P1 stamp gate (ball_perf_plan.md P0 data): each stamp is
-                # ~1.5ms of CPU kernel time and only 0.31 of the 1.54
-                # stamps/substep were for pairs in actual CONTACT. In contact:
-                # keep the tight gates (fresh grid under grinding/standing-on
-                # beetles). Close but NOT touching: relax to ~1 voxel — the
-                # grid position trails a fast approach by <1 voxel (detection
-                # fires one substep later at worst), slow near-beetle rolling
-                # mostly stops stamping. Stamp staleness precedent accepted.
-                _in_contact_p = any(
-                    _ballpair_hit.get((_mb_ball.index, _cs2), 0)
-                    for _cs2 in range(active_player_count))
-                if not _in_contact_p:
-                    # RIM EXCEPTION (2026-07-18): pinned-at-the-boards is
-                    # where a stale stamp reads as horn clipping — the bowl
-                    # conveyor moves the ball back under the horn every
-                    # substep at low closing speed, so late detection is
-                    # maximally visible. Keep the tight gates in the band
-                    _bgd2 = _mb_ball.x * _mb_ball.x + _mb_ball.z * _mb_ball.z
-                    _bg_rim = ARENA_RADIUS + physics_params.get("BOWL_BALL_GRACE", 8.0) - 2.0
-                    if _bgd2 > _bg_rim * _bg_rim:
-                        _in_contact_p = True
-                _pos_gate = 0.35 if _in_contact_p else 1.0
-                _rot_gate = 0.06 if _in_contact_p else 0.25
-                _lms = getattr(_mb_ball, 'last_midtick_stamp', None)
-                _needs_stamp = True
-                if _lms is not None:
-                    _needs_stamp = (abs(_mb_ball.x - _lms[0]) + abs(_mb_ball.y - _lms[1])
-                                    + abs(_mb_ball.z - _lms[2]) > _pos_gate
-                                    or abs(_mb_ball.rotation - _lms[3])
-                                    + abs(_mb_ball.pitch - _lms[4])
-                                    + abs(_mb_ball.roll - _lms[5]) > _rot_gate)
-                _own_hits = _new_ball    # nothing reads the ball's voxels in between then
-                if (not _mb_ball.has_exploded and not _ball_parked_p
-                        and _needs_stamp and not _spiral_skip and not _own_hits):
-                    _t_stamp = time.perf_counter()
-                    clear_and_render_ball_fast(_mb_ball, _mb_ball.x, _mb_ball.y, _mb_ball.z, _mb_ball.rotation, _mb_ball.pitch, _mb_ball.roll)
-                    if PERF_SYNC_MODE:
-                        ti.sync()  # bill the GPU cost here, not to the next sync point
-                    _physics_timing['ball_midtick_stamps'] += (time.perf_counter() - _t_stamp) * 1000
-                    collision_stats['ball_stamps'] += 1
-                    _mb_ball.last_midtick_stamp = (_mb_ball.x, _mb_ball.y, _mb_ball.z,
-                                                   _mb_ball.rotation, _mb_ball.pitch, _mb_ball.roll)
-                else:
-                    collision_stats['ball_stamp_skips'] += 1
                 # Run ball collision only for close beetles (skip if beetle is falling)
                 _bpx, _bpy, _bpz = _mb_ball.x, _mb_ball.y, _mb_ball.z
-                # P0: response time = beetle_collision minus the manifold time
-                # it accumulates internally (manifold has its own timer)
                 _t_resp = time.perf_counter()
-                _mani_before = _physics_timing['ball_manifold']
                 for slot in range(active_player_count):
                     if close_to_ball[slot] and not beetles[slot].is_falling:
-                        if _own_hits:
-                            if ball_hit(beetles[slot], _mb_ball, physics_params):
-                                _mb_ball.last_touch = (slot, physics_frame)   # goal credit
-                            collision_stats['ball_resp_calls'] += 1
-                            continue
-                        beetle_collision(beetles[slot], _mb_ball, physics_params,
-                                         precomputed_collision=_ballpair_hit[(_mb_ball.index, slot)])
-                        if _ballpair_hit[(_mb_ball.index, slot)]:
+                        if ball_hit(beetles[slot], _mb_ball, physics_params):
                             _mb_ball.last_touch = (slot, physics_frame)   # goal credit
                         collision_stats['ball_resp_calls'] += 1
-                _physics_timing['ball_responses'] += ((time.perf_counter() - _t_resp) * 1000
-                                                      - (_physics_timing['ball_manifold'] - _mani_before))
+                _physics_timing['ball_responses'] += (time.perf_counter() - _t_resp) * 1000
                 # Anti-teleport governor: pushes from MULTIPLE beetles in one
                 # substep stack with conflicting normals (net = a jump). Cap
                 # the ball's total positional correction per substep;
@@ -36769,106 +31619,8 @@ try:
                     _d2 = _ddx * _ddx + _ddy * _ddy + _ddz * _ddz
                     if _d2 >= _rsum * _rsum or _d2 < 1e-9:
                         continue
-                    if _new_ball:
-                        _balls_touch(_ba, _bb, physics_params)
-                        collision_stats['ball_ball_hits'] = collision_stats.get('ball_ball_hits', 0) + 1
-                        continue
-                    _dist = math.sqrt(_d2)
-                    _nx = _ddx / _dist
-                    _ny = _ddy / _dist
-                    _nz = _ddz / _dist
-                    _pen = _rsum - _dist
-                    collision_stats['ball_ball_hits'] = \
-                        collision_stats.get('ball_ball_hits', 0) + 1
-                    # 1) Impulse along the center line: reflect the closing
-                    #    component with restitution (billiard-lively)
-                    _van = ((_bb.vx - _ba.vx) * _nx + (_bb.vy - _ba.vy) * _ny
-                            + (_bb.vz - _ba.vz) * _nz)
-                    if _van < 0.0:  # closing
-                        _rest = physics_params.get("BALL_BALL_BOUNCE", 0.55)
-                        # MICRO-CONTACT GUARD (the floor's rest-bounce lesson,
-                        # gravity-scaled): a ball RESTING on another gains
-                        # ~g*dt of closing every step — reflecting that with
-                        # restitution = bouncing forever. Below the per-step
-                        # gravity delta, contacts are inelastic (stacks rest)
-                        if -_van < (physics_params["GRAVITY"]
-                                    * physics_params["BALL_GRAVITY_MULTIPLIER"]
-                                    * PHYSICS_TIMESTEP * 1.5):
-                            _rest = 0.0
-                        _jj = -(1.0 + _rest) * _van * 0.5  # equal-mass split
-                        _ba.vx -= _nx * _jj
-                        _ba.vy -= _ny * _jj
-                        _ba.vz -= _nz * _jj
-                        _bb.vx += _nx * _jj
-                        _bb.vy += _ny * _jj
-                        _bb.vz += _nz * _jj
-                        # Spin exchange: brief surface grip converts a slice
-                        # of tangential relative velocity into rolling spin
-                        # on both (billiards, not snooker)
-                        _bgrip = physics_params.get("BALL_BALL_GRIP", 0.15)
-                        if _bgrip > 0.0:
-                            _tvx = (_bb.vx - _ba.vx) - _van * _nx
-                            _tvz = (_bb.vz - _ba.vz) - _van * _nz
-                            _ba.pitch_velocity += (-_tvx / _ba.radius) * _bgrip
-                            _ba.roll_velocity += (-_tvz / _ba.radius) * _bgrip
-                            _bb.pitch_velocity += (_tvx / _bb.radius) * _bgrip
-                            _bb.roll_velocity += (_tvz / _bb.radius) * _bgrip
-                        # Visuals: both balls squish along the impact axis
-                        # (vertical-dominant contact = classic vertical
-                        # squash: one ball landing on another); ground-level
-                        # hits puff dust (shared cooldown)
-                        _imp_mag = abs(_van) * (1.0 + _rest) * 0.5
-                        if _imp_mag > 4.0:
-                            _nh2 = math.sqrt(_nx * _nx + _nz * _nz)
-                            _amt = min(0.44, 0.08 + (_imp_mag - 4.0) / 16.0 * 0.36)
-                            for _sb in (_ba, _bb):
-                                if _sb.squash_timer <= 0.0 or _amt > _sb.squash_amount:
-                                    _sb.squash_amount = _amt
-                                    _sb.squash_timer = BALL_SQUASH_DURATION
-                                    if _nh2 > abs(_ny):
-                                        _sb.squash_horiz = True
-                                        _sb.squash_yaw = math.atan2(_nz, _nx)
-                                    else:
-                                        _sb.squash_horiz = False
-                            if (ball_dust_cooldown <= 0.0
-                                    and min(_ba.y - _ba.radius,
-                                            _bb.y - _bb.radius) < 3.0):
-                                spawn_ball_bounce_dust(
-                                    (_ba.x + _bb.x) * 0.5, RENDER_Y_OFFSET + 0.5,
-                                    (_ba.z + _bb.z) * 0.5, _imp_mag,
-                                    _ba.radius, 4.0)
-                                globals()['ball_dust_cooldown'] = 0.15
-                    # 2) Positional de-overlap: 50/50 along the 3D normal,
-                    #    capped per substep. NEVER push a grounded ball
-                    #    DOWNWARD (the floor just fights it) — that share
-                    #    transfers to the other ball, which makes the
-                    #    center-stack topple work: the top ball rides up
-                    #    and rolls off
-                    # Rest deadband (jitter fix): sub-voxel overlap between
-                    # RESTING touching balls is invisible — separating it
-                    # every step ping-ponged them ("jittery at rest").
-                    # Meaningful overlap still separates, gentler
-                    if _pen < 0.2:
-                        continue
-                    _sep = min((_pen - 0.2) * 0.35, 0.6)
-                    _sax = -_nx * _sep
-                    _saz = -_nz * _sep
-                    _sbx = _nx * _sep
-                    _sbz = _nz * _sep
-                    _say = -_ny * _sep
-                    _sby = _ny * _sep
-                    if _say < 0.0 and _ba.on_ground:
-                        _sby += -_say
-                        _say = 0.0
-                    if _sby < 0.0 and _bb.on_ground:
-                        _say += -_sby
-                        _sby = 0.0
-                    _ba.x += _sax
-                    _ba.y += _say
-                    _ba.z += _saz
-                    _bb.x += _sbx
-                    _bb.y += _sby
-                    _bb.z += _sbz
+                    _balls_touch(_ba, _bb, physics_params)
+                    collision_stats['ball_ball_hits'] = collision_stats.get('ball_ball_hits', 0) + 1
             _physics_timing['ball_ball'] += (time.perf_counter() - _t_bball) * 1000
 
         # === BALL PHYSICS TIMING END ===
@@ -36878,8 +31630,7 @@ try:
         # sub-timers claimed (integration/friction/rest latch, goal detection,
         # governor, dust). ball_responses already excludes manifold, so the
         # sum below counts each wall-clock slice exactly once
-        _bp0_sub = (_physics_timing['ball_batch_check'] + _physics_timing['ball_midtick_stamps']
-                    + _physics_timing['ball_manifold'] + _physics_timing['ball_responses']
+        _bp0_sub = (_physics_timing['ball_batch_check'] + _physics_timing['ball_responses']
                     + _physics_timing['ball_ball']) - _bp0_snap
         _physics_timing['ball_misc'] += max(0.0, (_t_ball_end - _t_beetle_phys_end) * 1000 - _bp0_sub)
 
@@ -38024,7 +32775,7 @@ try:
                 # Update assembly timer
                 if assembling[slot]:
                     assembly_timers[slot] += PHYSICS_TIMESTEP
-                    if (0.0 < respawn_timers[slot] <= SPAWN_WIND_LEAD and _new_hits_on() and not downwash_active[slot]
+                    if (0.0 < respawn_timers[slot] <= SPAWN_WIND_LEAD and not downwash_active[slot]
                             and assembly_spawn[slot] is not None and not _hover_spawns()):
                         _wind_starts(slot, assembly_spawn[slot][0], assembly_spawn[slot][1])   # (flying in from the middle: see below)
                 # Complete respawn when timer hits 0 - start hover phase in donut mode
@@ -38116,7 +32867,7 @@ try:
                         downwash_strength[slot] = 0.0
                         downwash_x[slot] = spawn_x
                         downwash_z[slot] = spawn_z
-                        drop_anchor[slot] = None if _new_hits_on() else (spawn_x, spawn_z)  # anchored descent (new system: it just falls, see _spawn_air_push)
+                        drop_anchor[slot] = None  # anchored descent (new system: it just falls, see _spawn_air_push)
                         downwash_dust_timer[slot] = 0.0
                         downwash_fade_timer[slot] = 0.0
                         beetles[slot].fall_ref = 0.0
@@ -38154,7 +32905,7 @@ try:
                 beetles[slot].roll = math.cos(hover_timer[slot] * 8.0 + hover_wobble_phase * 1.33) * 0.1 * spin_factor
 
                 # Start downwash push 0.3s before hover ends (anti-camp)
-                if (hover_timer[slot] >= HOVER_DURATION - (SPAWN_WIND_LEAD if _new_hits_on() else 0.3)
+                if (hover_timer[slot] >= HOVER_DURATION - (SPAWN_WIND_LEAD)
                         and not downwash_active[slot]):
                     _wind_starts(slot, hover_target_x[slot], hover_target_z[slot])
 
@@ -38202,7 +32953,7 @@ try:
                     downwash_z[slot] = hover_target_z[slot]
                     downwash_dust_timer[slot] = 0.0
                     downwash_fade_timer[slot] = 0.0
-                    drop_anchor[slot] = None if _new_hits_on() else (hover_target_x[slot], hover_target_z[slot])  # anchored descent
+                    drop_anchor[slot] = None  # anchored descent
                     beetles[slot].fall_ref = 0.0
                     print(f"Beetle {slot} respawned!")
 
@@ -38261,49 +33012,11 @@ try:
         for slot in range(active_player_count):
             if not downwash_active[slot]:
                 continue
-            if _new_hits_on():
-                _wind_now = _spawn_air_step(slot, PHYSICS_TIMESTEP)
-                if _wind_now > 0.0:
-                    _spawn_air_push(slot, _wind_now, PHYSICS_TIMESTEP, physics_params)
-                if downwash_active[slot]:
-                    _spawn_air_show(slot, _wind_now, PHYSICS_TIMESTEP)
-                continue
-            if downwash_fade_timer[slot] > 0:
-                # Post-landing fade: ramp down push strength then deactivate
-                downwash_fade_timer[slot] -= PHYSICS_TIMESTEP
-                if downwash_fade_timer[slot] <= 0:
-                    downwash_active[slot] = False
-                else:
-                    _downwash_push_others(slot, downwash_fade_timer[slot] / DOWNWASH_FADE_TIME)
-            elif beetles[slot].active and not beetles[slot].on_ground:
-                # Beetle still airborne - stream dust and apply push. The gust
-                # stays on the SPAWN SPOT (anchored) — shoving the dropper can't
-                # drag it away from a camper any more
-                if drop_anchor[slot] is not None:
-                    downwash_x[slot], downwash_z[slot] = drop_anchor[slot]
-                else:
-                    downwash_x[slot] = beetles[slot].x
-                    downwash_z[slot] = beetles[slot].z
-                # Visual strength: raw 0-1 from height (starts small, grows)
-                visual_strength = max(0.0, min(1.0, 1.0 - (beetles[slot].y - 0.5) / 14.5))
-                # Physics strength: floored for push/tip/lift
-                downwash_strength[slot] = max(DOWNWASH_MIN_STRENGTH, visual_strength)
-                # Fire landing burst early (at y<2.0, ~0.1s before on_ground)
-                if beetles[slot].y < 2.0 and downwash_fade_timer[slot] <= 0:
-                    spawn_downwash_landing_burst(downwash_x[slot], downwash_z[slot])
-                    downwash_fade_timer[slot] = DOWNWASH_FADE_TIME
-                # Spawn dust at interval (uses visual strength so it starts concentrated)
-                if downwash_fade_timer[slot] <= 0:
-                    downwash_dust_timer[slot] += PHYSICS_TIMESTEP
-                    if downwash_dust_timer[slot] >= DOWNWASH_DUST_INTERVAL:
-                        downwash_dust_timer[slot] -= DOWNWASH_DUST_INTERVAL
-                        spawn_downwash_dust(downwash_x[slot], downwash_z[slot], visual_strength)
-                _downwash_push_others(slot, downwash_strength[slot])
-            else:
-                # Beetle landed - fire burst if not already fired early
-                if downwash_fade_timer[slot] <= 0:
-                    spawn_downwash_landing_burst(downwash_x[slot], downwash_z[slot])
-                    downwash_fade_timer[slot] = DOWNWASH_FADE_TIME
+            _wind_now = _spawn_air_step(slot, PHYSICS_TIMESTEP)
+            if _wind_now > 0.0:
+                _spawn_air_push(slot, _wind_now, PHYSICS_TIMESTEP, physics_params)
+            if downwash_active[slot]:
+                _spawn_air_show(slot, _wind_now, PHYSICS_TIMESTEP)
 
         # === HAZARDS TIMING: tornado/sandstorm/ufo/comet/board break (+ the
         # downwash block above) previously landed in the floor_collision
@@ -38355,55 +33068,6 @@ try:
 
             # Apply push/lift/tip to ALL beetles + all balls + the bomb
             tornado_air(tornado_x, tornado_z, PHYSICS_TIMESTEP, physics_params)
-            for beetle in hazard_targets():
-                if beetle.active and not beetle.is_falling and not _new_rule_for(beetle, 'tornado'):
-                    dx_t = beetle.x - tornado_x
-                    dz_t = beetle.z - tornado_z
-                    dist_t = math.sqrt(dx_t * dx_t + dz_t * dz_t)
-                    # HORN COUNTS (like the UFO beam): a beetle whose forward
-                    # point pokes into the funnel gets rim-strength suction
-                    # even though its body center is outside the radius
-                    if dist_t >= TORNADO_RADIUS and beetle.horn_type != "ball":
-                        _thx = beetle.x + math.cos(beetle.rotation) * 9.0 - tornado_x
-                        _thz = beetle.z + math.sin(beetle.rotation) * 9.0 - tornado_z
-                        if _thx * _thx + _thz * _thz < (TORNADO_RADIUS - 1.0) ** 2:
-                            dist_t = TORNADO_RADIUS - 1.0  # Rim-strength grip, direction stays from center
-                    # Body in tornado = full push/swirl/tip
-                    if dist_t < TORNADO_RADIUS and dist_t > 0.1:
-                        falloff = 1.0 - dist_t / TORNADO_RADIUS
-                        dir_x = dx_t / dist_t
-                        dir_z = dz_t / dist_t
-                        # Ball gets 2.2x force (heavier, needs more push)
-                        force_mult = 2.2 if beetle.horn_type == "ball" else 1.0
-                        _hw = hazard_weight(beetle)
-                        if beetle.y > TORNADO_EJECT_HEIGHT:
-                            # TOP OF THE RIDE: spit out — outward fling, no more
-                            # lift/suction; with the swirl this is a spiral toss
-                            eject_mag = TORNADO_EJECT_FORCE * PHYSICS_TIMESTEP * force_mult / _hw
-                            beetle.vx += dir_x * eject_mag
-                            beetle.vz += dir_z * eject_mag
-                        else:
-                            # Inward suction — strongest at the rim (easy capture),
-                            # fading to zero at the core so the swirl turns capture
-                            # into a stable spiral ride instead of a slingshot
-                            pull_mag = TORNADO_PULL_FORCE * (dist_t / TORNADO_RADIUS) * PHYSICS_TIMESTEP * force_mult / _hw
-                            beetle.vx -= dir_x * pull_mag
-                            beetle.vz -= dir_z * pull_mag
-                            # Upward lift with gusts (0.5x-1.3x) so the climb
-                            # surges and sags instead of a uniform elevator
-                            _gust = 0.9 + 0.4 * math.sin(tornado_time * 2.9 + beetle.x * 0.37 + beetle.z * 0.23)
-                            beetle.vy += TORNADO_LIFT_FORCE * _gust * falloff * PHYSICS_TIMESTEP * force_mult / _hw
-                        # Tangential swirl (CCW around tornado center) — both phases
-                        swirl_mag = TORNADO_SPIN_FORCE * falloff * PHYSICS_TIMESTEP * force_mult / _hw
-                        beetle.vx += -dir_z * swirl_mag
-                        beetle.vz += dir_x * swirl_mag
-                        # Yaw spin (rotate the beetle itself)
-                        beetle.rotation += TORNADO_YAW_STRENGTH * falloff * PHYSICS_TIMESTEP
-                        # Tipping torque (same local-frame pattern as downwash)
-                        tip_mag = TORNADO_TIP_STRENGTH * falloff * PHYSICS_TIMESTEP
-                        if physics_params.get("HAZARD_TIP", 1.0) > 0.0:
-                            tip_mag *= TORNADO_TIP_SHARE
-                        _tip_away(beetle, dir_x, dir_z, tip_mag, physics_params.get("HAZARD_TIP", 1.0))
 
         _hz_now = time.perf_counter(); _physics_timing['hz_tornado'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
 
@@ -38464,29 +33128,6 @@ try:
             # Apply forces to ALL beetles + all balls + the bomb
             if sandstorm_force_intensity > 0.0:
                 sandstorm_air(wind_dx, wind_dz, sandstorm_force_intensity, _pulse, PHYSICS_TIMESTEP, physics_params)
-                for beetle in hazard_targets():
-                    if beetle.active and not beetle.is_falling and not _new_rule_for(beetle, 'sandstorm'):
-                        # Ball gets 3x force (heavier, needs more push)
-                        force_mult = 3.0 if beetle.horn_type == "ball" else 1.0
-                        _hw = hazard_weight(beetle)
-                        # Lateral push: envelope-scaled ambient + constant-strength wall slam
-                        _wind_mix = 0.35 * sandstorm_force_intensity + 1.87 * _pulse
-                        push_x = wind_dx * SANDSTORM_FORCE * _wind_mix * PHYSICS_TIMESTEP * force_mult / _hw
-                        push_z = wind_dz * SANDSTORM_FORCE * _wind_mix * PHYSICS_TIMESTEP * force_mult / _hw
-                        beetle.vx += push_x
-                        beetle.vz += push_z
-
-                        # Lift/tilt: same mix — ambient follows the envelope, wall slam constant
-                        gust_extra = max(0.0, sandstorm_force_intensity - 0.2) / 0.8
-                        _vert_mix = 0.35 * gust_extra + 1.87 * _pulse
-                        beetle.vy += SANDSTORM_LIFT * _vert_mix * PHYSICS_TIMESTEP * force_mult / _hw
-
-                        # Tipping torque — wind pushes beetle over in wind direction (local frame)
-                        tip_mag = SANDSTORM_TIP * _vert_mix * PHYSICS_TIMESTEP
-                        _tip_away(beetle, wind_dx, wind_dz, tip_mag, physics_params.get("HAZARD_TIP", 1.0))
-
-                        # Subtle yaw wiggle to sell the wind feel
-                        beetle.rotation += SANDSTORM_YAW * sandstorm_force_intensity * PHYSICS_TIMESTEP * math.sin(sandstorm_time * 3.0)
 
         # === UFO ABDUCTION (tractor variant: cycle clock frozen while active) ===
         _hz_now = time.perf_counter(); _physics_timing['hz_sandstorm'] += (_hz_now - _t_hz_mark) * 1000; _t_hz_mark = _hz_now
@@ -38526,105 +33167,21 @@ try:
                 spawn_portal_ring(ufo_x, 2.0 + RENDER_Y_OFFSET + _spawn_ground(ufo_x, ufo_z), ufo_z, 0.0, 1.0, 0.0,
                                   ufo_abduct_timer * 1.3, UFO_BEAM_RADIUS + 3.5, 16, 2,
                                   0.3, 1.0, 0.5, 0.0, 0.0)
-            if _new_hits_on() and 'beam' not in OLD_HAZARDS:
-                if ufo_abduct_state == 2:
-                    ufo_abduct_dir = _ufo_turned(ufo_abduct_dir, ufo_carry_turn, ufo_abduct_timer, PHYSICS_TIMESTEP)
-                    ufo_x += ufo_abduct_dir[0] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
-                    ufo_z += ufo_abduct_dir[1] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
-                _held = ufo_beam_air(ufo_x, ufo_z, (ufo_x - ufo_prev_x) / PHYSICS_TIMESTEP, (ufo_z - ufo_prev_z) / PHYSICS_TIMESTEP,
-                                     PHYSICS_TIMESTEP, physics_params)
-                if ufo_abduct_state == 1 and _held:
-                    if ufo_abduct_timer > _ring_off:
-                        ufo_ring_prefilled = False   # (caught at the last moment, the rings were fading already: all of them again)
-                    ufo_abduct_state = 2             # somebody is up: off it goes, still blowing
-                    ufo_abduct_timer = 0.0
-                    ufo_carry_turn = _ufo_new_turn()
-                    ufo_abduct_dir = _ufo_carry_dir(ufo_carry_turn)
-                elif ufo_abduct_timer > (UFO_ABDUCT_BEAM_TIME if ufo_abduct_state == 1 else UFO_ABDUCT_CARRY_TIME):
-                    end_ufo_abduction()              # the air stops: everyone falls where they are
-            elif ufo_abduct_state == 1:
-                # TRACTOR: saucer hovers; everything in the column gets pulled
-                # toward the axis and upward (/ weight — heavies resist).
-                # Whoever centers high enough first gets taken (bomb included)
-                # Spawn-hovering beetles skip physics integration entirely —
-                # the beam can't move them, so don't waste the window on them
-                _hover_set = {beetles[_hs] for _hs in range(active_player_count) if hovering[_hs]}
-                for _t in hazard_targets():
-                    if not _t.active or _t.is_falling or _t in _hover_set:
-                        continue
-                    _adx = _t.x - ufo_x
-                    _adz = _t.z - ufo_z
-                    _ad = math.sqrt(_adx * _adx + _adz * _adz)
-                    # The HORN counts too: if a beetle's forward point pokes
-                    # into the column, the beam grips it and drags the body in
-                    # (basin wider than the laser: it's a tractor, it reaches)
-                    _in_beam = _ad < UFO_BEAM_RADIUS + 7.0
-                    if not _in_beam and _t.horn_type != "ball":
-                        _hpx = _t.x + math.cos(_t.rotation) * 9.0 - ufo_x
-                        _hpz = _t.z + math.sin(_t.rotation) * 9.0 - ufo_z
-                        _in_beam = (_hpx * _hpx + _hpz * _hpz) < (UFO_BEAM_RADIUS + 2.0) ** 2
-                    if _in_beam:
-                        _hw = hazard_weight(_t)
-                        # Suction RAMPS as you rise: once the beam has you off
-                        # the ground (less friction, more committed), the pull
-                        # to center gets much stronger — up to 2.4x at capture height
-                        _suck = 1.0 + min(max(_t.y, 0.0) / 8.0, 1.0) * 1.4
-                        if _ad > 0.3:
-                            _t.vx -= (_adx / _ad) * UFO_ABDUCT_PULL * _suck * PHYSICS_TIMESTEP / _hw
-                            _t.vz -= (_adz / _ad) * UFO_ABDUCT_PULL * _suck * PHYSICS_TIMESTEP / _hw
-                        _t.vy += UFO_ABDUCT_LIFT * PHYSICS_TIMESTEP / _hw
-                        # v7 Phase 4: CAPTURE is host-only (each machine's
-                        # beetles sit slightly differently, so local checks
-                        # could grab different victims) — the guest's beam
-                        # keeps pulling and waits for HZ_UFO_ABDUCT
-                        if (ufo_abduct_victim is None and _ad < 5.5 and _t.y > 8.0
-                                and not _is_net_guest()):
-                            ufo_abduct_victim = _t
-                            ufo_abduct_timer = 0.0
-                            ufo_abduct_state = 2
-                            ufo_abduct_dir = _ufo_carry_dir()    # (the drop is not checked for floor: it can be cruel)
-                            if _is_net_host():
-                                network_manager.send_hazard_event(NET_HZ_UFO_ABDUCT, struct.pack(
-                                    '>Bffff', _ufo_victim_code(_t), ufo_abduct_dir[0], ufo_abduct_dir[1],
-                                    ufo_x, ufo_z))
-                # Nothing taken (too heavy / nobody home). Guest: host's
-                # HZ_UFO_RELEASE ends it — local end only as a +2s safety net
-                if ufo_abduct_state == 1 and ufo_abduct_timer > UFO_ABDUCT_BEAM_TIME + (2.0 if _is_net_guest() else 0.0):
-                    end_ufo_abduction()
-            elif ufo_abduct_state == 2:
-                _v = ufo_abduct_victim
-                # RESCUE: a real hit on the victim (its knockback window is
-                # open) breaks the beam — allies can ram you free
-                # v7 Phase 4: rescue + carry-end are the HOST's call (guest
-                # ends on HZ_UFO_RELEASE; the +2s local end is a safety net)
-                _ufo_guest = _is_net_guest()
-                if (not _ufo_guest and (_v is None or not _v.active or _v.is_falling
-                        or (_v.horn_type != "ball" and getattr(_v, 'knockback_timer', 0.0) > 0.0))):
-                    end_ufo_abduction()
-                elif _v is None or ufo_abduct_timer > UFO_ABDUCT_CARRY_TIME + (2.0 if _ufo_guest else 0.0):
-                    end_ufo_abduction()  # Released wherever this is — enjoy the fall
-                else:
-                    # CONSTANT-velocity carry: same distance, same speed, every
-                    # abduction (exp damping made it fast-then-crawl, and speed
-                    # depended on how far the random target happened to be)
-                    ufo_x += ufo_abduct_dir[0] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
-                    ufo_z += ufo_abduct_dir[1] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
-                    # Victim dangles on a damped spring under the dome
-                    # (forces, never position snaps; gravity mostly countered)
-                    _g_eff = physics_params["GRAVITY"] * (physics_params["BALL_GRAVITY_MULTIPLIER"]
-                                                          if _v.horn_type == "ball" else 1.0)
-                    # Horizontal: damp RELATIVE to the saucer's carry velocity
-                    # (feedforward) — damping against absolute velocity made the
-                    # victim trail ~5 voxels behind at steady state
-                    _cvx = ufo_abduct_dir[0] * UFO_ABDUCT_CARRY_SPEED
-                    _cvz = ufo_abduct_dir[1] * UFO_ABDUCT_CARRY_SPEED
-                    _v.vx += ((ufo_x - _v.x) * 17.0 + (_cvx - _v.vx) * 6.5) * PHYSICS_TIMESTEP
-                    _v.vz += ((ufo_z - _v.z) * 17.0 + (_cvz - _v.vz) * 6.5) * PHYSICS_TIMESTEP
-                    # Asymmetric vertical spring: full strength lifting you UP
-                    # to the hold point, gentle settling DOWN when the beam
-                    # overshot — the symmetric spring yanked you visibly low
-                    _ky = 18.0 if _v.y < UFO_ABDUCT_HOLD_Y else 5.5
-                    _v.vy += ((UFO_ABDUCT_HOLD_Y - _v.y) * _ky - _v.vy * 7.5 + _g_eff * 0.92) * PHYSICS_TIMESTEP
+            if ufo_abduct_state == 2:
+                ufo_abduct_dir = _ufo_turned(ufo_abduct_dir, ufo_carry_turn, ufo_abduct_timer, PHYSICS_TIMESTEP)
+                ufo_x += ufo_abduct_dir[0] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
+                ufo_z += ufo_abduct_dir[1] * UFO_ABDUCT_CARRY_SPEED * PHYSICS_TIMESTEP
+            _held = ufo_beam_air(ufo_x, ufo_z, (ufo_x - ufo_prev_x) / PHYSICS_TIMESTEP, (ufo_z - ufo_prev_z) / PHYSICS_TIMESTEP,
+                                 PHYSICS_TIMESTEP, physics_params)
+            if ufo_abduct_state == 1 and _held:
+                if ufo_abduct_timer > _ring_off:
+                    ufo_ring_prefilled = False   # (caught at the last moment, the rings were fading already: all of them again)
+                ufo_abduct_state = 2             # somebody is up: off it goes, still blowing
+                ufo_abduct_timer = 0.0
+                ufo_carry_turn = _ufo_new_turn()
+                ufo_abduct_dir = _ufo_carry_dir(ufo_carry_turn)
+            elif ufo_abduct_timer > (UFO_ABDUCT_BEAM_TIME if ufo_abduct_state == 1 else UFO_ABDUCT_CARRY_TIME):
+                end_ufo_abduction()              # the air stops: everyone falls where they are
 
         # === ARENA UFO LASER HAZARD ===
         elif ufo_mode:
@@ -38746,79 +33303,13 @@ try:
                 head_prog = min(1.0, phase_progress * 2.5)
                 beam_head_y = _beam_g + (_ufo_y(ufo_x, ufo_z) - _beam_g) * (1.0 - head_prog)  # Y the beam has reached
                 # Only check voxels from beam head down to floor (not above beam head)
-                # (old rule only. The new one looks for itself, at where they are now: these are the voxels of the last picture)
-                if not _new_hits_on():
-                    check_ufo_beam_collision(ufo_x, ufo_z, beam_head_y)
 
                 # Apply continuous force to hit beetles (like wind but
                 # stronger) - EVERY slot (kernel fills ufo_beam_hit[4];
                 # the consumer previously read only slots 0/1)
-                for beetle, was_hit in [(beetles[_us], _new_rule_for(beetles[_us], 'laser') or ufo_beam_hit[_us])
-                                        for _us in range(active_player_count)]:
-                    if was_hit and beetle.active and not beetle.is_falling and _new_rule_for(beetle, 'laser'):
+                for beetle in beetles[:active_player_count]:
+                    if beetle.active and not beetle.is_falling:
                         ufo_laser_hit(beetle, ufo_x, beam_head_y, ufo_z, cycle_count)
-                    elif was_hit and beetle.active and not beetle.is_falling:
-                        dx_b = beetle.x - ufo_x
-                        dz_b = beetle.z - ufo_z
-                        dist_b = math.sqrt(dx_b * dx_b + dz_b * dz_b)
-
-                        # Guaranteed push direction — if beetle is right at center,
-                        # push based on beetle's facing so it always flies away
-                        if dist_b > 1.0:
-                            dir_x = dx_b / dist_b
-                            dir_z = dz_b / dist_b
-                        else:
-                            dir_x = math.cos(beetle.rotation)
-                            dir_z = math.sin(beetle.rotation)
-
-                        # Continuous horizontal push (same pattern as sandstorm wind)
-                        _hw = hazard_weight(beetle)
-                        beetle.vx += dir_x * UFO_PUSH_FORCE * PHYSICS_TIMESTEP / _hw
-                        beetle.vz += dir_z * UFO_PUSH_FORCE * PHYSICS_TIMESTEP / _hw
-                        # Upward lift
-                        beetle.vy += UFO_LIFT_FORCE * PHYSICS_TIMESTEP / _hw
-
-                        # Tipping torque (local frame)
-                        tip_mag = UFO_TIP_STRENGTH * PHYSICS_TIMESTEP
-                        _tip_away(beetle, dir_x, dir_z, tip_mag, physics_params.get("HAZARD_TIP", 1.0))
-
-                        # Green impact explosion at beetle position
-                        hit_render_y = beetle.y + RENDER_Y_OFFSET
-                        spawn_spray_explosion(beetle.x, hit_render_y, beetle.z, 0.2, 1.0, 0.3, 1.5)
-
-                        # Sustained shove — refresh or create so beetle keeps sliding after beam passes
-                        existing_shove = None
-                        for s in comet_shove_effects:
-                            if s[0] is beetle:
-                                existing_shove = s
-                                break
-                        if existing_shove:
-                            # Refresh direction and timer
-                            existing_shove[1] = dir_x
-                            existing_shove[2] = dir_z
-                            existing_shove[3] = UFO_SHOVE_DURATION
-                        else:
-                            comet_shove_effects.append([beetle, dir_x, dir_z, UFO_SHOVE_DURATION, UFO_SHOVE_FORCE, UFO_SHOVE_TIP])
-                        # FIRST-CONTACT KICK, once per FIRE CYCLE (zap felt
-                        # late, and keying on shove-entry freshness made zaps
-                        # WEAK whenever any shove was still active from a
-                        # previous hit/hazard — no kick, no knockback window,
-                        # the speed cap ate the push): instant impulse + open
-                        # window the first substep this cycle's beam touches
-                        if getattr(beetle, 'ufo_zap_cycle', -1) != cycle_count:
-                            beetle.ufo_zap_cycle = cycle_count
-                            # Kick 26 with the cap RIDING it (old kick 16 with a
-                            # 12 ceiling got clamped instantly — zaps tilted
-                            # plenty but barely displaced)
-                            _zkick = 26.0 / _hw
-                            beetle.vx += dir_x * _zkick
-                            beetle.vz += dir_z * _zkick
-                            beetle.vy += 9.0 / _hw
-                            _prev_kb = getattr(beetle, 'knockback_cap_hit', 0.0) \
-                                if getattr(beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
-                            beetle.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _zkick * 0.95, _prev_kb)
-                            beetle.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.7)
-                            beetle.turn_hold_time = 0.0
 
                 # ALL balls + the bomb (2026-12-15 standardization — was ball #1
                 # only): analytic distance check accounting for each radius
@@ -38832,33 +33323,7 @@ try:
                         dx_b = _ub.x - ufo_x
                         dz_b = _ub.z - ufo_z
                         dist_b = math.sqrt(dx_b * dx_b + dz_b * dz_b)
-                        if _new_rule_for(_ub, 'laser'):
-                            ufo_laser_hit(_ub, ufo_x, beam_head_y, ufo_z, cycle_count)
-                        elif dist_b < UFO_BEAM_RADIUS + _ub.radius:
-                            if dist_b > 0.5:
-                                dir_x = dx_b / dist_b
-                                dir_z = dz_b / dist_b
-                            else:
-                                dir_x = 1.0
-                                dir_z = 0.0
-                            _ub.vx += dir_x * UFO_PUSH_FORCE * 3.0 * PHYSICS_TIMESTEP
-                            _ub.vz += dir_z * UFO_PUSH_FORCE * 3.0 * PHYSICS_TIMESTEP
-                            _ub.vy += UFO_LIFT_FORCE * 3.0 * PHYSICS_TIMESTEP
-                            # Green impact explosion at ball
-                            ball_render_y = _ub.y + RENDER_Y_OFFSET
-                            spawn_spray_explosion(_ub.x, ball_render_y, _ub.z, 0.2, 1.0, 0.3, 1.5)
-                            # Sustained shove for ball too
-                            existing_shove = None
-                            for s in comet_shove_effects:
-                                if s[0] is _ub:
-                                    existing_shove = s
-                                    break
-                            if existing_shove:
-                                existing_shove[1] = dir_x
-                                existing_shove[2] = dir_z
-                                existing_shove[3] = UFO_SHOVE_DURATION
-                            else:
-                                comet_shove_effects.append([_ub, dir_x, dir_z, UFO_SHOVE_DURATION, UFO_SHOVE_FORCE * 3.0, UFO_SHOVE_TIP])
+                        ufo_laser_hit(_ub, ufo_x, beam_head_y, ufo_z, cycle_count)
                 if head_prog >= 1.0:
                     ufo_laser_floor(ufo_x, ufo_z, cycle_count)
 
@@ -39124,9 +33589,8 @@ try:
                             for beetle, was_hit, hit_pos in _comet_slots:
                                 if was_hit and beetle.active and not beetle.is_falling:
                                     hx, hy, hz = float(hit_pos[0]), float(hit_pos[1]), float(hit_pos[2])
-                                    _own = _new_rule_for(beetle, 'comet')
-                                    if _own:      # it bursts where the comet is, seen and felt (hit_pos = a corner of the 7 wide box around it, inside the body)
-                                        hx, hy, hz = float(cx), float(current_y), float(cz)
+                                    # it bursts where the comet is, seen and felt (hit_pos = a corner of the 7 wide box around it, inside the body)
+                                    hx, hy, hz = float(cx), float(current_y), float(cz)
                                     # Push direction: comet's incoming horizontal direction
                                     hspd = math.sqrt(hvx * hvx + hvz * hvz)
                                     if hspd > 0.1:
@@ -39140,14 +33604,9 @@ try:
                                     # struck side instead of buried in the voxels.
                                     # Spray pair split +-2.5 perpendicular to the
                                     # approach -> composite blast ~30% wider
-                                    _bx = hx - dir_x * (0.0 if _own else 3.0)
-                                    _bz = hz - dir_z * (0.0 if _own else 3.0)
+                                    _bx = hx - dir_x * (0.0)
+                                    _bz = hz - dir_z * (0.0)
                                     _px, _pz = -dir_z * 2.5, dir_x * 2.5
-                                    if not _burst_shown('comet'):
-                                        spawn_comet_impact(_bx, hy + 1.0, _bz, COMET_VISUAL_SCALE)
-                                        spawn_comet_smoke(_bx, hy + 1.0, _bz, float(COMET_BLAST_RADIUS))
-                                        spawn_spray_explosion(_bx + _px, hy + 1.0, _bz + _pz, 1.0, 0.6, 0.1, 1.0)
-                                        spawn_spray_explosion(_bx - _px, hy + 3.0, _bz - _pz, 1.0, 0.4, 0.05, 1.0)
                                     # A direct hit ALSO sets off the normal comet blast
                                     # (perf-log diag 2026-12-20: 13/27 comets ended on a
                                     # horn/leg and nobody nearby got blasted). The struck
@@ -39159,47 +33618,7 @@ try:
                                                          MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
                                                          MINE_SHOVE_FORCE * COMET_BLAST_MULT,
                                                          wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS, comet=(hvx, hvz))
-                                    if _own:
-                                        continue
-                                    mult = COMET_DIRECT_HIT_MULT
-                                    _hw = hazard_weight(beetle)
-                                    # Engine-language hit (see apply_comet_knockback):
-                                    # kick + knockback window + pending_lift pop
-                                    _ckick = COMET_BEETLE_KICK * mult / _hw
-                                    beetle.vx += dir_x * _ckick
-                                    beetle.vz += dir_z * _ckick
-                                    beetle.vy += min(COMET_LIFT_FORCE * mult / _hw, 16.0)
-                                    beetle.pending_lift += COMET_BEETLE_POP * mult / _hw
-                                    _prev_ckb = getattr(beetle, 'knockback_cap_hit', 0.0) \
-                                        if getattr(beetle, 'knockback_timer', 0.0) > 0.0 else 0.0
-                                    beetle.knockback_cap_hit = max(physics_params.get("KNOCKBACK_CAP", 12.0), _ckick * 0.95, _prev_ckb)
-                                    beetle.knockback_timer = physics_params.get("KNOCKBACK_GRACE", 0.7)
-                                    beetle.turn_hold_time = 0.0
-                                    # Vertical lever-arm torque — comet hits from above so
-                                    # the HEIGHT above beetle center is what creates the tip.
-                                    # Push is horizontal, lever is vertical = strong cross-product torque.
-                                    # Clamped to [3.0, 4.0] (was [2.5, 4.5], before that
-                                    # unclamped 1-8+): tight band = low hits tilt MORE,
-                                    # high hits LESS — height is flavor, not a lottery
-                                    lever_y = min(max(hy - (RENDER_Y_OFFSET + beetle.y), 3.0), 4.0)
-                                    tip_mag = COMET_TIP_STRENGTH * mult * lever_y
-                                    # Convert push direction to beetle's local frame for pitch/roll
-                                    _tip_away(beetle, dir_x, dir_z, tip_mag, physics_params.get("HAZARD_TIP", 1.0))
-                                    # Yaw spin from off-center hits: lever x push
-                                    # cross product (was an arbitrary direction mix
-                                    # that spun the same way regardless of hit point).
-                                    # Lever capped at 4: horn tips are 12-15 voxels
-                                    # out and were spinning 4-5x harder than body hits
-                                    _lx = hx - beetle.x
-                                    _lz = hz - beetle.z
-                                    _ll = math.sqrt(_lx * _lx + _lz * _lz)
-                                    if _ll > 4.0:
-                                        _lx *= 4.0 / _ll
-                                        _lz *= 4.0 / _ll
-                                    yaw_torque = (_lx * dir_z - _lz * dir_x) * COMET_TIP_STRENGTH * mult * 0.01
-                                    beetle.angular_velocity += yaw_torque / max(beetle.moment_of_inertia, 0.1)
-                                    # Sustained shove — keeps pushing like sandstorm for a short time
-                                    comet_shove_effects.append([beetle, dir_x, dir_z, COMET_SHOVE_DURATION, COMET_SHOVE_FORCE * mult, COMET_SHOVE_TIP * mult])
+                                    continue
                         # Ball: distance check (no beetle voxel types on ball)
                         if not hit_beetle:
                             # ALL balls + the bomb (was ball #1 only): a comet
@@ -39215,25 +33634,12 @@ try:
                                         hit_beetle = True
                                         impact[3] = True
                                         _comet_diag_event('ball_hit', cx, cz)   # TEMP comet diag
-                                        if not _burst_shown('comet'):
-                                            spawn_comet_impact(float(cx), float(current_y), float(cz), COMET_VISUAL_SCALE)
-                                            spawn_comet_smoke(float(cx), float(current_y), float(cz), float(COMET_BLAST_RADIUS))
                                         queue_blast_wave(cx, current_y - RENDER_Y_OFFSET, cz, COMET_BLAST_RADIUS,
                                                          MINE_BLAST_PUSH * COMET_BLAST_MULT, MINE_BLAST_LIFT * COMET_BLAST_MULT,
                                                          MINE_BLAST_POP * COMET_BLAST_MULT, MINE_BLAST_TIP * COMET_BLAST_MULT,
                                                          MINE_SHOVE_FORCE * COMET_BLAST_MULT,
                                                          wave_time=COMET_BLAST_RADIUS * MINE_WAVE_TIME / MINE_BLAST_RADIUS, comet=(hvx, hvz))
-                                        if _new_rule_for(_cb, 'comet'):
-                                            break
-                                        dist = math.sqrt(dx * dx + dz * dz)
-                                        if dist > 0.5:
-                                            dir_x, dir_z = dx / dist, dz / dist
-                                        else:
-                                            dir_x, dir_z = 1.0, 0.0
-                                        _cb.vx += dir_x * COMET_PUSH_FORCE * 3.0 * COMET_DIRECT_HIT_MULT
-                                        _cb.vz += dir_z * COMET_PUSH_FORCE * 3.0 * COMET_DIRECT_HIT_MULT
-                                        _cb.vy += COMET_LIFT_FORCE * 3.0 * COMET_DIRECT_HIT_MULT
-                                        break  # One comet, one victim
+                                        break
 
                     if hit_beetle:
                         pass  # Already handled above
@@ -39316,9 +33722,6 @@ try:
                         else:
                             impact[3] = True
                             _cd_b0 = int(simulation.num_debris[None])   # TEMP comet diag
-                            if not _burst_shown('comet'):
-                                spawn_comet_impact(float(cx), float(RENDER_Y_OFFSET + 0.5 + _spawn_ground(cx, cz)), float(cz), COMET_VISUAL_SCALE)
-                                spawn_comet_smoke(float(cx), float(RENDER_Y_OFFSET + 0.5 + _spawn_ground(cx, cz)), float(cz), float(COMET_BLAST_RADIUS))
                             _comet_diag_event('floor', cx, cz, _cd_b0, int(simulation.num_debris[None]))
                             # Mine-style blast (2026-12-20): same forces + snappy wave as a
                             # landmine, radius = the comet explosion's VISUAL reach (~15)
@@ -40253,7 +34656,7 @@ try:
         for _mb_ball in balls + [bomb_ball]:  # MB1: per-ball floor collision (+ bomb)
             if not _mb_ball.active:
                 continue
-            if _on_ball_bowl() and (_new_ball or not getattr(_mb_ball, 'is_bomb', False)):
+            if _on_ball_bowl():
                 _bw_hit = _ball_on_bowl(_mb_ball, physics_params)
                 _bw_min = math.sqrt(4.0 * _ball_gravity(_mb_ball, physics_params))   # a 2-voxel drop
                 if _bw_hit >= _bw_min:   # same dust + squash as on the flat floor
@@ -40261,10 +34664,6 @@ try:
                         spawn_ball_bounce_dust(_mb_ball.x, RENDER_Y_OFFSET + _bowl_ground(_mb_ball.x, _mb_ball.z)[0], _mb_ball.z,
                                                _bw_hit, _mb_ball.radius, _bw_min)
                         g['ball_dust_cooldown'] = 0.1
-                    if not _new_ball:        # (the new one does its own, see _ball_squash)
-                        _mb_ball.squash_amount = min(0.44, 0.05 + (_bw_hit - _bw_min) / 35.0 * 0.39)
-                        _mb_ball.squash_horiz = False
-                        _mb_ball.squash_timer = BALL_SQUASH_DURATION
                 continue
             # Check if ball is in goal pit area (no floor there) — with rounded corners
             goal_pit_half_width = 12
@@ -40517,8 +34916,8 @@ try:
                                     _mb_ball.vy = impact_speed * physics_params.get("LIP_GUARD_BOUNCE", 0.2) * _micro
                             else:
                                 _grip = physics_params.get("BALL_BOUNCE_GRIP", 0.899)
-                                if _new_ball:    # only a real bounce scrubs speed: a rolling ball lost 11% every step here
-                                    _grip = 1.0 - (1.0 - _grip) * _micro
+                                # only a real bounce scrubs speed: a rolling ball lost 11% every step here
+                                _grip = 1.0 - (1.0 - _grip) * _micro
                                 _bfd = math.sqrt(_mb_ball.x ** 2 + _mb_ball.z ** 2)
                                 _slope_mix = physics_params.get("BOWL_BOUNCE_NORMAL", 1.0)
                                 _on_ice_ring = (_bfd > ARENA_RADIUS and _bfd > 0.01
@@ -40577,37 +34976,13 @@ try:
                                         # moving along/off the slope already —
                                         # no reflection, just settle handling
                                         _mb_ball.vy = abs(_mb_ball.vy) * physics_params.get("BALL_ICE_BOUNCE", 0.4) * _micro_ring
-                                elif _new_ball:
-                                    _ball_on_ground(_mb_ball, 0.0, 1.0, 0.0, physics_params)
                                 else:
-                                    _bounce_rest = physics_params["BALL_GROUND_BOUNCE"]
-                                    _grip_eff = _grip
-                                    if getattr(_mb_ball, 'is_bomb', False):
-                                        # DEAD-BLOW landing: the bomb is iron —
-                                        # quarter restitution (lands with a THUD
-                                        # off the mortar arc instead of
-                                        # trampolining off the board) + extra
-                                        # horizontal scrub on impact. Game
-                                        # balls take the branch above, untouched
-                                        _bounce_rest *= 0.25
-                                        _grip_eff = _grip * 0.75
-                                    _mb_ball.vy = -_mb_ball.vy * _bounce_rest * _micro
-                                    # Bounce grip: contact friction scrubs some
-                                    # horizontal speed on every bounce (real balls
-                                    # lose tangential energy at each hop)
-                                    _mb_ball.vx *= _grip_eff
-                                    _mb_ball.vz *= _grip_eff
+                                    _ball_on_ground(_mb_ball, 0.0, 1.0, 0.0, physics_params)
                                 # Squash & stretch: same 2-voxel gate as the
                                 # dust (computed above), SUBTLE at the gate and
                                 # ramping hard with fall height
-                                if _new_ball:
-                                    if getattr(_mb_ball, 'floor_hit_step', -1) != physics_frame:   # (ice ring, goal edge; the floor did its own)
-                                        _ball_squash(_mb_ball, (0.0, 1.0, 0.0), impact_speed)
-                                elif impact_speed >= _sq_min_impact:
-                                    _sq_over = (impact_speed - _sq_min_impact) / 35.0  # 0 at gate -> ~1 at huge slams
-                                    _mb_ball.squash_amount = min(0.44, 0.05 + _sq_over * 0.39)
-                                    _mb_ball.squash_horiz = False
-                                    _mb_ball.squash_timer = BALL_SQUASH_DURATION
+                                if getattr(_mb_ball, 'floor_hit_step', -1) != physics_frame:   # (ice ring, goal edge; the floor did its own)
+                                    _ball_squash(_mb_ball, (0.0, 1.0, 0.0), impact_speed)
                                 # If bounce is very small, stop bouncing and settle.
                                 # Threshold SCALES WITH GRAVITY (2026-07-17): at
                                 # rest the ball gains g*dt downward each step and
@@ -40774,10 +35149,8 @@ try:
         # Beetle collision (voxel-perfect) - only if both beetles are active, not falling, and not hovering
         # Skip first 30 frames to let geometry fully initialize (prevents startup skipping)
         _glide_before = [None] * 4
-        if _new_hits:
-            for _hb in beetles[:active_player_count]:   # turn lock: set again by this step's hits. No ghost push here
-                _hb.in_horn_collision = False
-                _hb.predictive_push_x = _hb.predictive_push_z = 0.0
+        for _hb in beetles[:active_player_count]:   # turn lock: set again by this step's hits
+            _hb.in_horn_collision = False
         # Pairwise beetle-beetle collision (n*(n-1)/2 pairs; 1 pair for 2P)
         if physics_frame > 30:
             # Gather active pairs, then run ALL voxel-overlap checks in ONE
@@ -40793,15 +35166,9 @@ try:
                         # Distance cull: beyond PAIR_REACH no contact is possible
                         # (two max-length horns tip-to-tip, perf_plan.md #9). The
                         # kernel's own too_far=76 stays as the in-kernel guard.
-                        # Predictive push decay is the only far-range side
-                        # effect of beetle_collision(), replicated here.
                         _pair_dx = beetles[i].x - beetles[j].x
                         _pair_dz = beetles[i].z - beetles[j].z
                         if _pair_dx * _pair_dx + _pair_dz * _pair_dz > PAIR_REACH ** 2:
-                            beetles[i].predictive_push_x *= 0.8
-                            beetles[i].predictive_push_z *= 0.8
-                            beetles[j].predictive_push_x *= 0.8
-                            beetles[j].predictive_push_z *= 0.8
                             collision_stats['pairs_culled'] += 1
                             continue
                         _active_pairs.append((i, j))
@@ -40835,10 +35202,7 @@ try:
                 # legacy path paid a launch + full sync per colliding pair
                 _cluster_np = None
                 _surface_np = None
-                _surface_on = ((physics_params.get("HIT_DIRECTION", 0.5) > 0.0
-                                or physics_params.get("HORN_PUSH_OVERLAP", 1.0) > 0.0
-                                or _new_hits)
-                               and _beetle_bounds_cache is not None)
+                _surface_on = _beetle_bounds_cache is not None
                 if CLUSTER_BATCH or _surface_on:
                     if any(_pair_results[_pi] for _pi in range(len(_active_pairs))):
                         _pack_np = np.zeros((len(_active_pairs), CONTACT_COLS), dtype=np.float32)
@@ -40880,20 +35244,10 @@ try:
                                            _ab.angular_velocity, _ab.pitch, _ab.roll,
                                            _ab.pitch_velocity, _ab.roll_velocity))
                         _snap = _snaps
-                    if _new_hits:
-                        _hit_now = bool(_pair_results[_pi])
-                        beetle_hit(beetles[_bi], beetles[_bj], physics_params,
-                                   _cluster_np[_pi] if _cluster_np is not None and _hit_now else None,
-                                   _surface_np[_pi] if _surface_np is not None and _hit_now else None)
-                    else:
-                        beetle_collision(beetles[_bi], beetles[_bj], physics_params,
-                                         precomputed_collision=int(_pair_results[_pi]),
-                                         precomputed_pack=(_cluster_np[_pi]
-                                                           if _cluster_np is not None and _pair_results[_pi]
-                                                           else None),
-                                         surface=(_surface_np[_pi]
-                                                  if _surface_np is not None and _pair_results[_pi]
-                                                  else None))
+                    _hit_now = bool(_pair_results[_pi])
+                    beetle_hit(beetles[_bi], beetles[_bj], physics_params,
+                               _cluster_np[_pi] if _cluster_np is not None and _hit_now else None,
+                               _surface_np[_pi] if _surface_np is not None and _hit_now else None)
                     if _snap is not None:
                         _other = beetles[_bj] if (_anc_i and not _anc_j) else (
                             beetles[_bi] if (_anc_j and not _anc_i) else None)
@@ -41944,7 +36298,6 @@ try:
                 _mb_ball.net_vis_offset[_k] *= NET_VIS_DECAY
                 if abs(_mb_ball.net_vis_offset[_k]) < 0.001:
                     _mb_ball.net_vis_offset[_k] = 0.0
-        _new_drawn = _new_ball_on()
         ball_render_rotation = lerp_angle(_mb_ball.prev_rotation, _mb_ball.rotation, alpha)
         ball_render_pitch = lerp_angle(_mb_ball.prev_pitch, _mb_ball.pitch, alpha)
         ball_render_roll = lerp_angle(_mb_ball.prev_roll, _mb_ball.roll, alpha)
@@ -41952,34 +36305,11 @@ try:
         # Bounce squash & stretch — animated at render rate in float extract
         # space (sub-voxel smooth; the grid stays a sphere). Curve: squashed
         # at impact -> brief vertical overshoot -> ease back to round
-        if _new_drawn:
-            _sq_now = _squash_move(_mb_ball, frame_dt)
-            if _sq_now is None:
-                renderer.set_owner_squash(_mb_ball.owner_slot, 1.0, 1.0)
-            else:
-                renderer.set_owner_squash(_mb_ball.owner_slot, *_sq_now, _mb_ball.squish[2], _squash_place(_mb_ball, *_sq_now))
-        elif _mb_ball.squash_timer > 0.0:
-            _mb_ball.squash_timer = max(0.0, _mb_ball.squash_timer - frame_dt)
-            _sq_t = 1.0 - _mb_ball.squash_timer / BALL_SQUASH_DURATION
-            _sq_a = _mb_ball.squash_amount * physics_params.get("BALL_SQUASH", 0.71)
-            if _sq_t < 0.4:
-                _sq_k = _sq_t / 0.4
-                _sq_k = _sq_k * _sq_k * (3.0 - 2.0 * _sq_k)
-                _sq_y = (1.0 - _sq_a) + _sq_k * (_sq_a * 1.35)  # squash -> overshoot
-            else:
-                _sq_k = (_sq_t - 0.4) / 0.6
-                _sq_k = _sq_k * _sq_k * (3.0 - 2.0 * _sq_k)
-                _sq_y = (1.0 + _sq_a * 0.35) * (1.0 - _sq_k) + _sq_k  # -> round
-            _sq_xz = 1.0 / math.sqrt(max(_sq_y, 0.4))  # volume-preserving bulge
-            if _mb_ball.squash_horiz:
-                # Side hit: about the ball's middle (no floor to press against)
-                renderer.set_owner_squash(_mb_ball.owner_slot, _sq_y, _sq_xz,
-                                          (math.cos(_mb_ball.squash_yaw), 0.0, math.sin(_mb_ball.squash_yaw)))
-            else:
-                renderer.set_owner_squash(_mb_ball.owner_slot, _sq_y, _sq_xz, (0.0, 1.0, 0.0),
-                                          (0.0, -_mb_ball.radius * (1.0 - _sq_y), 0.0))
-        else:
+        _sq_now = _squash_move(_mb_ball, frame_dt)
+        if _sq_now is None:
             renderer.set_owner_squash(_mb_ball.owner_slot, 1.0, 1.0)
+        else:
+            renderer.set_owner_squash(_mb_ball.owner_slot, *_sq_now, _mb_ball.squish[2], _squash_place(_mb_ball, *_sq_now))
 
         # Only render ball if it hasn't exploded - OPTIMIZED (clear+render in one call)
         # CPU OPTIMIZATION: Skip re-render if ball hasn't moved significantly
@@ -41997,7 +36327,7 @@ try:
                             and _mb_ball.roll_velocity == 0.0)
             if _ball_parked and last_x is not None:
                 should_render_ball = False
-            elif _new_drawn and getattr(_mb_ball, 'turn_step', None) is not None:
+            elif getattr(_mb_ball, 'turn_step', None) is not None:
                 pass                         # turning about the stripe's own axis: those angles stay the same
             elif last_x is not None:
                 dx = ball_render_x - last_x
@@ -42015,7 +36345,7 @@ try:
 
             if should_render_ball:
                 clear_and_render_ball_fast(_mb_ball, ball_render_x, ball_render_y, ball_render_z, ball_render_rotation, ball_render_pitch, ball_render_roll,
-                                           _ball_pose(_mb_ball, alpha) if _new_drawn else None)
+                                           _ball_pose(_mb_ball, alpha))
                 _mb_ball.last_render = (ball_render_x, ball_render_y, ball_render_z, ball_render_rotation, ball_render_pitch, ball_render_roll)
 
             # Add shadow under ball when airborne (ball center must be high enough that bottom clears ground)
@@ -45220,33 +39550,24 @@ try:
                 new_friction = window.GUI.slider_float("Rolling Friction", physics_params["BALL_ROLLING_FRICTION"], 0.80, 0.99)
                 if new_friction != physics_params["BALL_ROLLING_FRICTION"]:
                     physics_params["BALL_ROLLING_FRICTION"] = new_friction
-                physics_params["BALL_GROUND_BOUNCE"] = window.GUI.slider_float("Ground Bounce", physics_params["BALL_GROUND_BOUNCE"], 0.0, 0.95)
                 physics_params["BALL_GRAVITY_MULTIPLIER"] = window.GUI.slider_float("Gravity Multiplier", physics_params["BALL_GRAVITY_MULTIPLIER"], 1.0, 5.0)
                 # Horizontal slow-down: per-tick air drag + per-bounce grip scrub
                 physics_params["BALL_AIR_DRAG"] = window.GUI.slider_float("Air Drag", physics_params.get("BALL_AIR_DRAG", 0.99), 0.97, 1.0)
                 physics_params["BALL_BOUNCE_GRIP"] = window.GUI.slider_float("Bounce Grip", physics_params.get("BALL_BOUNCE_GRIP", 0.899), 0.5, 1.0)
                 # Bounce squash-stretch intensity (0 = off, 1 = default, 2 = cartoony)
                 # Bounciness of beetle backs/horns (0 = roll off like before)
-                physics_params["BALL_BEETLE_BOUNCE"] = window.GUI.slider_float("Beetle Bounce", physics_params.get("BALL_BEETLE_BOUNCE", 0.45), 0.0, 0.8)
-                physics_params["SWEEP_BULLDOZE"] = window.GUI.slider_float("Sweep Bulldoze", physics_params.get("SWEEP_BULLDOZE", 1.0), 0.0, 2.0)
                 # Lift credit while the bulldozer carries the ball (the
                 # carry keeps penetration ~0, which starved sweep-lifts)
-                physics_params["SWEEP_CARRY_LIFT"] = window.GUI.slider_float("Carry Lift", physics_params.get("SWEEP_CARRY_LIFT", 0.6), 0.0, 1.5)
                 # Below this closing speed the ball RIDES the horn/body
                 # (carry) instead of popping away; hits above it pop full.
                 # 0 = old always-pop
-                physics_params["BALL_CARRY_SPEED"] = window.GUI.slider_float("Ball Carry Speed", physics_params.get("BALL_CARRY_SPEED", 15.0), 0.0, 20.0)
-                physics_params["BOUNCE_BUDGET"] = window.GUI.slider_float("Bounce Budget", physics_params.get("BOUNCE_BUDGET", 1.0), 0.0, 1.0)
                 # Volley reflection on scoop flicks: fraction of a falling
                 # ball's speed bounced back upward (0 = flick strength only)
-                physics_params["SCOOP_REFLECT"] = window.GUI.slider_float("Scoop Reflect", physics_params.get("SCOOP_REFLECT", 0.5), 0.0, 1.0)
                 # Seconds a real horn flick keeps counting for the scoop
                 # (contact strobes; 0 = must be mid-swing that exact step)
                 physics_params["SCOOP_FLICK_WINDOW"] = window.GUI.slider_float("Flick Window", physics_params.get("SCOOP_FLICK_WINDOW", 0.05), 0.0, 0.5)
-                physics_params["LOW_HORN_LIFT_KEEP"] = window.GUI.slider_float("Low Horn Lift", physics_params.get("LOW_HORN_LIFT_KEEP", 1.0), 0.0, 1.0)
                 # Min fall (voxels) before the ball bounces off a beetle at
                 # all — below it contact settles (kills mini-bounce chatter)
-                physics_params["BALL_BOUNCE_MIN_DROP"] = window.GUI.slider_float("Bounce Min Drop", physics_params.get("BALL_BOUNCE_MIN_DROP", 2.0), 0.0, 8.0)
                 # Floor micro-bounce cut (2026-07-18): drops below N voxels
                 # don't bounce, ramping to full by ~4N (0 = old flat rest.)
                 physics_params["BALL_FLOOR_MIN_DROP"] = window.GUI.slider_float("Floor Min Drop", physics_params.get("BALL_FLOOR_MIN_DROP", 2.0), 0.0, 8.0)
@@ -45271,9 +39592,6 @@ try:
                 # Ice-ring bounce restitution (the slope converts fall speed
                 # into inward speed; deader than the concrete floor's)
                 physics_params["BALL_ICE_BOUNCE"] = window.GUI.slider_float("Ice Bounce", physics_params.get("BALL_ICE_BOUNCE", 0.4), 0.0, 0.8)
-                physics_params["BALL_BALL_BOUNCE"] = window.GUI.slider_float("Ball-Ball Bounce", physics_params["BALL_BALL_BOUNCE"], 0.0, 0.9)
-                physics_params["BALL_LOFT"] = window.GUI.slider_float("Ball Loft", physics_params["BALL_LOFT"], 1.0, 1.8)
-                physics_params["BALL_BALL_GRIP"] = window.GUI.slider_float("Ball-Ball Grip", physics_params["BALL_BALL_GRIP"], 0.0, 0.5)
                 # How far past the arena edge each entity travels free
                 # before the rim band bites (voxels)
                 physics_params["BOWL_BALL_GRACE"] = window.GUI.slider_float("Ball Rim Grace", physics_params.get("BOWL_BALL_GRACE", 8.0), 0.0, 12.0)
@@ -45320,27 +39638,14 @@ try:
             window.GUI.text("")
             window.GUI.text("=== PHYSICS TUNING ===")
             physics_params["GRAVITY"] = window.GUI.slider_float("Gravity", physics_params["GRAVITY"], 0.5, 200.0)
-            physics_params["TORQUE_MULTIPLIER"] = window.GUI.slider_float("Torque", physics_params["TORQUE_MULTIPLIER"], 0.0, 4.0)
-            physics_params["IMPULSE_MULTIPLIER"] = window.GUI.slider_float("Impulse", physics_params["IMPULSE_MULTIPLIER"], 0.0, 1.0)
-            physics_params["SEPARATION_FORCE"] = window.GUI.slider_float("Separation", physics_params["SEPARATION_FORCE"], 0.0, 1.0)
             physics_params["RESTITUTION"] = window.GUI.slider_float("Bounce", physics_params["RESTITUTION"], 0.0, 0.5)
             # Engagement resistance (0 / 1.0 = classic hard-block feel)
             physics_params["HORN_LOCK_TURN_FACTOR"] = window.GUI.slider_float("Horn Lock Turn", physics_params["HORN_LOCK_TURN_FACTOR"], 0.0, 1.0)
             physics_params["HORN_DAMPING_CAP"] = window.GUI.slider_float("Horn Damping Cap", physics_params["HORN_DAMPING_CAP"], 0.5, 1.0)
             # Vertical share of horn-vs-horn separation (0 = old horizontal-only)
             physics_params["SVS_VERTICAL_SCALE"] = window.GUI.slider_float("Horn Sep Vertical", physics_params.get("SVS_VERTICAL_SCALE", 1.0), 0.0, 1.0)
-            physics_params["YAW_GRIND_PUSH"] = window.GUI.slider_float("Yaw Grind Push", physics_params["YAW_GRIND_PUSH"], 0.0, 250.0)
-            physics_params["YAW_GRIND_LIFT"] = window.GUI.slider_float("Yaw Grind Lift", physics_params["YAW_GRIND_LIFT"], 0.0, 200.0)
             # Smoothness caps (plans/smoothness_plan.md S1; max = old uncapped feel)
-            physics_params["SVS_LIFT_CAP"] = window.GUI.slider_float("Horn Sep Lift Cap", physics_params["SVS_LIFT_CAP"], 0.0, 25.0)
-            physics_params["SHAFT_PEN_LIFT_CAP"] = window.GUI.slider_float("Shaft Pen Lift Cap", physics_params["SHAFT_PEN_LIFT_CAP"], 0.0, 4.0)
-            physics_params["SHAFT_PENETRATION_LIFT"] = window.GUI.slider_float("Shaft Scoop Lift", physics_params["SHAFT_PENETRATION_LIFT"], 0.0, 1.0)
-            physics_params["BODY_IMPULSE_Y_CAP"] = window.GUI.slider_float("Body Impulse Y Cap", physics_params["BODY_IMPULSE_Y_CAP"], 0.0, 20.0)
-            physics_params["CROSSING_RANGE"] = window.GUI.slider_float("Cross Fix Range", physics_params["CROSSING_RANGE"], 0.0, 8.0)
-            physics_params["BODY_SEP_RATE"] = window.GUI.slider_float("Body Sep Push", physics_params["BODY_SEP_RATE"], 0.0, 1.0)
-            physics_params["BODY_SEP_DEADZONE"] = window.GUI.slider_float("Body Sep Deadzone", physics_params["BODY_SEP_DEADZONE"], 0.0, 3.0)
             physics_params["LEG_CONTACT_FORCE"] = window.GUI.slider_float("Leg Contact Force", physics_params["LEG_CONTACT_FORCE"], 0.0, 1.0)
-            physics_params["LEG_CAGE_PUSH"] = window.GUI.slider_float("Leg Cage Push", physics_params["LEG_CAGE_PUSH"], 0.0, 0.5)
             physics_params["EXACT_CONTACT"] = window.GUI.slider_float("Exact Contact (0 old, 1 on)", physics_params.get("EXACT_CONTACT", 1.0), 0.0, 1.0)
             physics_params["FORWARD_SPEED"] = window.GUI.slider_float("Forward Speed", physics_params["FORWARD_SPEED"], 1.0, 15.0)
             physics_params["BACKWARD_SPEED"] = window.GUI.slider_float("Backward Speed", physics_params["BACKWARD_SPEED"], 1.0, 15.0)
@@ -45358,9 +39663,7 @@ try:
             physics_params["TILT_DRIVE_START"] = window.GUI.slider_float("Tilt Drive Start", physics_params["TILT_DRIVE_START"], 0.0, 1.0)
             physics_params["TILT_DRIVE_FLOOR"] = window.GUI.slider_float("Tilt Drive Floor", physics_params["TILT_DRIVE_FLOOR"], 0.0, 1.0)
             physics_params["NERF_SPEED_CUT"] = window.GUI.slider_float("Nerf Speed Cut", physics_params["NERF_SPEED_CUT"], 0.0, 0.5)
-            physics_params["LIFT_NORMAL_BIAS"] = window.GUI.slider_float("Lift Normal Bias", physics_params["LIFT_NORMAL_BIAS"], 0.0, 2.5)
             physics_params["KNOCKBACK_CAP"] = window.GUI.slider_float("Knockback Cap", physics_params["KNOCKBACK_CAP"], 5.0, 20.0)
-            physics_params["LIFT_RECOIL"] = window.GUI.slider_float("Lift Recoil", physics_params["LIFT_RECOIL"], 0.0, 1.0)
             # (Stance/Charge Brace + Push sliders live in the BEETLE
             # TUNING window's COMBAT FEEL section — moved 2026-07-19, the
             # user kept losing them in this buried advanced section)
@@ -45388,7 +39691,6 @@ try:
             physics_params["GROUND_TILT_SPEED"] = window.GUI.slider_float("Ground Tilt Speed", physics_params["GROUND_TILT_SPEED"], 2.0, 20.0)
             physics_params["VISUAL_TILT_STEP"] = window.GUI.slider_float("Tilt Vis Step", physics_params["VISUAL_TILT_STEP"], 0.0, 30.0)
             physics_params["GROUND_TILT_ANGLE"] = window.GUI.slider_float("Ground Tilt Max", physics_params["GROUND_TILT_ANGLE"], 30.0, 300.0)
-            physics_params["TUMBLE_MULTIPLIER"] = window.GUI.slider_float("Tumble Multiplier", physics_params["TUMBLE_MULTIPLIER"], 1.0, 8.0)
             physics_params["RESTORING_STRENGTH"] = window.GUI.slider_float("Restoring (Settled)", physics_params["RESTORING_STRENGTH"], 5.0, 50.0)
             physics_params["WEAK_RESTORING"] = window.GUI.slider_float("Restoring (Bouncing)", physics_params["WEAK_RESTORING"], 5.0, 50.0)
 
@@ -45591,8 +39893,7 @@ try:
         rebuild_horn_limit_tables()  # Apply range edits to the physics lookup tables
 
         window.GUI.text("")
-        window.GUI.text("--- BALL (live; new system not online) ---")
-        physics_params["BALL_SYSTEM"] = window.GUI.slider_int("BALL SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("BALL_SYSTEM", 0)), 0, 1)
+        window.GUI.text("--- BALL (live) ---")
         if beetle_ball.active:
             _resize_ball(float(window.GUI.slider_int("Ball: Radius", int(beetle_ball.radius), 3, 10)))
         physics_params["BALL_WEIGHT"] = window.GUI.slider_float("Ball: Weight (rhino = 1)", physics_params.get("BALL_WEIGHT", 0.3), 0.05, 2.0)
@@ -45600,8 +39901,7 @@ try:
         physics_params["BALL_HIT_LIFT"] = window.GUI.slider_float("Ball: Lift (1 real)", physics_params.get("BALL_HIT_LIFT", 1.0), 0.0, 5.0)
         physics_params["BALL_SQUASH"] = window.GUI.slider_float("Ball: Squish (looks only)", physics_params.get("BALL_SQUASH", 0.71), 0.0, 2.0)
         physics_params["BALL_ROLL_DRAG"] = window.GUI.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.19), 0.0, 0.3)
-        window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
-        physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
+        window.GUI.text("--- HITS (beetle vs beetle, live) ---")
         physics_params["SPAWN_ANIM"] = window.GUI.slider_int("Spawn Animation (0 off, for testing)", int(physics_params.get("SPAWN_ANIM", 1)), 0, 1)
         physics_params["CHARGE_RUN"] = window.GUI.slider_float("New: Charge From Running (0 old)", physics_params.get("CHARGE_RUN", 1.0), 0.0, 1.0)
         physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)
@@ -45610,89 +39910,31 @@ try:
         physics_params["NEW_TURN_SLIP"] = window.GUI.slider_float("New: Turn Slip (0.65 = none)", physics_params.get("NEW_TURN_SLIP", 0.99), 0.65, 0.99)
         physics_params["NEW_HIT_TIP"] = window.GUI.slider_float("New: Tip (1 real)", physics_params.get("NEW_HIT_TIP", 1.0), 0.0, 3.0)
         physics_params["NECK_GIVE"] = window.GUI.slider_float("New: Neck Gives, giraffe (0 stiff)", physics_params.get("NECK_GIVE", 1.0), 0.0, 3.0)
-        window.GUI.text("(most sliders below only change the OLD hits)")
         window.GUI.text("--- COMBAT FEEL (global, live) ---")
         # Weight-moment stance bracing (0 = OFF, user call "better without")
         physics_params["STANCE_BRACE"] = window.GUI.slider_float("Stance Brace", physics_params.get("STANCE_BRACE", 0.0), 0.0, 15.0)
         physics_params["STANCE_BRACE_CHARGE"] = window.GUI.slider_float("Charge Brace", physics_params.get("STANCE_BRACE_CHARGE", 0.0), 0.0, 30.0)
-        # Below this closing speed body contact bulldozes smoothly instead
-        # of stick-slip bouncing (0 = old always-impulse)
-        physics_params["PUSH_SMOOTH_SPEED"] = window.GUI.slider_float("Push Smooth Speed", physics_params.get("PUSH_SMOOTH_SPEED", 3.7), 0.0, 20.0)
-        # How fast matched pushing locks speeds (1 = instant/firmest)
-        physics_params["PUSH_MATCH_RATE"] = window.GUI.slider_float("Push Match Rate", physics_params.get("PUSH_MATCH_RATE", 0.35), 0.05, 1.0)
-        # Anti-juggle brake: how fast lift force fades with height
-        # (0.35 = old feel, 0 = OFF — lifts full-strength at any height)
-        physics_params["HEIGHT_TAX"] = window.GUI.slider_float("Height Tax", physics_params.get("HEIGHT_TAX", 0.0), 0.0, 1.0)
-        # Per-tick lift ceiling — brief aerial contacts live or die by
-        # this (12 = old hardcoded anti-carry clamp)
-        physics_params["LIFT_CAP"] = window.GUI.slider_float("Lift Cap", physics_params.get("LIFT_CAP", 12.0), 4.0, 40.0)
-        # Vertical impulse cap per horn hit on an AIRBORNE beetle — the
-        # direct mid-air pop channel (moved here from advanced settings)
-        physics_params["AIR_NUDGE_CAP"] = window.GUI.slider_float("Air Nudge Cap", physics_params["AIR_NUDGE_CAP"], 0.0, 12.0)
-        # Lever feed: contact farther out on a long horn moves faster
-        # and lifts harder (helps hercules/atlas). 0 = old lever-blind
-        physics_params["LIFT_LEVER"] = window.GUI.slider_float("Lift Lever", physics_params.get("LIFT_LEVER", 0.5), 0.0, 1.0)
-        # Two-sided weight: attacker weight multiplies victim's received
-        # (mass ratio). 1 = heavy mirrors fight normal + heavies launch
-        # lights; 0 = old one-sided resist-only weight
-        physics_params["WEIGHT_PUNCH"] = window.GUI.slider_float("Weight Punch", physics_params.get("WEIGHT_PUNCH", 1.0), 0.0, 1.0)
         # F/m: drive force divides by weight^this. 1 = heavies wind up
         # slow + can't chase (weight-OP guard); 0 = old uncoupled accel
         physics_params["ACCEL_MASS_LINK"] = window.GUI.slider_float("Accel Mass Link", physics_params.get("ACCEL_MASS_LINK", 1.0), 0.0, 1.0)
-        # Aerial-only: below this relative vertical speed, two AIRBORNE
-        # beetles drift together instead of trading strobing vertical
-        # jolts. Launches punch through it. 0 = off (old raw pulses)
-        physics_params["AIR_MATCH_SPEED"] = window.GUI.slider_float("Air Match Speed", physics_params.get("AIR_MATCH_SPEED", 16.0), 0.0, 20.0)
         # Which way hits tip a beetle: 1 = away from the hit, 0 = old
         # (depended on which way it faced). Same strength
-        physics_params["TILT_DIRECTION"] = window.GUI.slider_float("Tilt Direction (0 old, 1 true)", physics_params.get("TILT_DIRECTION", 1.0), 0.0, 1.0)
-        # Which way a hit pushes: 1 = off the surface that was struck, 0 = old
-        # (from one beetle's center to the other's)
-        physics_params["HIT_DIRECTION"] = window.GUI.slider_float("Hit Direction (0 old, 1 surface)", physics_params.get("HIT_DIRECTION", 0.5), 0.0, 1.0)
-        # Touching horns move apart by: 1 = what really overlaps, 0 = old fixed push
-        physics_params["HORN_PUSH_OVERLAP"] = window.GUI.slider_float("Horn Push Apart (0 old, 1 overlap)", physics_params.get("HORN_PUSH_OVERLAP", 1.0), 0.0, 1.0)
         # Picture only: glide small jumps from hits over a few frames, 0 = off
         physics_params["HIT_GLIDE"] = window.GUI.slider_float("Smooth Hit Visuals (0 off)", physics_params.get("HIT_GLIDE", 0.6), 0.0, 0.85)
-        # How hard a hit throws the beetle that gets hit: 1 = old
-        physics_params["HIT_POWER"] = window.GUI.slider_float("Hit Power (1 old)", physics_params.get("HIT_POWER", 2.2), 0.5, 3.0)
-        # Real hits throw up as well as back, more with the horn under: 0 = old
-        physics_params["HIT_POP"] = window.GUI.slider_float("Hit Pop (0 old)", physics_params.get("HIT_POP", 0.9), 0.0, 2.0)
         physics_params["HIT_POP_LIMIT"] = window.GUI.slider_float("Hit Pop Limit (20 old)", physics_params.get("HIT_POP_LIMIT", 45.0), 20.0, 60.0)
-        physics_params["HIT_TILT"] = window.GUI.slider_float("Hit Tilt (0 old, 1 real)", physics_params.get("HIT_TILT", 0.5), 0.0, 2.0)
-        physics_params["HORN_PUSH"] = window.GUI.slider_float("Horn Push (0 old)", physics_params.get("HORN_PUSH", 0.5), 0.0, 1.0)
         physics_params["WEAPON_SPLASH"] = window.GUI.slider_float("Weapon Splash (0 off)", physics_params.get("WEAPON_SPLASH", 0.25), 0.0, 1.0)
         physics_params["VENOM_TIP"] = window.GUI.slider_float("Venom / Spray Tip (0 old, 1 normal)", physics_params.get("VENOM_TIP", 1.0), 0.0, 2.0)
         physics_params["HAZARD_TIP"] = window.GUI.slider_float("Bomb / Hazard Tip (0 old, 1 normal)", physics_params.get("HAZARD_TIP", 1.0), 0.0, 2.0)
-        physics_params["CHARGE_GUARD"] = window.GUI.slider_float("Charge Guard (0 old)", physics_params.get("CHARGE_GUARD", 0.5), 0.0, 1.0)
         # Push power left when knocked off the ground: 0 = none, 1 = old
         physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
         physics_params["KNOCK_SLIDE"] = window.GUI.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.99), 0.88, 0.99)
-        # Spin from off-center hits: 1 = like a real solid, higher = more spin,
-        # 20 = old
-        physics_params["HIT_SPIN"] = window.GUI.slider_float("Hit Spin (1 real, 20 old)", physics_params.get("HIT_SPIN", 2.0), 1.0, 20.0)
-        # Shove for horns that passed through each other between two steps: 1 = only
-        # when the real horns met, 0 = old (also fired on near misses)
-        physics_params["CROSSING_CONFIRM"] = window.GUI.slider_float("Real Horn Crossings Only (0 old, 1 on)", physics_params.get("CROSSING_CONFIRM", 1.0), 0.0, 1.0)
-        # Helper pushes (horn shaft, legs, body, predicted tips) only while the
-        # beetles really touch: 1 = yes, 0 = old (ghost pushes)
-        physics_params["PUSH_ONLY_ON_TOUCH"] = window.GUI.slider_float("Push Only On Touch (0 old, 1 on)", physics_params.get("PUSH_ONLY_ON_TOUCH", 1.0), 0.0, 1.0)
         # Horn math follows the drawn horn when a beetle is tilted: 1 = yes,
         # 0 = old (invisible level horn). Beetle-vs-beetle only
         physics_params["HORN_FOLLOWS_TILT"] = window.GUI.slider_float("Horn Follows Tilt (0 old, 1 on)", physics_params.get("HORN_FOLLOWS_TILT", 1.0), 0.0, 1.0)
-        # Below this closing speed, body-contact tilt scales down with
-        # speed (leans stop rocking); slams tumble full. 0 = off (old)
-        physics_params["TILT_SMOOTH_SPEED"] = window.GUI.slider_float("Tilt Smooth Speed", physics_params.get("TILT_SMOOTH_SPEED", 4.0), 0.0, 20.0)
-        # Airborne-only: below this closing speed, hits barely spin you
-        # mid-air; real hits turn you full. Grounded unchanged. 0 = off
-        physics_params["AIR_TURN_SMOOTH"] = window.GUI.slider_float("Air Turn Smooth", physics_params.get("AIR_TURN_SMOOTH", 6.0), 0.0, 20.0)
         # Air/ground switch band: stops hover-height flicker of friction/
         # nudge/traction. 0 = old knife-edge at exactly Air Grace Lift
         physics_params["AIR_HYST"] = window.GUI.slider_float("Air Hysteresis", physics_params.get("AIR_HYST", 0.2), 0.0, 0.5)
-        # Tip-vs-shaft force blend settle time (0 = old instant 2.5x flip)
-        physics_params["TIP_SMOOTH"] = window.GUI.slider_float("Tip Smooth", physics_params.get("TIP_SMOOTH", 0.8), 0.0, 0.95)
-        # Tip-vs-shaft bonus scale: 0 = no tip bonus (experiment), 1 = old 2.5x
-        physics_params["TIP_BONUS"] = window.GUI.slider_float("Tip Bonus", physics_params.get("TIP_BONUS", 0.0), 0.0, 1.0)
 
         window.GUI.end()
 

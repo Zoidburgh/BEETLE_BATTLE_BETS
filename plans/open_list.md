@@ -6,7 +6,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
    giraffe neck pinching the ball (seen only in the simulator), horn rear-up on steep slopes. (Details in 1, 2, 4.)
 2. **Skipped checks** (section 3): simulator first, user plays only where feel matters. Bomb onto the new ball physics (B6).
 3. **User's tuning pass** (section 5), mostly 1v1 so low fps doesn't blur the feel. Claude gives a short list of the few sliders that matter.
-4. **Remove the old hit rules** once the user is sure.
+4. ~~Remove the old hit rules~~ DONE 2026-12-31 (beetles, ball, hazards). The old edge code is still there, see the edge part below.
 5. **Optimize**, old vs new must give the same hits. Start: beetle-on-beetle hits (`bc_response`: 3.1 ms average, 6-15 ms in most of the slowest frames),
    then drawing, then the slow full rebuild. Baseline: perf_20261226_213524_4p (BALL BOWL, 4 rhinos, 3 balls): 45 fps, ~24.5 ms a frame,
    physics 7.5, scene 7.1, present 3.0, beetles 2.5, gui 1.8. 60 fps = save ~8 ms. If fps gets in the way of tuning, do the hit speedup before 3.
@@ -142,7 +142,10 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] Undo the temporary defaults: BEETLE TUNING window open on load; SPAWN_ANIM 0 (no spawn animation while testing, user 2026-12-30) back to 1. HIT SYSTEM default on: decide with the online switch.
 - [ ] New hits ONLINE: today they turn off when a real human is connected (bots are fine). Needs syncing + a protocol bump + a test with 2 PCs.
 - [ ] BALL BOWL online: needs both sides on protocol 19, never tested.
-- [ ] Remove the old hit rules and their sliders once the user is sure (beetles AND ball, then `beetle_collision` can go).
+- [x] Old hit, ball and hazard rules removed 2026-12-31: `beetle_collision`, 67 settings with their sliders, 11 kernels, 45 931 -> 40 174 lines. Last version with them: git tag `before_old_rules_removed`. Checked: same program as before with the switches on (compared by script), 72 bot fights + 711 ball touches the same to the last digit, real game 45 s with 4 bots, ball, bomb, mines, hazards.
+- [ ] ONLINE with a real person now runs the new physics too (it was off there), NEVER TESTED: play one match. Both need this version (PROTOCOL_VERSION 21) and the same `game_tuning.json` / `beetle_tuning.json`, the numbers are not sent.
+- [ ] With the next change that rebuilds everything anyway: 7 unused fields can go (`beetle1_occupied_x/z/count`, `beetle2_occupied_x/z/count`, `collision_spatial_hash`).
+- [ ] Frozen game copies of older training runs (`ml_runs/m2_rhino`, `m3_rhino`) no longer load in today's `ml/world.py`; retraining makes a new copy.
 - [ ] Remove the temporary clip trace (CLIP_TRACE) once terrain is confirmed done.
 - [ ] Old BALL arena: keep it next to BALL BOWL, or drop it? User decides.
 
