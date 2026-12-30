@@ -10422,6 +10422,7 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
                     b.vx += k * jx
                     b.vz += k * jz
                     b.vy += k * jy * up * lifts
+                    b._vy_left = getattr(b, '_vy_left', 0.0) + k * jy * up * lifts      # (the ground too, through the horn: not thrown)
                     b.angular_velocity += k * jt / k_turn
                     nv_p += kn * wp * jp
                     nv_r += kn * wr * jr
@@ -24984,6 +24985,11 @@ def _update_feet_off(b, exact_gap):
         b.feet_off = False
     elif b.feet_lift > 0.1 and b.vy > 0.5 and _vy_on_ground(b) > 0.5:
         b.feet_off = True
+    # THROWN: did anything but the ground send it UP since its feet last stood? Only the ground (_vy_left = its speed after the last
+    # floor step) and gravity are the beetle's own running; all it has above that came from a hit, a lift, a hazard
+    if b.feet_lift <= 0.05:
+        b.thrown_vy = 0.0
+    b.thrown_vy = getattr(b, 'thrown_vy', 0.0) + max(0.0, b.vy - max(0.0, getattr(b, '_vy_left', 0.0) - physics_params["GRAVITY"] * PHYSICS_TIMESTEP))
 
 
 def _ground_rise(b):
@@ -25471,8 +25477,8 @@ def _slope_momentum_step(b, forward, on_board, dt):
        steepness along the run (sine). The speed limit used to swallow all of gravity (same
        speed at the bottom with any Slope Gravity). It builds in ~0.2 s and fades over ~half a second,
        so speed from a hill carries onto the flat and part way up the next one.
-    2. A gap that opens by itself (ground falling away) no longer wipes the charge, it only
-       pauses. Being thrown by a hit still wipes it.
+    2. A gap the ground made (it falls away, or a steep ledge bounces the beetle up) only pauses
+       the charge. Being thrown up by anything else wipes it (thrown_vy, see _update_feet_off).
     Returns (keep the charge in this gap, drive multiplier)."""
     k = physics_params.get("SLOPE_MOMENTUM", 1.0)
     if k <= 0.0 or not TERRAIN_ON or b.horn_type == "ball":
@@ -25488,7 +25494,7 @@ def _slope_momentum_step(b, forward, on_board, dt):
         m += (want - m) * min(1.0, (5.0 if abs(want) > 0.05 else 2.0) * dt)
     b.slope_mom = m
     b.slope_gap = (not on_board and not getattr(b, 'no_floor_below', False)
-                   and not getattr(b, 'feet_off', False) and getattr(b, 'knockback_timer', 0.0) <= 0.0)
+                   and getattr(b, 'thrown_vy', 0.0) <= 0.5)
     # uphill the legs keep their full push (Slope Gravity already pulls), only the limit drops
     return b.slope_gap, 1.0 + max(0.0, m)
 
@@ -39897,6 +39903,7 @@ try:
                 # ramp locked controls 11 below it, not 5). 0 on flat arenas = as before
                 if beetles[slot].on_ground and floor_y_by_slot[slot] > -100.0:
                     beetles[slot].fall_ref = floor_y_by_slot[slot] if TERRAIN_ON else 0.0
+                beetles[slot]._vy_left = beetles[slot].vy      # (what is above this next step did not come from the ground)
                 # AIRBORNE HYSTERESIS (2026-07-20 smoothness audit): six
                 # combat/feel gates used bare air_gap ~ 1.0 cutoffs that all
                 # flipped together every substep for a beetle skimming at
