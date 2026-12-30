@@ -12,7 +12,8 @@ situation, edges, horn shapes; a moving horn beats a still one; be mindful of sl
   `_bot_web` (map of floor silk, `floor_silk_map_kernel`). Slow lob = patches (never below 45 of 100 silk), fast shot = players: turns its back 20-50 voxels off, walks away while it shoots, then
   charges the slowed one. Simulated (`bot_silk_check.py`, 40 s fights): silk off the board 61-92% -> 0-13%, hits the player 0-2% -> 14-64%, their speed x0.97 -> x0.61-0.77, spider x1.03 -> x1.11.
   Left: on silk only ~1/8 of the time (lobs land 23+ behind it, fights are closer than that); other bots do not avoid silk.
-- Left: bombardier only aims shots; ring fights are rare (they circle the hole). 0.2 ms per bot and step (was 0.11).
+- Scorpion / bombardier shots 2026-12-30 (`_bot_shot`, `_bot_shoot`, `bot_shots_check.py`): real flight path, leading, height (body tilt / tail), hills, drop behind the target, patience. Drops that hit: venom 56 -> 83%, spray 47 -> 64%. User tests.
+- Left: the bombardier does nothing but shoot and push; ring fights are rare (they circle the hole). 0.2 ms per bot and step (was 0.11).
 
 ## PLAN: SLOPES (not built; user wants the plan first)
 Today a bot knows only "floor" or "no floor". A steep hill looks like flat ground to it.

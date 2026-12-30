@@ -2829,16 +2829,128 @@ def _get_bot_inputs_core(slot):
     return inputs
 
 
-# BOT WEAPON AIM (2026-12-19, user: bots should aim when charged, then
-# fire). Bombardier + scorpion: the random horn sweeps used to press the
-# fire key constantly (= fire the instant the 3s charge refilled, at
-# nothing). Now fire keys come ONLY from here: while charged and a target is
-# in range, the bot turns to face it (bombardier: front OR back nozzle,
-# whichever is closer to lined up), levels its spray aim, holds the line a
-# short human-ish moment, then fires. Never steers during an edge flee.
-BOT_SPRAY_RANGE = 70.0      # bombardier: fire within this distance
-BOT_VENOM_RANGE = 48.0      # scorpion venom reach (fan of 20, arcs down)
-BOT_FIRE_CONE = 0.18        # rad off-line still counts as lined up (~10 deg)
+# BOT WEAPON AIM: venom and spray (user 2026-12-30: like the spider). They work out where the shot really flies: leading the target, at its height,
+# not through hills, and how much of it would hit. A level spray climbs over somebody far off, venom comes down from the raised tail and
+# clears somebody close: the bombardier tips its body for the height, the scorpion lowers its tail. A good chance is taken at once, a poor one
+# only after waiting; more than usual when there is a drop behind them. While the burst runs they stay on the target.
+BOT_SHOT_GOOD = 0.7         # share of the drops that has to hit for a shot right away ...
+BOT_SHOT_IMPATIENCE = 0.2   # ... this much less for every second it has been waiting ...
+BOT_SHOT_POOR = 0.2         # ... but never worse than this
+BOT_SHOT_EDGE = 1.6         # a drop behind them makes a shot worth this much more
+_BOT_SPRAY_AIMS = np.linspace(-1.0, 1.0, 9)
+_BOT_TAILS = (20.0, 11.0, 2.0, -7.0, -16.0, -25.0)
+
+
+def _bot_shot(b, t, tv, way, start, high, up, speed, life, fan, spread, wait):
+    """A burst at t (its speed tv), way 1 = forward, -1 = out of the back. start: how far in front of b's middle it leaves; high, up (arrays: one per
+    way to hold the weapon): its height and climbing speed there, spread: of that climbing speed. wait: until the middle of the burst.
+    -> rad to turn (> 0 right), share that hits per way to hold it if turned right, share of those as it is turned now, a drop behind them."""
+    rx, rz = t.x - b.x + (tv[0] - b.vx) * wait, t.z - b.z + (tv[1] - b.vz) * wait
+    fly = max(1.0, math.hypot(rx, rz) - way * start) / speed
+    for _ in range(2):
+        x, z = rx + tv[0] * fly, rz + tv[1] * fly
+        far = max(1.0, math.hypot(x, z) - way * start)
+        fly = far / speed
+    head = math.atan2(z, x)
+    err = _wrap_pi(head - b.rotation - (0.0 if way > 0 else math.pi))
+    if fly > life:
+        return err, np.zeros(len(high)), 0.0, False
+    ground = lambda px, pz: floor_height_np[min(127, max(0, int(px + 64.0))), min(127, max(0, int(pz + 64.0)))]
+    then, now = ground(b.x + x, b.z + z), ground(t.x, t.z)
+    y = t.y + (then - now if then > -100.0 and now > -100.0 else 0.0)        # (uphill or downhill by then)
+    if t.airborne_h:
+        s = wait + fly
+        y = max(y - max(0.0, t.y - now), t.y + t.vy * s - 0.5 * physics_params["GRAVITY"] * s * s)
+    # share of a fan (middle off, half width wide) that lands on something half as wide as big
+    part = lambda off, wide, big: np.clip((np.minimum(off + wide, big) - np.maximum(off - wide, -big)) / (2.0 * wide), 0.0, 1.0)
+    side = t.rotation - head
+    big = 4.0 * abs(math.cos(side)) + 8.0 * abs(math.sin(side))
+    wide = 1.0 + fan * far
+    good = part(high + up * fly - 7.5 * fly * fly - (y + 3.0), 0.7 + spread * fly, 4.0) * part(0.0, wide, big)
+    if TERRAIN_ON:                                                           # a hill in between?
+        q = np.linspace(0.15, 0.85, 8)
+        gi = np.clip((b.x + x * q + 64.0).astype(int), 0, 127)
+        gk = np.clip((b.z + z * q + 64.0).astype(int), 0, 127)
+        s = q * fly
+        good = good * (high[:, None] + up[:, None] * s - 7.5 * s * s > floor_height_np[gi, gk] + 0.5).all(1)
+    ca, sa = math.cos(head), math.sin(head)
+    behind = np.array([5.0, 9.0, 13.0])
+    drop = not _bot_floor_solid(b.x + x + ca * behind, b.z + z + sa * behind).all()
+    turned = float(part(math.sin(err) * far, wide, big) / max(1e-3, part(0.0, wide, big))) if abs(err) < 1.2 else 0.0
+    return err, good, turned, drop
+
+
+def _bot_shoot(slot, st, b, inputs):
+    """Venom / spray on top of what the bot is doing: turn, height, trigger."""
+    spray = b.horn_type_id == 5
+    inputs &= ~((INPUT_HORN_UP | INPUT_HORN_DOWN | INPUT_HORN_LEFT | INPUT_HORN_RIGHT) if spray else INPUT_HORN_RIGHT)
+    if spray:
+        left, ready = spray_burst_remaining[slot], spray_charges[slot] > 0 and spray_cooldown[slot] <= 0
+        lasts = (left or SPRAY_BURST_PARTICLES) / SPRAY_PARTICLES_PER_FRAME
+    else:
+        left, ready = venom_burst_remaining[slot], venom_charges[slot] > 0 and venom_cooldown[slot] <= 0
+        lasts = (left or VENOM_BURST_PARTICLES) / VENOM_PARTICLES_PER_FRAME
+    obs = st.get('obs')
+    t = obs['target'] if obs else None
+    if t is None or not (ready or left > 0):
+        st['aim_wait'] = st['aim_t'] = 0
+        return inputs
+    # the way they are going, not every twitch
+    who, vx, vz = st.get('aim_v', (None, 0.0, 0.0))
+    vx, vz = (vx + (t.vx - vx) * 0.15, vz + (t.vz - vz) * 0.15) if who == obs['target_slot'] else (t.vx, t.vz)
+    st['aim_v'] = (obs['target_slot'], vx, vz)
+    wait = 0.5 * lasts * PHYSICS_TIMESTEP
+    if spray:
+        high = np.full(len(_BOT_SPRAY_AIMS) + 1, get_bombardier_rear_position(b)[1] - RENDER_Y_OFFSET + 0.5)
+        now = spray_aim[slot]
+        holds = np.append(_BOT_SPRAY_AIMS, now)
+        shots = []
+        for way in ((-1 if spray_burst_back[slot] else 1,) if left > 0 else (1, -1)):
+            shot = _bot_shot(b, t, (vx, vz), way, -9.0, high, 15.0 + 2.5 * SPRAY_VERT_JITTER + way * 14.0 * holds, SPRAY_SPEED, SPRAY_LIFETIME,
+                             SPRAY_FAN_HALF + 0.085 * SPRAY_FAN_JITTER, 2.5 * SPRAY_VERT_JITTER, wait)
+            shots.append((abs(shot[0]) - (0.4 if way == st.get('nozzle') else 0.0), way, shot))
+        _, way, (err, good, turned, drop) = min(shots, key=lambda q: q[0])   # the end that is nearer to it (and it sticks to that)
+        st['nozzle'] = way
+    else:
+        now = b.tail_rotation_angle
+        holds = np.array(_BOT_TAILS + (now,))
+        body_len, back_high = _slot_body_dims(slot)
+        ca, sa, start, high = math.cos(b.rotation), math.sin(b.rotation), [], []
+        for a in holds:
+            b.tail_rotation_angle = float(a)
+            px, py, pz = get_scorpion_tail_tip_position(b, body_len, back_high)
+            start.append((px - b.x) * ca + (pz - b.z) * sa)
+            high.append(py - RENDER_Y_OFFSET)
+        b.tail_rotation_angle = now
+        err, good, turned, drop = _bot_shot(b, t, (vx, vz), 1, start[-1], np.array(high), np.full(len(holds), -13.5), VENOM_SPEED, 1.5,
+                                            VENOM_FAN_HALF, 0.4, wait)
+    worth = BOT_SHOT_EDGE if drop else 1.0
+    best = int(np.argmax(good[:-1] - 0.02 * abs(holds[:-1] - now) / (holds.max() - holds.min())))
+    st['aim_wait'] = st.get('aim_wait', 0) + 1
+    need = max(BOT_SHOT_POOR, BOT_SHOT_GOOD - BOT_SHOT_IMPATIENCE * st['aim_wait'] * PHYSICS_TIMESTEP)
+    if left <= 0 and good[best] * worth < need:                              # not from here: goes on with what it was doing
+        st['aim_t'] = 0
+        return inputs
+    if not st.get('danger'):
+        inputs = inputs & ~(INPUT_LEFT | INPUT_RIGHT) | _bot_turn(st, b, err, 0.06)
+    if spray:                                                                # (HORN_LEFT tips it up, HORN_RIGHT down; it stays there)
+        if abs(holds[best] - now) > 0.15:
+            inputs |= INPUT_HORN_LEFT if holds[best] > now else INPUT_HORN_RIGHT
+    else:                                                                    # (the tail comes up again by itself)
+        st['tail_down'] = now > holds[best] + (0.0 if st.get('tail_down') else 6.0)
+        if st['tail_down']:
+            inputs |= INPUT_HORN_LEFT
+    if left > 0:
+        return inputs
+    if good[-1] * turned * worth >= need * 0.9:
+        st['aim_t'] = st.get('aim_t', 0) + 1
+        if st['aim_t'] >= st.setdefault('aim_delay', st['rng'].randint(6, 14)):      # held the line for a moment: fire
+            inputs |= INPUT_HORN_RIGHT if not spray else INPUT_HORN_UP if way > 0 else INPUT_HORN_DOWN
+            st['aim_t'] = 0
+            st.pop('aim_delay')
+    else:
+        st['aim_t'] = 0
+    return inputs
 
 
 def get_bot_inputs(slot):
@@ -3001,52 +3113,7 @@ def _bot_wants(slot):
     if (BOT_AI_MODE in ("idle", "random") or not b.active or b.is_falling
             or hovering[slot] or b.horn_type_id not in (3, 5)):
         return inputs
-    st = _bot_state(slot)
-    is_bomb = b.horn_type_id == 5
-    fire_keys = (INPUT_HORN_UP | INPUT_HORN_DOWN) if is_bomb else INPUT_HORN_RIGHT
-    inputs &= ~fire_keys            # no more random shots
-    if is_bomb:
-        inputs &= ~(INPUT_HORN_LEFT | INPUT_HORN_RIGHT)   # random sweeps tilted the spray aim
-    obs = st.get('obs')
-    tgt = obs['target'] if obs else None
-    if is_bomb:
-        ready = spray_charges[slot] > 0 and spray_cooldown[slot] <= 0
-    else:
-        ready = venom_charges[slot] > 0 and venom_cooldown[slot] <= 0
-    if tgt is None or not ready:
-        st['aim_t'] = 0
-        return inputs
-    dx = tgt.x - b.x
-    dz = tgt.z - b.z
-    dist = math.hypot(dx, dz)
-    if dist > (BOT_SPRAY_RANGE if is_bomb else BOT_VENOM_RANGE):
-        st['aim_t'] = 0
-        return inputs
-    ang = _wrap_pi(math.atan2(dz, dx) - b.rotation)     # >0 = target to the right
-    back = is_bomb and abs(ang) > math.pi * 0.5          # closer to the rear nozzle
-    err = _wrap_pi(ang - math.pi) if back else ang
-    if not st.get('danger'):
-        inputs &= ~(INPUT_LEFT | INPUT_RIGHT)
-        inputs |= _bot_turn(st, b, err, 0.06)
-    if is_bomb:   # level the spray (HORN_LEFT raises, HORN_RIGHT lowers)
-        if spray_aim[slot] > 0.08:
-            inputs |= INPUT_HORN_RIGHT
-        elif spray_aim[slot] < -0.08:
-            inputs |= INPUT_HORN_LEFT
-    if abs(err) < BOT_FIRE_CONE:
-        st['aim_t'] = st.get('aim_t', 0) + 1
-        if 'aim_delay' not in st:
-            st['aim_delay'] = st['rng'].randint(6, 16)
-        if st['aim_t'] >= st['aim_delay']:     # held the line ~0.1-0.25s: FIRE
-            if is_bomb:
-                inputs |= INPUT_HORN_DOWN if back else INPUT_HORN_UP
-            else:
-                inputs |= INPUT_HORN_RIGHT
-            st['aim_t'] = 0
-            st['aim_delay'] = st['rng'].randint(6, 16)
-    else:
-        st['aim_t'] = 0
-    return inputs
+    return _bot_shoot(slot, _bot_state(slot), b, inputs)
 
 
 # Host-authoritative input delays (frames at 60Hz).
