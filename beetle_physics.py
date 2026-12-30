@@ -1519,7 +1519,7 @@ def save_perf_log():
     pf = max(1, physics_frame)
     w(f"  physics_frames: {physics_frame}")
     w(f"  pairs_checked: {collision_stats['pairs_checked']} ({collision_stats['pairs_checked'] / pf:.2f}/frame)")
-    w(f"  pairs_culled: {collision_stats['pairs_culled']} (skipped by >52 voxel distance cull)")
+    w(f"  pairs_culled: {collision_stats['pairs_culled']} (too far apart to touch)")
     w(f"  voxel_collisions: {collision_stats['voxel_collisions']} ({collision_stats['voxel_collisions'] / pf * 100:.1f}% of frames)")
     w(f"  predictive_tip_pushes: {collision_stats['predictive_pushes']}")
     w(f"  shaft_cylinder_pushes: {collision_stats['shaft_pushes']}")
@@ -1835,6 +1835,7 @@ HORN_MAX_PITCH_SCORPION = math.radians(58)  # +58 degrees (wider open)
 HORN_MIN_PITCH_SCORPION = math.radians(-18) # -18 degrees (deeper close)
 
 # Horn yaw control (Phase 2 - pincer spread for stag, yaw for rhino)
+PAIR_REACH = 60.0  # Farther apart than this two beetles cannot touch (two long weevils with their necks out: 28 each)
 HORN_YAW_SPEED = 1.15  # Radians per second (15% faster for parity with pitch speed)
 # Default yaw limits (for beetles with symmetric horn movement)
 HORN_MAX_YAW = math.radians(20)  # +20 degrees horizontal
@@ -1872,7 +1873,7 @@ BEETLE_TYPE_STATS = [  # indexed by horn_type_id (NOTE: BEETLE_STATS is taken â€
     dict(name="atlas", grip=1.0, weapon=1.0, fwd=0.934, back=0.945, turn=1.0, tilt=1.187, yaw=1.258, pitch_up=28.548, pitch_dn=-38.226, yaw_max=20.0, yaw_min=-20.0, accel=1.402, charge=2.453, ramp_time=1.311, weight=1.345, turn_nerf=0.684),
     dict(name="bombardier", grip=1.0, weapon=1.0, fwd=1.189, back=1.728, turn=1.464, tilt=1.0, yaw=1.0, pitch_up=0.0, pitch_dn=0.0, yaw_max=0.0, yaw_min=0.0, accel=1.321, charge=1.347, ramp_time=0.456, weight=0.812, turn_nerf=0.516),
     dict(name="spider", grip=1.0, weapon=1.0, fwd=1.382, back=1.433, turn=1.504, tilt=1.0, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.769, charge=0.684, ramp_time=1.0, weight=0.784, turn_nerf=0.14),
-    dict(name="giraffe", grip=1.0, weapon=1.0, fwd=0.782, back=1.25, turn=1.0, tilt=0.575, yaw=1.7391, pitch_up=15.0, pitch_dn=-56.806, yaw_max=55.0, yaw_min=-55.0, accel=1.0, charge=2.074, ramp_time=2.247, weight=0.962, turn_nerf=0.112),
+    dict(name="giraffe", grip=1.0, weapon=1.0, fwd=0.782, back=1.25, turn=1.0, tilt=0.575, yaw=1.7391, pitch_up=35.0, pitch_dn=-56.806, yaw_max=55.0, yaw_min=-55.0, accel=1.0, charge=2.074, ramp_time=2.247, weight=0.962, turn_nerf=0.112),
 ]
 
 # Pristine CODE defaults, snapshotted BEFORE beetle_tuning.json merges over the
@@ -27755,7 +27756,7 @@ def _horn_crossed(b1, b2):
     """Horns that went THROUGH each other between two steps (no touch was ever seen): a surface row for beetle_hit, or
     None. The sign test of beetle_collision's HORN CROSSING DETECTOR; the answer is an ordinary hit."""
     if (b1.horn_type not in _CROSSING_TYPES or b2.horn_type not in _CROSSING_TYPES
-            or (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 >= 2025.0):
+            or (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 >= PAIR_REACH ** 2):
         return None
     now1, now2 = _pair_horn_segments(b1), _pair_horn_segments(b2)
     k1, k2 = _slot_of(b1), _slot_of(b2)
@@ -28818,7 +28819,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     _cross_range = params.get("CROSSING_RANGE", 4.0)
     if (_cross_range > 0.0 and not is_ball_collision and physics_frame > 30
             and b1.horn_type in _CROSSING_TYPES and b2.horn_type in _CROSSING_TYPES
-            and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < 2025.0):  # 45^2: horns can't span more
+            and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < PAIR_REACH ** 2):
         _cr_segs1 = _pair_horn_segments(b1)  # memoized per substep
         _cr_segs2 = _pair_horn_segments(b2)
         _cr_s1 = _slot_of(b1)
@@ -29066,7 +29067,7 @@ def beetle_collision(b1, b2, params, precomputed_collision=None, precomputed_pac
     # scaled by LEG_CONTACT_FORCE. Deliberately NO burial feed and no big
     # forces: legs deflect, they don't block.
     if (not is_ball_collision and physics_frame > 30 and _helpers_on
-            and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < 2025.0):
+            and (b1.x - b2.x) ** 2 + (b1.z - b2.z) ** 2 < PAIR_REACH ** 2):
         _lc_push = params.get("LEG_CAGE_PUSH", 0.12)
         if _lc_push > 0.0:
             _lc_scale = params.get("LEG_CONTACT_FORCE", 0.6)
@@ -40789,17 +40790,14 @@ try:
                     if (beetles[i].active and beetles[j].active and
                         not beetles[i].is_falling and not beetles[j].is_falling and
                         not hovering[i] and not hovering[j]):
-                        # Distance cull: beyond 52 voxels no contact is possible
-                        # (max reach = two max-length horns tip-to-tip ~50:
-                        # giraffe +25 forward each; 2026-07-24 audit put true
-                        # max interaction ~48 â€” perf_plan.md #9. Was 77, which
-                        # exceeded the 64-voxel arena = never fired). The
+                        # Distance cull: beyond PAIR_REACH no contact is possible
+                        # (two max-length horns tip-to-tip, perf_plan.md #9). The
                         # kernel's own too_far=76 stays as the in-kernel guard.
                         # Predictive push decay is the only far-range side
                         # effect of beetle_collision(), replicated here.
                         _pair_dx = beetles[i].x - beetles[j].x
                         _pair_dz = beetles[i].z - beetles[j].z
-                        if _pair_dx * _pair_dx + _pair_dz * _pair_dz > 2704.0:  # 52^2
+                        if _pair_dx * _pair_dx + _pair_dz * _pair_dz > PAIR_REACH ** 2:
                             beetles[i].predictive_push_x *= 0.8
                             beetles[i].predictive_push_z *= 0.8
                             beetles[j].predictive_push_x *= 0.8
