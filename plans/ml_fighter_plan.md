@@ -30,7 +30,8 @@ must survive that: a change may cost a retrain from the last brain, never a rewr
 - [x] M0 PyTorch in its own environment, speed measured.
 - [x] M1 DONE 2026-12-30: walking, turning, charging, falling identical to the game; first hit within about 3%; tangled fights drift apart (up to 46 voxels), but the game does that against itself too (18): it measures touches on the last drawn picture. Same outcome in most of 19 situations. About 30x real time in one process. Flat round boards only so far. After a big physics change run it again: `python beetle_physics.py --parity`, then `python -m ml.parity`.
   `ml/world.py` + parity check with the real game. Pass: speeds, turning and charge within about 5%, hits and falls alike. (Needs the game to run a minute: ask the user first.)
-- [ ] M2 Learns to push a standing rhino off. Pass: over 90% within one evening. If not: the setup is wrong, stop and look.
+- [x] M2 DONE 2026-12-30: 14.5% -> 100% of 200 exam fights after 1.1 min of training (run m2_rhino). It turns to the other one, meets it horn first and drives. For comparison: hand-made "turn and drive" 25 of 25, random keys 10 of 25. `ml/fight.py` (what it sees, keys), `ml/train.py` (training).
+  Learns to push a standing rhino off. Pass: over 90% within one evening. If not: the setup is wrong, stop and look.
 - [ ] M3 One or more nights against the mix above. Pass: beats today's bot in clearly more than half of the exam. Chart of the win rate over time.
 - [ ] M4 In the real game as a bot choice; the user fights it. Pass: feels fair and not jittery, and as good as in the simulator.
 - Later, when physics and tuning are final: all types (one brain), arenas with holes and slopes, weapons, fighting styles and switching between them during a match (this is the "adapts to you"), generations as difficulty levels.
