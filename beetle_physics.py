@@ -27084,6 +27084,14 @@ def tornado_air(x0, z0, dt, params):
             _air_push(t, air, dt, params, TORNADO_GRIP)
 
 
+SPAWN_QUICK_DELAY = 1.0          # seconds gone when the spawn animation is off
+
+
+def _quick_spawn():
+    """Slider "Spawn Animation" at 0 (for testing): back after a second, standing at the spawn point. No assembly, flying in, drop or wind."""
+    return physics_params.get("SPAWN_ANIM", 1) < 0.5 and _new_hits_on()
+
+
 def _hover_spawns():
     """Arenas where one that comes back flies in from the middle first."""
     return (donut_mode or barbell_mode or figure8_mode or yinyang_mode or hourglass_mode or square_bridge_mode
@@ -33138,6 +33146,7 @@ physics_params = {
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
     "HIT_SLIDE": 0.9,  # Seconds the feet slip after a hard hit (HIT_SLIDE_HARD), less / more with its strength (new hit system only). 0 = old: 0.7 for all
     "CHARGE_RUN": 1.0,  # The charge comes from running, being stopped drains it (_charge_run, new hit system only). 0 = old: from holding the key
+    "SPAWN_ANIM": 0,  # TEMPORARY 0 (user 2026-12-30: not in the way while testing): back at once, no assembly / drop / wind (_quick_spawn). BEFORE RELEASE: 1
     "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
     "NEW_HIT_STRENGTH": 0.67,  # new rule: size of the whole hit, 1 = pure physics
     "NEW_FOOTING": 0.85,      # new rule: share of your own hit's kickback the ground takes while you stand (0 = none)
@@ -37719,12 +37728,15 @@ try:
                 respawn_timers[slot] = 0
                 continue
             # Respawn with assembly animation
+            _quick = _quick_spawn()
             if respawn_timers[slot] > 0:
+                if _quick:
+                    respawn_timers[slot] = min(respawn_timers[slot], SPAWN_QUICK_DELAY)
                 respawn_timers[slot] -= PHYSICS_TIMESTEP
                 # Start assembly animation when 1.5s remains
                 remaining = respawn_timers[slot]
-                if remaining <= ASSEMBLY_DURATION and not assembling[slot]:
-                    assembling[slot] = True
+                if remaining <= ASSEMBLY_DURATION and not assembling[slot] and not (_quick and assembly_spawn[slot] is not None):
+                    assembling[slot] = not _quick     # (off: only the spot is chosen, for the camera)
                     assembly_timers[slot] = 0.0
                     # Choose the spawn NOW so the ghost can form exactly
                     # where (and facing how) the beetle will materialize.
@@ -37761,12 +37773,12 @@ try:
                     # Use the spawn chosen at assembly start (the ghost formed
                     # there); fall back if assembly never ran (e.g. rematch)
                     if assembly_spawn[slot] is not None:
-                        spawn_x, spawn_z, spawn_rot = assembly_spawn[slot]
+                        spawn_x, spawn_z, spawn_rot = assembly_spawn[slot] if not _quick else get_spawn_position(slot)   # (no wind cleared the spot: the free one NOW)
                         assembly_spawn[slot] = None
                     else:
                         spawn_x, spawn_z, spawn_rot = get_spawn_position(slot)
 
-                    if donut_mode or barbell_mode or figure8_mode or yinyang_mode or hourglass_mode or square_bridge_mode or square_mode or squiggle_mode or cut_square_mode or tripad_mode:
+                    if _hover_spawns() and not _quick:
                         # Start hover phase - beetle flies from center to spawn point
                         hovering[slot] = True
                         hover_timer[slot] = 0.0
@@ -37801,7 +37813,7 @@ try:
                     else:
                         # Normal mode - spawn directly
                         beetles[slot].x = spawn_x
-                        beetles[slot].y = 16.5 + spawn_rise[slot] + _spawn_ground(spawn_x, spawn_z)  # Drop from above (terrain: above the ground there)
+                        beetles[slot].y = (2.5 if _quick else 16.5 + spawn_rise[slot]) + _spawn_ground(spawn_x, spawn_z)  # Drop from above (terrain: above the ground there)
                         spawn_rise[slot] = 0.0
                         beetles[slot].z = spawn_z
                         beetles[slot].vx = 0.0
@@ -37837,7 +37849,7 @@ try:
                             blue_pulse_timer = 0.0
                             blue_confetti_timer = 0.0
                         # Activate downwash effect (beetle dropping from y=15)
-                        downwash_active[slot] = True
+                        downwash_active[slot] = not _quick
                         downwash_strength[slot] = 0.0
                         downwash_x[slot] = spawn_x
                         downwash_z[slot] = spawn_z
@@ -45313,6 +45325,7 @@ try:
         physics_params["BALL_ROLL_DRAG"] = window.GUI.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.19), 0.0, 0.3)
         window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
+        physics_params["SPAWN_ANIM"] = window.GUI.slider_int("Spawn Animation (0 off, for testing)", int(physics_params.get("SPAWN_ANIM", 1)), 0, 1)
         physics_params["CHARGE_RUN"] = window.GUI.slider_float("New: Charge From Running (0 old)", physics_params.get("CHARGE_RUN", 1.0), 0.0, 1.0)
         physics_params["HIT_SLIDE"] = window.GUI.slider_float("New: Slide After Hard Hit, s (0 old)", physics_params.get("HIT_SLIDE", 0.9), 0.0, 2.0)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)

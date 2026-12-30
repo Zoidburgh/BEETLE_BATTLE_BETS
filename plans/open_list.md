@@ -126,7 +126,7 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] Afterwards: fix the rest in code and drop the sliders nobody needs.
 
 ## 6. Before release
-- [ ] Undo the temporary defaults: BEETLE TUNING window open on load. HIT SYSTEM default on: decide with the online switch.
+- [ ] Undo the temporary defaults: BEETLE TUNING window open on load; SPAWN_ANIM 0 (no spawn animation while testing, user 2026-12-30) back to 1. HIT SYSTEM default on: decide with the online switch.
 - [ ] New hits ONLINE: today they turn off when a real human is connected (bots are fine). Needs syncing + a protocol bump + a test with 2 PCs.
 - [ ] BALL BOWL online: needs both sides on protocol 19, never tested.
 - [ ] Remove the old hit rules and their sliders once the user is sure (beetles AND ball, then `beetle_collision` can go).
