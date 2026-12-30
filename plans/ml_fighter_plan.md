@@ -33,7 +33,8 @@ must survive that: a change may cost a retrain from the last brain, never a rewr
 - [x] M2 DONE 2026-12-30: 14.5% -> 100% of 200 exam fights after 1.1 min of training (run m2_rhino). It turns to the other one, meets it horn first and drives. For comparison: hand-made "turn and drive" 25 of 25, random keys 10 of 25. `ml/fight.py` (what it sees, keys), `ml/train.py` (training).
   Learns to push a standing rhino off. Pass: over 90% within one evening. If not: the setup is wrong, stop and look.
 - [ ] M3 One or more nights against the mix above. Pass: beats today's bot in clearly more than half of the exam. Chart of the win rate over time.
-- [ ] M4 In the real game as a bot choice; the user fights it. Pass: feels fair and not jittery, and as good as in the simulator.
+- [ ] M4 BUILT 2026-12-30, user play-tests: window LEARNED FIGHTER, level slider; plays beetle 2 in a local match, rhino bots in a bot match. Levels = files in `brains/`, made by `python -m ml.make_levels`. Seen: runs over the edge behind the one it just threw off (a fight ends there in training, so nothing taught it to stop: let the fight go on 1-2 s after the win).
+  In the real game as a bot choice; the user fights it. Pass: feels fair and not jittery, and as good as in the simulator.
 - Later, when physics and tuning are final: all types (one brain), arenas with holes and slopes, weapons, fighting styles and switching between them during a match (this is the "adapts to you"), generations as difficulty levels.
 ## FOR THE VIDEOS, from the first run on
 - Keep a brain at fixed points (start, then more and more rarely) and the same few fights of each as recorded POSES, not only keys: keys play differently after a physics change, poses always look the same.

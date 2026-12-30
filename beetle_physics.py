@@ -3047,7 +3047,51 @@ def _bot_shoot(slot, st, b, inputs):
     return inputs
 
 
+# LEARNED FIGHTER (plans/ml_fighter_plan.md): brains that learned to fight by themselves, one file per level (brains/, made by ml/make_levels.py).
+# Window LEARNED FIGHTER: level 0 = off. In a normal local match it plays beetle 2, in a bot match every rhino bot. They only know the rhino so far
+learned_level = [0]
+_learned = {'list': None, 'level': 0, 'players': {}}
+
+
+def _learned_levels():
+    """[(file, what it says about itself)], weakest first. Empty = none here."""
+    if _learned['list'] is None:
+        try:
+            from ml.brain import levels
+            _learned['list'] = levels(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'brains'))
+        except Exception as e:
+            print(f"[Learned] not available: {e}")
+            _learned['list'] = []
+    return _learned['list']
+
+
+def _learned_plays(slot):
+    return learned_level[0] > 0 and slot < len(beetles) and beetles[slot].horn_type_id == 0 and len(_learned_levels()) > 0
+
+
+def _learned_keys(slot):
+    """What the learned fighter in this slot presses this step."""
+    if _learned['level'] != learned_level[0]:
+        _learned['level'] = learned_level[0]
+        _learned['players'] = {}
+    p = _learned['players'].get(slot)
+    if p is None:
+        from ml.brain import Player
+        rows = _learned_levels()
+        p = _learned['players'][slot] = Player(rows[min(learned_level[0], len(rows)) - 1][0])
+    b, o = beetles[slot], None
+    if b.active and not b.is_falling and not hovering[slot]:
+        near = [q for i, q in enumerate(beetles[:active_player_count]) if i != slot and q.active and not q.is_falling and not hovering[i]]
+        o = min(near, key=lambda q: (q.x - b.x) ** 2 + (q.z - b.z) ** 2) if near else None
+    if o is None:
+        p.rest()
+        return 0
+    return p.keys(b, o, (BEETLE_TYPE_STATS[b.horn_type_id], BEETLE_TYPE_STATS[o.horn_type_id]), floor_height_np)
+
+
 def get_bot_inputs(slot):
+    if _learned_plays(slot):
+        return _learned_keys(slot)
     inputs = _bot_wants(slot)
     if BOT_AI_MODE in ("idle", "random"):
         return inputs
@@ -35521,7 +35565,7 @@ try:
                 input_buffer.add_remote(1, input_buffer.current_frame, get_bot_inputs(1))
             else:
                 input_buffer.add_local(frame_blue_inputs)
-                input_buffer.add_remote(1, input_buffer.current_frame, frame_red_inputs)
+                input_buffer.add_remote(1, input_buffer.current_frame, _learned_keys(1) if _learned_plays(1) else frame_red_inputs)
             _t_bot = time.perf_counter()
             for _bot_slot in range(2, active_player_count):
                 input_buffer.add_remote(_bot_slot, input_buffer.current_frame, get_bot_inputs(_bot_slot))
@@ -45487,6 +45531,21 @@ try:
                                 f"{_tr['ramp_time']:.2f} {_tr['weight']:.2f}")
         if type_identity_note:
             window.GUI.text(type_identity_note)
+        window.GUI.end()
+
+    # === LEARNED FIGHTER (offline, or a bot match without real guests) ===
+    if not gui_skip_content and _learned_levels() and (game_state == GAME_STATE_LOCAL_PLAY or (
+            game_state == GAME_STATE_ONLINE_PLAY and network_manager and not network_manager.has_real_guests())):
+        window.GUI.begin("LEARNED FIGHTER", 0.74, 0.01, 0.25, 0.16)
+        learned_level[0] = window.GUI.slider_int("Level (0 off)", learned_level[0], 0, len(_learned_levels()))
+        if learned_level[0] == 0:
+            window.GUI.text("off")
+        else:
+            window.GUI.text(_learned_levels()[learned_level[0] - 1][1])
+            if not any(_learned_plays(_ls) for _ls in range(1, active_player_count)):
+                window.GUI.text("it only knows the RHINO: make beetle 2 one")
+            elif simulation.CURRENT_ARENA != 'circle':
+                window.GUI.text("it only practised on the plain round board")
         window.GUI.end()
 
     # === FFA-LIVES HUD (standalone, fixed size — moved out of the

@@ -236,7 +236,7 @@ if __name__ == '__main__':
         game = os.path.join(run, 'game')
         if not os.path.exists(game):
             os.makedirs(os.path.join(game, 'ml'))
-            for f in ('beetle_physics.py', 'simulation.py', 'beetle_tuning.json', 'ml/__init__.py', 'ml/world.py', 'ml/fight.py', 'ml/train.py'):
+            for f in ('beetle_physics.py', 'simulation.py', 'beetle_tuning.json', 'ml/__init__.py', 'ml/world.py', 'ml/brain.py', 'ml/fight.py', 'ml/train.py'):
                 shutil.copy(os.path.join(HERE, f), os.path.join(game, f))
             with open(os.path.join(run, 'about.json'), 'w') as f:
                 json.dump(dict(started=time.strftime('%Y-%m-%d %H:%M'), version=subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=HERE, capture_output=True, text=True).stdout.strip(),
