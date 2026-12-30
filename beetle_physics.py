@@ -27373,7 +27373,7 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
             lx, ly, lz = (px, py, pz) if push is None else _hit_answer(q, *(sgn * p for p in push), spin, tip, others)[:3]
             if ly > 0.0:                 # Only the up part popped them up steeply, and the charging lifter ran in under them
                 k = (params.get("NEW_THROW_HEIGHT", 1.0) - 1.0) * bo
-                side = k * params.get("THROW_SIDE", 1.0) * ly / math.sqrt(lx * lx + ly * ly + lz * lz)
+                side = k * params.get("THROW_SIDE", 0.5) * ly / math.sqrt(lx * lx + ly * ly + lz * lz)
                 px, py, pz = px + side * lx, py + k * ly, pz + side * lz
         if m is None:
             b.vx += px
@@ -33271,7 +33271,7 @@ physics_params = {
     "NEW_HIT_TIP": 1.0,       # new rule: how much hits tip
     "NECK_GIVE": 1.0,         # new rule: how easily a hit turns the giraffe's neck instead of tipping all of it, 1 = by its real weight, 0 = stiff (old)
     "NEW_THROW_HEIGHT": 4.35, # new rule: times the UP speed a lift gives (its level part grows too, see _hit_apply), 1 = pure physics (a small hop)
-    "THROW_SIDE": 1.0,        # new rule: how much of what Throw Height adds also goes level (1 = as steep as the lift was, 0 = only up: they pop up and the lifter runs in under them)
+    "THROW_SIDE": 0.5,        # (user 2026-12-30) new rule: how much of what Throw Height adds also goes level (1 = as steep as the lift was, 0 = only up: they pop up and the lifter runs in under them)
     "NEW_LIFT_TIP": 17.0,     # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
     "NEW_HOOK": 1.0,          # new rule: how well a rising horn pressed into a butt / side / front holds and lifts it (0 = only from under)
     "NEW_UNDER": 0.3,         # new rule: how much of the touch direction must be up to count as under (0.3 = 17 deg)
@@ -45472,7 +45472,7 @@ try:
         physics_params["COAST"] = window.GUI.slider_float("New: Running Out, s (0 old)", physics_params.get("COAST", 0.14), 0.0, 0.5)
         physics_params["AIR_LEVEL"] = window.GUI.slider_float("New: Air Levelling (1 old, 0 none)", physics_params.get("AIR_LEVEL", 0.5), 0.0, 2.0)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)
-        physics_params["THROW_SIDE"] = window.GUI.slider_float("New: Throw Sideways (1 old, 0 only up)", physics_params.get("THROW_SIDE", 1.0), 0.0, 1.5)
+        physics_params["THROW_SIDE"] = window.GUI.slider_float("New: Throw Sideways (1 old, 0 only up)", physics_params.get("THROW_SIDE", 0.5), 0.0, 1.5)
         physics_params["NEW_LIFT_TIP"] = window.GUI.slider_float("New: Lift Tip (1 real)", physics_params.get("NEW_LIFT_TIP", 1.0), 0.0, 20.0)
         physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)
         physics_params["NEW_HIT_STRENGTH"] = window.GUI.slider_float("New: Hit Strength (1 real)", physics_params.get("NEW_HIT_STRENGTH", 1.0), 0.0, 3.0)
