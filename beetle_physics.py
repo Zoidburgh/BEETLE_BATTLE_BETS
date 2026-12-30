@@ -35949,7 +35949,7 @@ try:
 
                     # V/B aim controls - adjust spray angle (tilts beetle from butt pivot)
                     # Direct adjustment - holds position when keys released
-                    aim_adjust_speed = 2.7 * PHYSICS_TIMESTEP  # per physics step (was frame_dt: ran N x fast with N substeps/frame)
+                    aim_adjust_speed = 2.7 * _idst["tilt"] * PHYSICS_TIMESTEP  # (Pitch Speed x of its type) per physics step (was frame_dt: ran N x fast with N substeps/frame)
                     # BURIAL-DAMPED: grinding the head INTO a body slows the
                     # tilt like horn damping does (same horn_burial signal +
                     # constants as the depth-aware turn clamp: 1.5 voxels
@@ -35976,7 +35976,7 @@ try:
                 elif beetle.horn_type_id == 6:  # spider
                     # Spider abdomen aim - V tilts butt UP, B returns to level
                     # Negative values = UP, clamp to -1 to 0 (only upward from spawn)
-                    aim_adjust_speed = SPIDER_AIM_SPEED * PHYSICS_TIMESTEP  # per physics step (was frame_dt)
+                    aim_adjust_speed = SPIDER_AIM_SPEED * _idst["tilt"] * PHYSICS_TIMESTEP  # (Pitch Speed x of its type) per physics step (was frame_dt)
                     aim_adjust_speed *= 1.0 - min(beetle.aim_damping, _damp_cap)
                     _sp_aim_before = spider_aim[slot]
                     _aiming = _windup(beetle, 'aim', -1 if p_inputs & INPUT_HORN_LEFT else 1 if p_inputs & INPUT_HORN_RIGHT else 0,
@@ -45607,7 +45607,7 @@ try:
         _ts["weight"] = window.GUI.slider_float("Weight x", _ts["weight"], 0.1, 4.0)
 
         window.GUI.text("--- Horn Speed (x global base) ---")
-        _ts["tilt"] = window.GUI.slider_float("Pitch Speed x", _ts["tilt"], 0.1, 3.0)
+        _ts["tilt"] = window.GUI.slider_float("Pitch Speed x", _ts["tilt"], 0.1, 3.0)      # (spider / bombardier: how fast the body aims up and down)
         _ts["yaw"] = window.GUI.slider_float("Yaw Speed x", _ts["yaw"], 0.1, 3.0)
 
         window.GUI.text("")
