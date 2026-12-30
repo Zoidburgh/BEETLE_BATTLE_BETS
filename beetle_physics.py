@@ -8089,6 +8089,9 @@ cog_floor_y = [None] * 4       # per slot: floor height under the COG (-1000 = v
 
 def _edge_near(x, z):
     """Any void (arena rim, pit, shrink ring) within EDGE_NEAR_WINDOW of the pivot."""
+    if _on_ball_bowl():                    # (the goal holes; nobody falls over its rim)
+        a = simulation.ARENAS['ballbowl']
+        return a['goal_x0'] - EDGE_NEAR_WINDOW < abs(x) < a['goal_x1'] + EDGE_NEAR_WINDOW and abs(z) < a['goal_z'] + EDGE_NEAR_WINDOW
     cx = int(x + 64.0)
     cz = int(z + 64.0)
     i0, i1 = max(0, cx - EDGE_NEAR_WINDOW), min(128, cx + EDGE_NEAR_WINDOW + 1)
@@ -9655,7 +9658,7 @@ def _foot_ground(x, z):
     holds a beetle (_bowl_lip). Counted as 'no ground', each foot crossing the edge changed the tilt by up to 18 deg
     in one step, which pulled the foot back in, and so on: beetles pulsed up there. Goal holes stay holes."""
     if _on_ball_bowl():
-        r, top = math.hypot(x, z), simulation.ARENAS['ballbowl']['r'] - 1.5     # (the last spot with only real cells around it)
+        r, top = math.hypot(x, z), _bowl_top()
         if r > top:
             # ONE smooth continuation for everything past it: mixed with the edge cells' own values the height
             # jumped 1.3 between two steps of a horn tip that hardly moved
@@ -9665,8 +9668,9 @@ def _foot_ground(x, z):
     return terrain_sample(x, z)
 
 
-def _bowl_past(x, z):
-    return _bowl_ground(x, z)[0] - 0.5
+def _bowl_top():
+    """How far out the bowl's last spot with only real cells around it is."""
+    return simulation.ARENAS['ballbowl']['r'] - 1.5
 
 
 def terrain_past_edge(x, z):
@@ -9703,6 +9707,8 @@ def _underside(b):
 
 def _edge_ground(x, z):
     """terrain_past_edge for the NEW EDGES: how much of a foot is on the board decides how much it pushes (_board_share)."""
+    if _on_ball_bowl() and math.hypot(x, z) > _bowl_top():
+        return _foot_ground(x, z)
     return terrain_past_edge(x, z)
 
 
@@ -9863,7 +9869,7 @@ def terrain_support(b, dt=0.0):
     # if it falls). From the feet still on the ground alone, each foot crossing the edge snapped the lean, up to 62 deg in a step
     # (slope test corner, user 2026-12-29); riding past a goal of the ball bowl did the same
     # (NEW EDGES: past the edge nothing pushes, the body starts to tip there like over the edge of a slope, no snap: it falls into its lean)
-    past = _bowl_past if _on_ball_bowl() else _edge_ground if _new_edges() and physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5 else terrain_past_edge
+    past = _edge_ground if _new_edges() and physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5 else terrain_past_edge
     ground = [h if r else past(b.x + ox, b.z + oz) for (ox, oz), h, r in zip(offs, hs, real)]
     if physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5:
         cr, sr = math.cos(b.rotation), math.sin(b.rotation)
@@ -14053,8 +14059,8 @@ def _over_the_lip(b):
     for sg in _leg_strut_capsules(b):
         fx, fz = sg[3] - b.x, sg[5] - b.z
         feet = max(feet, math.hypot(b.x + cp * fx, b.z + sp * sr * fx + cr * fz))
-    c = edge_tip_cog_py[_slot_of(b)]                   # its real weight spot (measured near edges only)
-    wx, wz = (float(c[0]), float(c[1])) if c is not None and float(c[2]) > 0.5 and math.hypot(c[0] - b.x, c[1] - b.z) < 8.0 else (b.x, b.z)
+    w = _weight_from_middle(b, b.rotation, b.pitch, b.roll)
+    wx, wz = b.x + w[0], b.z + w[2]
     weight = math.hypot(*_weight_over_feet(b, wx, wz))
     return max(feet - r - BOWL_LIP_FEET, weight - r - BOWL_LIP_WEIGHT)
 
@@ -24887,6 +24893,8 @@ def _floor_there(x, z, immune=False):
     ok = (i >= 0) & (i < 128) & (k >= 0) & (k < 128)
     i, k = np.clip(i, 0, 127), np.clip(k, 0, 127)
     ok &= floor_height_np[i, k] > -100.0
+    if _on_ball_bowl():                                              # (its rim holds everybody, the ground goes on there: only the goal holes are edges)
+        ok |= np.hypot(x, z) > _bowl_top()
     if shrink_radius is not None:
         ok &= shrink_mask_np[i, k] == 0
     if hole_mode and not beetle_ball.active:
@@ -24908,13 +24916,24 @@ _EDGE_WAYS = np.array([(math.cos(q * math.pi / 24.0), math.sin(q * math.pi / 24.
 
 
 def _new_edges():
-    return physics_params.get("EDGE_SYSTEM", 1.0) >= 0.5 and not _on_ball_bowl()
+    return physics_params.get("EDGE_SYSTEM", 1.0) >= 0.5
 
 
 def _ground_heights(x, z):
     """terrain_sample for arrays (only spots that have board under them)."""
     if not TERRAIN_ON:
         return np.zeros(len(x))
+    if _on_ball_bowl():                                              # (past the rim: the same smooth wall as under the feet, _foot_ground)
+        r, top = np.hypot(x, z), _bowl_top()
+        if (r > top).any():
+            k = np.minimum(1.0, top / np.maximum(r, 1e-6))
+            k2 = np.where(r > top, (top - 1.0) / np.maximum(r, 1e-6), 1.0)
+            h1 = _heights_inside(x * k, z * k)
+            return h1 + (h1 - _heights_inside(x * k2, z * k2)) * np.maximum(0.0, r - top)
+    return _heights_inside(x, z)
+
+
+def _heights_inside(x, z):
     fx, fz = np.clip(x + 63.5, 0.0, 126.999), np.clip(z + 63.5, 0.0, 126.999)
     i, k = fx.astype(int), fz.astype(int)
     fx, fz = fx - i, fz - k
@@ -24946,7 +24965,12 @@ def _edge_look(b):
     on = v[_floor_there(v[:, 0], v[:, 2], immune)]
     o = b._edge_seen = dict(step=physics_frame, weight=(float(w[0]), float(w[2])), high=float(w[1]), out=None, way=(0.0, 0.0), rest=None, feet=0.0, deep=None, over=False,
                             floor=-1000.0)
-    if not len(on) or _down_a_goal(b):
+    if not len(on):
+        return o
+    if _down_a_goal(b):                                              # (nothing holds it any more, but the hole's walls are solid all the way down)
+        into = on[:, 1] - 0.5 - _ground_heights(on[:, 0], on[:, 2])
+        if into.min() < -0.3:
+            o['deep'] = np.column_stack((on[into < -0.3][:, [0, 2]], -into[into < -0.3]))
         return o
     over = o['over'] = bool(_floor_there(w[[0]], w[[2]], immune)[0])
     ground = _ground_heights(on[:, 0], on[:, 2])
@@ -25172,7 +25196,7 @@ def _edge_stance(b):
     up = np.zeros(n)
     up[n - len(under):] = [-q[2] for q in under]
     if TERRAIN_ON:
-        up += [terrain_past_edge(float(p), float(q)) for p, q in zip(b.x + ahead * c - across * s, b.z + ahead * s + across * c)]
+        up += [_edge_ground(float(p), float(q)) for p, q in zip(b.x + ahead * c - across * s, b.z + ahead * s + across * c)]
     return moved, np.where(share > 0.0, up, up - EDGE_DROP), share
 
 
@@ -25235,7 +25259,9 @@ def _edge_clear(b, o):
             w = ways[free].sum(axis=0)
             step, (ux, uz) = q * 0.5, (w / max(1e-6, math.hypot(w[0], w[1]))).tolist()
             break
-    if o['high'] < o['floor'] + 0.5 or b.is_falling:                 # (it hangs below the board: down is out, never up through it)
+    if _down_a_goal(b):                                              # (the walls of a goal hole: only sideways, into the hole)
+        pass
+    elif o['high'] < o['floor'] + 0.5 or b.is_falling:               # (it hangs below the board: down is out, never up through it)
         under = EDGE_THICK - float(deep[:, 2].min())
         if step == 0.0 or under <= step:
             b.y -= min(under, 0.5)

@@ -1,6 +1,8 @@
 # BALL BOWL: how high does each type climb the rim, do its leg tips get over the edge, does its weight keep ground under it?
 import sys; exec(open('plans/combat_audit_tools/slope_speed.py').read().split("if __name__")[0])
-A=sn['ARENAS']['ballbowl']; _S=ns['simulation']; _S.ARENAS=sn['ARENAS']; _S.CURRENT_ARENA='ballbowl'; ns.setdefault('edge_tip_cog_py',[(0.,0.,0.)]*4)
+A=sn['ARENAS']['ballbowl']; _S=ns['simulation']; _S.ARENAS=sn['ARENAS']; _S.CURRENT_ARENA='ballbowl'; ns.setdefault('edge_tip_cog_py',[(0.,0.,0.)]*4); _v,_px,_py=ns['generate_giraffe_weevil_neck'](12,5); ns.setdefault('beetle_geo',[dict(giraffe_pivot_x={None:float(_px)},giraffe_pivot_y={None:float(_py)})]*4)
+def seen(b):      # the game measures its weight every step near an edge
+    w=ns['_weight_from_middle'](b,b.rotation,b.pitch,b.roll); ns['edge_tip_cog_py'][0]=(b.x+w[0],b.z+w[2],1.)
 G=np.array(sn['terrain_height_grid']('ballbowl'),float); field(G); ns['floor_height_ext_np']=np.array(sn['terrain_height_grid']('ballbowl',extended=True),float); ns['cog_floor_y']=[None]*4
 def feet(b):
     cp,sp,cr,sr=math.cos(b.pitch),math.sin(b.pitch),math.cos(b.roll),math.sin(b.roll)
@@ -15,7 +17,7 @@ def go(kind,way,charge,n=300):
         f=ns['MOVE_FORCE']*(1+charge); b.forward_bonus=charge; b.apply_force(math.cos(b.rotation)*f,math.sin(b.rotation)*f,DT)
         x0,y0,z0=b.x,b.y,b.z
         if not step(b,0): lost+=1; break
-        ns['apply_bowl_slide'](b,P)
+        ns['apply_bowl_slide'](b,P); seen(b)
         w=ns['_weight_over_feet'](b,b.x,b.z); lost+=ns['_cog_floor_height'](*w)<-100
         R.append((math.hypot(b.x,b.z),float(Sm(b.x,b.z)),feet(b)-A['r'],math.degrees(math.atan(math.hypot(b.slope_gx,b.slope_gz))),math.dist((x0,y0,z0),(b.x,b.y,b.z))))
     E=np.array(R[-100:]); return E[:,0].max(),E[:,1].max(),E[:,2].max(),E[:,3].max(),E[-60:,0].max()-E[-60:,0].min(),lost

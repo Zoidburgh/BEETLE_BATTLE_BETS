@@ -16,7 +16,7 @@ def run(t,charge,stop=None,want=54.,trace=False,side=1):
         if go_:
             b.rotation+=max(-m,min(m,d)); f=ns['MOVE_FORCE']*acc*(1+ch)*(0. if b.airborne_h else 1.)*ns['_air_grip'](b); b.apply_force(math.cos(b.rotation)*f,math.sin(b.rotation)*f,DT)
         else: b.forward_bonus=0.
-        ns['physics_frame']=ns.get('physics_frame',0)+1; b.update_physics(DT); ns['apply_bowl_slide'](b,P)
+        ns['physics_frame']=ns.get('physics_frame',0)+1; b.update_physics(DT); ns['apply_bowl_slide'](b,P); seen(b)
         ns.update(_tb=b,slot=0,floor_y_by_slot=[0.]*4); exec(BL,ns); fy=ns['floor_y_by_slot'][0]
         c=ns['_cog_floor_height'](*ns['_weight_over_feet'](b,b.x,b.z)); lost=lost+1 if c<-100 or fy<-100 else 0
         T.append((math.degrees(w),r,b.y,math.hypot(b.vx,b.vz),lost))

@@ -2,7 +2,9 @@
 import sys
 ARG=sys.argv[1:]; _s=open('plans/combat_audit_tools/run_up_wall.py').read(); sys.argv=['x','1','ballbowl']
 exec(_s.split("\nty={")[0].replace("('rhino','hercules','stag')","('rhino','stag','hercules','scorpion','atlas','bombardier','spider','giraffe')"))
-_S=ns['simulation']; _S.ARENAS=sn['ARENAS']; _S.CURRENT_ARENA='ballbowl'; ns.setdefault('edge_tip_cog_py',[(0.,0.,0.)]*4)
+_S=ns['simulation']; _S.ARENAS=sn['ARENAS']; _S.CURRENT_ARENA='ballbowl'; ns.setdefault('edge_tip_cog_py',[(0.,0.,0.)]*4); _v,_px,_py=ns['generate_giraffe_weevil_neck'](12,5); ns.setdefault('beetle_geo',[dict(giraffe_pivot_x={None:float(_px)},giraffe_pivot_y={None:float(_py)})]*4)
+def seen(b):      # the game measures its weight every step near an edge
+    w=ns['_weight_from_middle'](b,b.rotation,b.pitch,b.roll); ns['edge_tip_cog_py'][0]=(b.x+w[0],b.z+w[2],1.)
 _r=np.hypot(*np.meshgrid(np.arange(128)-64.,np.arange(128)-64.,indexing='ij')); E0=ns['floor_height_ext_np']; EL=E0.copy()
 for i in range(128):
     for k in range(128):
@@ -20,7 +22,7 @@ def go(t,a,ch,n=420):
         b._own_v0=(b.vx,b.vz); b.forward_bonus=ch
         b.rotation=math.atan2(b.z,b.x)-a      # keeps facing the rim at the same slant
         f=ns['MOVE_FORCE']*acc*(1+ch)*(0. if b.airborne_h else 1.)*ns['_air_grip'](b); b.apply_force(math.cos(b.rotation)*f,math.sin(b.rotation)*f,DT)
-        ns['physics_frame']=ns.get('physics_frame',0)+1; b.update_physics(DT); ns['apply_bowl_slide'](b,P)
+        ns['physics_frame']=ns.get('physics_frame',0)+1; b.update_physics(DT); ns['apply_bowl_slide'](b,P); seen(b)
         ns.update(_tb=b,slot=0,floor_y_by_slot=[0.]*4); exec(BL,ns); fy=ns['floor_y_by_slot'][0]
         sf=b._slope_follow_prev; hit=math.hypot(b.pitch-sf[0],b.roll-sf[1]) if sf else 0.; body,horn=clear(b,G[t][0]),clear(b,G[t][1]); low=min(body,horn) if hit>CAP else body
         b._y_above_low=b.y-(fy+low); b.air_gap=max(0.,low-.5); gr=ns['_ground_rise']; b.ground_vy=gr(b) if b.air_gap<=1. else 0.; ns['_update_feet_off'](b,True)
