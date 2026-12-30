@@ -16,6 +16,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 8. **6 players / 3v3:** colliding pairs 6 -> 15; colors, spawns, lives, menus, camera, online are built for 4. Local with bots first, online last.
 
 ## 1. User is testing now
+- [ ] Weevil neck 2 voxels shorter at every shaft length, its end part stops 1 voxel above the floor by its real shape (`_pitch_limits`); default shape fully down: end 1 high straight ahead, 5 all the way to the side (was 3 and 7). User play-tests. The training world bent its neck at a made-up joint before 2026-12-30: older weevil numbers are wrong.
 - [ ] Spider standing on a webbed beetle gets the floor-silk boost from the strands under its own feet (`silk_under_feet_kernel`), user play-tests.
 - [x] TRIED AND TAKEN BACK (user 2026-12-30: it was fine before): feet hold on another beetle's back by Grip (commit 394a553). Backs stay smooth: quick to walk on, hardly any braking, not carried along.
 - [ ] Beetle resting on another one trembled (2026-12-30): a drawn voxel clicks a whole place further at a tiny tilt and the beetle was popped up a voxel at once. Now only what they really moved into each other is undone at once, the click is eased out (`_move_apart`, moved). 123 resting spots, 2 s each: 365 -> 28 jumps, 49 -> 27 bobbing. LEFT: single voxels blinking and slow bobbing in some spots, because the tilt settles right where a voxel clicks. Real cure = the voxel shape only changes once the tilt really changed (drawing AND physics); ask the user first.

@@ -74,7 +74,8 @@ class World:
         for k in ('shrink_mask_np', 'bb_mask_np'):
             g[k] = np.zeros((128, 128), np.uint8)
         g['_physics_timing'] = collections.defaultdict(float)
-        g.setdefault('beetle_geo', [dict(giraffe_pivot_x={None: 8.0}, giraffe_pivot_y={None: 6.0})] * 4)
+        _v, px, py = g['generate_giraffe_weevil_neck'](12, 5)      # (the joint of its neck, from the shape itself: a made-up one bent it in the wrong place)
+        g.setdefault('beetle_geo', [dict(giraffe_pivot_x={None: float(px)}, giraffe_pivot_y={None: float(py)})] * 4)
         g['BEETLE_TUNING_FILE'] = os.path.join(root, 'beetle_tuning.json')
         if not g['load_beetle_tuning']():        # the user's saved weights and speeds, like the game at boot (the loader itself keeps quiet about errors)
             raise RuntimeError('beetle_tuning.json could not be loaded: ' + g['BEETLE_TUNING_FILE'])

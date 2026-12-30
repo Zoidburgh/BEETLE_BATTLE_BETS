@@ -2620,7 +2620,7 @@ def _bot_horn(b):
         far = v[v[:, 0] >= v[:, 0].max() - 2.0]
         return float(v[:, 0].max()), float(far[:, 1].mean()), float(far[:, 2].mean())
 
-    (hi, lo), (yh, yl) = HORN_PITCH_LIMITS[b.horn_type_id], HORN_YAW_LIMITS[b.horn_type_id]
+    (hi, lo), (yh, yl) = _pitch_limits(b), HORN_YAW_LIMITS[b.horn_type_id]
     tips = [(tip(lo + (hi - lo) * n / 8.0, 0.0), lo + (hi - lo) * n / 8.0) for n in range(9)]
     (reach, _h, _s), low = min(tips, key=lambda q: q[0][1]) if b.horn_type_id != 3 else tips[0]     # (scorpion: one claw goes down as the other comes up)
     swing = tip(low, yh)[2] - tip(low, yl)[2]
@@ -14233,7 +14233,8 @@ def generate_giraffe_weevil_neck(shaft_len, prong_len):
     # neck segment - the smallest visible increase - instead of a full
     # ~2-voxel diagonal jump. Odd totals end in a 2-tall partial tip block
     # that the next step completes. Slider 1..8 -> 2.5..6 segments.
-    _units = 4 + round(shaft_len)   # half-segments
+    # (2 half-segments = 2 voxels shorter, user 2026-12-30: the end went over a rhino with its horn down)
+    _units = 2 + round(shaft_len)   # half-segments
     length = _units // 2            # full 3x3 segments
     half_tip = _units % 2           # 1 = partial tip block present
     head_len = round(prong_len) + 6
@@ -27872,8 +27873,28 @@ NECK_STOP = 0.2         # seconds: how long it swings on (0.2 = 1 rad/s turns it
 #                         both twice as strong while the player swings it against the hit
 
 
+def _pitch_limits(b):
+    """How far the horn goes (up, down). The weevil's end part stops one voxel above the floor: a long one on a short neck would go into it."""
+    up, down = HORN_PITCH_LIMITS[b.horn_type_id]
+    if b.horn_type != "giraffe":
+        return up, down
+    key = (round(b.horn_shaft_len), round(b.horn_prong_len), up, down)
+    have = _weevil_down.get(key)
+    if have is None:
+        vox, px, py = generate_giraffe_weevil_neck(key[0], key[1])
+        end = np.array([v for v in vox if v[0] > px], dtype=float) - (px, py, 0.0)
+        have = down
+        while have < min(0.0, up) and np.rint(end[:, 0] * math.sin(have) + end[:, 1] * math.cos(have) + py).min() < 1.0:
+            have += math.radians(1.0)
+        _weevil_down[key] = have
+    return up, have
+
+
+_weevil_down = {}
+
+
 def _neck_limits(b):
-    (pu, pd), (yu, yd) = HORN_PITCH_LIMITS[b.horn_type_id], HORN_YAW_LIMITS[b.horn_type_id]
+    (pu, pd), (yu, yd) = _pitch_limits(b), HORN_YAW_LIMITS[b.horn_type_id]
     return (yd, yu), (pd, pu)
 
 
@@ -36123,7 +36144,7 @@ try:
 
                 # Calculate new pitch if pitch keys pressed
                 # OPTIMIZATION: Use lookup table instead of string comparisons
-                max_pitch_limit, min_pitch_limit = HORN_PITCH_LIMITS[beetle.horn_type_id]
+                max_pitch_limit, min_pitch_limit = _pitch_limits(beetle)
 
                 # Per-type pitch speed multiplier (BEETLE TUNING panel; scorpion
                 # slower, stag snappier, giraffe neck runs at yaw speed)
