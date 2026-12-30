@@ -1539,7 +1539,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "CHARGE_RUN", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -25499,6 +25499,34 @@ def _slope_momentum_step(b, forward, on_board, dt):
     return b.slope_gap, 1.0 + max(0.0, m)
 
 
+CHARGE_STOP = 0.5             # seconds until a full charge is gone in a beetle that is stopped dead
+
+
+def _charge_run(b, hold, way, slow, dt):
+    """THE CHARGE COMES FROM RUNNING (slider CHARGE_RUN, 0 = old: from holding the key, also against a wall or in a shoving match). It
+    builds while the beetle really goes the way it wants (way +1 forward, -1 back): in full at its walking pace, at half of that it
+    only holds, below it drains, stopped dead a full one is gone in CHARGE_STOP.
+    Its pace is measured against its own plain walking right there: what its legs reach without any charge, a heavy one less, in silk
+    less (slow), uphill less (the same limit and pull as the drive's: a hill is not something that stops it). hold = the charge so far in seconds of running -> the new one."""
+    k = physics_params.get("CHARGE_RUN", 1.0) if _new_hits_on() else 0.0
+    if k <= 0.0:
+        return hold + dt
+    st = BEETLE_TYPE_STATS[b.horn_type_id]
+    top = physics_params["FORWARD_SPEED"] * st["fwd"] if way > 0 else physics_params["BACKWARD_SPEED"] * st["back"]
+    push = (MOVE_FORCE if way > 0 else BACKWARD_MOVE_FORCE) * st["accel"] / max(0.05, st["weight"]) ** physics_params.get("ACCEL_MASS_LINK", 1.0)
+    c, s = way * math.cos(b.rotation), way * math.sin(b.rotation)
+    if TERRAIN_ON:
+        gx, gz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+        push -= max(0.0, gx * c + gz * s) * _slope_pull(gx, gz) * physics_params["GRAVITY"] / max(0.05, slow)
+        if way > 0:
+            top *= 1.0 + min(0.0, getattr(b, 'slope_mom', 0.0))
+    walk = max(1.0, min(top, push * dt * FRICTION / (1.0 - FRICTION)) * slow)
+    going = min(1.0, max(0.0, (b.vx * c + b.vz * s) / walk))
+    going = 1.0 - 2.0 * k * (1.0 - going)
+    full = max(0.1, physics_params.get("SPEED_RAMP_TIME", 2.0) * st["ramp_time"])
+    return min(full, max(0.0, hold + going * dt * (1.0 if going > 0.0 else full / CHARGE_STOP)))
+
+
 LEGS_PUSHING = 3.0            # leg pace when a key is held but nothing moves (a shoving match), and in the air
 LEGS_LOOK_AHEAD = 8.0         # how far in front a wall counts as uphill: about where the horn meets it
 
@@ -33094,6 +33122,7 @@ physics_params = {
     "BALL_SQUASH": 0.71,  # how strongly a hit squeezes the ball (looks only)
     "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
+    "CHARGE_RUN": 1.0,  # The charge comes from running, being stopped drains it (_charge_run, new hit system only). 0 = old: from holding the key
     "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
     "NEW_HIT_STRENGTH": 0.67,  # new rule: size of the whole hit, 1 = pure physics
     "NEW_FOOTING": 0.85,      # new rule: share of your own hit's kickback the ground takes while you stand (0 = none)
@@ -35657,11 +35686,11 @@ try:
                         beetle.backward_hold_time = 0.0
                 else:
                     if p_inputs & INPUT_FORWARD:
-                        beetle.forward_hold_time += PHYSICS_TIMESTEP
+                        beetle.forward_hold_time = _charge_run(beetle, beetle.forward_hold_time, 1, speed_mult[slot], PHYSICS_TIMESTEP)
                     else:
                         beetle.forward_hold_time = 0.0
                     if p_inputs & INPUT_BACKWARD:
-                        beetle.backward_hold_time += PHYSICS_TIMESTEP
+                        beetle.backward_hold_time = _charge_run(beetle, beetle.backward_hold_time, -1, speed_mult[slot], PHYSICS_TIMESTEP)
                     else:
                         beetle.backward_hold_time = 0.0
                 # Hold-speed ramp: linear to the cap over SPEED_RAMP_TIME
@@ -45267,6 +45296,7 @@ try:
         physics_params["BALL_ROLL_DRAG"] = window.GUI.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.19), 0.0, 0.3)
         window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
+        physics_params["CHARGE_RUN"] = window.GUI.slider_float("New: Charge From Running (0 old)", physics_params.get("CHARGE_RUN", 1.0), 0.0, 1.0)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)
         physics_params["NEW_LIFT_TIP"] = window.GUI.slider_float("New: Lift Tip (1 real)", physics_params.get("NEW_LIFT_TIP", 1.0), 0.0, 20.0)
         physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)

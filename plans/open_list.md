@@ -198,3 +198,10 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - LIP TEST ARENAS BUILT 2026-12-29 (`lip_circle`, `lip_yinyang`, terrain 'lip': last 5-6 voxels bend 0 -> 56 deg, any outline via `_outline_np` / `_edge_dist`), user tests. If liked: give every arena a lip, then the grip at sheer edges matters less (user wanted it a lot stronger there). Checked: `lip_save_check.py`. Protocol v20.
 - Idea (user): boards curve down at the rim so you can climb back. One test arena first (outside the flat part, 0 -> 55-60 deg over 5-6 voxels), after the tipping feels right.
 - If it stays: remove the old edge code and its 28 settings, add the 3 numbers as sliders if they need tuning.
+
+## OLD RULES LOOKED AT AGAIN (2026-12-30)
+- [x] Ledges no longer wipe the charge / leg grip / backward charge / turning bonus: only being THROWN up does (`thrown_vy`). charge_ledge_check.py.
+- [ ] CHARGE FROM RUNNING, slider "New: Charge From Running (0 old)", default 1, new hit system only: user tests. charge_run_check.py. If it stays: remove the old way.
+- [ ] SLIDE AFTER A HIT is 0.7 s for every hit over 6: longer the harder it hit? Open question to the user: may the biggest go over 0.7?
+- [ ] Ideas, not agreed: the spring that levels beetles in the air (AIR_RESTORING); letting go of forward wipes the whole charge at once.
+- [ ] Scorpion gets stuck at a 6 high 60-68 deg ledge (charge_run_check world, old and new charge alike), others get over: look at it when it shows in play.
