@@ -1539,7 +1539,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "CHARGE_RUN", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "CHARGE_RUN", "HIT_SLIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -27228,6 +27228,9 @@ def _spawn_air_push(slot, strength, dt, params):
         _air_push(t, air, dt, params, SPAWN_AIR_GRIP)
 
 
+HIT_SLIDE_HARD = 25.0         # a hard hit: the speed a rhino at full charge gives a standing rhino
+
+
 def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 1.0), others=(), push=None, necks=(0.0, 0.0)):
     """Give both beetles their half of the hit (jx, jy, jz) (that way for the first, against it for the second; None = no
     beetle there: a ball, see ball_hit). boost: how much of Throw Height / Lift Tip each one gets, see _lift_boost.
@@ -27282,11 +27285,17 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
         if got > 6.0:                    # a real hit: it slides, and nothing cuts the speed it was given
             old = getattr(b, 'knockback_cap_hit', 0.0) if getattr(b, 'knockback_timer', 0.0) > 0.0 else 0.0
             b.knockback_cap_hit = max(params.get("KNOCKBACK_CAP", 12.0), math.hypot(b.vx, b.vz), old)
-            b.knockback_timer = params.get("KNOCKBACK_GRACE", 0.7)
-            kx, _ky, kz = _out_of(m, px, 0.0, pz)
-            kl = max(1e-6, math.hypot(kx, kz))
-            b.knock_dir = (kx / kl, kz / kl)
-            b.slip_timer = b.knockback_timer
+            # HOW LONG THE FEET SLIP goes with how hard it was hit (slider: seconds for HIT_SLIDE_HARD; 0 = old: 0.7 s for a nudge and
+            # for a full charge alike, user 2026-12-30). A weaker hit after a hard one neither ends that slide nor turns it
+            slide = params.get("HIT_SLIDE", 0.9)
+            t = slide * got / HIT_SLIDE_HARD if slide > 0.0 else params.get("KNOCKBACK_GRACE", 0.7)
+            left = getattr(b, 'slip_timer', 0.0) if slide > 0.0 else 0.0
+            b.knockback_timer = max(t, getattr(b, 'knockback_timer', 0.0)) if slide > 0.0 else t
+            if t >= left:
+                kx, _ky, kz = _out_of(m, px, 0.0, pz)
+                kl = max(1e-6, math.hypot(kx, kz))
+                b.knock_dir = (kx / kl, kz / kl)
+                b.slip_timer = t
             b.turn_hold_time = 0.0
         if got > 6.0 or hard > 6.0:       # (hard: the up speed before Throw Height)
             b.hit_rock = True            # rocks once and comes back level (recovery rules unchanged)
@@ -33122,6 +33131,7 @@ physics_params = {
     "BALL_SQUASH": 0.71,  # how strongly a hit squeezes the ball (looks only)
     "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
+    "HIT_SLIDE": 0.9,  # Seconds the feet slip after a hard hit (HIT_SLIDE_HARD), less / more with its strength (new hit system only). 0 = old: 0.7 for all
     "CHARGE_RUN": 1.0,  # The charge comes from running, being stopped drains it (_charge_run, new hit system only). 0 = old: from holding the key
     "HIT_SYSTEM": 1,  # Beetle vs beetle hits: 0 = old rules, 1 = NEW physical rule (plans/hit_system_plan.md). Local play only
     "NEW_HIT_STRENGTH": 0.67,  # new rule: size of the whole hit, 1 = pure physics
@@ -45297,6 +45307,7 @@ try:
         window.GUI.text("--- HIT SYSTEM (beetle vs beetle, live, not online) ---")
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
         physics_params["CHARGE_RUN"] = window.GUI.slider_float("New: Charge From Running (0 old)", physics_params.get("CHARGE_RUN", 1.0), 0.0, 1.0)
+        physics_params["HIT_SLIDE"] = window.GUI.slider_float("New: Slide After Hard Hit, s (0 old)", physics_params.get("HIT_SLIDE", 0.9), 0.0, 2.0)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)
         physics_params["NEW_LIFT_TIP"] = window.GUI.slider_float("New: Lift Tip (1 real)", physics_params.get("NEW_LIFT_TIP", 1.0), 0.0, 20.0)
         physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)
