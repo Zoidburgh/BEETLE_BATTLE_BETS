@@ -6,8 +6,9 @@ n = dict(math=math, random=random, time=time, np=np, BOT_AI_MODE='seek', shrink_
          active_player_count=2, spray_charges=[1]*4, spray_cooldown=[0]*4, venom_charges=[1]*4, venom_cooldown=[0]*4, spray_aim=[0.]*4, ROTATION_SPEED=2.5, PHYSICS_TIMESTEP=1/60)
 for q in ast.parse(src).body:
     names = [q.name] if isinstance(q, ast.FunctionDef) else [t.id for t in q.targets if isinstance(t, ast.Name)] if isinstance(q, ast.Assign) else []
-    if any(k.startswith(('_bot_', '_get_bot', 'get_bot', '_BOT_', 'BOT_SPRAY', 'BOT_VENOM', 'BOT_FIRE', 'BOT_KEY', 'INPUT_')) or k in ('_wrap_pi', 'BEETLE_TYPE_STATS') for k in names) and names != ['_bot_type_choices']:
+    if any(k.startswith(('_bot_', '_get_bot', 'get_bot', '_BOT_', 'BOT_SPRAY', 'BOT_VENOM', 'BOT_FIRE', 'BOT_KEY', 'BOT_SWING', 'INPUT_')) or k in ('_wrap_pi', 'BEETLE_TYPE_STATS') for k in names) and names != ['_bot_type_choices']:
         exec(compile(ast.Module([q], []), 'bot', 'exec'), n)
+n['_bot_horn_keys'] = lambda *a: 0      # (no beetle shapes here: the horn is checked by bot_duel_check.py)
 X, Z = np.meshgrid(np.arange(128)-63.5, np.arange(128)-63.5, indexing='ij'); RR = np.hypot(X, Z)
 BOARDS = {'round': RR <= 32, 'ring 14 wide': (RR <= 32) & (RR >= 18), 'bridge 16 wide': (np.abs(Z) < 8) & (np.abs(X) < 45), 'two pads + bridge 12': (np.hypot(np.abs(X)-32, Z) < 18) | ((np.abs(Z) < 6) & (np.abs(X) < 32)), 'cross 14': ((np.abs(Z) < 7) | (np.abs(X) < 7)) & (RR < 45)}
 def fight(ok, ty, secs, seed):

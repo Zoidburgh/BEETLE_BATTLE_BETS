@@ -2454,6 +2454,123 @@ def _bot_observe(slot):
         'target_d2': best_d2,
     }
 
+# How far a horn swings out before the sweep, part of its reach to that side (measured with sweep tests, enemy turned / tipped: rhino far
+# out 66 / 59 deg against 1 / 73 head-on; the others turn them most with the horn nearly straight and the BODY turning in; the giraffe's
+# head goes over the top when it is swung out first). Stag: how far the jaws open.
+BOT_SWING_OUT = {0: 1.0, 1: 0.5, 2: 0.35, 4: 0.4, 7: 0.15}
+BOT_SWING_TIME = 30         # steps a sweep lasts at most (0.5 s)
+BOT_SWING_LEAD = 0.10       # s before the touch it starts, so the horn is moving when it hits
+_bot_horn_cache = {}
+
+
+def _bot_horn(b):
+    """What this one's horn can do, read from the drawn beetle (sizes differ): dict low = horn_pitch with the lowest tip, up = highest,
+    reach = how far ahead it hits when low, side = horn_yaw sign that moves the tip to the right (0: jaws, they open and close)."""
+    key = (_drawn_shape_key(b), HORN_PITCH_LIMITS[b.horn_type_id], HORN_YAW_LIMITS[b.horn_type_id])
+    have = _bot_horn_cache.get(key)
+    if have is not None:
+        return have
+    c = copy.copy(b)
+    c.rotation = c.pitch = c.roll = 0.0
+    c._posed = None
+    body = np.concatenate([np.full(len(v), name == 'body' or name == 'tail') for name, v in _shell_parts(c)])
+
+    def tip(pitch, yaw):
+        c.horn_pitch, c.horn_yaw = pitch, yaw
+        v = _posed_voxels(c)[0][~body]
+        far = v[v[:, 0] >= v[:, 0].max() - 2.0]
+        return float(v[:, 0].max()), float(far[:, 1].mean()), float(far[:, 2].mean())
+
+    (hi, lo), (yh, yl) = HORN_PITCH_LIMITS[b.horn_type_id], HORN_YAW_LIMITS[b.horn_type_id]
+    tips = [(tip(lo + (hi - lo) * n / 8.0, 0.0), lo + (hi - lo) * n / 8.0) for n in range(9)]
+    (reach, _h, _s), low = min(tips, key=lambda q: q[0][1]) if b.horn_type_id != 3 else tips[0]     # (scorpion: one claw goes down as the other comes up)
+    swing = tip(low, yh)[2] - tip(low, yl)[2]
+    have = dict(low=low, up=hi, reach=reach, side=0 if abs(swing) < 1.0 else 1 if swing > 0.0 else -1)
+    _bot_horn_cache[key] = have
+    return have
+
+
+def _bot_side(st, b, t, dist):
+    """(which side of its horn to come from, point to walk at): beside its head, not into its horn. -1 / 1 = its left / right. The side it
+    is on already, unless there is no floor to stand on; rather the one that shoves it at a drop."""
+    fx, fz = math.cos(t.rotation), math.sin(t.rotation)
+    dx, dz = b.x - t.x, b.z - t.z
+    ahead, beside = dx * fx + dz * fz, dz * fx - dx * fz
+    if ahead < 0.35 * dist or t.horn_type_id in (5, 6):      # not in front of a horn: straight at it
+        st['side'] = 1 if beside > 0.0 else -1
+        return st['side'], (t.x, t.z)
+    sides = np.array([-1.0, 1.0])
+    wide = np.array([[4.0], [8.0], [12.0]]) * sides          # as far to the side as the floor allows with 4 to spare, 8 at most
+    free = np.cumprod(_bot_floor_solid((t.x + 7.0 * fx - wide * fz).ravel(), (t.z + 7.0 * fz + wide * fx).ravel()).reshape(3, 2), axis=0).sum(0)
+    ok, wide = free >= 2, np.maximum(0.0, 4.0 * (free - 1.0)) * sides
+    px, pz = t.x + 7.0 * fx - wide * fz, t.z + 7.0 * fz + wide * fx
+    away = np.stack([t.x - px, t.z - pz])
+    away = away / np.maximum(0.1, np.hypot(*away)) * 20.0
+    off = ~_bot_floor_solid(t.x + away[0], t.z + away[1])
+    score = 0.12 * sides * beside + 2.0 * off - 6.0 * ~ok + 1.5 * (sides == st.get('side'))
+    n = int(np.argmax(score))
+    st['side'] = int(sides[n])
+    return st['side'], ((float(px[n]), float(pz[n])) if ok[n] else (t.x, t.z))
+
+
+def _bot_horn_keys(st, b, t, dist, touching):
+    """The horn's own job (user 2026-12-30): low and beside their horn, then up + in while the body turns in, one motion; then down and out
+    again. It never rests: a moving horn hits harder. Weapons aim elsewhere (_bot_wants); the spider's abdomen just works."""
+    kind = b.horn_type_id
+    if kind == 5:
+        return 0
+    if kind == 6:
+        if st['horn_timer'] <= 0:
+            st['horn'] = st['rng'].choice((INPUT_HORN_UP, INPUT_HORN_DOWN, INPUT_HORN_LEFT, INPUT_HORN_RIGHT, INPUT_HORN_LEFT | INPUT_HORN_DOWN))
+            st['horn_timer'] = st['rng'].randint(10, 30)
+        st['horn_timer'] -= 1
+        return st['horn']
+    h = _bot_horn(b)
+    turn = 0.0
+    near = False
+    if t is not None:
+        turn = _wrap_pi(math.atan2(t.z - b.z, t.x - b.x) - b.rotation)       # > 0: it is to the right
+        closing = ((b.vx - t.vx) * (t.x - b.x) + (b.vz - t.vz) * (t.z - b.z)) / max(1.0, dist)
+        near = abs(turn) < 1.2 and (touching or dist - h['reach'] - 7.0 < max(0.0, closing) * BOT_SWING_LEAD)
+    hi, lo = HORN_YAW_LIMITS[kind]
+    yaw_mid = 0.0
+    if h['side']:
+        # out = the side away from the enemy: coming past its horn on its right (-turn side), the horn starts outside
+        if abs(turn) > 0.05:
+            st['out'] = -1 if turn > 0.0 else 1
+        way = st.get('out', 1) * h['side']
+        out = way * BOT_SWING_OUT.get(kind, 0.0) * (hi if way > 0 else -lo)
+        inward = -way * 0.6 * (hi if way < 0 else -lo)
+    else:
+        out, inward = BOT_SWING_OUT.get(kind, 0.0) * hi, lo                  # jaws: open, then shut
+    phase, left = st.get('swing', ('low', 0))
+    if phase == 'low' and near and b.horn_pitch < h['low'] + 0.6 * (h['up'] - h['low']):
+        phase, left = 'sweep', BOT_SWING_TIME
+    elif phase == 'sweep':
+        left -= 1
+        if left <= 0 or b.horn_pitch > h['up'] - 0.05:
+            phase = 'low'
+            if touching and t is not None and not t.airborne_h:
+                st['give_way'] = 22                                          # still stuck to it: a step back, to get under it again
+    st['swing'] = (phase, left)
+    if phase == 'sweep':
+        pitch, yaw = h['up'] + 0.1, inward
+    else:
+        # waiting: long swings between low + out and halfway up + in (small ones were ten key changes a second)
+        pose = st.get('weave', 0)
+        pitch, yaw = h['low'] + (0.5 * (h['up'] - h['low']) if pose else 0.0), inward if pose else out
+        if abs(b.horn_pitch - pitch) < 0.05 and (abs(b.horn_yaw - yaw) < 0.06 or kind == 3):
+            st['weave'] = 1 - pose
+    keys = 0
+    if abs(pitch - b.horn_pitch) > 0.04:
+        keys |= INPUT_HORN_UP if pitch > b.horn_pitch else INPUT_HORN_DOWN
+    if kind == 3:                                                            # the tail stabs down with the sweep, and comes back by itself
+        return keys | (INPUT_HORN_LEFT if phase == 'sweep' else 0)
+    if abs(yaw - b.horn_yaw) > 0.05:
+        keys |= INPUT_HORN_RIGHT if yaw > b.horn_yaw else INPUT_HORN_LEFT
+    return keys
+
+
 def _get_bot_inputs_core(slot):
     """Bot input driver for local --local4 slots 2/3. Modes: idle, random,
     seek (default). 'seek' adds edge-avoidance with strategic reverse, heading
@@ -2479,46 +2596,12 @@ def _get_bot_inputs_core(slot):
     center_diff = _wrap_pi(obs['to_center_ang'] - b.rotation)  # turn needed to face center
     inputs = 0
 
-    # HORNS ALWAYS WORKING (user 2026-07-16: "always moving and sweeping in
-    # all directions at almost all times"): hoisted ABOVE the movement
-    # priority branches so horn motion continues through edge-flees, breaks,
-    # orbits and recovery — every early return below carries these bits.
-    # A new sweep is picked the moment the previous hold ends (~85%: tiny
-    # idle gaps only). In contact the verb mix biases to combat moves.
+    # The horn works all the time, also while the feet are busy with an edge: every return below carries these keys
     _tslot = obs['target_slot']
     _in_contact = 0
     if _tslot is not None:
         _in_contact = pair_collision_last.get((min(slot, _tslot), max(slot, _tslot)), 0)
-    if st['horn_timer'] > 0:
-        st['horn_timer'] -= 1
-        inputs |= st['horn']
-    elif rng.random() < 0.85:
-        if _in_contact:
-            # ENGAGED: lifts and yaw grinds dominate (the real combat verbs)
-            _r2 = rng.random()
-            if _r2 < 0.45:
-                _hm = INPUT_HORN_UP
-            elif _r2 < 0.65:
-                _hm = INPUT_HORN_LEFT if rng.random() < 0.5 else INPUT_HORN_RIGHT
-            elif _r2 < 0.80:
-                _hm = INPUT_HORN_UP | (INPUT_HORN_LEFT if rng.random() < 0.5 else INPUT_HORN_RIGHT)
-            else:
-                _hm = INPUT_HORN_DOWN  # press-down wedge
-            st['horn'] = _hm
-            st['horn_timer'] = rng.randint(6, 25)
-        else:
-            # FREE SWEEP: full pitch/yaw space, combos ~40%, hold lengths
-            # from quick flicks to long traverses
-            _hm = (INPUT_HORN_UP, INPUT_HORN_DOWN,
-                   INPUT_HORN_LEFT, INPUT_HORN_RIGHT)[rng.randint(0, 3)]
-            if rng.random() < 0.4:
-                if _hm & (INPUT_HORN_UP | INPUT_HORN_DOWN):
-                    _hm |= INPUT_HORN_LEFT if rng.random() < 0.5 else INPUT_HORN_RIGHT
-                else:
-                    _hm |= INPUT_HORN_UP if rng.random() < 0.5 else INPUT_HORN_DOWN
-            st['horn'] = _hm
-            st['horn_timer'] = rng.randint(4, 30)
-        inputs |= st['horn']
+    inputs |= _bot_horn_keys(st, b, obs['target'], math.sqrt(obs['target_d2']), _in_contact)
 
     # Heading-noise random walk — drifts the charge angle so approaches curve
     # and two bots never re-derive an identical head-on orbit.
@@ -2637,8 +2720,13 @@ def _get_bot_inputs_core(slot):
             st['mode'] = 'seek'
             st['mode_timer'] = rng.randint(30, 60)
 
-    want = math.atan2(target.z - b.z, target.x - b.x)
+    # Beside its horn, not into it; once in reach straight at it = the body turns in with the sweep
     _far = math.sqrt(obs['target_d2'])
+    _side, (_px, _pz) = _bot_side(st, b, target, _far)
+    st['in_reach'] = _in_contact or _far < (34.0 if st.get('in_reach') else 28.0)
+    if st['in_reach'] or b.horn_type_id in (5, 6):
+        _px, _pz = target.x, target.z
+    want = math.atan2(_pz - b.z, _px - b.x)
     if st['mode'] == 'charge':
         # Committed straight run: no wander, wide steering deadband — builds
         # the forward hold-bonus and lands full-speed impacts
@@ -2692,15 +2780,6 @@ def _get_bot_inputs_core(slot):
     if (inputs & INPUT_BACKWARD) and not _back_ok:
         inputs &= ~INPUT_BACKWARD
 
-    # Horn work — real players hammer pitch/yaw through melee, combo them,
-    # and pre-set the horn on approach; that motion is what exercises the
-    # articulation/anti-clip/tunneling paths, so bots mirror it for honest
-    # canary baselines (2026-07-16; was one key at 5%/frame engaged-only —
-    # horns sat still most of a fight). Near-constant activity in melee:
-    # combo holds (pitch+yaw together, ~35%), rapid flick bursts (~45% of
-    # picks hold only 3-8 frames), plus occasional pre-positioning inbound.
-    # (Horn work handled at the TOP of this function — horns sweep in every
-    # movement state, not just here)
     return inputs
 
 
