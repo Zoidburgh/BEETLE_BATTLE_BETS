@@ -11916,7 +11916,9 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
             stinger_curvature=stinger_curvature,
             tail_rotation_angle=0.0  # Runtime rotation applied in rendering kernel
         )
+        tail_from = len(body_voxels)
         body_voxels.extend(stinger_voxels)
+        tail_end = len(body_voxels)
     elif horn_type == "stag":
         # STAG BEETLE PINCERS - Horizontal mandibles
         pincer_voxels = generate_stag_pincers(horn_shaft_len - 2, horn_prong_len)
@@ -12574,8 +12576,8 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
     if horn_type_id == 3:
         _sc_rise, _sc_plat, _, _, _ = scorpion_tail_params(horn_shaft_len, horn_prong_len)
         _sc_e = _sc_rise + _sc_plat
-        _sc_tail_dx = _sc_e * 0.9659 - _sc_rise * 0.2588
-        _sc_tail_dy = _sc_e * 0.2588 + _sc_rise * 0.9659
+        _sc_tail_dx = _sc_e * 0.9659 - _sc_rise * 0.2588 + 12 - body_length      # (the tail sits on the back end of the body)
+        _sc_tail_dy = _sc_e * 0.2588 + _sc_rise * 0.9659 + back_body_height - 6
 
     for i, (dx, dy, dz) in enumerate(body_voxels):
         # Stripe detection: top centerline of body (not horn, not spider; scorpion: rings)
@@ -12619,7 +12621,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
             if abs(dz) > 2:  # Claws (shortened: max dx ~9)
                 if dx >= 7:  # Outer part of claws get tip color
                     is_horn_tip = 1
-            else:  # Tail/stinger - must be elevated (dy >= 6) to exclude face voxels
+            elif tail_from <= i < tail_end:  # Tail/stinger (not the face or the back under it)
                 if dx >= -2 + _sc_tail_dx and dy >= 6 + _sc_tail_dy:
                     is_horn_tip = 1
         elif horn_type_id == 4:  # Atlas
@@ -12644,7 +12646,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
             if abs(dz) > 2:  # Claws (shortened: max dx ~9)
                 if dx >= 8:  # Very tips of claws
                     is_very_tip = 1
-            else:  # Stinger - must be elevated (dy >= 8) to exclude face voxels
+            elif tail_from <= i < tail_end:  # Stinger
                 if dx >= _sc_tail_dx and dy >= 8 + _sc_tail_dy:  # Venom bulb and stinger tip only
                     is_very_tip = 1
         # Note: Bombardier antennae/mandibles use horn_tip (not very_tip) for horn prong color
@@ -13616,34 +13618,14 @@ def generate_scorpion_stinger(shaft_len=12, prong_len=5, body_length=12, back_bo
     for _ in range(2):
         _x += 1
         tail_shape.append((_x, rise_len - 1, 1, 1))
-    # VENOM BULB (telson) - tall rounded section (3 wide, 5 tall + narrowing);
-    # z capped at 1 so the bulb stays as slim as the shaft side-to-side
-    _by = rise_len - 2
-    for _w in (2, 2, 2, 1):
-        _x += 1
-        tail_shape.append((_x, _by, min(_w, 1), _w))
-    # Stinger (aculeus) - parametric needle tapering to a sharp single-voxel tip
-    for _i in range(1, needle_len + 1):
-        _x += 1
-        _ny = _by - 1 if _i <= (needle_len + 1) // 2 else _by - 2
-        if _i == needle_len:
-            tail_shape.append((_x, _ny, 0, -1))   # TIP - single voxel
-        elif _i == needle_len - 1:
-            tail_shape.append((_x, _ny, 0, 0))    # Near tip (1 wide, 1 tall)
-        else:
-            tail_shape.append((_x, _ny, 0, 1))    # Needle (1 wide, 3 tall)
+    # VENOM BULB and STINGER: one shape, drawn below (after the tilt)
+    bulb_x, bulb_y = _x + 1, rise_len - 2
 
     for seg in tail_shape:
         x_off, y_off, z_width, y_height = seg
 
         x = start_x + x_off
         y = start_y + y_off
-
-        # Special case: single point tip (y_height = -1)
-        if y_height == -1:
-            stinger_voxels.append((x, y, start_z))
-            tip_end_x, tip_end_y = x, y
-            continue
 
         # Place voxels with given width and height
         # y_height: 0=1 tall, 1=3 tall, 2=5 tall (bulb)
@@ -13725,6 +13707,32 @@ def generate_scorpion_stinger(shaft_len=12, prong_len=5, body_length=12, back_bo
         final_y = int(round(new_y + start_y))
 
         rotated_voxels.append((final_x, final_y, vz))
+
+    # VENOM BULB and STINGER: a round bulb that narrows into a curved needle, two voxels thick up to its single tip
+    # voxel. Filled in where it ends up: tilting ready voxels rounds them once more, which tore the thin needle apart.
+    def tilted(x, y):
+        return start_x + x * cos_a - y * sin_a, start_y + x * sin_a + y * cos_a
+    tip_x, tip_y = bulb_x + 3 + needle_len, bulb_y - 2
+    neck_x, neck_y = bulb_x + 2.6, bulb_y + 0.3
+    line = []                                            # (x, y, how thick to each side)
+    for i in range(13):                                  # the bulb
+        t = i / 12.0
+        line.append((*tilted(bulb_x - 0.5 + t * (neck_x - bulb_x + 0.5), bulb_y + 0.8 - 0.5 * t), 1.3 + 0.8 * math.sin(math.pi * t)))
+    for i in range(41):                                  # the needle: out of the bulb, over and down to the tip
+        t = i / 40.0
+        a, b, c = (1 - t) ** 2, 2 * t * (1 - t), t * t
+        line.append((*tilted(a * neck_x + b * (tip_x - 0.8) + c * tip_x, a * neck_y + b * (bulb_y + 0.8) + c * tip_y), max(1.35 - 1.5 * t, 0.9 - 0.15 * t)))
+    last_x, last_y = (int(round(v)) for v in tilted(tip_x, tip_y))
+    end = {(last_x, last_y, 0), (last_x - 1, last_y, 0)}     # (the tip hangs on by a whole face, never by a corner)
+    x0, y0 = tilted(bulb_x, bulb_y)
+    for gx in range(int(x0) - 5, last_x):
+        for gy in range(int(y0) - 9, int(y0) + 10):
+            deep = max(r - math.hypot(gx - px, gy - py) for px, py, r in line)
+            if deep >= 0.0:
+                end.add((gx, gy, 0))
+                if deep >= 0.55:
+                    end.update(((gx, gy, -1), (gx, gy, 1)))
+    rotated_voxels.extend(sorted(end - set(rotated_voxels)))
 
     return rotated_voxels
 
