@@ -207,3 +207,6 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] LATER (user 2026-12-30: "we fix last"): SCORPION STUCK AT TALL STEEP WALLS, walking in from flat (6 high from 60 deg, 8 high from 55 deg; up to 5 high or 45 deg fine; the others get over all).
       Why: the wall pushes on what touches it first; its pincers reach only 8 forward (rhino 18), so 46% of that push lifts the nose (rhino 77%, hercules 65%), the rest shoves it back, and its legs are
       weak for its weight (91 against 120). Real fix: the FRONT LEGS grab the wall and pull the body up, for every type (now only the horn reacts to a wall). Stopgap, ask first: scorpion accel x1.2.
+
+## LEARNING FIGHTER (user 2026-12-30)
+- plans/ml_fighter_plan.md. PyTorch installed in ../ml_env. Next: M1 (simulator checked against the real game).

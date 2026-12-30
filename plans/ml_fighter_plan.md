@@ -1,0 +1,38 @@
+# LEARNING FIGHTER (user 2026-12-30: a fighter that learns by itself, for single player and to show the process as marketing)
+Goal now: PROOF that it learns and gets better: rhino against rhino, flat round board, no weapons. The game's physics keep changing meanwhile, so everything here
+must survive that: a change may cost a retrain from the last brain, never a rewrite. (Replaces the old REINFORCEMENT_LEARNING_GUIDE.md one folder up: other physics, other keys.)
+
+## MEASURED (laptop, 8 cores, no NVIDIA card)
+- Fight simulator: 9 x real time alone, about 39 x with six at once. One hour = 39 h of fights = about 2.8 million decisions of both beetles at 10 a second; a night of 8 h about 22 million.
+- PyTorch 2.16 CPU in its own environment `BBBB/ml_env` (sees the game's numpy, the game never sees it). One learning pass over 65 000 decisions: 0.2 s, so the FIGHTS are the bottleneck, not the learning.
+- A brain of 92 000 numbers thinks in 0.014 ms in plain numpy (today's bot about 0.2): the game needs no PyTorch.
+
+## WHAT CAN GO WRONG, AND THE ANSWER
+1. THE SIMULATOR IS NOT THE GAME. It runs the real hit, slope and leg functions, but the keys -> drive -> floor part of the main loop is a COPY in the test tools, and copies drift: found wrong
+   several times on 2026-12-30 alone (tilt note missing, narrow paths, charge still counted the old way in bot_duel_check.py, flat boards run as terrain).
+   -> One world file `ml/world.py`, nothing else copies the loop. PARITY CHECK before any long training: the same keys in the real game and in the simulator, compare speed, turning, charge, hits, falls.
+   -> Real cure, later: move that part of the main loop into functions which the game AND the simulator call. Do it when the physics settle; it also helps online play.
+2. THE PHYSICS CHANGE DURING TRAINING. -> Every run gets a frozen copy (beetle_physics.py, simulation.py, beetle_tuning.json, the tools), and each brain file says which one it learned in. Tuning goes on undisturbed.
+3. EVERY TUNING CHANGE MAKES THE BRAIN WRONG. -> Weight, legs, grip, hit strength, slide and charge vary a bit (about +-15%) from fight to fight, so it learns to fight, not to use one exact number.
+   After a change: test the old brain first, retrain FROM IT only if it got worse.
+4. THE INPUT LIST CHANGES (new beetle, new rule). -> Everything as seen from the beetle and in real units: distances, speeds, tilt, charge, floor in 16 directions, slope. The beetle type as its STATS (weight, speed,
+   charge, reach, horn limits), not as a name, so a retuned or new type is not a stranger. The list has a version and only grows at the end; new inputs start with zero effect, so old brains still load.
+5. NOT HUMAN. -> 10 decisions a second, sees everything 0.2 s late, keys go through the bots' own `_bot_fingers`. Never sees the other one's keys, only what is on the screen.
+6. LEARNS THE WRONG THING (runs circles, waits, jumps off). -> What counts is winning: +1 throw the other off, -1 fall off, a draw counts a little against both. Small help at the start (getting closer, pushing the
+   other to the edge), faded to zero later. LOOK at fights at every stage, not only at the numbers.
+7. FORGETS, or only beats itself. -> Opponents mixed: itself, its own older stages, today's bot, a standing and a running dummy.
+8. FOOLED BY LUCK. -> Always the same exam: 200 fights against a frozen copy of today's bot, sides swapped, win rate with its error (about +-7%). Never train on the exam's seeds.
+9. FINDS HOLES IN THE PHYSICS. -> Wanted: write each one down, fix it in the game (no patch in the training), keep the clip.
+10. THE LAPTOP. -> Saves every 10 minutes and can go on from there; pauses by itself when the game is opened; low priority; one core stays free. Results in `BBBB/ml_runs`, outside the repo.
+11. SHIPPING. -> A brain is one small file read by numpy, plugged in where get_bot_inputs is. Runs on the host like every bot. If the file is missing or of a wrong version: today's bot.
+
+## STEPS (each has to pass before the next)
+- [x] M0 PyTorch in its own environment, speed measured.
+- [ ] M1 `ml/world.py` + parity check with the real game. Pass: speeds, turning and charge within about 5%, hits and falls alike. (Needs the game to run a minute: ask the user first.)
+- [ ] M2 Learns to push a standing rhino off. Pass: over 90% within one evening. If not: the setup is wrong, stop and look.
+- [ ] M3 One or more nights against the mix above. Pass: beats today's bot in clearly more than half of the exam. Chart of the win rate over time.
+- [ ] M4 In the real game as a bot choice; the user fights it. Pass: feels fair and not jittery, and as good as in the simulator.
+- Later, when physics and tuning are final: all types (one brain), arenas with holes and slopes, weapons, fighting styles and switching between them during a match (this is the "adapts to you"), generations as difficulty levels.
+## FOR THE VIDEOS, from the first run on
+- Keep a brain at fixed points (start, then more and more rarely) and the same few fights of each as recorded POSES, not only keys: keys play differently after a physics change, poses always look the same.
+- Say clearly: it learns to fight by itself. Not AI made art.
