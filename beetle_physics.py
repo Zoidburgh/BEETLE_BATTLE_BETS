@@ -1544,7 +1544,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "COAST", "AIR_LEVEL", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "COAST", "AIR_LEVEL", "THROW_SIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -27373,7 +27373,7 @@ def _hit_apply(s1, s2, jx, jy, jz, spin, tip, params, lift_tip=1.0, boost=(1.0, 
             lx, ly, lz = (px, py, pz) if push is None else _hit_answer(q, *(sgn * p for p in push), spin, tip, others)[:3]
             if ly > 0.0:                 # Only the up part popped them up steeply, and the charging lifter ran in under them
                 k = (params.get("NEW_THROW_HEIGHT", 1.0) - 1.0) * bo
-                side = k * ly / math.sqrt(lx * lx + ly * ly + lz * lz)
+                side = k * params.get("THROW_SIDE", 1.0) * ly / math.sqrt(lx * lx + ly * ly + lz * lz)
                 px, py, pz = px + side * lx, py + k * ly, pz + side * lz
         if m is None:
             b.vx += px
@@ -33271,6 +33271,7 @@ physics_params = {
     "NEW_HIT_TIP": 1.0,       # new rule: how much hits tip
     "NECK_GIVE": 1.0,         # new rule: how easily a hit turns the giraffe's neck instead of tipping all of it, 1 = by its real weight, 0 = stiff (old)
     "NEW_THROW_HEIGHT": 4.35, # new rule: times the UP speed a lift gives (its level part grows too, see _hit_apply), 1 = pure physics (a small hop)
+    "THROW_SIDE": 1.0,        # new rule: how much of what Throw Height adds also goes level (1 = as steep as the lift was, 0 = only up: they pop up and the lifter runs in under them)
     "NEW_LIFT_TIP": 17.0,     # new rule: times the tipping a LIFT gives (like NEW_THROW_HEIGHT for the up speed), 1 = pure physics
     "NEW_HOOK": 1.0,          # new rule: how well a rising horn pressed into a butt / side / front holds and lifts it (0 = only from under)
     "NEW_UNDER": 0.3,         # new rule: how much of the touch direction must be up to count as under (0.3 = 17 deg)
@@ -45471,6 +45472,7 @@ try:
         physics_params["COAST"] = window.GUI.slider_float("New: Running Out, s (0 old)", physics_params.get("COAST", 0.14), 0.0, 0.5)
         physics_params["AIR_LEVEL"] = window.GUI.slider_float("New: Air Levelling (1 old, 0 none)", physics_params.get("AIR_LEVEL", 0.5), 0.0, 2.0)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)
+        physics_params["THROW_SIDE"] = window.GUI.slider_float("New: Throw Sideways (1 old, 0 only up)", physics_params.get("THROW_SIDE", 1.0), 0.0, 1.5)
         physics_params["NEW_LIFT_TIP"] = window.GUI.slider_float("New: Lift Tip (1 real)", physics_params.get("NEW_LIFT_TIP", 1.0), 0.0, 20.0)
         physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)
         physics_params["NEW_HIT_STRENGTH"] = window.GUI.slider_float("New: Hit Strength (1 real)", physics_params.get("NEW_HIT_STRENGTH", 1.0), 0.0, 3.0)
