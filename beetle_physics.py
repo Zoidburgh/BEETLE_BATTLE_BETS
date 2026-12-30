@@ -33257,7 +33257,7 @@ physics_params = {
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
     "HORN_WINDUP": 0.12,  # Seconds until horn / tail / aim move at full speed, x the type's weight (_windup, new hit system only). 0 = old: at once
     "COAST": 0.14,  # Seconds until half the speed is gone after letting go, x the type's weight, and the charge fades with it (_coast, _charge_fades). 0 = old
-    "AIR_LEVEL": 1.0,  # How much an invisible spring levels a beetle in the air: 1 = as always, 0 = none (real), it lands how it was thrown
+    "AIR_LEVEL": 0.5,  # (user 2026-12-30) How much an invisible spring levels a beetle in the air: 1 = as always, 0 = none (real), it lands how it was thrown
     "TURN_WINDUP": 0.08,  # The same for turning
     "HIT_SLIDE": 0.9,  # Seconds the feet slip after a hard hit (HIT_SLIDE_HARD), less / more with its strength (new hit system only). 0 = old: 0.7 for all
     "CHARGE_RUN": 1.0,  # The charge comes from running, being stopped drains it (_charge_run, new hit system only). 0 = old: from holding the key
@@ -45469,7 +45469,7 @@ try:
         physics_params["HORN_WINDUP"] = window.GUI.slider_float("New: Horn Wind-Up, s (0 instant)", physics_params.get("HORN_WINDUP", 0.12), 0.0, 0.4)
         physics_params["TURN_WINDUP"] = window.GUI.slider_float("New: Turn Wind-Up, s (0 instant)", physics_params.get("TURN_WINDUP", 0.08), 0.0, 0.4)
         physics_params["COAST"] = window.GUI.slider_float("New: Running Out, s (0 old)", physics_params.get("COAST", 0.14), 0.0, 0.5)
-        physics_params["AIR_LEVEL"] = window.GUI.slider_float("New: Air Levelling (1 today, 0 none)", physics_params.get("AIR_LEVEL", 1.0), 0.0, 2.0)
+        physics_params["AIR_LEVEL"] = window.GUI.slider_float("New: Air Levelling (1 old, 0 none)", physics_params.get("AIR_LEVEL", 0.5), 0.0, 2.0)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)
         physics_params["NEW_LIFT_TIP"] = window.GUI.slider_float("New: Lift Tip (1 real)", physics_params.get("NEW_LIFT_TIP", 1.0), 0.0, 20.0)
         physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)
