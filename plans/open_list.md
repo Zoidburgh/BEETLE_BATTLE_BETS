@@ -209,5 +209,12 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
       Why: the wall pushes on what touches it first; its pincers reach only 8 forward (rhino 18), so 46% of that push lifts the nose (rhino 77%, hercules 65%), the rest shoves it back, and its legs are
       weak for its weight (91 against 120). Real fix: the FRONT LEGS grab the wall and pull the body up, for every type (now only the horn reacts to a wall). Stopgap, ask first: scorpion accel x1.2.
 
+## VIDEO PLAYBACK (user 2026-12-30: "your plan is great", also for trailer shots with a free camera). SAVED FOR LATER, plan it out together first
+- Recordings exist: every training stage plays the same 6 fights, both beetles' poses 60 x a second (`BBBB/ml_runs/*/fights/*.npz`). Poses, not keys: they stay the same when the physics change. Keep that folder safe (not in git).
+- In the game: physics off, beetles put where the recording says, normal graphics, camera free to move, filmed with any screen recorder.
+- Small window: stage, fight, play / pause, slow motion. Text on screen "after 8 minutes of practice". "Play all stages": the same fight from the first stage to the last = the progress video.
+- To solve: legs worked out from the movement, dust / hit effects set off again at touches, let the loser fall on for a moment (the recording stops at the fall).
+- Wider use: record any real match the same way = replays for trailers.
+
 ## LEARNING FIGHTER (user 2026-12-30)
 - plans/ml_fighter_plan.md. PyTorch installed in ../ml_env. Next: M1 (simulator checked against the real game).
