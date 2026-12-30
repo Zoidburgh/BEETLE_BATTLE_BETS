@@ -12599,8 +12599,9 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
                 if abs(dz) <= max_z_at_dx and dy >= 2 and dy <= 5:
                     is_stripe = 1
         elif horn_type_id == 3:
-            # Scorpion - its belly's segments: thin rings, every third row from the front plate back (the last row is only the tail's root)
-            if i < belly_end and (dx + 2) % 3 == 0 and dx > -body_length:
+            # Scorpion - its belly's segments: two rings, two rows thick each, further apart on a longer belly
+            ring = -(body_length // 4) - 1
+            if i < belly_end and (ring - dx in (0, 1) or ring - body_length // 3 - dx in (0, 1)):
                 is_stripe = 1
         elif dx < 3 and dy >= 3 and abs(dz) <= 1.0:
             is_stripe = 1
