@@ -12578,7 +12578,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         _sc_tail_dy = _sc_e * 0.2588 + _sc_rise * 0.9659 + back_body_height - 6
 
     for i, (dx, dy, dz) in enumerate(body_voxels):
-        # Stripe detection: top centerline of body (not horn, not spider, not scorpion)
+        # Stripe detection: top centerline of body (not horn, not spider; scorpion: its tail too)
         is_stripe = 0
         if horn_type_id == 6:  # Spider - triangle glow on abdomen (wide at back, point at neck)
             abdomen_back = -body_length  # All the way to butt tip
@@ -12598,7 +12598,11 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
                 # Check if this voxel is within the triangle and on top surface
                 if abs(dz) <= max_z_at_dx and dy >= 2 and dy <= 5:
                     is_stripe = 1
-        elif horn_type_id != 3 and dx < 3 and dy >= 3 and abs(dz) <= 1.0:
+        elif horn_type_id == 3:
+            # Scorpion - one thin line up its back and along the tail to the bulb (the tail is what you see from behind)
+            if dz == 0 and (tail_from <= i < tail_end or (dx < 3 and dy >= 3)):
+                is_stripe = 1
+        elif dx < 3 and dy >= 3 and abs(dz) <= 1.0:
             is_stripe = 1
         stripe_flags.append(is_stripe)
 
