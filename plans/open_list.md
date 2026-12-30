@@ -16,6 +16,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 8. **6 players / 3v3:** colliding pairs 6 -> 15; colors, spawns, lives, menus, camera, online are built for 4. Local with bots first, online last.
 
 ## 1. User is testing now
+- [ ] Turning on the spot is 30% faster than on the walk: after letting go that now comes as the beetle really slows down (`_stand_turn`), not at once (tap off forward in full charge = whip around). Holding forward / back and turning on the spot are unchanged.
 - [ ] Throw Sideways (2026-12-30, slider "New: Throw Sideways", THROW_SIDE, 1 = as before, user set 0.5 for now): how much of what Throw Height adds also goes level. User tunes the swipe launches with it; then fix the number and drop the slider.
 - [ ] Running out (2026-12-30, slider "New: Running Out", 0.14 s x weight to half speed, 0 = old): letting go no longer wipes the charge and cuts a full charge to walking speed in one step; the charge fades with the speed (`_coast`, `_charge_fades`). Hits and shoves unchanged.
 - [ ] Air levelling (slider "New: Air Levelling", AIR_LEVEL, 1 = as always): user set 0.5; the spin brake in the air (AIRBORNE_DAMPING 0.95) stays for now, maybe tune later. Bots, 48 fights each: usual tilt on landing 22 deg at 1, 28 at 0.6, 39 at 0.3, 51 at 0; landing over 90 deg 1 / 0 / 1 / 9 %.

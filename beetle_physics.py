@@ -25605,6 +25605,24 @@ def _charge_run(b, hold, way, slow, dt):
     if k <= 0.0:
         return hold + dt
     st = BEETLE_TYPE_STATS[b.horn_type_id]
+    walk = _walk_pace(b, way, slow, dt)
+    c, s = way * math.cos(b.rotation), way * math.sin(b.rotation)
+    going = min(1.0, max(0.0, (b.vx * c + b.vz * s) / walk))
+    going = 1.0 - 2.0 * k * (1.0 - going)
+    full = max(0.1, physics_params.get("SPEED_RAMP_TIME", 2.0) * st["ramp_time"])
+    return min(full, max(0.0, hold + going * dt * (1.0 if going > 0.0 else full / CHARGE_STOP)))
+
+
+def _stand_turn(b, slow, dt):
+    """Turning on the spot is 30% faster than turning on the walk. With no walking key held that comes as the beetle really gets slower: it came at
+    once with letting go, so a short tap off forward in full charge whipped it around (user 2026-12-30). Only its own running counts (_coast)."""
+    own = getattr(b, '_own_run', 0.0) if _coast_on() else 0.0
+    return 1.0 + 0.3 * (1.0 - min(1.0, abs(own) / _walk_pace(b, 1 if own >= 0.0 else -1, slow, dt)))
+
+
+def _walk_pace(b, way, slow, dt):
+    """Its plain walking speed right there, without any charge (see _charge_run)."""
+    st = BEETLE_TYPE_STATS[b.horn_type_id]
     top = physics_params["FORWARD_SPEED"] * st["fwd"] if way > 0 else physics_params["BACKWARD_SPEED"] * st["back"]
     push = (MOVE_FORCE if way > 0 else BACKWARD_MOVE_FORCE) * st["accel"] / max(0.05, st["weight"]) ** physics_params.get("ACCEL_MASS_LINK", 1.0)
     c, s = way * math.cos(b.rotation), way * math.sin(b.rotation)
@@ -25613,11 +25631,7 @@ def _charge_run(b, hold, way, slow, dt):
         push -= max(0.0, gx * c + gz * s) * _slope_pull(gx, gz) * physics_params["GRAVITY"] / max(0.05, slow)
         if way > 0:
             top *= 1.0 + min(0.0, getattr(b, 'slope_mom', 0.0))
-    walk = max(1.0, min(top, push * dt * FRICTION / (1.0 - FRICTION)) * slow)
-    going = min(1.0, max(0.0, (b.vx * c + b.vz * s) / walk))
-    going = 1.0 - 2.0 * k * (1.0 - going)
-    full = max(0.1, physics_params.get("SPEED_RAMP_TIME", 2.0) * st["ramp_time"])
-    return min(full, max(0.0, hold + going * dt * (1.0 if going > 0.0 else full / CHARGE_STOP)))
+    return max(1.0, min(top, push * dt * FRICTION / (1.0 - FRICTION)) * slow)
 
 
 LEGS_PUSHING = 3.0            # leg pace when a key is held but nothing moves (a shoving match), and in the air
@@ -35744,7 +35758,7 @@ try:
                     _tramp = 1.0 + physics_params.get("TURN_RAMP_BONUS", 0.3) * min(
                         getattr(beetle, 'turn_hold_time', 0.0)
                         / max(0.1, physics_params.get("TURN_RAMP_TIME", 2.0)), 1.0)
-                    rotation_multiplier = (1.0 if is_moving else 1.3) * turn_penalty * horn_lock_mult * _tramp
+                    rotation_multiplier = (1.0 if is_moving else _stand_turn(beetle, speed_mult[slot], PHYSICS_TIMESTEP)) * turn_penalty * horn_lock_mult * _tramp
                     # Per-type turn speed (BEETLE TUNING panel; spider ships 1.35)
                     rotation_multiplier *= BEETLE_TYPE_STATS[beetle.horn_type_id]["turn"]
 
