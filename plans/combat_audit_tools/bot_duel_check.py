@@ -25,7 +25,7 @@ def keys(b,q,i):
     b._h=(getattr(b,'_h',0.)+DT) if fw>0 and ok else 0.; b.forward_bonus=min(st['charge'],b._h/max(.1,2*st['ramp_time'])*st['charge']); E=P.get('HORN_LOCK_TURN_FACTOR',.35)
     b._turn_rate=RS*st['turn']*(1. if fw else 1.3)*max(1-st['turn_nerf'],1-st['turn_nerf']*b.forward_bonus/max(.01,st['charge']))*(1. if not b.in_horn_collision else E+(1-E)*(1-min(1.,getattr(b,'horn_engagement',0.)))); b.horn_engagement=getattr(b,'horn_engagement',0.)*.85
     w=t*b._turn_rate; b.rotation+=w*DT; b.turn_input_rate=w; b._walks=(fw*math.cos(b.rotation),fw*math.sin(b.rotation)) if fw else None
-    f=1. if ok else max(0.,1-(b.air_gap-1)/1.5); f*=1-min(1,max(0,(k-.2)/.8)); f*=MF*(1+b.forward_bonus)*st['accel']/st['weight']*(1 if fw>0 else -.7*1.2 if fw<0 else 0); b.apply_force(f*math.cos(b.rotation),f*math.sin(b.rotation),DT)
+    f=1. if ok else max(0.,1-(b.air_gap-1)/1.5); f*=1-min(1,max(0,(k-.2)/.8)); f*=MF*(1+b.forward_bonus)*st['accel']/st['weight']*(1 if fw>0 else -.7*1.2 if fw<0 else 0); f*=getattr(b,'silk_speed_mult',1.); b.apply_force(f*math.cos(b.rotation),f*math.sin(b.rotation),DT)
     b.horn_pitch_velocity=b.horn_yaw_velocity=0.; cap=P['HORN_DAMPING_CAP']
     if b.horn_type_id in(5,6): return
     d=(q>>4&1)-(q>>5&1); v=min(ns['HORN_PITCH_LIMITS'][b.horn_type_id][0],max(ns['HORN_PITCH_LIMITS'][b.horn_type_id][1],b.horn_pitch+d*2.*st['tilt']*(1-min(b.horn_pitch_damping,cap))*DT)); b.horn_pitch_velocity=(v-b.horn_pitch)/DT; b.horn_pitch=v

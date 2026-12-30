@@ -8,7 +8,11 @@ situation, edges, horn shapes; a moving horn beats a still one; be mindful of sl
   touch, a step back when stuck), `_bot_horn` (lowest / highest / reach / swing direction read from the drawn shape: the same key swings a rhino's horn left and a hercules' right).
 - Sweep tests, enemy turned / tipped: rhino head-on lift 1 / 73 deg, far out + in + up + body turn 66 / 59. Hercules, atlas, giraffe: horn nearly straight, body turns in (46 / 73, 56 / 33, 60 / 62).
 - New against old brain, same beetle (`bot_duel_check.py`, 20 s fights; per minute, gives : takes): bridge falls 6.6 : 2.8, s tipped 7.8 : 1.9; crater tipped 8.4 : 1.9; flat 7.9 : 2.2.
-- Left: spider still moves its abdomen / silk at random; bombardier only aims shots; ring fights are rare (they circle the hole). 0.2 ms per bot and step (was 0.11).
+- SPIDER (user 2026-12-30: lob patches onto bare ground, walk on them, web players, save silk for clear shots): `_bot_spider`, `_bot_heading` (bends its way over silk when that is quicker),
+  `_bot_web` (map of floor silk, `floor_silk_map_kernel`). Slow lob = patches (never below 45 of 100 silk), fast shot = players: turns its back 20-50 voxels off, walks away while it shoots, then
+  charges the slowed one. Simulated (`bot_silk_check.py`, 40 s fights): silk off the board 61-92% -> 0-13%, hits the player 0-2% -> 14-64%, their speed x0.97 -> x0.61-0.77, spider x1.03 -> x1.11.
+  Left: on silk only ~1/8 of the time (lobs land 23+ behind it, fights are closer than that); other bots do not avoid silk.
+- Left: bombardier only aims shots; ring fights are rare (they circle the hole). 0.2 ms per bot and step (was 0.11).
 
 ## PLAN: SLOPES (not built; user wants the plan first)
 Today a bot knows only "floor" or "no floor". A steep hill looks like flat ground to it.

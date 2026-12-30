@@ -2269,8 +2269,6 @@ def _bot_state(slot):
             'break_timer': 0,     # frames left in a disengage/unstick maneuver
             'break_turn': 1,      # turn direction during a break
             'feint_timer': 0,     # frames left in a feint juke
-            'horn': 0,            # currently held horn move
-            'horn_timer': 0,      # frames left holding it
             'mode': 'seek',       # seek / charge / orbit / reset (2026-07-16 upgrade)
             'mode_timer': 0,      # frames left in the current mode
             'orbit_dir': 1,       # circling direction (also reset-turn direction)
@@ -2373,6 +2371,58 @@ def _bot_way_round(st, free, want, dist, caution):
         score = score + 6.0 * np.cos(_BOT_PROBE_ANG - last)
     st['round'] = float(_BOT_PROBE_ANG[int(np.argmax(score))])
     return st['round']
+
+
+_bot_silk = dict(step=-100, web=np.zeros((32, 32), dtype=np.float32))
+
+
+def _bot_web():
+    """How many floor strands lie within 8 of the middle of each 4 x 4 cell (= what the speed of whoever stands there counts), four times a second."""
+    m = _bot_silk
+    if not silk_might_exist:
+        m['web'][:] = 0.0
+    elif not 0 <= physics_frame - m['step'] < 15:
+        m['step'] = physics_frame
+        raw = np.zeros((32, 32), dtype=np.float32)
+        floor_silk_map_kernel(raw)
+        wide = np.zeros((36, 36), dtype=np.float32)
+        for i in range(-2, 3):
+            for k in range(-2, 3):
+                if i * i + k * k <= 4:
+                    wide[2 + i:34 + i, 2 + k:34 + k] += raw
+        m['web'] = wide[2:34, 2:34]
+    return m['web']
+
+
+def _bot_web_at(x, z):
+    i = np.clip(np.floor((np.asarray(x) + 64.0) / 4.0).astype(int), 0, 31)
+    k = np.clip(np.floor((np.asarray(z) + 64.0) / 4.0).astype(int), 0, 31)
+    return _bot_web()[i, k]
+
+
+_BOT_LEAN = np.radians(np.arange(-60.0, 61.0, 15.0))
+_BOT_AHEAD = np.array([[4.0], [8.0], [12.0], [16.0]])
+
+
+def _bot_heading(st, b, free, want, dist, caution):
+    """The heading to walk (_bot_way_round); a spider bends it over silk when that gets it there sooner: its speed on each way times how
+    much of that goes where it wants to."""
+    way = _bot_way_round(st, free, want, dist, caution)
+    if b.horn_type_id != 6 or dist < 15.0 or not silk_might_exist:
+        st['silk_way'] = None
+        return way
+    lean = way + _BOT_LEAN
+    x, z = b.x + np.cos(lean) * _BOT_AHEAD, b.z + np.sin(lean) * _BOT_AHEAD
+    quick = 1.0 + np.minimum(SILK_MAX_BOOST, SILK_SPIDER_BOOST_PER * _bot_web_at(x, z)).mean(0)
+    gain = quick * np.cos(_BOT_LEAN) * _bot_floor_solid(x.ravel(), z.ravel()).reshape(x.shape).all(0)
+    last = st.get('silk_way')
+    if last is not None:                                             # (keeps the way it took unless another is clearly quicker)
+        gain = gain * (1.0 + 0.12 * np.cos(lean - last))
+    n = int(np.argmax(gain))
+    if gain[n] <= 0.0:
+        return way
+    st['silk_way'] = float(lean[n])
+    return st['silk_way']
 
 
 def _bot_turn(st, b, diff, start=0.12):
@@ -2520,11 +2570,7 @@ def _bot_horn_keys(st, b, t, dist, touching):
     if kind == 5:
         return 0
     if kind == 6:
-        if st['horn_timer'] <= 0:
-            st['horn'] = st['rng'].choice((INPUT_HORN_UP, INPUT_HORN_DOWN, INPUT_HORN_LEFT, INPUT_HORN_RIGHT, INPUT_HORN_LEFT | INPUT_HORN_DOWN))
-            st['horn_timer'] = st['rng'].randint(10, 30)
-        st['horn_timer'] -= 1
-        return st['horn']
+        return 0                                                             # (_bot_spider)
     h = _bot_horn(b)
     turn = 0.0
     near = False
@@ -2730,13 +2776,13 @@ def _get_bot_inputs_core(slot):
     if st['mode'] == 'charge':
         # Committed straight run: no wander, wide steering deadband — builds
         # the forward hold-bonus and lands full-speed impacts
-        diff = _wrap_pi(_bot_way_round(st, obs['free'], want, _far, _caut) - b.rotation)
+        diff = _wrap_pi(_bot_heading(st, b, obs['free'], want, _far, _caut) - b.rotation)
         inputs |= INPUT_FORWARD
         inputs |= _bot_turn(st, b, diff, 0.25)
     elif st['mode'] == 'orbit':
         # Circle the target (~72 deg off the nose) then re-decide — produces
         # flanks, T-bones and glancing contacts
-        diff = _wrap_pi(_bot_way_round(st, obs['free'], want + st['orbit_dir'] * 1.25, _far, _caut) - b.rotation)
+        diff = _wrap_pi(_bot_heading(st, b, obs['free'], want + st['orbit_dir'] * 1.25, _far, _caut) - b.rotation)
         if abs(diff) < 1.0:
             inputs |= INPUT_FORWARD
         inputs |= _bot_turn(st, b, diff)
@@ -2748,7 +2794,7 @@ def _get_bot_inputs_core(slot):
         inputs |= INPUT_RIGHT if st['orbit_dir'] > 0 else INPUT_LEFT
     else:
         # Classic seek with heading noise so the approach isn't dead straight
-        diff = _wrap_pi(_bot_way_round(st, obs['free'], want + st['wander'], _far, _caut) - b.rotation)
+        diff = _wrap_pi(_bot_heading(st, b, obs['free'], want + st['wander'], _far, _caut) - b.rotation)
         if abs(diff) < p['charge_cone']:
             inputs |= INPUT_FORWARD
         inputs |= _bot_turn(st, b, diff)
@@ -2807,10 +2853,151 @@ def get_bot_inputs(slot):
     return _bot_fingers(_bot_state(slot), inputs, (INPUT_HORN_UP | INPUT_HORN_DOWN) if kind == 5 else INPUT_HORN_RIGHT if kind == 3 else 0)
 
 
+# SPIDER SILK (user 2026-12-30: lobs patches onto bare ground, webs players, saves silk for clear shots). Silk leaves its BACK. Slow = a lob,
+# 23-45 behind it, double the price: patches (9 strands around it = its full speed bonus). Fast = nearly straight: players (40 = slowest).
+BOT_WEB_NEAR, BOT_WEB_FAR = 20.0, 50.0     # turns its back to somebody this far off for a shot
+BOT_WEB_SAVE = 45.0                        # of 100: patches never take the tank below this, it is for players
+BOT_WEB_MISS = 3.5                         # voxels beside the middle that still count as a clear shot
+BOT_WEB_ENOUGH = 0.50                      # their speed factor when they are webbed enough
+_BOT_LOB_AIMS = np.array([0.0, -0.25, -0.5, -0.75, -1.0])
+_BOT_LOB_T = np.arange(0.2, 3.0, 0.04)
+
+
+def _bot_web_shot(b, t, nozzle_y):
+    """A fast shot at t from b's back: (rad to turn for it, > 0 right, voxels it would miss by now, spider_aim for the height, nothing in between)."""
+    fly = max(0.0, math.hypot(t.x - b.x, t.z - b.z) - 9.0) / SILK_SPEED_FAST
+    x, z = t.x + t.vx * fly - b.x, t.z + t.vz * fly - b.z
+    dist = math.hypot(x, z)
+    err = _wrap_pi(math.atan2(z, x) - b.rotation - math.pi)
+    fly = max(0.05, dist - 9.0) / SILK_SPEED_FAST
+    aim = -min(1.0, max(0.0, ((t.y + 1.5 - nozzle_y + 0.5 * SILK_GRAVITY * fly * fly) / fly - 5.0) / 15.0))
+    clear = True
+    if TERRAIN_ON:                                                   # a hill in between?
+        q = np.linspace(0.15, 0.85, 8)
+        s = q * fly
+        gi = np.clip((b.x + x * q + 64.0).astype(int), 0, 127)
+        gk = np.clip((b.z + z * q + 64.0).astype(int), 0, 127)
+        clear = bool((nozzle_y + (5.0 - 15.0 * aim) * s - 0.5 * SILK_GRAVITY * s * s > floor_height_np[gi, gk] + 0.5).all())
+    miss = abs(math.sin(err)) * dist if abs(err) < 1.2 else 99.0
+    return err, miss, aim, clear
+
+
+def _bot_lobs(b, nozzle_y):
+    """Where a lob comes down for each of _BOT_LOB_AIMS: x, z, is there floor all around that spot."""
+    t = _BOT_LOB_T
+    far = 9.0 + SILK_SPEED_SLOW * t
+    x, z = b.x - math.cos(b.rotation) * far, b.z - math.sin(b.rotation) * far
+    ground = floor_height_np[np.clip(np.floor(x + 64.0).astype(int), 0, 127), np.clip(np.floor(z + 64.0).astype(int), 0, 127)]
+    high = nozzle_y + (5.0 - 15.0 * _BOT_LOB_AIMS[:, None]) * t - 0.5 * SILK_GRAVITY * t * t
+    down = high < ground
+    n = down.argmax(1)
+    x, z = x[n], z[n]
+    ok = down.any(1)
+    for i, k in ((0.0, 0.0), (5.0, 0.0), (-5.0, 0.0), (0.0, 5.0), (0.0, -5.0)):
+        ok &= _bot_floor_solid(x + i, z + k)
+    return x, z, ok
+
+
+def _bot_spider(slot, st, b, inputs):
+    """A spider's silk and abdomen on top of what its feet want."""
+    inputs &= ~(INPUT_HORN_UP | INPUT_HORN_DOWN | INPUT_HORN_LEFT | INPUT_HORN_RIGHT)
+    obs = st.get('obs')
+    if obs is None:
+        return inputs
+    tank, now = silk_charge[slot], physics_frame
+    nozzle_y = get_spinneret_position(b, spider_aim[slot], _slot_body_dims(slot)[0])[1] - RENDER_Y_OFFSET
+    level = abs(b.pitch) < 0.35 and abs(b.roll) < 0.35 and not b.air_no_traction
+    touching = obs['target_slot'] is not None and pair_collision_last.get((min(slot, obs['target_slot']), max(slot, obs['target_slot'])), 0)
+    aim = None
+    fire = 0
+
+    # 1. PLAYERS: whoever is best lined up behind it
+    best = None
+    for o in range(active_player_count):
+        t = beetles[o]
+        if o == slot or not t.active or t.is_falling or hovering[o] or silk_slowdown[o] <= BOT_WEB_ENOUGH:
+            continue
+        dist = math.hypot(t.x - b.x, t.z - b.z)
+        if 14.0 < dist < 58.0:
+            shot = _bot_web_shot(b, t, nozzle_y)
+            if shot[3] and (best is None or shot[1] + abs(shot[0]) < best[0]):
+                best = (shot[1] + abs(shot[0]), dist, shot, o)
+    turn_to = st.get('web_until', 0) > now
+    if turn_to and (best is None or st['danger'] or not level or touching or tank < 5.0 or best[1] < 15.0):
+        turn_to = False
+    if not turn_to and st.get('web_until', 0):                       # done: go and get the one it slowed down
+        st['web_until'], st['web_next'] = 0, now + st['rng'].randint(90, 200)
+        if obs['target_slot'] is not None and silk_slowdown[obs['target_slot']] < 0.85:
+            st['mode'], st['mode_timer'] = 'charge', 100
+    if (not turn_to and best is not None and level and not st['danger'] and tank > 30.0 and now >= st.get('web_next', 0)
+            and BOT_WEB_NEAR < best[1] < BOT_WEB_FAR and silk_slowdown[best[3]] > 0.85):
+        turn_to, st['web_until'] = True, now + 130
+    if turn_to:                                                      # its back to them, walking away while it shoots
+        inputs &= ~(INPUT_LEFT | INPUT_RIGHT | INPUT_FORWARD | INPUT_BACKWARD)
+        inputs |= _bot_turn(st, b, best[2][0], 0.06)
+        if abs(best[2][0]) < 0.6 and obs['fwd_free'] > 14.0 and best[1] < BOT_WEB_FAR - 8.0:
+            inputs |= INPUT_FORWARD
+    if best is not None and level and tank > 5.0:
+        _s, dist, (err, miss, want, _c), _o = best
+        if miss < BOT_WEB_MISS * (1.6 if st.get('webbing') else 1.0):    # a clear shot, turned for it or by luck
+            aim = want
+            if abs(spider_aim[slot] - want) < 0.15:
+                fire = INPUT_HORN_DOWN
+        elif turn_to:
+            aim = want
+    st['webbing'] = bool(fire)
+
+    # 2. PATCHES on bare floor, with what is not saved for players
+    lob = st.get('lob')
+    if fire or turn_to or touching or not level:
+        lob = None
+    elif lob is None:
+        if tank > BOT_WEB_SAVE + 5.0 and now >= st.get('lob_next', 0):
+            st['lob_next'] = now + 6                                 # (looks ten times a second)
+            x, z, ok = _bot_lobs(b, nozzle_y)
+            sent = [q for q in st.get('sent', ()) if q[2] > now]     # (still in the air: not on the map yet)
+            st['sent'] = sent
+            ok &= _bot_web_at(x, z) < 7.0
+            for q in sent:
+                ok &= (x - q[0]) ** 2 + (z - q[1]) ** 2 > 64.0
+            if ok.any():
+                n = int(np.where(ok, np.abs(_BOT_LOB_AIMS - spider_aim[slot]), 9.0).argmin())
+                lob = [float(_BOT_LOB_AIMS[n]), 0, now + 40]
+    if lob is not None:
+        aim = lob[0]
+        if lob[1] or abs(spider_aim[slot] - aim) < 0.06:
+            if not lob[1]:                                           # the abdomen is there now: is the spot still good?
+                x, z, ok = _bot_lobs(b, nozzle_y)
+                n = int(np.abs(_BOT_LOB_AIMS - aim).argmin())
+                if ok[n] and _bot_web_at(x[n], z[n]) < 7.0:
+                    st.setdefault('sent', []).append((float(x[n]), float(z[n]), now + 150))
+                else:
+                    lob = None
+            if lob is not None:
+                lob[1] += 1
+                fire = INPUT_HORN_UP
+                if lob[1] >= 8:                                      # 16 strands: one patch
+                    lob, st['lob_next'] = None, now + 6
+        elif now > lob[2]:
+            lob = None
+    st['lob'] = lob
+
+    # 3. The abdomen: where the shot needs it; in a fight it beats up and down (a moving one hits harder)
+    if aim is None and touching:
+        if spider_aim[slot] < -0.9 or spider_aim[slot] > -0.05:
+            st['beat'] = spider_aim[slot] > -0.5
+        aim = -1.0 if st.get('beat') else 0.0
+    if aim is not None and abs(spider_aim[slot] - aim) > 0.04:
+        inputs |= INPUT_HORN_LEFT if aim < spider_aim[slot] else INPUT_HORN_RIGHT
+    return inputs | fire
+
+
 def _bot_wants(slot):
     """What the bot wants to press this step (_bot_fingers: what it does press)."""
     inputs = _get_bot_inputs_core(slot)
     b = beetles[slot]
+    if (b.horn_type_id == 6 and BOT_AI_MODE not in ("idle", "random") and b.active and not b.is_falling and not hovering[slot]):
+        return _bot_spider(slot, _bot_state(slot), b, inputs)
     if (BOT_AI_MODE in ("idle", "random") or not b.active or b.is_falling
             or hovering[slot] or b.horn_type_id not in (3, 5)):
         return inputs
@@ -21296,6 +21483,21 @@ def count_floor_silk_kernel(x0: ti.f32, y0: ti.f32, z0: ti.f32, a0: ti.f32,
             if ball_on > 0.5 and bx * bx + by * by + bz * bz < 36.0:
                 simulation.silk_under_ball[None] += 1
 
+@ti.kernel
+def floor_silk_map_kernel(out: ti.types.ndarray(dtype=ti.f32, ndim=2)):
+    """Strands lying on the floor per 4 x 4 voxels (the ones about to fade do not count), for the bots."""
+    for i in range(32):
+        for k in range(32):
+            out[i, k] = 0.0
+    ti.loop_config(serialize=True)
+    for idx in range(ti.min(simulation.num_silk[None], simulation.MAX_SILK)):
+        if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 1 and simulation.silk_lifetime[idx] > 2.0:
+            i = ti.cast(ti.floor((simulation.silk_pos[idx].x + 64.0) / 4.0), ti.i32)
+            k = ti.cast(ti.floor((simulation.silk_pos[idx].z + 64.0) / 4.0), ti.i32)
+            if 0 <= i < 32 and 0 <= k < 32:
+                out[i, k] += 1.0
+
+
 def count_floor_silk_under_all():
     """Count floor silk near every active beetle + the ball. Once per frame, right before
     the counts are read (it ran every physics step, the result was only read per frame)."""
@@ -33427,6 +33629,7 @@ boot_mark("warmup P6: spray/venom")
 spawn_silk(0.0, -100.0, 0.0, 1.0, 0.0, 50.0, 0.0, 0, 0.0)
 update_silk_particles(0.016, 0, *[0.0] * 16)
 _warm_silk_state = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 8, 4, 0.0, 0.0, 0.0, 1)
+floor_silk_map_kernel(np.zeros((32, 32), dtype=np.float32))
 # Warm ALL FOUR slots' silk kernels (was 2 - slots 2/3 would JIT-spike on
 # first silk contact with a bot now that silk targets every slot)
 check_silk_beetle_collisions([_warm_silk_state] * 4)
