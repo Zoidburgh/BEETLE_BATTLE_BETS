@@ -25540,9 +25540,10 @@ def _flying(b):
 
 def _air_grip(b):
     """Share of the drive left once hit or lifted off the ground: gone by 0.6
-    voxels. AIR_GRIP 1 = old (full drive up to AIR_GRACE_LIFT)."""
+    voxels. A ledge that bounced it up is its own running (thrown_vy), as off a
+    crest. AIR_GRIP 1 = old (full drive up to AIR_GRACE_LIFT)."""
     grip = physics_params.get("AIR_GRIP", 0.0)
-    if grip >= 1.0 or not getattr(b, 'feet_off', False):
+    if grip >= 1.0 or not getattr(b, 'feet_off', False) or getattr(b, 'thrown_vy', 0.0) <= 0.5:
         return 1.0
     fade = max(0.0, min(1.0, (0.6 - b.feet_lift) / 0.5))
     return grip + (1.0 - grip) * fade
@@ -26960,8 +26961,10 @@ def _slam_bounce(b, fall, params):
     m, weight = _ground_frame(b), _hit_weight(b)
     c, s = _hit_side(b, weight, b.x, b.y, b.z, 0.0, m)[2:4]
     ex, ey, ez = _out_of(m, f * c - k * s, 0.0, f * s + k * c)
+    was = b.vy
     _hit_apply(None, _hit_side(b, weight, b.x + ex, b.y + ey, b.z + ez, 0.0, m), 0.0, -min(push, fall * weight) * BURST_BOUNCE, 0.0,
                params.get("NEW_HIT_SPIN", 1.0), params.get("NEW_HIT_TIP", 1.0), params, boost=(0.0, 0.0))
+    b._slam_up = max(0.0, b.vy - was)                           # (the explosion's, not the ground's: it is thrown)
 
 
 def _laser_touch(b, x, y, z):
@@ -35634,7 +35637,9 @@ try:
                 _tr_l = bool(p_inputs & INPUT_LEFT)
                 _tr_r = bool(p_inputs & INPUT_RIGHT)
                 _tr_drive = bool(p_inputs & (INPUT_FORWARD | INPUT_BACKWARD))
-                if not on_board or _tr_drive or (_tr_l == _tr_r):
+                _sm_keep, _sm_drive = _slope_momentum_step(beetle, bool(p_inputs & INPUT_FORWARD), on_board, PHYSICS_TIMESTEP)
+                # (a gap the ground made pauses all three, turning, forward and backward: _sm_keep)
+                if not (on_board or _sm_keep) or _tr_drive or (_tr_l == _tr_r):
                     beetle.turn_hold_time = 0.0
                     beetle.turn_dir_held = 0
                 else:
@@ -35642,14 +35647,14 @@ try:
                     if getattr(beetle, 'turn_dir_held', 0) != _tr_dir:
                         beetle.turn_hold_time = 0.0
                         beetle.turn_dir_held = _tr_dir
-                    beetle.turn_hold_time = getattr(beetle, 'turn_hold_time', 0.0) + PHYSICS_TIMESTEP
+                    if on_board:
+                        beetle.turn_hold_time = getattr(beetle, 'turn_hold_time', 0.0) + PHYSICS_TIMESTEP
 
-                _sm_keep, _sm_drive = _slope_momentum_step(beetle, bool(p_inputs & INPUT_FORWARD), on_board, PHYSICS_TIMESTEP)
                 if not on_board:
-                    # (a gap the ground opened by itself pauses the forward charge)
                     if not (_sm_keep and p_inputs & INPUT_FORWARD):
                         beetle.forward_hold_time = 0.0
-                    beetle.backward_hold_time = 0.0
+                    if not (_sm_keep and p_inputs & INPUT_BACKWARD):
+                        beetle.backward_hold_time = 0.0
                 else:
                     if p_inputs & INPUT_FORWARD:
                         beetle.forward_hold_time += PHYSICS_TIMESTEP
@@ -39903,7 +39908,8 @@ try:
                 # ramp locked controls 11 below it, not 5). 0 on flat arenas = as before
                 if beetles[slot].on_ground and floor_y_by_slot[slot] > -100.0:
                     beetles[slot].fall_ref = floor_y_by_slot[slot] if TERRAIN_ON else 0.0
-                beetles[slot]._vy_left = beetles[slot].vy      # (what is above this next step did not come from the ground)
+                beetles[slot]._vy_left = beetles[slot].vy - getattr(beetles[slot], '_slam_up', 0.0)
+                beetles[slot]._slam_up = 0.0                   # (what is above this next step did not come from the ground)
                 # AIRBORNE HYSTERESIS (2026-07-20 smoothness audit): six
                 # combat/feel gates used bare air_gap ~ 1.0 cutoffs that all
                 # flipped together every substep for a beetle skimming at
