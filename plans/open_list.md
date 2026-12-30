@@ -238,4 +238,5 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 ## Goal nets (2026-12-31)
 - BALL BOWL goals have nets (simulation.goal_net_out, renderer.goal_net_cords, _past_net / _ball_in_net). Not built: the net moving when hit, catching at the bottom.
 - The hole may get a bit bigger at the front and sides if still needed (user OK, not the upper ledge): goal_x0, goal_z.
-- Dying beetles: what hits the net or the board only pushes them away, it does not turn them (_edge_clear). User sees horns go through on other arenas too: flat edge 0 in plain falls, 1.2% of steps in random tumbles; find where it happens first.
+- DONE 2026-12-31: what a falling beetle hits (board edge, net) now also TURNS it (_bump). Parts under a goal's ledge are no longer 'in the ground' (_under_goal), a body lying on a high ledge with one leg end leans down from there (_edge_look 'ledge' -> _edge_stance), parts on top of the board around a hole stay on top.
+- Left: the biggest scorpion still clips when it goes into a goal slanted backwards (about 950 parts x steps, 13 deep). Beetles getting stuck in a goal is OK for the user as long as they do not clip a lot.

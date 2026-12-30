@@ -9646,9 +9646,12 @@ def _floor_gone(x, z, immune=False):
     return bool((shrink_radius is not None and shrink_mask_np[i, k]) or (broken and bb_mask_np[i, k]))
 
 
-def _foot_ground_now(b, x, z):
-    """_foot_ground, -1000 where the board is missing right now."""
+def _foot_ground_now(b, x, z, y=None):
+    """_foot_ground, -1000 where the board is missing right now, or for something at height y that is under the edge of a goal hole
+    (_under_goal)."""
     if _floor_gone(x, z, spawn_immunity[_slot_of(b)] > 0):
+        return -1000.0
+    if y is not None and _on_ball_bowl() and y < _bowl_ground(x, z)[0] - EDGE_THICK and _under_goal(np.array([x]), np.array([y]), np.array([z]))[0]:
         return -1000.0
     return _foot_ground(x, z)
 
@@ -9859,7 +9862,8 @@ def terrain_support(b, dt=0.0):
     struts = _leg_strut_capsules(b)
     offs = [(sg[3] - b.x, sg[5] - b.z) for sg in struts]
     belly = min(sg[1] for sg in struts) - b.y          # body underside above the feet
-    hs = [_foot_ground_now(b, b.x + ox, b.z + oz) for ox, oz in offs]
+    sgx, sgz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+    hs = [_foot_ground_now(b, b.x + ox, b.z + oz, b.y + sgx * ox + sgz * oz) for ox, oz in offs]
     real = [h > -500.0 for h in hs]
     if not any(real):
         b._ts_ok = False
@@ -10038,7 +10042,7 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
         px = ox * _cp - ly * _sp
         t2y = ox * _sp + ly * _cp
         py, pz = t2y * _cr - oz * _sr, t2y * _sr + oz * _cr
-        surf = _foot_ground_now(b, b.x + px, b.z + pz)      # the ground where the horn REALLY is (over the bowl's rim: as for feet)
+        surf = _foot_ground_now(b, b.x + px, b.z + pz, rest_y + py)      # the ground where the horn REALLY is (over the bowl's rim: as for feet)
         if surf < -100.0:
             continue
         pen = surf + 0.5 - (rest_y + py)
@@ -14017,6 +14021,23 @@ def _past_net(x, y, z):
     out, nx, nz, top, back = _goal_side(x, z)
     past = out - simulation.goal_net_out(np.maximum(0.0, top - y), back)[0]
     return np.where(y > simulation.ARENAS['ballbowl']['net_low'], past, -99.0), nx, nz
+
+
+def _under_goal(x, y, z):
+    """BALL BOWL, arrays: is each of these spots under the ground around a goal hole, in through the hole? Between it and the net there is
+    room, and the ground above is no floor for it: a leg that reached through the hole under its upper edge counted as 13 deep in
+    the ground and lifted the whole beetle up there (scorpion, user 2026-12-31)."""
+    a = simulation.ARENAS['ballbowl']
+    near = (np.abs(x) > a['goal_x0'] - GOAL_UNDER) & (np.abs(x) < a['goal_x1'] + GOAL_UNDER) & (np.abs(z) < a['goal_z'] + GOAL_UNDER)
+    out = np.zeros(len(x), dtype=bool)
+    if near.any():
+        x, y, z = x[near], y[near], z[near]
+        far, _nx, _nz, top, _back = _goal_side(x, z)
+        out[near] = (far < GOAL_UNDER) & (y < np.minimum(top, _ground_heights(x, z) + 0.5) - EDGE_THICK)
+    return out
+
+
+GOAL_UNDER = 14.0         # this far around the hole a part can have come through it (net and all)
 
 
 def _ball_in_net(ball, params):
@@ -23983,7 +24004,7 @@ def _bend_legs(b):
             if f is None:
                 continue
             x, y, z = (r[0] * f[0] + r[1] * f[1] + r[2] * f[2] for r in rows)
-            h = _foot_ground_now(b, b.x + x, b.z + z)
+            h = _foot_ground_now(b, b.x + x, b.z + z, b.y + y)
             if h > -500.0:
                 spots[n] = (b.x + x, y, b.z + z, y - h)
                 least = min(least, y - h)
@@ -25018,15 +25039,30 @@ def _edge_look(b):
     m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
     spread = _body_spread(b)
     w = m @ (spread[0], spread[1], 0.0) + (b.x, b.y, b.z)
-    on = v[_floor_there(v[:, 0], v[:, 2], immune)]
+    there = _floor_there(v[:, 0], v[:, 2], immune)
+    under = _under_goal(v[:, 0], v[:, 1], v[:, 2]) if _on_ball_bowl() else None
+    if under is not None:
+        there &= ~under                                              # (through a goal's hole and under the ground: the net is there, no floor)
+    on = v[there]
     o = b._edge_seen = dict(step=physics_frame, weight=(float(w[0]), float(w[2])), high=float(w[1]), out=None, way=(0.0, 0.0), rest=None, feet=0.0, deep=None, over=False,
                             floor=-1000.0)
     if _on_ball_bowl() and _down_a_goal(b):                          # (nothing holds it any more, but the goal's net is around it)
         past, nx, nz = _past_net(v[:, 0], v[:, 1], v[:, 2])
         out = (past > 0.3) & (v[:, 1] - 0.5 - _ground_heights(v[:, 0], v[:, 2]) < -0.3)
+        # (what lies on top of the board around the hole stays on top: the net alone let a weevil's neck sink through the ledge)
+        top = v[there, 1] - 0.5 - _ground_heights(v[there, 0], v[there, 2])
+        tops = (past[there] > 0.3) & (top > -1.5) & (top < EDGE_TOUCH)
+        if tops.any():
+            out[np.flatnonzero(there)[top > -EDGE_THICK]] = False    # (the board pushes those)
         if out.any():
-            o['net'] = past[out], nx[out], nz[out]
-        return o
+            o['net'] = past[out], nx[out], nz[out], v[out]
+        if not tops.any():
+            return o
+    elif under is not None and under.any():                          # (it still stands, only this much of it is in the net)
+        past, nx, nz = _past_net(v[under, 0], v[under, 1], v[under, 2])
+        out = past > 0.3
+        if out.any():
+            o['net'] = past[out], nx[out], nz[out], v[under][out]
     if not len(on):
         return o
     over = o['over'] = bool(_floor_there(w[[0]], w[[2]], immune)[0])
@@ -25038,7 +25074,7 @@ def _edge_look(b):
     if into.any() and _on_ball_bowl():                               # (below the floor but inside a goal's net: free)
         into &= _past_net(on[:, 0], on[:, 1], on[:, 2])[0] > 0.3
     if into.any():
-        o['deep'] = np.column_stack((on[into][:, [0, 2]], -up[into]))
+        o['deep'] = np.column_stack((on[into][:, [0, 2]], -up[into], on[into, 1]))
     near = up[up > -1.5]
     if not len(near) or near.min() > (EDGE_TOUCH if TERRAIN_ON else 1.1):   # (flat boards carry it by whole rows: up to a voxel higher)
         # in the air: it comes down on the board only if its weight is above it (hanging beside or under the board is no landing)
@@ -25054,6 +25090,10 @@ def _edge_look(b):
     q = int(room.argmin())
     side = rests[far[q] > far[q].max() - 0.5]
     o['out'], o['way'], o['rest'] = -float(room[q]), tuple(_EDGE_WAYS[q].tolist()), side.mean(0).tolist()
+    if o['out'] > 0.0 and over and TERRAIN_ON:                       # (for _edge_stance: that spot on the body, and the board's height there)
+        lies_on = float(_ground_heights(side[:, 0], side[:, 2]).mean())
+        if lies_on - float(_ground_heights(w[[0]], w[[2]])[0]) > EDGE_THICK:
+            o['ledge'] = (*((side.mean(0) - (b.x, b.y, b.z)) @ m).tolist(), lies_on)
     feet = np.array([f for f in _leg_joints(b)[0] if f is not None]) @ m.T + (b.x, b.y, b.z)
     feet = feet[_floor_there(feet[:, 0], feet[:, 2], immune)]
     if len(feet):
@@ -25241,11 +25281,19 @@ def _edge_stance(b):
     immune = spawn_immunity[_slot_of(b)] > 0
     n = len(a)
     ahead, across = a[:, 1], a[:, 2]
-    share = _board_share(b.x + ahead * c - across * s, b.z + ahead * s + across * c, immune)
+    if _on_ball_bowl():                                              # (a foot under a goal's edge has no board there)
+        gx, gz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+
+        def board(x, z):
+            return _board_share(x, z, immune) * ~_under_goal(x, b.y + gx * (x - b.x) + gz * (z - b.z), z)
+    else:
+        def board(x, z):
+            return _board_share(x, z, immune)
+    share = board(b.x + ahead * c - across * s, b.z + ahead * s + across * c)
     moved = None
     if share.min() < 1.0:
         far, wide = weight[1] + (ahead - weight[1]) * _STEP_IN[:, None], across * _STEP_IN[:, None]
-        on = _board_share((b.x + far * c - wide * s).ravel(), (b.z + far * s + wide * c).ravel(), immune).reshape(-1, n)
+        on = board((b.x + far * c - wide * s).ravel(), (b.z + far * s + wide * c).ravel()).reshape(-1, n)
         full = on >= 1.0
         k, every = full.argmax(axis=0), np.arange(n)
         t = np.where(k > 0, _STEP_IN[k] + on[np.maximum(k - 1, 0), every] * (_STEP_IN[0] - _STEP_IN[1]), 1.0)
@@ -25258,6 +25306,14 @@ def _edge_stance(b):
     up[n - len(under):] = [-q[2] for q in under]
     if TERRAIN_ON:
         up += [_edge_ground(float(p), float(q)) for p, q in zip(b.x + ahead * c - across * s, b.z + ahead * s + across * c)]
+    seen = getattr(b, '_edge_seen', None)
+    ledge = seen.get('ledge') if seen is not None and seen['step'] >= physics_frame - 1 else None
+    if ledge is not None and moved is not None:
+        # IT LIES ON A LEDGE high above the board under its weight, with a leg's end, its tail...: that spot holds that side up and the body leans down
+        # from there onto its feet. Only the middles of the feet were looked at, over the hole and so put down on the floor in front: one leg end on a
+        # goal's high ledge held the level body 14 up in the air (scorpion, user 2026-12-31)
+        q = int(((a[:, 1] - ledge[0]) ** 2 + (a[:, 2] - ledge[2]) ** 2 + 1e6 * (moved[:, 1:] == a[:, 1:]).all(1)).argmin())
+        moved[q], up[q], share[q] = (1.0, ledge[0], ledge[2]), ledge[3] - ledge[1], 1.0
     return moved, np.where(share > 0.0, up, up - EDGE_DROP), share
 
 
@@ -25304,25 +25360,83 @@ def _lean_on_flat(b, dt):
     b._slope_follow_prev = (b.slope_pitch, b.slope_roll)
 
 
-def _edge_clear(b, o):
-    """No part goes through the board: out the shortest way, up or past its edge."""
-    net = o.get('net')
-    if net is not None:                                              # in a goal: back inside its net, the way most of it is out
-        past, nx, nz = net
-        ux, uz = -float(past @ nx), -float(past @ nz)
+def _bump(b, o, at, way):
+    """What b runs into there (board's edge, goal net) pushes it that way: the spot stops going in, and as it is not at its weight the
+    body turns, shared by how easily it moves and how easily it turns. Only pushed aside before, horns and legs went on through
+    while the body kept its turn (user 2026-12-31)."""
+    at, way = np.asarray(at, dtype=float), np.asarray(way, dtype=float)
+    mid, weight = np.array((b.x, b.y, b.z)), np.array((o['weight'][0], o['high'], o['weight'][1]))
+    lies = math.cos(b.roll)
+    turns = np.array((b.roll_velocity, -b.angular_velocity, b.pitch_velocity * lies))
+    closing = -float((np.array((b.vx, b.vy, b.vz)) + _cross(turns, at - mid)) @ way)
+    if closing <= 0.0:
+        return
+    _m, _w, k_turn, k_nose, k_side = _body_spread(b)
+    c2 = math.cos(b.rotation) ** 2
+    t = _cross(at - weight, way) / (k_side * c2 + k_nose * (1.0 - c2), k_turn, k_nose * c2 + k_side * (1.0 - c2)) * (1.0, 1.0, lies * lies)
+    push = closing / (1.0 + float(way @ _cross(t, at - weight)))
+    dv = push * (way + _cross(t, mid - weight))                      # (it turns about its weight, its speed is its middle's)
+    b.vx, b.vy, b.vz = b.vx + float(dv[0]), b.vy + float(dv[1]), b.vz + float(dv[2])
+    b.roll_velocity += push * float(t[0])
+    b.angular_velocity -= push * float(t[1])
+    if abs(lies) > 0.05:
+        b.pitch_velocity += push * float(t[2]) / lies
+
+
+def _net_clear(b, o, falls=True):
+    """Parts outside a goal's net come back in. The deepest first, with all that is out on the same side; then the other side."""
+    past, nx, nz, v = o['net']
+    left = np.ones(len(past), dtype=bool)
+    mx = mz = 0.0
+    for _ in range(3):
+        if not left.any():
+            break
+        q = int(np.where(left, past, -1.0).argmax())
+        side = left & (nx * nx[q] + nz * nz[q] > 0.5)
+        left &= ~side
+        w = past[side] / past[side].sum()
+        ux, uz = -float(w @ nx[side]), -float(w @ nz[side])
         far = math.hypot(ux, uz)
-        if far > 1e-6:
-            ux, uz, step = ux / far, uz / far, min(0.5, float(past.max()) * far / float(past.sum()))
-            b.x += ux * step
-            b.z += uz * step
+        ux, uz = ux / far, uz / far
+        step = min(0.5, float(past[q]))
+        mx, mz = mx + ux * step, mz + uz * step
+        if falls:
+            _bump(b, o, w @ v[side], (ux, 0.0, uz))
+        else:                                                        # (standing: its lean is not the net's, it only gets no further)
             away = b.vx * ux + b.vz * uz
             if away < 0.0:
                 b.vx -= ux * away
                 b.vz -= uz * away
-        return
+    b.x += mx
+    b.z += mz
+
+
+def _clear_of_goal(b, horn):
+    """How high b is above the ground (as lowest_point_batch: 0.5 = touching) without what is under a goal's edge. None = nothing of it is.
+    horn: its horn counts too."""
+    v = _placed_voxels(b, True)
+    under = _under_goal(v[:, 0], v[:, 1], v[:, 2])
+    if not under.any():
+        return None
+    use = ~under & _floor_there(v[:, 0], v[:, 2], spawn_immunity[_slot_of(b)] > 0)
+    if not horn:
+        use &= np.concatenate([np.full(len(vox), name not in _HORN_PARTS) for name, vox in _shell_parts(b)])
+    if not use.any():
+        return 99.0
+    return float((v[use, 1] - _ground_heights(v[use, 0], v[use, 2])).min())
+
+
+_HORN_PARTS = ('horn', 'right', 'middle', 'low', 'top', 'neck', 'left claw', 'right claw')
+
+
+def _edge_clear(b, o):
+    """No part goes through the board: out the shortest way, up or past its edge."""
+    if o.get('net') is not None:
+        _net_clear(b, o)
     deep = o['deep']
     if deep is None:
         return
+    at = (deep[:, 2] / deep[:, 2].sum()) @ deep[:, [0, 3, 1]]        # (where it touches)
     down = float(deep[:, 2].max())
     immune = spawn_immunity[_slot_of(b)] > 0
     step = ux = uz = 0.0                                             # the shortest way to the side that gets all of it past the edge
@@ -25338,19 +25452,17 @@ def _edge_clear(b, o):
         under = EDGE_THICK - float(deep[:, 2].min())
         if step == 0.0 or under <= step:
             b.y -= min(under, 0.5)
-            b.vy = min(b.vy, 0.0)
+            _bump(b, o, at, (0.0, -1.0, 0.0))
             return
     elif step == 0.0 or down <= step:
         b.y += min(down - 0.3, 0.5)
-        b.vy = max(b.vy, 0.0) if o['out'] is None else b.vy
+        if o['out'] is None:                                         # (else it rests there: _edge_fall)
+            _bump(b, o, at, (0.0, 1.0, 0.0))
         return
     if step > 0.0:
         b.x += ux * min(step, 0.5)
         b.z += uz * min(step, 0.5)
-        away = b.vx * ux + b.vz * uz
-        if away < 0.0:
-            b.vx -= ux * away
-            b.vz -= uz * away
+        _bump(b, o, at, (ux, 0.0, uz))
 
 
 def _footing(b):
@@ -34588,6 +34700,10 @@ try:
                 _lp_vals[_s] = _lp_rows[_s][0]
                 if TERRAIN_ON and _lp_rows[_s][2] >= 0.0:
                     _lp_clear[_s] = (_lp_rows[_s][1], int(_lp_rows[_s][2]))
+                    if _on_ball_bowl() and _lp_rows[_s][1] < 0.5 - EDGE_THICK:
+                        _bw_clear = _clear_of_goal(beetles[_s], (_lp_air >> _s) & 1)
+                        if _bw_clear is not None:
+                            _lp_clear[_s] = (_bw_clear, int(_lp_rows[_s][2]))
         elif _lp_slots:
             _s = _lp_slots[0]
             # float() wraps: a numpy scalar here (e.g. state-synced values
@@ -35192,6 +35308,8 @@ try:
                     cog_floor_y[slot] = None
                     continue
                 cog_floor_y[slot] = _edge_floor(b)
+                if _edge_look(b).get('net') is not None and not getattr(b, 'no_floor_below', False):
+                    _net_clear(b, _edge_look(b), False)
                 edge_tip_cog_py[slot] = (*_edge_look(b)['weight'], 1.0)
         elif EDGE_SUPPORT_WEIGHT and physics_frame % 2 == 0:
             _near = []
