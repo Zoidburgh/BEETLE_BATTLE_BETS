@@ -11650,6 +11650,42 @@ def place_beetle_rotated(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32, rota
 
 boot_mark("module code: loading screen/arena watch")
 # ========== PERFORMANCE OPTIMIZATION: GEOMETRY CACHING ==========
+def scorpion_legs(leg_length):
+    """The 8 legs as on a real scorpion: (legs, tips), order as in generate_beetle_geometry. All four pairs sit on the front body right behind
+    the claws, the wide belly and the tail behind have none. They fan out, the first a bit forward, the last long and swept back under the
+    belly. Each goes up to a knee, down again, and only its foot lies on the ground (as flat beetle legs with the last pairs pinned
+    on at the tail they caught on every edge, user 2026-12-31)."""
+    legs, tips = [], []
+    #      on the body: ahead, up | how long | swept back (deg) | knee this much above the first pair's
+    for attach_x, attach_y, long, swept, higher in ((1, 1, 1.05, -22.0, 0), (-1, 1, 1.1, 8.0, 0), (-3, 1, 1.2, 32.0, 1), (-5, 1, 1.45, 50.0, 1)):
+        far = leg_length * long
+        out = int(round(2.0 + far * math.cos(math.radians(swept))))            # the foot's end, across
+        back = far * math.sin(math.radians(swept))
+        knee_y = max(3, int(leg_length * 0.5)) + higher
+        knee = 2.0 + 0.42 * (out - 2.0)
+        spots = []                                                             # (across, ahead, up) of its underside
+        for z in range(2, out + 1):
+            t = (z - 2.0) / (out - 2.0)
+            if z <= knee:
+                y = attach_y + (knee_y - attach_y) * math.sin(math.pi / 2 * (z - 2.0) / (knee - 2.0))
+            else:
+                y = knee_y * (1.0 - (z - knee) / (out - 1.0 - knee))           # (the last two voxels are the foot)
+            spots.append((z, int(round(attach_x - back * t)), max(0, int(round(y)))))
+        for side in (-1, 1):
+            leg, tip = [], []
+            for n, (z, x, y) in enumerate(spots):
+                x0, y0 = (x, y) if n == 0 else spots[n - 1][1:]
+                foot = z > out - max(3, int(0.36 * (out - 2)))
+                top = max(y if foot and z >= out - 1 else y + 1, y0)            # (every piece touches the one before)
+                step = 1 if x >= x0 else -1
+                for qx in range(x0, x + step, step):
+                    for qy in range(y, top + 1):
+                        (tip if foot else leg).append((qx, qy, side * z))
+            legs.append(leg)
+            tips.append(tip)
+    return legs, tips
+
+
 def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_height=4, back_body_height=6, body_length=12, body_width=7, leg_length=8, horn_type="rhino", stinger_curvature=0.0, tail_rotation_angle=0.0):
     """Generate beetle geometry separated into body and legs for animation
 
@@ -11753,7 +11789,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         for dy in range(0, front_body_height):
             for dz in range(thorax_dz_min, thorax_dz_max):
                 width_at_height = thorax_base_width if dy < 1 else thorax_base_width * 0.83
-                length_factor = 1.0 - abs(dx) / 1.5
+                length_factor = 1.0 if horn_type == "scorpion" else 1.0 - abs(dx) / 1.5     # (its legs sit on one broad plate)
                 max_width = width_at_height * length_factor
                 if abs(dz) <= max_width:
                     body_voxels.append((dx, dy + thorax_y_offset, dz))
@@ -12198,13 +12234,10 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
                 if y >= last - 1 - i:
                     tips.append((x, y, side * (3 + coxa + femur + i)))
 
-    # For scorpion: graduated leg lengths (front shortest, rear longest) - rear is UP
     # For bombardier: graduated leg lengths (front longest, rear shortest) - front is UP
     # For spider: 8 legs, front pair shortest, back pairs progressively longer
     # For other beetles: all legs same length (multiplier = 1.0)
-    if horn_type == "scorpion":
-        leg_multipliers = [1.0, 1.0, 1.1, 1.1, 1.2, 1.2, 1.3, 1.3]  # Graduated lengths (rear longest)
-    elif horn_type == "spider":
+    if horn_type == "spider":
         leg_multipliers = [0.9, 0.9, 1.0, 1.0, 1.1, 1.1, 1.0, 1.0]  # Front pair shorter, middle longer, back normal
     elif horn_type == "bombardier":
         leg_multipliers = [1.15, 1.15, 1.1, 1.1, 1.0, 1.0]  # Slightly longer front legs for tilted body
@@ -12438,41 +12471,9 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         beetle_leg(rear_right, rear_right_tips, rear_leg_attach_x, rear_leg_y_offset, (coxa_len, femur_len, tibia_len), side, back=1, tip_dir=-1)
     leg_voxels.append(rear_right)
 
-    # SCORPION/SPIDER: Add two extra rear legs (legs 6, 7)
+    # SCORPION: its own legs. SPIDER: two extra rear legs (legs 6, 7)
     if horn_type == "scorpion":
-        # Calculate segment lengths for extra rear legs (legs 6, 7) - use multiplier[6]
-        coxa_len, femur_len, tibia_len = calc_leg_segments(leg_length, leg_multipliers[6])
-        coxa_start = 3
-        femur_start = coxa_start + coxa_len
-        tibia_start = femur_start + femur_len
-
-        # Rear-2 left leg (leg 6) - Position furthest back, attach higher (Y=2)
-        rear2_leg_attach_x = -(body_length * 3 // 4) - 2  # 75% back along abdomen, plus 2 voxels
-        rear2_left = []
-        rear2_left_tips = []
-        side = -1
-        # Add extra connector voxels to bridge from body to leg attachment
-        for bridge_z in range(1, coxa_start + 1):  # Z from 1 to leg start (skip z=0 next to body)
-            for extra_y in range(3):  # Y=2,3,4 - connects to tilted body
-                rear2_left.append((rear2_leg_attach_x, 2 + extra_y, side * bridge_z))
-        beetle_leg(rear2_left, rear2_left_tips, rear2_leg_attach_x, 1, (coxa_len, femur_len, tibia_len), side, back=1, tip_dir=-1)
-        leg_voxels.append(rear2_left)
-
-        # Rear-2 right leg (leg 7) - Position furthest back, attach higher (Y=2)
-        rear2_right = []
-        rear2_right_tips = []
-        side = 1
-        # Add extra connector voxels to bridge from body to leg attachment
-        for bridge_z in range(1, coxa_start + 1):  # Z from 1 to leg start (skip z=0 next to body)
-            for extra_y in range(3):  # Y=2,3,4 - connects to tilted body
-                rear2_right.append((rear2_leg_attach_x, 2 + extra_y, side * bridge_z))
-        beetle_leg(rear2_right, rear2_right_tips, rear2_leg_attach_x, 1, (coxa_len, femur_len, tibia_len), side, back=1, tip_dir=-1)
-        leg_voxels.append(rear2_right)
-
-        # Collect all leg tips into single list (8 legs for scorpion)
-        leg_tips = [front_left_tips, front_right_tips, middle_left_tips,
-                    middle_right_tips, rear_left_tips, rear_right_tips,
-                    rear2_left_tips, rear2_right_tips]
+        leg_voxels, leg_tips = scorpion_legs(leg_length)              # (all 8, in place of the beetle legs above)
     elif horn_type == "spider":
         # SPIDER: Extra leg pair (legs 6, 7) at back of prosoma - peaked geometry
         coxa_len, femur_len, tibia_len = calc_leg_segments(leg_length, leg_multipliers[6])
