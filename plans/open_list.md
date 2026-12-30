@@ -16,6 +16,8 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 8. **6 players / 3v3:** colliding pairs 6 -> 15; colors, spawns, lives, menus, camera, online are built for 4. Local with bots first, online last.
 
 ## 1. User is testing now
+- [ ] Running out (2026-12-30, slider "New: Running Out", 0.14 s x weight to half speed, 0 = old): letting go no longer wipes the charge and cuts a full charge to walking speed in one step; the charge fades with the speed (`_coast`, `_charge_fades`). Hits and shoves unchanged.
+- [ ] Air levelling (slider "New: Air Levelling", AIR_LEVEL, 1 = as always): user tunes. Bots, 48 fights each: usual tilt on landing 22 deg at 1, 28 at 0.6, 39 at 0.3, 51 at 0; landing over 90 deg 1 / 0 / 1 / 9 %.
 - [ ] Wind-up (2026-12-30): horn / tail / aim 0.12 s, turning 0.08 s to full speed, x weight, braking 0.04 s (`_windup`). Sliders right under "New: Slide After Hard Hit". Walking was already right. Once it stays: retrain the learned fighter (with human-like fingers and the fight going on after a win); level 7 won 26 of 30 with it, 30 of 30 before.
 - [ ] SPIDER BOT'S SILK (user 2026-12-30), confirm in play: patches, webbing players, is the slowing too much with several spiders? `bot_plan.md`.
 - [ ] BOTS' HORN (user 2026-12-30), confirm in play: low + from the side, then in + up + turn in one motion. NEXT, planned only: bots on slopes. `bot_plan.md`.
