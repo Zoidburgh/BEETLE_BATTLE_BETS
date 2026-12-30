@@ -27801,7 +27801,7 @@ def _only_legs_touch(b1, b2):
     return len(i) > 0 and bool((_is_leg(b1, a[i]) | _is_leg(b2, b[k])).all())
 
 
-def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0, m=None):
+def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0, m=None, moved=None):
     """ANTI-CLIPPING ONLY: out of each other the shortest way, the lighter and the not braced one yields more. No speed,
     spin or tip. Up / down only the upper one moves (the floor is under the other)."""
     if way is None:
@@ -27815,6 +27815,11 @@ def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0, m=None):
     # other one's leg, and both whole beetles were shoved apart in one step (nearly all of the jitter when turning into someone)
     if not on and abs(off) <= 0.5 and depth <= 2.0 * LEG_BEND and _only_legs_touch(b1, b2):
         depth = max(depth - LEG_BEND, depth * LEG_EASE)
+    # A CLICK IS NO MOVE (user 2026-12-30: a rhino resting on the other one's legs trembled). Shapes are drawn on whole voxels: a tilt of 0.1
+    # degrees can put one voxel a whole place further, into the other beetle. Popped up a voxel at once, it fell back, clicked again, and so on.
+    # moved = how far they really came together in this step: that is undone at once, what is left of a voxel bit by bit
+    if abs(off) > 0.5 and moved is not None:
+        depth = min(depth, max(depth - 1.0, depth * LEG_EASE, moved))
     if abs(off) > 0.5:                       # off the ground (straight up when it is level)
         b, sgn = (b1, 1.0) if off > 0.0 else (b2, -1.0)
         b.x, b.y, b.z = b.x + sgn * dx * depth, b.y + sgn * dy * depth, b.z + sgn * dz * depth
@@ -28101,7 +28106,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
         nf = math.sqrt(nx * nx + nz * nz)
         way = ((_out_of(m, nx / nf, 0.0, nz / nf), float(surface[7]) / max(0.5, nf)) if nf > 0.2 else None)
     if way is not None:
-        _move_apart(b1, b2, way, f1, f2, params, on=on, m=m)
+        _move_apart(b1, b2, way, f1, f2, params, on=on, m=m, moved=None if crossed else (own1 + own2) * PHYSICS_TIMESTEP)
 
 
 # ================= THE BALL ON THE SAME RULE (plans/ball_hit_plan.md) =================
