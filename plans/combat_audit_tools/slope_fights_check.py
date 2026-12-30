@@ -27,6 +27,7 @@ def low(b,horn=True,only=False):
 def ground(b):      # the floor block of the main loop, as in slope_speed.py, for every type
     if ns.get('_legs_on_slope'): ns['_legs_on_slope'](b,DT)
     s=TS(b)
+    if s is None and Sm(b.x,b.z)>-500: h_=float(Sm(b.x,b.z)); s=(h_,0.,0.,h_); b._ts_ok=True      # (a path narrower than its stance: the body stands on it, the edge code's job in the game)
     if s is None: return False
     b._stood_gx,b._stood_gz=s[1],s[2]; b.slope_gx,b.slope_gz=s[1],s[2]; p,q=math.atan(s[1]),-math.atan(s[2]); b.slope_pitch,b.slope_roll=p,q; f=getattr(b,'_f',None); far=math.hypot(b.pitch-f[0],b.roll-f[1]) if f else 0.; b._tr_rear=('',0.,0); b.floor_h=s[0]; b._slope_follow_prev=f
     if b.on_ground and far<=ns['HORN_TERRAIN_MAX_TILT']: ns['horn_terrain_contact'](b,s[3]+.5+getattr(b,'_y_above_low',.9))      # the horn rests on mounds
@@ -35,7 +36,7 @@ def ground(b):      # the floor block of the main loop, as in slope_speed.py, fo
     if b.on_ground and not ns['_flying'](b) and far<=ns['HORN_TERRAIN_MAX_TILT']: b.pitch+=p-f[0]; b.roll+=q-f[1]
     if ns.get('_bend_legs'): ns['_bend_legs'](b)
     b._f=(p,q); own,b._leg_whole=getattr(b,'_leg_whole',None),None; c=low(b,not b.on_ground or math.hypot(b.pitch-p,b.roll-q)>ns['HORN_TERRAIN_MAX_TILT']); own is not None and setattr(b,'_leg_whole',own);      # (the body stands on its straight legs)
-    b._y_above_low=b.y if c>90 else b.y-c-float(Sm(b.x,b.z)); b.air_gap=max(0.,c-.5); b.ground_vy=ns['_ground_rise'](b) if b.air_gap<=1. else 0.; ns['_update_feet_off'](b,True)
+    b._y_above_low=b.y if c>90 else b.y-c-s[3]; b.air_gap=max(0.,c-.5); b.ground_vy=ns['_ground_rise'](b) if b.air_gap<=1. else 0.; ns['_update_feet_off'](b,True)
     reach=b.y-c; la=getattr(b,'_rl',None); turned=max(0.,min(reach-float(Sm(b.x,b.z))-la[0],16.*(abs(b.pitch-la[1])+abs(b.roll-la[2])))) if la else 0.; b._rl=(reach-float(Sm(b.x,b.z)),b.pitch,b.roll)      # what turning added comes out at once
     if c<.5: b.y+=min(.5-c,1.2+turned); c=c+min(.5-c,1.2+turned); b.vy=max(b.vy,ns['_ground_rise'](b)); b.on_ground=True
     b.airborne_h=(b.air_gap>.8) if b.airborne_h else b.air_gap>1.2; b.sunk=max(0.,-c); b.horn_in=max(0.,.5-low(b,only=True)); return True

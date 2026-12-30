@@ -13,15 +13,16 @@ situation, edges, horn shapes; a moving horn beats a still one; be mindful of sl
   charges the slowed one. Simulated (`bot_silk_check.py`, 40 s fights): silk off the board 61-92% -> 0-13%, hits the player 0-2% -> 14-64%, their speed x0.97 -> x0.61-0.77, spider x1.03 -> x1.11.
   Left: on silk only ~1/8 of the time (lobs land 23+ behind it, fights are closer than that); other bots do not avoid silk.
 - Scorpion / bombardier shots 2026-12-30 (`_bot_shot`, `_bot_shoot`, `bot_shots_check.py`): real flight path, leading, height (body tilt / tail), hills, drop behind the target, patience. Drops that hit: venom 56 -> 83%, spray 47 -> 64%. User tests.
-- Left: the bombardier does nothing but shoot and push; ring fights are rare (they circle the hole). 0.2 ms per bot and step (was 0.11).
+- Left: the bombardier does nothing but shoot and push. 0.2 ms per bot and step (was 0.11).
 
-## PLAN: SLOPES (not built; user wants the plan first)
-Today a bot knows only "floor" or "no floor". A steep hill looks like flat ground to it.
-1. MEASURE (few minutes): how steep each beetle still walks up from standing and with a run-up, how fast it slides down. These numbers, not guesses, decide "too steep".
-2. SEE: the floor probe also reads the height every voxel out: steepest rise, steepest fall and height difference on the way, in the same 16 directions. A slope is never a drop; a drop is only no floor.
-3. WALK: `_bot_way_round` / `_bot_way_out` get a cost for each direction: too steep up = blocked (go round, or take a run-up if that is enough), steep = slower, sideways on steep = slides.
-   Slipping: nose uphill and walk, so the claws hold.
-4. FIGHT: prefers standing above the enemy; charges down, does not charge up something it cannot get over; does not back off downhill toward an edge; shoves the enemy downhill or into the funnel.
-5. HORN: low means low over the ground AHEAD (uphill the lowest pose digs into the hill and pushes the beetle itself off); downhill reach lower. Enemy above: go under. Enemy below: sweep sideways, not up.
-6. CHECK: duels on the 8 sloped arenas against today's brain, falls into the funnel by itself, time stuck on a hillside, key jitter.
-Order: 1-3 first, user plays, then 4-5.
+## SLOPES 2026-12-30, part 1 done, waits for the user's test
+- MEASURED (`slope_climb_check.py`): every beetle walks up everything (68 deg too), nobody slips. Speed uphill at the steepest: hercules, scorpion, giraffe about 60-65%, rhino 87%, the others full.
+  So no "too steep", no run-up, no going round a hill: dropped from the plan.
+- High ground gives no steady advantage in a clash (thrown up, higher : lower; crater and halfpipe 4 : 1.5, saddle, tilt and funnel 1.5 : 3, koth even): "stand above them" dropped too.
+- REAL faults found (`bot_slopes_check.py`), none about one arena: (1) tilt was measured from level, so on a hill over 29 deg a bot took itself for knocked over and stopped walking;
+  (2) no way round a hole, only rays: now the walking distance over the real floor (`_bot_far`, `_bot_path`), only when the straight way is blocked; (3) it backed off from an edge with nobody
+  touching it, and any small drift near an edge counted as danger (`BOT_EDGE_AHEAD`).
+- Seconds a minute standing stuck, before -> now: koth 53 -> 4, funnel 38 -> 4, figure 8 14 -> 2, square bridge 14 -> 1.5, ring 9 -> 1.5, donut 7 -> 1, ridge 5 -> 2; flat, bridge, crater, x stage as before.
+  Falls about even against the old brain. In the funnel they fall in more (2.4 a minute): they fight there now instead of standing around. 0.17-0.27 ms per bot and step, worst 2.9.
+## LEFT: part 2, after the user's test
+- HORN: low means low over the ground AHEAD: uphill the lowest pose may dig into the hill, downhill reach lower. Enemy above: go under. Enemy below: sweep sideways. Measure first if it matters.

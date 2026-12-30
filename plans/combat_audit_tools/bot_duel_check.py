@@ -16,12 +16,12 @@ def brain(path):
             except Exception as e: print('skip',nm,e)
     return g
 NEW=brain('beetle_physics.py'); OLD=brain(os.environ['OLD']) if os.environ.get('OLD') else brain('beetle_physics.py')
-X_,Z_=np.meshgrid(xs,xs,indexing='ij'); OWN={'bridge':(np.abs(Z_)<9)&(np.abs(X_)<48),'ring':(RR<=38)&(RR>=20)}
+X_,Z_=np.meshgrid(xs,xs,indexing='ij'); OWN={'bridge':(np.abs(Z_)<9)&(np.abs(X_)<48),'ring':(RR<=38)&(RR>=20),'donut':(RR<=44)&(RR>=20),'figure8':(np.abs(np.hypot(X_-24,Z_)-24)<=8)|(np.abs(np.hypot(X_+24,Z_)-24)<=8),'x_stage':(RR<=46)&((np.abs(X_)<16)|(np.abs(Z_)<16)),'square_bridge':(np.abs(X_)<44)&(np.abs(Z_)<40)&~((np.abs(X_)<32)&(np.abs(Z_)<28)&(np.abs(X_)>7))}
 def put(a):
     board('flat' if a in OWN else a)
     if a in OWN: ns['floor_height_np']=np.where(OWN[a],0.,-1000.)
 def keys(b,q,i):
-    st=ST[b.horn_type_id]; ok=not b.airborne_h; k=math.hypot(b.pitch,b.roll)/(PI/2); fw=(q&1)-(q>>1&1); t=(q>>3&1)-(q>>2&1); b.air_no_traction=not ok
+    st=ST[b.horn_type_id]; ok=not b.airborne_h; k=ns['_knock_tilt_frac'](b); fw=(q&1)-(q>>1&1); t=(q>>3&1)-(q>>2&1); b.air_no_traction=not ok
     b._h=(getattr(b,'_h',0.)+DT) if fw>0 and ok else 0.; b.forward_bonus=min(st['charge'],b._h/max(.1,2*st['ramp_time'])*st['charge']); E=P.get('HORN_LOCK_TURN_FACTOR',.35)
     b._turn_rate=RS*st['turn']*(1. if fw else 1.3)*max(1-st['turn_nerf'],1-st['turn_nerf']*b.forward_bonus/max(.01,st['charge']))*(1. if not b.in_horn_collision else E+(1-E)*(1-min(1.,getattr(b,'horn_engagement',0.)))); b.horn_engagement=getattr(b,'horn_engagement',0.)*.85
     w=t*b._turn_rate; b.rotation+=w*DT; b.turn_input_rate=w; b._walks=(fw*math.cos(b.rotation),fw*math.sin(b.rotation)) if fw else None
@@ -37,13 +37,13 @@ def duel(a,types,seed,hook=None):
     for k in('horn_cross_sign_prev','horn_cross_prev_segs'):
         if k in ns: ns[k].clear()
     def start(i):
-        r=29. if a=='ring' else 24.; b=mk(types[i],(-r,r)[i],rng.uniform(-3,3),(0.,PI)[i],5+i); b.y=float(Sm(b.x,b.z))+1.3; b.slope_gx=b.slope_gz=0.; b.is_falling=False; b.no_floor_below=False; BR[i]['_bot_ai_state'].pop(i,None); return b
+        r=dict(ring=29.,donut=32.,figure8=48.,square_bridge=38.).get(a,24.); b=mk(types[i],(-r,r)[i],rng.uniform(-3,3),(0.,PI)[i],5+i); b.y=float(Sm(b.x,b.z))+1.3; b.slope_gx=b.slope_gz=0.; b._walks=None; b.turn_input_rate=0.; b.is_falling=False; b.no_floor_below=False; BR[i]['_bot_ai_state'].pop(i,None); return b
     B=[start(0),start(1)]; ns['beetles']=B; ns['active_player_count']=2; ns['spray_aim']=[0.]*4; ns['spider_aim']=[0.]*4; ns['pair_collision_last']={}; R=[dict(fell=0,lift=0,tip=0,spin=0.,keys=[]) for _ in B]; touch=False; since=99
     for s in range(int(SEC*60)):
         ns['physics_frame']+=1; ns['pair_collision_last'][(0,1)]=int(touch); Q=[BR[i]['get_bot_inputs'](i) for i in(0,1)]
         for i,b in enumerate(B):
             b.save_previous_state(); b.moment_of_inertia=b.pitch_inertia=b.roll_inertia=P['MOMENT_OF_INERTIA_FACTOR']*16*ST[b.horn_type_id]['weight']; b._own_v0=(b.vx,b.vz)
-            if b.air_gap<=.5: g=P['SLOPE_GRAVITY']*P['GRAVITY']*DT; b.vx-=b.slope_gx*g; b.vz-=b.slope_gz*g
+            if b.air_gap<=.5: ns['_weight_on_slope'](b,DT)
             keys(b,Q[i],i); R[i]['keys'].append(Q[i])
         off=[]
         for i,b in enumerate(B):

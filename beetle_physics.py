@@ -2357,7 +2357,84 @@ def _bot_way_out(st, free, b, near):
     return st['way_out']
 
 
-def _bot_way_round(st, free, want, dist, caution):
+# THE WAY THERE when a hole is in between: walking distance to the target over the real floor (hills count as floor: every beetle walks up all of
+# them, most of them at full speed). Cells of 4 x 4 voxels, the ones next to a drop cost more. Rays alone do not show where a ring leads, so two bots
+# with the hole between them stood there turning (funnel: 38 s of every minute, user 2026-12-30: slopes).
+_BOT_CELL = (np.arange(32) + 0.5) * 4.0 - 64.0
+_BOT_CELLS = tuple(q.ravel() for q in np.meshgrid(_BOT_CELL, _BOT_CELL, indexing='ij'))
+_BOT_NEXT = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.42), (1, -1, 1.42), (-1, 1, 1.42), (-1, -1, 1.42))
+_bot_floor_map = dict(step=-100, cost=None, far={})
+
+
+def _bot_far(x, z):
+    """Walking distance (cells) to world (x, z) from every cell, 34 x 34 with a border; 1e6 and more = no way. Worked out new four times a second at most."""
+    m = _bot_floor_map
+    if not 0 <= physics_frame - m['step'] < 15:
+        ok = np.zeros((34, 34), dtype=bool)
+        ok[1:33, 1:33] = _bot_floor_solid(*_BOT_CELLS).reshape(32, 32)
+        inner = ok.copy()
+        for i, k, _d in _BOT_NEXT:
+            inner &= np.roll(ok, (i, k), (0, 1))
+        m['step'], m['far'] = physics_frame, {}
+        m['cost'] = np.where(inner, 1.0, np.where(ok, 2.5, 1e6))
+    cost = m['cost']
+    i, k = min(32, max(1, int((x + 64.0) / 4.0) + 1)), min(32, max(1, int((z + 64.0) / 4.0) + 1))
+    if cost[i, k] >= 1e6:                                            # (it hangs over the drop: the floor nearest to it)
+        si, sk = np.nonzero(cost < 1e6)
+        if not len(si):
+            return np.full((34, 34), 1e6)
+        n = int(((si - i) ** 2 + (sk - k) ** 2).argmin())
+        i, k = int(si[n]), int(sk[n])
+    far = m['far'].get((i, k))
+    if far is None:
+        far = np.full((34, 34), 1e6)
+        far[i, k] = 0.0
+        while True:
+            new = far.copy()
+            for di, dk, d in _BOT_NEXT:
+                new[1:33, 1:33] = np.minimum(new[1:33, 1:33], far[1 + di:33 + di, 1 + dk:33 + dk] + d * cost[1:33, 1:33])
+            if (new >= far - 1e-3).all():
+                break
+            far = new
+        m['far'][i, k] = far
+    return far
+
+
+def _bot_path(b, t):
+    """Heading (rad) of the walk to t: at the farthest spot of the way it can walk to straight. None = there is no way."""
+    far = _bot_far(t.x, t.z)
+    i, k = min(32, max(1, int((b.x + 64.0) / 4.0) + 1)), min(32, max(1, int((b.z + 64.0) / 4.0) + 1))
+    if far[i, k] >= 1e5:
+        near = far[i - 1:i + 2, k - 1:k + 2]                         # (at the very edge: from the cell beside it)
+        if near.min() >= 1e5:
+            return None
+        n = int(near.argmin())
+        i, k = min(32, max(1, i - 1 + n // 3)), min(32, max(1, k - 1 + n % 3))
+    spots = []
+    for _ in range(7):
+        n = min(_BOT_NEXT, key=lambda q: far[i + q[0], k + q[1]])
+        if far[i + n[0], k + n[1]] >= far[i, k]:
+            break
+        i, k = i + n[0], k + n[1]
+        spots.append((_BOT_CELL[i - 1], _BOT_CELL[k - 1]))
+    if not spots:
+        return None
+    s = np.array(spots)
+    dx, dz = s[:, 0] - b.x, s[:, 1] - b.z
+    size = np.maximum(0.1, np.hypot(dx, dz))
+    q = np.linspace(0.2, 1.0, 8)[:, None]
+    ok = np.ones(len(s), dtype=bool)
+    near = ok.copy()
+    for side in (0.0, -3.0, 3.0, -6.0, 6.0):                         # (room for its feet; better some more)
+        x, z = b.x + dx * q - dz / size * side, b.z + dz * q + dx / size * side
+        ok &= _bot_floor_solid(x.ravel(), z.ravel()).reshape(x.shape).all(0)
+        if side == 3.0:
+            near = ok.copy()
+    n = int(np.nonzero(ok)[0].max()) if ok.any() else int(np.nonzero(near)[0].max()) if near.any() else 0
+    return math.atan2(dz[n], dx[n])
+
+
+def _bot_way_round(st, free, want, dist, caution, b=None):
     """Heading to walk for wanting to go `want` (rad) to somebody `dist` away: straight there, or with a drop in between round it, and it
     keeps the side it took. Straight at the drop, 'go there' and 'edge!' took turns (user 2026-12-30: jitter)."""
     room = np.minimum(free, 0.5 * (np.roll(free, 1) + np.roll(free, -1)) + 2.0)
@@ -2366,6 +2443,11 @@ def _bot_way_round(st, free, want, dist, caution):
     if free[q] >= min(dist - 14.0, caution * (2.0 if last is None else 2.6)):        # (14: the two bodies reach that far)
         st['round'] = None
         return want
+    t = st['obs']['target'] if b is not None and st.get('obs') else None
+    way = _bot_path(b, t) if t is not None else None
+    if way is not None:
+        st['round'] = way
+        return way
     score = 10.0 * np.cos(_BOT_PROBE_ANG - want) + 0.6 * np.minimum(room, 20.0)
     if last is not None:
         score = score + 6.0 * np.cos(_BOT_PROBE_ANG - last)
@@ -2407,7 +2489,7 @@ _BOT_AHEAD = np.array([[4.0], [8.0], [12.0], [16.0]])
 def _bot_heading(st, b, free, want, dist, caution):
     """The heading to walk (_bot_way_round); a spider bends it over silk when that gets it there sooner: its speed on each way times how
     much of that goes where it wants to."""
-    way = _bot_way_round(st, free, want, dist, caution)
+    way = _bot_way_round(st, free, want, dist, caution, b)
     if b.horn_type_id != 6 or dist < 15.0 or not silk_might_exist:
         st['silk_way'] = None
         return way
@@ -2438,6 +2520,7 @@ def _bot_turn(st, b, diff, start=0.12):
     return INPUT_RIGHT if way > 0 else INPUT_LEFT if way < 0 else 0
 
 
+BOT_EDGE_AHEAD = 0.35       # s: a bot reacts to an edge it drifts toward this early
 BOT_KEY_HOLD = 4            # steps a finger needs at least per press (0.07 s: a quick tap)
 BOT_KEY_HOLD_DRIVE = 8      # forward / backward: nobody taps those (0.13 s)
 BOT_KEY_SWAP = 3            # steps between a key and the opposite one
@@ -2673,7 +2756,8 @@ def _get_bot_inputs_core(slot):
     _near = max(2.5, min(_caut * 0.45, 0.3 * obs['width']))
     # (once in danger it gets clear of it by a bit more: one limit for both flipped it in and out every step)
     _more = 1.3 if st.get('was_danger') else 1.0
-    danger = (margin < _near * _more or (margin < _caut and radial_out > 3.0 / _more ** 3)
+    # (drifting = it would be really close within BOT_EDGE_AHEAD seconds. Any drift over 3 counted: walking round a hole it stopped all the time)
+    danger = (margin < _near * _more or margin < min(_caut, _near + radial_out * BOT_EDGE_AHEAD * _more ** 2)
               or (obs['fwd_free'] < _caut * 1.2 * _more      # (walking at it: only looking at a drop is safe)
                   and b.vx * math.cos(b.rotation) + b.vz * math.sin(b.rotation) > 2.0))
     st['was_danger'] = danger
@@ -2740,7 +2824,8 @@ def _get_bot_inputs_core(slot):
 
     # Popped up / heavily tilted: drive is nerfed anyway — aim the landing
     # like a player instead of burning inputs (recovery behavior)
-    if b.air_no_traction or abs(b.pitch) > 0.5 or abs(b.roll) > 0.5:
+    # (tilted against the GROUND it stands on: from level, every hill over 29 deg looked like that and the bots stood there for good)
+    if b.air_no_traction or _knock_tilt_frac(b) > 0.32:
         _rdiff = _wrap_pi(math.atan2(target.z - b.z, target.x - b.x) - b.rotation)
         inputs |= _bot_turn(st, b, _rdiff)
         return inputs
@@ -2782,7 +2867,7 @@ def _get_bot_inputs_core(slot):
     elif st['mode'] == 'orbit':
         # Circle the target (~72 deg off the nose) then re-decide — produces
         # flanks, T-bones and glancing contacts
-        diff = _wrap_pi(_bot_heading(st, b, obs['free'], want + st['orbit_dir'] * 1.25, _far, _caut) - b.rotation)
+        diff = _wrap_pi(_bot_heading(st, b, obs['free'], want + (st['orbit_dir'] * 1.25 if st.get('round') is None else 0.0), _far, _caut) - b.rotation)
         if abs(diff) < 1.0:
             inputs |= INPUT_FORWARD
         inputs |= _bot_turn(st, b, diff)
@@ -2802,7 +2887,11 @@ def _get_bot_inputs_core(slot):
     # Strategic reverse in melee: if we're being out-shoved toward the rim, stop
     # pushing and back off to reset the angle instead of riding it to the edge.
     # (a third of a second at least: judged anew every step it stopped as soon as it worked)
-    if obs['target_d2'] < 1400 and radial_out > 3.0 and margin < 16.0:
+    # (only while they push each other: just walking along an edge it backed off from nobody)
+    if _in_contact:
+        st['pushed'] = 12
+    st['pushed'] = max(0, st.get('pushed', 0) - 1)
+    if st['pushed'] and radial_out > 3.0 and margin < 16.0:
         st['give_way'] = 20
     st['give_way'] = max(0, st.get('give_way', 0) - 1)
     if st['give_way'] and _back_ok:
@@ -3018,7 +3107,7 @@ def _bot_spider(slot, st, b, inputs):
         return inputs
     tank, now = silk_charge[slot], physics_frame
     nozzle_y = get_spinneret_position(b, spider_aim[slot], _slot_body_dims(slot)[0])[1] - RENDER_Y_OFFSET
-    level = abs(b.pitch) < 0.35 and abs(b.roll) < 0.35 and not b.air_no_traction
+    level = _knock_tilt_frac(b) < 0.22 and not b.air_no_traction
     touching = obs['target_slot'] is not None and pair_collision_last.get((min(slot, obs['target_slot']), max(slot, obs['target_slot'])), 0)
     aim = None
     fire = 0
