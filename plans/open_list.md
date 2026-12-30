@@ -204,4 +204,6 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] CHARGE FROM RUNNING, slider "New: Charge From Running (0 old)", default 1, new hit system only: user tests. charge_run_check.py. If it stays: remove the old way.
 - [ ] SLIDE AFTER A HIT is 0.7 s for every hit over 6: longer the harder it hit? Open question to the user: may the biggest go over 0.7?
 - [ ] Ideas, not agreed: the spring that levels beetles in the air (AIR_RESTORING); letting go of forward wipes the whole charge at once.
-- [ ] Scorpion gets stuck at a 6 high 60-68 deg ledge (charge_run_check world, old and new charge alike), others get over: look at it when it shows in play.
+- [ ] LATER (user 2026-12-30: "we fix last"): SCORPION STUCK AT TALL STEEP WALLS, walking in from flat (6 high from 60 deg, 8 high from 55 deg; up to 5 high or 45 deg fine; the others get over all).
+      Why: the wall pushes on what touches it first; its pincers reach only 8 forward (rhino 18), so 46% of that push lifts the nose (rhino 77%, hercules 65%), the rest shoves it back, and its legs are
+      weak for its weight (91 against 120). Real fix: the FRONT LEGS grab the wall and pull the body up, for every type (now only the horn reacts to a wall). Stopgap, ask first: scorpion accel x1.2.
