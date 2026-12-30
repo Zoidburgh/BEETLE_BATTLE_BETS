@@ -2342,6 +2342,77 @@ def _bot_floor_probe(b):
     return first.astype(np.float32), _BOT_PROBE_ANG
 
 
+def _bot_way_out(st, free, b, near):
+    """Which way is safest (index into the probe directions): most floor ahead, and it sticks to the way it took. It was the average of all
+    directions: on a bridge both ends cancel out, so it flipped between them every step (user 2026-12-30: jitter on narrow bridges)."""
+    room = np.minimum(free, 0.5 * (np.roll(free, 1) + np.roll(free, -1)) + 2.0)      # (a gap between two drops is no way out)
+    room = np.minimum(room, 12.0)                                                    # (12 voxels are enough: more floor along the edge is not safer)
+    score = room + 2.0 * np.cos(_BOT_PROBE_ANG - b.rotation)                         # (all the same: rather straight on than turn round)
+    # close to a drop: away from it comes first, not along it (fades out by 7 voxels, so the middle of a bridge has no side to flip to)
+    drop = _BOT_PROBE_ANG[near]
+    score = score - 16.0 * max(0.0, 1.0 - float(free[near]) / 7.0) * np.cos(_BOT_PROBE_ANG - drop)
+    last = st.get('way_out')
+    if last is not None:
+        score = score + 6.0 * np.maximum(0.0, np.cos(_BOT_PROBE_ANG - last))
+    q = int(np.argmax(score))
+    st['way_out'] = float(_BOT_PROBE_ANG[q])
+    return st['way_out']
+
+
+def _bot_way_round(st, free, want, dist, caution):
+    """Heading to walk for wanting to go `want` (rad) to somebody `dist` away: straight there, or with a drop in between round it, and it
+    keeps the side it took. Straight at the drop, 'go there' and 'edge!' took turns (user 2026-12-30: jitter)."""
+    room = np.minimum(free, 0.5 * (np.roll(free, 1) + np.roll(free, -1)) + 2.0)
+    q = int(round((want % (2.0 * math.pi)) / (2.0 * math.pi / _BOT_PROBE_N))) % _BOT_PROBE_N
+    last = st.get('round')
+    if free[q] >= min(dist - 14.0, caution * (2.0 if last is None else 2.6)):        # (14: the two bodies reach that far)
+        st['round'] = None
+        return want
+    score = 10.0 * np.cos(_BOT_PROBE_ANG - want) + 0.6 * np.minimum(room, 20.0)
+    if last is not None:
+        score = score + 6.0 * np.cos(_BOT_PROBE_ANG - last)
+    st['round'] = float(_BOT_PROBE_ANG[int(np.argmax(score))])
+    return st['round']
+
+
+def _bot_turn(st, b, diff, start=0.12):
+    """Turn keys toward diff (rad, > 0 = right): starts when it is off by more than one short tap turns it, lets go once it is there.
+    One fixed limit was less than a tap for fast turners: right, left, right."""
+    tap = getattr(b, '_turn_rate', ROTATION_SPEED) * PHYSICS_TIMESTEP
+    way = st.get('turning', 0)
+    if way * diff <= tap:                       # (there, or past it)
+        way = 0
+    if way == 0 and abs(diff) > max(start, tap * (BOT_KEY_HOLD - 0.5)):
+        way = 1 if diff > 0.0 else -1
+    st['turning'] = way
+    return INPUT_RIGHT if way > 0 else INPUT_LEFT if way < 0 else 0
+
+
+BOT_KEY_HOLD = 4            # steps a finger needs at least per press (0.07 s: a quick tap)
+BOT_KEY_HOLD_DRIVE = 8      # forward / backward: nobody taps those (0.13 s)
+BOT_KEY_SWAP = 3            # steps between a key and the opposite one
+
+
+def _bot_fingers(st, inputs, fire=0):
+    """The keys as fingers press them: each pair on its own, held for a moment, a short gap before the opposite one. fire: keys that
+    only trigger a shot (as they are)."""
+    out = inputs & fire
+    held = st.setdefault('fingers', {})
+    for a, z in ((INPUT_FORWARD, INPUT_BACKWARD), (INPUT_LEFT, INPUT_RIGHT), (INPUT_HORN_UP, INPUT_HORN_DOWN), (INPUT_HORN_LEFT, INPUT_HORN_RIGHT)):
+        want = inputs & (a | z) & ~fire
+        if want == (a | z):
+            want = 0
+        hold = BOT_KEY_HOLD_DRIVE if a == INPUT_FORWARD else BOT_KEY_HOLD
+        key, since = held.get(a, (0, 99))
+        if want != key and since >= (hold if key or not want or want == st.get(('last', a)) else BOT_KEY_SWAP):
+            if key:
+                st[('last', a)] = key
+            key, since = (want if not key else 0), 0
+        held[a] = (key, since + 1)
+        out |= key
+    return out
+
+
 def _bot_observe(slot):
     """Build the observation a trained policy would also consume: own edge
     situation + nearest opponent. Edge sense comes from the REAL floor (probe
@@ -2351,9 +2422,7 @@ def _bot_observe(slot):
     free, angs = _bot_floor_probe(b)
     _nv = int(np.argmin(free))                      # nearest drop
     ux, uz = math.cos(angs[_nv]), math.sin(angs[_nv])
-    # safe heading: directions weighted by how much floor lies that way
-    _w = free * free
-    safe_ang = math.atan2(float((_w * np.sin(angs)).sum()), float((_w * np.cos(angs)).sum()))
+    safe_ang = _bot_way_out(_bot_state(slot), free, b, _nv)
     _step = 2.0 * math.pi / _BOT_PROBE_N
     _fi = int(round((b.rotation % (2.0 * math.pi)) / _step)) % _BOT_PROBE_N
     _bi = (_fi + _BOT_PROBE_N // 2) % _BOT_PROBE_N
@@ -2372,7 +2441,9 @@ def _bot_observe(slot):
         'dist_center': dist_c,
         'margin': float(free.min()),            # distance to the nearest drop (real floor)
         'radial_out': b.vx * ux + b.vz * uz,    # >0 = drifting toward that drop
+        'drop_ang': float(angs[_nv]),           # which way that drop is
         'to_center_ang': safe_ang,              # 'center' = the SAFE way (most floor), not (0,0)
+        'free': free,                           # floor in every probe direction
         'fwd_free': float(free[_fi]),           # floor straight ahead
         'back_free': float(free[_bi]),          # floor straight behind
         # width of the floor we're on, across the nearest drop (that side + the
@@ -2471,16 +2542,24 @@ def _get_bot_inputs_core(slot):
     # straight ahead running out. Closeness alone flagged 36-98% of the floor on
     # narrow arenas (figure-8, square bridge) -> bots stuck fleeing, never fighting
     _near = max(2.5, min(_caut * 0.45, 0.3 * obs['width']))
-    danger = (margin < _near or (margin < _caut and radial_out > 3.0)
-              or obs['fwd_free'] < _caut * 1.2)
+    # (once in danger it gets clear of it by a bit more: one limit for both flipped it in and out every step)
+    _more = 1.3 if st.get('was_danger') else 1.0
+    danger = (margin < _near * _more or (margin < _caut and radial_out > 3.0 / _more ** 3)
+              or (obs['fwd_free'] < _caut * 1.2 * _more      # (walking at it: only looking at a drop is safe)
+                  and b.vx * math.cos(b.rotation) + b.vz * math.sin(b.rotation) > 2.0))
+    st['was_danger'] = danger
     if danger:
         st['danger'] = True
-        st['break_timer'] = 0  # edge overrides any in-progress maneuver
-        if center_diff > 0.10:
-            inputs |= INPUT_RIGHT
-        elif center_diff < -0.10:
-            inputs |= INPUT_LEFT
-        if abs(center_diff) < 1.4 and obs['fwd_free'] > _caut * 0.6:
+        st['break_timer'] = st['mode_timer'] = st['give_way'] = 0  # edge ends any maneuver: going on with it led straight back here
+        st['hist'].clear()     # (and it is not stuck)
+        inputs |= _bot_turn(st, b, center_diff)
+        _out = st.get('driving_out', False)
+        if margin < _caut:         # close to a drop: forward only if that leads away from it
+            _out = math.cos(b.rotation - obs['drop_ang']) < (0.1 if _out else -0.1)
+        else:
+            _out = abs(center_diff) < (1.6 if _out else 1.2)
+        st['driving_out'] = _out = _out and obs['fwd_free'] > _caut * (0.45 if _out else 0.75)
+        if _out:
             inputs |= INPUT_FORWARD    # facing the safe way — drive to safety
         elif _back_ok:
             inputs |= INPUT_BACKWARD   # facing a drop — back away (floor behind)
@@ -2501,8 +2580,7 @@ def _get_bot_inputs_core(slot):
     if target is None:
         # No one to fight: ease back toward center, don't thrash.
         if margin < _caut * 2.0:   # drift toward the safe side only when a drop is near
-            if abs(center_diff) > 0.2:
-                inputs |= INPUT_RIGHT if center_diff > 0 else INPUT_LEFT
+            inputs |= _bot_turn(st, b, center_diff, 0.2)
             if abs(center_diff) < 1.2 and obs['fwd_free'] > _caut:
                 inputs |= INPUT_FORWARD
         return inputs
@@ -2514,6 +2592,7 @@ def _get_bot_inputs_core(slot):
         if math.hypot(b.x - ox, b.z - oz) < 3.0 and obs['target_d2'] < 900:
             st['break_timer'] = rng.randint(22, 34)
             st['break_turn'] = 1 if rng.random() < 0.5 else -1
+            st['hist'].clear()
             if _back_ok:
                 inputs |= INPUT_BACKWARD
             inputs |= INPUT_RIGHT if st['break_turn'] > 0 else INPUT_LEFT
@@ -2534,10 +2613,7 @@ def _get_bot_inputs_core(slot):
     # like a player instead of burning inputs (recovery behavior)
     if b.air_no_traction or abs(b.pitch) > 0.5 or abs(b.roll) > 0.5:
         _rdiff = _wrap_pi(math.atan2(target.z - b.z, target.x - b.x) - b.rotation)
-        if _rdiff > 0.12:
-            inputs |= INPUT_RIGHT
-        elif _rdiff < -0.12:
-            inputs |= INPUT_LEFT
+        inputs |= _bot_turn(st, b, _rdiff)
         return inputs
 
     if st['mode_timer'] > 0:
@@ -2562,25 +2638,20 @@ def _get_bot_inputs_core(slot):
             st['mode_timer'] = rng.randint(30, 60)
 
     want = math.atan2(target.z - b.z, target.x - b.x)
+    _far = math.sqrt(obs['target_d2'])
     if st['mode'] == 'charge':
         # Committed straight run: no wander, wide steering deadband — builds
         # the forward hold-bonus and lands full-speed impacts
-        diff = _wrap_pi(want - b.rotation)
+        diff = _wrap_pi(_bot_way_round(st, obs['free'], want, _far, _caut) - b.rotation)
         inputs |= INPUT_FORWARD
-        if diff > 0.25:
-            inputs |= INPUT_RIGHT
-        elif diff < -0.25:
-            inputs |= INPUT_LEFT
+        inputs |= _bot_turn(st, b, diff, 0.25)
     elif st['mode'] == 'orbit':
         # Circle the target (~72 deg off the nose) then re-decide — produces
         # flanks, T-bones and glancing contacts
-        diff = _wrap_pi(want + st['orbit_dir'] * 1.25 - b.rotation)
+        diff = _wrap_pi(_bot_way_round(st, obs['free'], want + st['orbit_dir'] * 1.25, _far, _caut) - b.rotation)
         if abs(diff) < 1.0:
             inputs |= INPUT_FORWARD
-        if diff > 0.12:
-            inputs |= INPUT_RIGHT
-        elif diff < -0.12:
-            inputs |= INPUT_LEFT
+        inputs |= _bot_turn(st, b, diff)
         if obs['target_d2'] < 400:
             st['mode_timer'] = 0  # got close — re-decide next frame
     elif st['mode'] == 'reset':
@@ -2589,17 +2660,18 @@ def _get_bot_inputs_core(slot):
         inputs |= INPUT_RIGHT if st['orbit_dir'] > 0 else INPUT_LEFT
     else:
         # Classic seek with heading noise so the approach isn't dead straight
-        diff = _wrap_pi(want + st['wander'] - b.rotation)
+        diff = _wrap_pi(_bot_way_round(st, obs['free'], want + st['wander'], _far, _caut) - b.rotation)
         if abs(diff) < p['charge_cone']:
             inputs |= INPUT_FORWARD
-        if diff > 0.12:
-            inputs |= INPUT_RIGHT
-        elif diff < -0.12:
-            inputs |= INPUT_LEFT
+        inputs |= _bot_turn(st, b, diff)
 
     # Strategic reverse in melee: if we're being out-shoved toward the rim, stop
     # pushing and back off to reset the angle instead of riding it to the edge.
-    if obs['target_d2'] < 1400 and radial_out > 3.0 and margin < 16.0 and _back_ok:
+    # (a third of a second at least: judged anew every step it stopped as soon as it worked)
+    if obs['target_d2'] < 1400 and radial_out > 3.0 and margin < 16.0:
+        st['give_way'] = 20
+    st['give_way'] = max(0, st.get('give_way', 0) - 1)
+    if st['give_way'] and _back_ok:
         inputs &= ~INPUT_FORWARD
         inputs |= INPUT_BACKWARD
 
@@ -2614,7 +2686,8 @@ def _get_bot_inputs_core(slot):
 
     # FLOOR GUARDS (real floor, every arena): never drive forward into a drop
     # (chasing a target across a gap) nor reverse off one (reset mode etc.)
-    if (inputs & INPUT_FORWARD) and obs['fwd_free'] < _caut:
+    st['held_back'] = obs['fwd_free'] < _caut * (1.3 if st.get('held_back') else 1.0)
+    if st['held_back']:
         inputs &= ~INPUT_FORWARD
     if (inputs & INPUT_BACKWARD) and not _back_ok:
         inputs &= ~INPUT_BACKWARD
@@ -2644,6 +2717,19 @@ BOT_FIRE_CONE = 0.18        # rad off-line still counts as lined up (~10 deg)
 
 
 def get_bot_inputs(slot):
+    inputs = _bot_wants(slot)
+    if BOT_AI_MODE in ("idle", "random"):
+        return inputs
+    b = beetles[slot]
+    if not b.active or b.is_falling or hovering[slot]:
+        _bot_state(slot).pop('fingers', None)
+        return 0
+    kind = b.horn_type_id
+    return _bot_fingers(_bot_state(slot), inputs, (INPUT_HORN_UP | INPUT_HORN_DOWN) if kind == 5 else INPUT_HORN_RIGHT if kind == 3 else 0)
+
+
+def _bot_wants(slot):
+    """What the bot wants to press this step (_bot_fingers: what it does press)."""
     inputs = _get_bot_inputs_core(slot)
     b = beetles[slot]
     if (BOT_AI_MODE in ("idle", "random") or not b.active or b.is_falling
@@ -2675,10 +2761,7 @@ def get_bot_inputs(slot):
     err = _wrap_pi(ang - math.pi) if back else ang
     if not st.get('danger'):
         inputs &= ~(INPUT_LEFT | INPUT_RIGHT)
-        if err > 0.06:
-            inputs |= INPUT_RIGHT
-        elif err < -0.06:
-            inputs |= INPUT_LEFT
+        inputs |= _bot_turn(st, b, err, 0.06)
     if is_bomb:   # level the spray (HORN_LEFT raises, HORN_RIGHT lowers)
         if spray_aim[slot] > 0.08:
             inputs |= INPUT_HORN_RIGHT

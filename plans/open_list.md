@@ -16,6 +16,10 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 8. **6 players / 3v3:** colliding pairs 6 -> 15; colors, spawns, lives, menus, camera, online are built for 4. Local with bots first, online last.
 
 ## 1. User is testing now
+- [ ] BOTS JITTER (user 2026-12-30: "just jittering on narrow bridges, wasn't a huge issue"), confirm in play. Flipped because: the way out was the average of all directions (the two ends of a
+      bridge cancel out), every limit was one number judged 60 times a second, and "go to them" and "edge" took turns with a hole in between. Now `_bot_way_out`, `_bot_way_round` (walks round a
+      hole), `_bot_turn`, `_bot_fingers` (keys held a moment). Mock fights, narrow boards: worst second 45-60 key changes -> 9-16, falls 5 -> 8 in 40 min of bot time, twice as much contact.
+      `bot_keys_check.py`. Not run in the real game. The bigger bot rebuild (horn with a purpose, watching everybody, slopes, using edges) is only an idea now: ask first.
 - [ ] BALL BOWL: look, goals, camera (3rd person not checked), goal holes (beetles fall in: yes, user; made 50% bigger 2026-12-26), beetles near the top edge,
       Bowl Ball Roll. Never run in the real game by Claude, only simulator + offline pictures.
 - [ ] Edge, tipping (logs 2026-12-26 22:32 / 22:33), confirm in play: (1) SPAZZING = the floor lifted a tipped beetle onto its end hanging beside the board (y 1.8 -> 16 in 2 steps):
