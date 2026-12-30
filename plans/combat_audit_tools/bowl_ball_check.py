@@ -3,8 +3,8 @@
 import sys; sys.argv=['x']; exec(open('plans/combat_audit_tools/h.py').read())
 st=ast.parse(open('simulation.py',encoding='utf-8').read()); sn={'CURRENT_ARENA':'ballbowl','TERRAIN_FOOT_MASK':{}}
 for n in st.body:
-    if isinstance(n,ast.Assign) and getattr(n.targets[0],'id','') in('ARENAS','TERRAIN_MIN_H','TERRAIN_MAX_H') or isinstance(n,ast.FunctionDef) and n.name in('terrain_height_grid','_smooth01','_hex_edge_dist','shape_params'): exec(compile(ast.Module([n],[]),'sim','exec'),sn)
-_Sim.ARENAS=sn['ARENAS']; _Sim.CURRENT_ARENA='ballbowl'
+    if isinstance(n,ast.Assign) and getattr(n.targets[0],'id','') in('ARENAS','TERRAIN_MIN_H','TERRAIN_MAX_H') or isinstance(n,ast.FunctionDef) and n.name in('terrain_height_grid','_smooth01','_hex_edge_dist','shape_params','goal_net_out'): exec(compile(ast.Module([n],[]),'sim','exec'),sn)
+_Sim.ARENAS=sn['ARENAS']; _Sim.CURRENT_ARENA='ballbowl'; _Sim.goal_net_out=staticmethod(sn.get('goal_net_out'))
 G=sn['terrain_height_grid']('ballbowl'); ns.update(TERRAIN_ON=True,floor_height_np=G,floor_height_ext_np=sn['terrain_height_grid']('ballbowl',extended=True))
 P=ns['physics_params']; dt=ns['PHYSICS_TIMESTEP']; A=_Sim.ARENAS['ballbowl']
 I,K=np.nonzero(G>-500); C=np.stack([I-63.5,G[I,K]+.5,K-63.5],1)

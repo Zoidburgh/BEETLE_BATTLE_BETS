@@ -1179,6 +1179,10 @@ ARENAS = {
     'ballbowl': dict(kind=9, r=58.0, terrain='ballbowl', flat=28.0, curve=0.0175,
                      ball_r=5.0,   # its own ball: radius (others: 4); most horns get under the middle of this one
                      goal_x0=31.5, goal_x1=48.0, goal_z=18.0, goal_corner=6.0,
+                     # the goals' NET (user 2026-12-31): hangs from the hole's edge and opens wider below the floor, so a long beetle has
+                     # room to tip in. net_wide = how much wider in the end, net_wide_back = the same behind the goal (steeper: shots
+                     # bounce off it), net_bend = this far down it is half as wide, net_low = where it ends (height)
+                     net_wide=8.0, net_wide_back=4.0, net_bend=6.0, net_low=-9.0,
                      ridge_r=47.0, ridge_in=8.0, ridge_up=4.5, ridge_slope=0.5, ridge_end=52.0, ridge_curve=0.11, ridge_z0=20.0, ridge_z1=32.0,
                      end_r=52.0, end_curve=0.11,   # the last 6 voxels all around bend up steep (user: looks like you can't get out)
                      spawn=((-18.0, 0.0), (18.0, 0.0)), respawn=((-15.0, 0.0), (15.0, 0.0))),
@@ -1277,6 +1281,15 @@ def _edge_dist(name):
     out = _np.where(rough <= 0.0, out, -_np.abs(out))
     _EDGE_DIST[name] = out
     return out
+
+
+def goal_net_out(down, back):
+    """BALL BOWL: how far outside its hole's edge a goal's net hangs `down` below that edge, and how much more per voxel further down.
+    back = 1 behind the goal, 0 at its front and sides. Numbers or arrays; the drawing and the physics both ask here."""
+    a = ARENAS['ballbowl']
+    wide = a['net_wide'] + (a['net_wide_back'] - a['net_wide']) * back
+    q = down * down + a['net_bend'] ** 2
+    return wide * down * down / q, wide * 2.0 * down * a['net_bend'] ** 2 / (q * q)
 
 
 def terrain_height_grid(name=None, extended=False):

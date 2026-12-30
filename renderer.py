@@ -505,7 +505,10 @@ goal_tint_on = ti.field(ti.i32, shape=())
 GOAL_TINT_BAND = 2.0      # width of the colored edge around the hole (voxels)
 GOAL_TINT = 0.8           # how much of the team color covers the stone
 BOWL_SKIRT_DEPTH = 7.0    # height of the bowl's outside border
-GOAL_CHUTE_Y = 27.0       # the goals' side walls go down to here (floor level = 33), dark at the bottom
+GOAL_NET_GAP = 3.0        # the goals' nets: distance between two cords ...
+GOAL_NET_CORD = 0.42      # ... how thick they are ...
+GOAL_NET_COLOR = (0.80, 0.78, 0.72)
+_goal_net = None          # (corners, colors) of all cords, made once
 
 
 @ti.func
@@ -534,6 +537,65 @@ def tint_goal_floor():
             c = floor_colors[v]
             light = (c[0] + c[1] + c[2]) / 3.0      # keeps the stone's own light and slope shade
             floor_colors[v] = c * (1.0 - GOAL_TINT) + team * GOAL_TINT * ti.min(1.0, 0.1 + 3.5 * light)
+
+
+def goal_net_cords():
+    """BALL BOWL: the goals' nets as flat cords, (4 corners each, their colors). Shape: simulation.goal_net_out."""
+    global _goal_net
+    if _goal_net is not None:
+        return _goal_net
+    a = simulation.ARENAS['ballbowl']
+    H = simulation.terrain_height_grid('ballbowl', extended=True)
+    x0, x1, hz, c = a['goal_x0'], a['goal_x1'], a['goal_z'], a['goal_corner']
+    # around the hole's edge, evenly: (x, z, outward x, outward z)
+    fine = []
+    for cx, cz, turn in ((x1 - c, hz - c, 0.0), (x0 + c, hz - c, 0.5), (x0 + c, -hz + c, 1.0), (x1 - c, -hz + c, 1.5)):
+        for w in np.linspace(0.0, 0.5, 24):
+            nx, nz = math.cos((turn + w) * math.pi), math.sin((turn + w) * math.pi)
+            fine.append((cx + c * nx, cz + c * nz, nx, nz))
+    fine = np.array(fine + fine[:1])
+    far = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(fine[:, 0]), np.diff(fine[:, 1])))))
+    n = int(round(far[-1] / GOAL_NET_GAP))
+    ring = np.stack([np.interp(np.arange(n) * far[-1] / n, far, fine[:, q]) for q in range(4)], axis=1)
+    ring[:, 2:] /= np.hypot(ring[:, 2], ring[:, 3])[:, None]
+    fx, fz = ring[:, 0] + 64.0, ring[:, 1] + 64.0                    # (the drawing's frame: cell i is at i - 64)
+    i, k = fx.astype(int), fz.astype(int)
+    fx, fz = fx - i, fz - k
+    top = (H[i, k] * (1 - fx) + H[i + 1, k] * fx) * (1 - fz) + (H[i, k + 1] * (1 - fx) + H[i + 1, k + 1] * fx) * fz
+    rows = int(round((top.max() - a['net_low']) / GOAL_NET_GAP))
+    down = np.linspace(0.0, 1.0, rows + 1)[:, None] * (top - a['net_low'])[None]
+    back = np.maximum(0.0, ring[:, 2])
+    out = simulation.goal_net_out(down, back[None])[0]
+    P = np.stack((ring[:, 0] + ring[:, 2] * out, 33.0 + VOXEL_RADIUS + top - down, ring[:, 1] + ring[:, 3] * out), axis=2)
+    shade = 1.0 - 0.45 * down / down.max()
+    quads, cols = [], []
+
+    def cord(p, q, wide, sa, sb):
+        quads.extend((p - wide, q - wide, q + wide, p + wide))
+        cols.extend((sa, sb, sb, sa))
+    for j in range(n):
+        side = np.array((-ring[j, 3], 0.0, ring[j, 2])) * GOAL_NET_CORD * 0.5
+        for r in range(rows):
+            j2 = (j + 1) % n
+            cord(P[r, j], P[r + 1, j], side, shade[r, j], shade[r + 1, j])
+            along = P[r + 1, j] - P[r, j]                            # (cords going around lie flat in the net)
+            cord(P[r + 1, j], P[r + 1, j2], along / np.linalg.norm(along) * GOAL_NET_CORD * 0.5, shade[r + 1, j], shade[r + 1, j2])
+    quads = np.array(quads)
+    both = np.concatenate((quads, quads * (-1.0, 1.0, 1.0)))
+    cols = np.outer(np.array(cols + cols), GOAL_NET_COLOR)
+    _goal_net = both.astype(np.float32), cols.astype(np.float32)
+    return _goal_net
+
+
+@ti.kernel
+def emit_goal_net(at: ti.types.ndarray(), col: ti.types.ndarray(), n: ti.i32):
+    for q in range(n):
+        qi = ti.atomic_add(num_floor_quads[None], 1)
+        if qi < MAX_FLOOR_QUADS:
+            for v in ti.static(range(4)):
+                floor_vertices[qi * 4 + v] = ti.math.vec3(at[q * 4 + v, 0], at[q * 4 + v, 1], at[q * 4 + v, 2])
+                floor_colors[qi * 4 + v] = ti.math.vec3(col[q * 4 + v, 0], col[q * 4 + v, 1], col[q * 4 + v, 2])
+                floor_normals[qi * 4 + v] = ti.math.vec3(0.0, 1.0, 0.0)
 
 
 def set_arena_snap(mode):
@@ -2428,15 +2490,13 @@ def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
                                 sb = si * 4
                                 low_a = py[q] - SKIRT_DEPTH
                                 low_b = py[qn] - SKIRT_DEPTH
-                                low_dark = 1.0
                                 if goal_tint_on[None] == 1:       # the bowl's steep rim: a deeper outside, else you see under it
                                     low_a = py[q] - BOWL_SKIRT_DEPTH
                                     low_b = py[qn] - BOWL_SKIRT_DEPTH
                                 if goal_tint_on[None] == 1 and simulation.goal_hole_sdf(
                                         px[q], pz[q], sdf_params[14, 2], sdf_params[14, 3], sdf_params[14, 4], sdf_params[14, 5]) < 0.5:
-                                    low_a = GOAL_CHUTE_Y
-                                    low_b = GOAL_CHUTE_Y
-                                    low_dark = 0.25
+                                    low_a = py[q] - SKIRT_DEPTH          # (only the floor's thickness, the net hangs below: emit_goal_net)
+                                    low_b = py[qn] - SKIRT_DEPTH
                                 floor_vertices[sb + 0] = ti.math.vec3(px[q], low_a, pz[q])
                                 floor_vertices[sb + 1] = ti.math.vec3(px[qn], low_b, pz[qn])
                                 floor_vertices[sb + 2] = ti.math.vec3(px[qn], py[qn], pz[qn])
@@ -2446,8 +2506,8 @@ def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
                                 # differed = vertical stripes in the skirt band
                                 dk_a = ti.math.vec3(pr[q], pg[q], pb[q]) * SKIRT_SHADE
                                 dk_b = ti.math.vec3(pr[qn], pg[qn], pb[qn]) * SKIRT_SHADE
-                                floor_colors[sb + 0] = dk_a * low_dark
-                                floor_colors[sb + 1] = dk_b * low_dark
+                                floor_colors[sb + 0] = dk_a
+                                floor_colors[sb + 1] = dk_b
                                 floor_colors[sb + 2] = dk_b
                                 floor_colors[sb + 3] = dk_a
                                 for v4 in range(4):
@@ -3652,6 +3712,8 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             emit_terrain_underlay(voxel_field, n_grid)   # backing layer: hides hairline seams
             if goal_tint_on[None] == 1:
                 tint_goal_floor()
+                net = goal_net_cords()
+                emit_goal_net(net[0], net[1], len(net[0]) // 4)
         else:
             merge_interior_floor(voxel_field, n_grid, 33)
     _t_merge1 = time.perf_counter()

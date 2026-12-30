@@ -13995,10 +13995,63 @@ def _goal_edge(x, z):
     return math.copysign(ex, x), math.copysign(ez, z)
 
 
+def _goal_side(x, z):
+    """BALL BOWL, arrays: how far each spot is outside the nearer goal hole's edge (< 0: over the hole), the way out there (x, z), the
+    ground's height at that edge, 1 = behind the goal .. 0 = front and sides."""
+    a = simulation.ARENAS['ballbowl']
+    x0, x1, hz, c = a['goal_x0'], a['goal_x1'], a['goal_z'], a['goal_corner']
+    sx, sz = np.where(x < 0.0, -1.0, 1.0), np.where(z < 0.0, -1.0, 1.0)
+    ax = np.abs(x) - 0.5 * (x0 + x1)
+    sa = np.where(ax < 0.0, -1.0, 1.0)
+    px, pz = np.abs(ax) - 0.5 * (x1 - x0) + c, np.abs(z) - hz + c
+    corner = (px > 0.0) & (pz > 0.0)
+    far = np.where(corner, np.hypot(px, pz), 1.0)
+    nx = np.where(corner, px / far, px > pz) * sa
+    nz = np.where(corner, pz / far, px <= pz) * sz
+    out = np.where(corner, far, np.maximum(px, pz)) - c
+    return out, nx * sx, nz, _ground_heights(x - nx * sx * out, z - nz * out) + 0.5, np.maximum(0.0, nx)
+
+
+def _past_net(x, y, z):
+    """BALL BOWL, arrays: how far each spot is outside a goal's net (< 0: inside), and the way out there (x, z)."""
+    out, nx, nz, top, back = _goal_side(x, z)
+    past = out - simulation.goal_net_out(np.maximum(0.0, top - y), back)[0]
+    return np.where(y > simulation.ARENAS['ballbowl']['net_low'], past, -99.0), nx, nz
+
+
+def _ball_in_net(ball, params):
+    """A ball below the edge of a goal hole bounces off the net. None = it is not in there, else the speed it hit with."""
+    a = simulation.ARENAS['ballbowl']
+    if abs(ball.x) < a['goal_x0'] - a['net_wide'] or abs(ball.z) > a['goal_z'] + a['net_wide']:
+        return None
+    out, nx, nz, top, back = (float(q[0]) for q in _goal_side(np.array([ball.x]), np.array([ball.z])))
+    down = top - ball.y
+    if down <= 0.0 or (out > 0.0 and ball.y > _bowl_ground(ball.x, ball.z)[0]):
+        return None
+    ball.on_ground = False
+    if ball.y < a['net_low']:
+        return 0.0
+    wide, more = simulation.goal_net_out(down, back)
+    s = 1.0 / math.sqrt(1.0 + more * more)                           # (it opens downwards: it pushes in and a bit down)
+    deep = ball.radius - (wide - out) * s
+    if deep <= 0.0:
+        return 0.0
+    n = (-nx * s, -more * s, -nz * s)
+    ball.x += n[0] * deep
+    ball.y += n[1] * deep
+    ball.z += n[2] * deep
+    if ball.vx * n[0] + ball.vy * n[1] + ball.vz * n[2] >= 0.0:
+        return 0.0
+    return _ball_on_ground(ball, *n, params)
+
+
 def _ball_on_bowl(ball, params):
     """One step of a round ball against the bowl: find the spot of the ground nearest to its middle, get
     out along that direction, bounce off it. A slow touch does not bounce, so the ball rolls up the curve and
     back down by its own weight. Returns the speed it hit with (0 = no hit)."""
+    hit = _ball_in_net(ball, params)
+    if hit is not None:
+        return hit
     r = ball.radius
     ball.on_ground = False
     qx, qz = ball.x, ball.z
@@ -14012,7 +14065,7 @@ def _ball_on_bowl(ball, params):
     edge = _goal_edge(qx, qz)
     if edge is not None:                               # the ground under it is missing: only the hole's edge can touch it
         ex, ez = edge
-        dx, dy, dz = ball.x - ex, max(0.0, ball.y - _bowl_ground(ex, ez)[0]), ball.z - ez   # (below the edge: the chute's side wall)
+        dx, dy, dz = ball.x - ex, max(0.0, ball.y - _bowl_ground(ex, ez)[0]), ball.z - ez
         d = math.sqrt(dx * dx + dy * dy + dz * dz)
         if d >= r or d < 1e-6:
             return 0.0
@@ -14033,17 +14086,19 @@ def _ball_on_bowl(ball, params):
 
 
 def _down_a_goal(b):
-    """BALL BOWL: over a goal hole and tipped over or sunk below where the ground would be = going down. The wall
-    around the hole can then only hold it IN (_bowl_lip), never lift it: every part that swung under the wall
-    counted as deep in the ground, the beetle was carried up to the wall's top (y 10 -> 30), fell, and again."""
-    if not _on_ball_bowl() or _goal_edge(b.x, b.z) is None:
+    """BALL BOWL: over a goal hole and tipped over or sunk below the hole's edge = going down. The net can then only
+    hold it IN (_edge_clear), nothing lifts it: every part that swung under the ground
+    counted as deep in it, the beetle was carried up to the wall's top (y 10 -> 30), fell, and again.
+    (The edge's height, not where the ground over the hole would be: that let go of it with its back legs still on the edge.)"""
+    edge = _goal_edge(b.x, b.z) if _on_ball_bowl() else None
+    if edge is None:
         return False
-    if b.y < _bowl_ground(b.x, b.z)[0]:
+    if b.y < _bowl_ground(*edge)[0] - 1.0:
         return True
     return math.cos(b.pitch) * math.cos(b.roll) < math.cos(math.radians(EDGE_RESUPPORT_MAX_TILT))
 
 
-GOAL_WALL_ROOM = 7.0      # going down a goal: a beetle's middle is moved this far from the chute's walls (half its body) ...
+GOAL_WALL_ROOM = 7.0      # going down a goal: a beetle's middle is moved this far from the net (half its body) ...
 GOAL_WALL_SPEED = 10.0    # ... at this speed
 
 
@@ -14066,13 +14121,13 @@ def _over_the_lip(b):
 
 
 def _bowl_lip(entity, params):
-    """Goal chutes, and the only thing in the bowl you can't see: the last stop straight above its top edge."""
+    """Beetles going down a goal, and the only thing in the bowl you can't see: the last stop straight above its top edge."""
     ball = entity.horn_type == "ball"
     d = math.hypot(entity.x, entity.z)
     was = _goal_edge(entity.prev_x, entity.prev_z)
-    if (was is not None and _goal_edge(entity.x, entity.z) is None
-            and entity.y < (_bowl_ground(*was)[0] - 2.0 if ball else _bowl_ground(entity.x, entity.z)[0])):
-        # from the hole INTO the ground around it: the chute's side walls (drawn) and the wall above stop it
+    if (not ball and was is not None and _goal_edge(entity.x, entity.z) is None
+            and entity.y < _bowl_ground(entity.x, entity.z)[0]):
+        # its middle stays under the hole, never under the ground around it (its parts have the net's room: _edge_clear; a ball: _ball_in_net)
         entity.x, entity.z = entity.prev_x, entity.prev_z
         ox, oz = was[0] - entity.x, was[1] - entity.z
         o = math.hypot(ox, oz)
@@ -14085,7 +14140,8 @@ def _bowl_lip(entity, params):
         ex, ez = _goal_edge(entity.x, entity.z)
         ix, iz = entity.x - ex, entity.z - ez
         o = math.hypot(ix, iz)
-        if 1e-6 < o < GOAL_WALL_ROOM:
+        x_, y_, z_ = np.array([entity.x]), np.array([entity.y]), np.array([entity.z])
+        if 1e-6 < o < GOAL_WALL_ROOM and -float(_past_net(x_, y_, z_)[0][0]) < GOAL_WALL_ROOM:
             more = GOAL_WALL_SPEED - (entity.vx * ix + entity.vz * iz) / o
             if more > 0.0:
                 entity.vx += ix / o * more
@@ -24965,12 +25021,13 @@ def _edge_look(b):
     on = v[_floor_there(v[:, 0], v[:, 2], immune)]
     o = b._edge_seen = dict(step=physics_frame, weight=(float(w[0]), float(w[2])), high=float(w[1]), out=None, way=(0.0, 0.0), rest=None, feet=0.0, deep=None, over=False,
                             floor=-1000.0)
-    if not len(on):
+    if _on_ball_bowl() and _down_a_goal(b):                          # (nothing holds it any more, but the goal's net is around it)
+        past, nx, nz = _past_net(v[:, 0], v[:, 1], v[:, 2])
+        out = (past > 0.3) & (v[:, 1] - 0.5 - _ground_heights(v[:, 0], v[:, 2]) < -0.3)
+        if out.any():
+            o['net'] = past[out], nx[out], nz[out]
         return o
-    if _down_a_goal(b):                                              # (nothing holds it any more, but the hole's walls are solid all the way down)
-        into = on[:, 1] - 0.5 - _ground_heights(on[:, 0], on[:, 2])
-        if into.min() < -0.3:
-            o['deep'] = np.column_stack((on[into < -0.3][:, [0, 2]], -into[into < -0.3]))
+    if not len(on):
         return o
     over = o['over'] = bool(_floor_there(w[[0]], w[[2]], immune)[0])
     ground = _ground_heights(on[:, 0], on[:, 2])
@@ -24978,6 +25035,8 @@ def _edge_look(b):
     if up.max() > -1.5:
         o['floor'] = float(ground[np.abs(up).argmin()])
     into = (up < -0.3) & (up > -EDGE_THICK)
+    if into.any() and _on_ball_bowl():                               # (below the floor but inside a goal's net: free)
+        into &= _past_net(on[:, 0], on[:, 1], on[:, 2])[0] > 0.3
     if into.any():
         o['deep'] = np.column_stack((on[into][:, [0, 2]], -up[into]))
     near = up[up > -1.5]
@@ -24987,7 +25046,9 @@ def _edge_look(b):
             o['floor'] = -1000.0
         return o
     low = o['low'] = float(near.min())
-    rests = on[(up < low + EDGE_TOUCH) & (up > -1.5)]
+    # (all that touches the board, not only what is as low as the lowest: with one part a bit in the ground the others were forgotten, what it
+    # rested on changed every step and it sank through a goal's edge with its back legs on it, user 2026-12-31)
+    rests = on[(up < max(low, 0.0) + EDGE_TOUCH) & (up > -1.5)]
     far = _EDGE_WAYS @ rests[:, [0, 2]].T                         # (how far what it rests on reaches to every side)
     room = far.max(1) - _EDGE_WAYS @ (w[0], w[2])
     q = int(room.argmin())
@@ -25245,6 +25306,20 @@ def _lean_on_flat(b, dt):
 
 def _edge_clear(b, o):
     """No part goes through the board: out the shortest way, up or past its edge."""
+    net = o.get('net')
+    if net is not None:                                              # in a goal: back inside its net, the way most of it is out
+        past, nx, nz = net
+        ux, uz = -float(past @ nx), -float(past @ nz)
+        far = math.hypot(ux, uz)
+        if far > 1e-6:
+            ux, uz, step = ux / far, uz / far, min(0.5, float(past.max()) * far / float(past.sum()))
+            b.x += ux * step
+            b.z += uz * step
+            away = b.vx * ux + b.vz * uz
+            if away < 0.0:
+                b.vx -= ux * away
+                b.vz -= uz * away
+        return
     deep = o['deep']
     if deep is None:
         return
@@ -25259,9 +25334,7 @@ def _edge_clear(b, o):
             w = ways[free].sum(axis=0)
             step, (ux, uz) = q * 0.5, (w / max(1e-6, math.hypot(w[0], w[1]))).tolist()
             break
-    if _down_a_goal(b):                                              # (the walls of a goal hole: only sideways, into the hole)
-        pass
-    elif o['high'] < o['floor'] + 0.5 or b.is_falling:               # (it hangs below the board: down is out, never up through it)
+    if o['high'] < o['floor'] + 0.5 or b.is_falling:                 # (it hangs below the board: down is out, never up through it)
         under = EDGE_THICK - float(deep[:, 2].min())
         if step == 0.0 or under <= step:
             b.y -= min(under, 0.5)
@@ -29161,6 +29234,7 @@ renderer.mark_open_columns()                               # holes in sloped flo
 renderer.terrain_col_top.from_numpy(_tc)
 renderer.merge_terrain_rects(simulation.voxel_type, 128)   # 2D merge warmup
 renderer.emit_terrain_underlay(simulation.voxel_type, 128)  # backing layer warmup
+renderer.emit_goal_net(*renderer.goal_net_cords(), 0)       # goal nets warmup
 simulation.update_ice_patches(0.0, 0.0, 0.0, 0.0, 16.0)  # Ice patches warmup
 simulation.clear_ice_patches()  # Ice patches cleanup warmup
 boot_mark("  P2j floor merge + ice")
@@ -31529,7 +31603,7 @@ try:
                 _mb_ball.y += _mb_ball.vy * PHYSICS_TIMESTEP
                 _mb_ball.x += _mb_ball.vx * PHYSICS_TIMESTEP
                 _mb_ball.z += _mb_ball.vz * PHYSICS_TIMESTEP
-                _ball_turn(_mb_ball, PHYSICS_TIMESTEP)
+                _ball_turn(_mb_ball, PHYSICS_TIMESTEP)      # (BALL BOWL: the net still stops it, _ball_on_bowl)
             else:
                 _ball_fly(_mb_ball, PHYSICS_TIMESTEP, physics_params)
                 # what it rolls on: an ice circle hardly grips, silk brakes (as much a step as before)

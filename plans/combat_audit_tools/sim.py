@@ -1,5 +1,5 @@
 import sys; sys.path.insert(0,sys.argv[1]); from h import *
-P=ns['physics_params']; bc=ns['beetle_collision']; DT=1/60; PI=math.pi
+P=ns['physics_params']; bc=ns.get('beetle_collision'); DT=1/60; PI=math.pi
 ST=ns['BEETLE_TYPE_STATS']; TID={'rhino':0,'stag':1,'hercules':2}
 rnd=lambda a:np.sign(a)*np.floor(np.abs(a)+.5)
 GEO={}
