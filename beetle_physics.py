@@ -20957,6 +20957,8 @@ def make_transform_func(slot):
             ly_aim = float(local_y)
             local_x = rear_pivot_x + rel_x * cos_aim - ly_aim * sin_aim
             local_y = int(ti.round(rel_x * sin_aim + ly_aim * cos_aim))
+            if orig_local_x < -body_length + 3:      # (the very end dips the other way, as drawn)
+                local_y -= int(ti.round(spray_aim_pitch * ti.min((-body_length + 3 - orig_local_x) / 3.0, 1.0) * 25.0))
 
         # SPIDER ABDOMEN ROTATION
         if horn_type_id == 6 and spider_aim_pitch != 0.0:
@@ -20990,6 +20992,56 @@ def make_transform_func(slot):
 
 
 transform_funcs = [make_transform_func(_s) for _s in range(4)]
+
+
+@ti.func
+def _spin2(a, b, c, s):
+    return ti.math.vec2(a * c - b * s, a * s + b * c)
+
+
+def make_outward_func(slot):
+    """A direction on body voxel idx (beetle at rest) turned along with the part it belongs to: horn, claw, tail, abdomen. Same parts and
+    turns as transform_body_voxel_to_world, without the body's own turn."""
+    geo = beetle_geo[slot]
+    body_cache_x, body_cache_y, body_cache_z = geo['body_cache_x'], geo['body_cache_y'], geo['body_cache_z']
+    giraffe_pivot_x = geo['giraffe_pivot_x']
+
+    @ti.func
+    def outward(idx, n, kind, body_length, back_height, tr):
+        x, y, z = float(body_cache_x[idx]), float(body_cache_y[idx]), float(body_cache_z[idx])
+        out = n
+        if kind == 3:
+            if x >= 2.0 and ti.abs(z) > 2.0:
+                way = 1.0 if z > 0.0 else -1.0                       # (one claw goes down as the other comes up)
+                out.xy = _spin2(out.x, out.y, tr[10], tr[11])
+                out.xy = _spin2(out.x, out.y, tr[12], way * tr[13])
+            elif y >= back_height + 3 and ti.abs(z) <= 2.0:
+                out.xy = _spin2(out.x, out.y, tr[14], tr[15])
+        elif kind == 5:
+            out.xy = _spin2(out.x, out.y, tr[16], tr[17])
+        elif kind == 6:
+            if x < 3.0:
+                out.xy = _spin2(out.x, out.y, tr[18], tr[19])
+        elif kind == 7:
+            if x > giraffe_pivot_x[None]:
+                out.xz = _spin2(out.x, out.z, tr[8], tr[9])
+                out.xy = _spin2(out.x, out.y, tr[6], tr[7])
+        elif x >= 3.0 and (kind != 4 or ti.abs(z) <= 1.5):
+            if kind != 2 or y < 5.0 or (y < 8.0 and x >= 13.0):
+                out.xy = _spin2(out.x, out.y, tr[6], tr[7])
+            if kind == 2:
+                out.yz = _spin2(out.y, out.z, tr[8], tr[9])
+            elif kind != 1:
+                out.xz = _spin2(out.x, out.z, tr[8], -tr[9])
+            elif ti.abs(z) > 0.1:                                    # (jaws open to both sides)
+                out.xz = _spin2(out.x, out.z, tr[8], tr[9] if z > 0.0 else -tr[9])
+        return out
+
+    return outward
+
+
+outward_funcs = [make_outward_func(_s) for _s in range(4)]
+SILK_OUT = 0.65          # how far outside the middle of its voxel a strand on a beetle sits (on the floor the same): a third of it sunk in
 
 @ti.kernel
 def spawn_silk(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
@@ -21233,6 +21285,7 @@ def make_silk_collision_kernel(slot):
     body_cache_size = geo['body_cache_size']
     _transform = transform_funcs[slot]
     _slot = slot
+    body_cache_x, body_cache_y, body_cache_z = geo['body_cache_x'], geo['body_cache_y'], geo['body_cache_z']
 
     @ti.kernel
     def silk_collision(bx: ti.f32, by: ti.f32, bz: ti.f32,
@@ -21304,11 +21357,14 @@ def make_silk_collision_kernel(slot):
                         simulation.silk_stuck[idx] = 2  # Stuck to beetle
                         simulation.silk_stuck_beetle[idx] = _slot
                         simulation.silk_stuck_voxel_idx[idx] = best_voxel
-                        simulation.silk_stuck_offset[idx] = ti.math.vec3(
-                            (ti.random() - 0.5) * 0.3,
-                            (ti.random() - 0.5) * 0.3,
-                            (ti.random() - 0.5) * 0.3
-                        )
+                        # Which way is out there (beetle at rest): away from the voxels around it
+                        here = ti.math.vec3(body_cache_x[best_voxel], body_cache_y[best_voxel], body_cache_z[best_voxel])
+                        out = ti.math.vec3(0.0, 0.01, 0.0)
+                        for vi in range(body_cache_size[None]):
+                            d = here - ti.math.vec3(body_cache_x[vi], body_cache_y[vi], body_cache_z[vi])
+                            if d.dot(d) < 6.5:
+                                out += d
+                        simulation.silk_stuck_offset[idx] = out / out.norm()
                         simulation.silk_vel[idx] = ti.math.vec3(0.0, 0.0, 0.0)
                         simulation.silk_lifetime[idx] = SILK_LIFETIME_STUCK
                         ti.atomic_add(simulation.silk_on[_slot], 1)  # Increment counter
@@ -21341,8 +21397,11 @@ def check_silk_beetle_collisions(states):
 
 
 def make_stuck_silk_update_kernel(slot):
-    """Per-slot world-position update for silk stuck to this beetle."""
+    """Per-slot world-position update for silk stuck to this beetle: just outside its voxel, WHERE THAT IS DRAWN. The drawing turns a beetle in
+    3 degree steps, puts every voxel on whole cells and turns the rest smoothly; from the exact place the strands (in the middle of the voxel,
+    smaller than it) went in and out of the body with every move (user 2026-12-30: too deep, flickers)."""
     _transform = transform_funcs[slot]
+    _outward = outward_funcs[slot]
     _slot = slot
 
     @ti.kernel
@@ -21350,25 +21409,35 @@ def make_stuck_silk_update_kernel(slot):
                      rotation: ti.f32, pitch: ti.f32, roll: ti.f32,
                      horn_pitch: ti.f32, horn_yaw: ti.f32, tail_pitch: ti.f32,
                      horn_type_id: ti.i32, body_length: ti.i32, back_height: ti.i32,
-                     spray_aim_p: ti.f32, spider_aim_p: ti.f32, default_horn_pitch: ti.f32):
+                     spray_aim_p: ti.f32, spider_aim_p: ti.f32, default_horn_pitch: ti.f32,
+                     rest_yaw: ti.f32, rest_pitch: ti.f32, rest_roll: ti.f32):
         for idx in range(simulation.num_silk[None]):
             if simulation.silk_active[idx] == 0:
                 continue
             if simulation.silk_stuck[idx] == 2 and simulation.silk_stuck_beetle[idx] == _slot:
-                world_pos = _transform(
-                    simulation.silk_stuck_voxel_idx[idx], bx, by, bz,
+                vi = simulation.silk_stuck_voxel_idx[idx]
+                tr = _transform_trig(rotation, pitch, roll, horn_pitch, horn_yaw, tail_pitch,
+                                     spray_aim_p, spider_aim_p, default_horn_pitch)
+                cell = ti.round(_transform(
+                    vi, 0.0, -RENDER_Y_OFFSET, 0.0,
                     rotation, pitch, roll,
                     horn_pitch, horn_yaw, tail_pitch,
                     horn_type_id, body_length, back_height,
-                    spray_aim_p, spider_aim_p, default_horn_pitch,
-                    _transform_trig(rotation, pitch, roll, horn_pitch, horn_yaw, tail_pitch,
-                                    spray_aim_p, spider_aim_p, default_horn_pitch)
-                )
-                simulation.silk_pos[idx] = world_pos + simulation.silk_stuck_offset[idx]
+                    spray_aim_p, spider_aim_p, default_horn_pitch, tr))
+                out = _outward(vi, simulation.silk_stuck_offset[idx], horn_type_id, body_length, back_height, tr)
+                out.xz = _spin2(out.x, out.z, tr[0], tr[1])
+                out.xy = _spin2(out.x, out.y, tr[2], tr[3])
+                out.yz = _spin2(out.y, out.z, tr[4], tr[5])
+                p = cell + out * SILK_OUT
+                p.xz = _spin2(p.x, p.z, ti.cos(rest_yaw), ti.sin(rest_yaw))
+                p.xy = _spin2(p.x, p.y, ti.cos(rest_pitch), ti.sin(rest_pitch))
+                p.yz = _spin2(p.y, p.z, ti.cos(rest_roll), ti.sin(rest_roll))
+                simulation.silk_pos[idx] = p + ti.math.vec3(bx, by + RENDER_Y_OFFSET, bz)
 
     return update_stuck
 
 
+_stamped_at = [(0.0, 0.0, 0.0)] * 4     # yaw, pitch, roll each beetle was drawn at this frame
 stuck_silk_update_kernels = [make_stuck_silk_update_kernel(_s) for _s in range(4)]
 
 
@@ -21408,8 +21477,8 @@ def update_ball_stuck_silk(ball_x: ti.f32, ball_y: ti.f32, ball_z: ti.f32,
 def update_all_stuck_silk_positions(states, ball_args):
     """Update stuck-silk anchors for every provided beetle + the ball.
 
-    states: per-slot 15-tuples (same layout as check_silk_beetle_collisions,
-    without the trailing active flag) or None; ball_args: (x, y, z, rotation,
+    states: per-slot 18-tuples (same layout as check_silk_beetle_collisions with the
+    angles it was drawn at, then what the drawing turns on top) or None; ball_args: (x, y, z, rotation,
     pitch, roll, active).
     """
     for slot, st in enumerate(states):
@@ -21420,7 +21489,8 @@ def update_all_stuck_silk_positions(states, ball_args):
             float(st[3]), float(st[4]), float(st[5]),
             float(st[6]), float(st[7]), float(st[8]),
             int(st[9]), int(st[10]), int(st[11]),
-            float(st[12]), float(st[13]), float(st[14]))
+            float(st[12]), float(st[13]), float(st[14]),
+            float(st[15]), float(st[16]), float(st[17]))
     update_ball_stuck_silk(float(ball_args[0]), float(ball_args[1]), float(ball_args[2]),
                            float(ball_args[3]), float(ball_args[4]), float(ball_args[5]),
                            int(ball_args[6]))
@@ -33652,7 +33722,7 @@ spawn_score_burst(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5,
 clear_ladybug_exact(7)  # sentinel bounds -> zero work, JIT-compiles the kernel
 place_ladybug_kernel(0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7)
 update_all_stuck_silk_positions(
-    [_warm_silk_state[:15]] * 4,  # all four slots (see silk warmup note)
+    [_warm_silk_state[:15] + (0.0, 0.0, 0.0)] * 4,  # all four slots (see silk warmup note)
     (0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0))
 update_loading(8)
 
@@ -41155,6 +41225,7 @@ try:
             float(int(render_x[slot] + 64.0)) - 64.0,
             float(_row),
             float(int(render_z[slot] + 64.0)) - 64.0)
+        _stamped_at[slot] = (_rot_q, _pitch_q + b.body_pitch_offset, _roll_q)   # (silk on it goes along)
         renderer.owner_stamp_yaw_np[slot] = _rot_q  # body frame for the shell sheen
         _bend = _leg_table(b, render_spray_aim[slot] * SPRAY_AIM_MAX)
         _rest = _leg_rest(b, render_spray_aim[slot] * SPRAY_AIM_MAX)
@@ -41344,12 +41415,13 @@ try:
             _ubl, _ubb = _slot_body_dims(_us)
             _stuck_states.append((
                 render_x[_us], render_y[_us], render_z[_us],
-                render_rotation[_us], render_pitch[_us], render_roll[_us],
+                *_stamped_at[_us],
                 render_horn_pitch[_us], render_horn_yaw[_us], render_tail_pitch[_us],
                 _ub.horn_type_id, _ubl, _ubb,
                 render_spray_aim[_us] * SPRAY_AIM_MAX,
                 render_spider_aim[_us] * SPIDER_AIM_MAX,
-                _stuck_def_pitch_tbl[_ub.horn_type_id]))
+                _stuck_def_pitch_tbl[_ub.horn_type_id],
+                *renderer.owner_rot_residual_np[_us].tolist()))
         update_all_stuck_silk_positions(
             _stuck_states,
             (ball_silk_x, ball_silk_y, ball_silk_z,
