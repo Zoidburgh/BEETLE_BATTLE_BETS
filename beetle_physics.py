@@ -637,6 +637,11 @@ def _bt_dump():
 if BALL_TRACE:
     import atexit
     atexit.register(_bt_dump)
+# --parity: plays fixed keys, writes down where the beetles are and closes (is the training world the same as the game? ml/parity.py)
+PARITY = None
+if '--parity' in sys.argv:
+    from ml.parity import Player as _ParityPlayer
+    PARITY = _ParityPlayer()
 CANARY_SECONDS = 75.0
 _canary_play_start = None  # Set when gameplay begins (canary end timer)
 if CANARY_MODE:
@@ -34311,7 +34316,7 @@ try:
                 except:
                     pass
 
-        if space_pressed or a_button_pressed or CANARY_MODE or _auto_join_pending or _lan_autohost_pending:
+        if space_pressed or a_button_pressed or CANARY_MODE or PARITY or _auto_join_pending or _lan_autohost_pending:
             # Start transition to game - explode title immediately
             # (--canary and auto-join start without input)
             explode_title_screen()
@@ -35513,6 +35518,8 @@ try:
                 input_buffer.add_remote(_bot_slot, input_buffer.current_frame, get_bot_inputs(_bot_slot))
             _physics_timing['bot_ai'] += (time.perf_counter() - _t_bot) * 1000
             frame_inputs = input_buffer.get_frame_inputs(input_buffer.current_frame, active_player_count)
+            if PARITY:
+                frame_inputs = list(PARITY.step(globals())) + frame_inputs[2:]
             blue_inputs, red_inputs = frame_inputs[0], frame_inputs[1]
             g['last_blue_inputs'] = blue_inputs
             g['last_red_inputs'] = red_inputs
@@ -45529,6 +45536,9 @@ try:
         _last_perf_auto_save = time.time()
         save_perf_log()
 
+    if PARITY and PARITY.done:
+        PARITY.save()
+        break
     # --canary: save the log and exit after N seconds of gameplay
     if CANARY_MODE and game_state == GAME_STATE_LOCAL_PLAY:
         if _canary_play_start is None:
