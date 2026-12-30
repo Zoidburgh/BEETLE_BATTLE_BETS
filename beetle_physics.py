@@ -1887,8 +1887,8 @@ BEETLE_TYPE_DEFAULTS = [dict(s) for s in BEETLE_TYPE_STATS]
 # out sliders, so SAY which ones are inert for the selected type)
 TYPE_IDENTITY_NOTES = {
     3: "note: yaw speed inert (tail/venom controls)",
-    5: "note: no horn - pitch/yaw speed inert (spray)",
-    6: "note: fangs fixed - pitch/yaw aim silk only",
+    5: "note: no horn - pitch speed = body aim, yaw inert",
+    6: "note: fangs fixed - pitch speed = butt aim, yaw inert",
     7: "note: neck design - pitch & yaw speeds swapped",
 }
 

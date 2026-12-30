@@ -75,7 +75,9 @@ class World:
             g[k] = np.zeros((128, 128), np.uint8)
         g['_physics_timing'] = collections.defaultdict(float)
         g.setdefault('beetle_geo', [dict(giraffe_pivot_x={None: 8.0}, giraffe_pivot_y={None: 6.0})] * 4)
-        g['load_beetle_tuning']()                # the user's saved weights and speeds, like the game at boot
+        g['BEETLE_TUNING_FILE'] = os.path.join(root, 'beetle_tuning.json')
+        if not g['load_beetle_tuning']():        # the user's saved weights and speeds, like the game at boot (the loader itself keeps quiet about errors)
+            raise RuntimeError('beetle_tuning.json could not be loaded: ' + g['BEETLE_TUNING_FILE'])
         g['rebuild_horn_limit_tables']()
         self.P, self.stats, self.names = g['physics_params'], g['BEETLE_TYPE_STATS'], [s['name'] for s in g['BEETLE_TYPE_STATS']]
         self._loop(tree, path)
