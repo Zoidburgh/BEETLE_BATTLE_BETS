@@ -4347,6 +4347,9 @@ class Beetle:
                 linear_friction = 1.0 - (1.0 - (ICE_LINEAR_FRICTION if (on_ice and self.on_ground) else FRICTION)) * _holds
             else:
                 linear_friction = 1.0
+            if _on_a_back(self):
+                linear_friction = 1.0
+                _feet_on_shell(self, dt)
             self.vx *= linear_friction
             self.vz *= linear_friction
             if _coast_on():
@@ -25399,12 +25402,42 @@ def _slope_pull(gx, gz):
     return k / (1.0 + gx * gx + gz * gz) if k > 0.0 else physics_params.get("SLOPE_GRAVITY", 0.5)
 
 
-def _claw_grip(b, feet=None):
+SHELL_GRIP = 0.15        # a shell is smooth: claws hold on it this much of what they hold on the ground
+
+
+def _shell_hold(b, dt):
+    """How much speed its feet can give or take b in this step while it stands on another beetle (walking, stopping, being carried along)."""
+    return _claw_grip(b, SHELL_GRIP, shell=True) * physics_params["GRAVITY"] * dt
+
+
+def _feet_on_shell(b, dt):
+    """ON ANOTHER BEETLE the feet hold as well as its Grip says (user 2026-12-30). They pull its speed toward that of the spot it stands on: all of it
+    without a walking key, only sideways (and forward if the other one is faster) while it walks. Before there was no hold at all up there: top speed
+    at once, then on and on like on ice."""
+    low, hold = beetles[b.on_back_of], _shell_hold(b, dt)
+    if hold <= 0.0 or low is b or not low.active:
+        return
+    turn = getattr(low, 'turn_input_rate', 0.0) + low.angular_velocity
+    dx, dz = low.vx - turn * (b.z - low.z) - b.vx, low.vz + turn * (b.x - low.x) - b.vz
+    if getattr(b, '_walks', None) is not None:
+        along = dx * b._walks[0] + dz * b._walks[1]
+        if along < 0.0:
+            dx, dz = dx - along * b._walks[0], dz - along * b._walks[1]
+    size = math.hypot(dx, dz)
+    if size > 1e-6:
+        part = min(1.0, hold / size)
+        b.vx, b.vz = b.vx + dx * part, b.vz + dz * part
+        b.air_carry = max(getattr(b, 'air_carry', 0.0), min(math.hypot(b.vx, b.vz), math.hypot(low.vx, low.vz) + hold))     # (carried is not walking: over its limit)
+
+
+def _claw_grip(b, feet=None, shell=False):
     """How hard b's claws hold right now, in gravities (1 = they carry its own weight): plans/claw_grip_plan.md. Claws have a strength of their
     own, so a heavier beetle holds less. Nothing in the air, on another's back, on ice or while the feet slip after a real hit (it comes back like
-    KNOCK SLIDE), less when a hit has tipped it (like walking). feet = how much of the stance touches, if not as on a slope (_edge_claws)."""
+    KNOCK SLIDE), less when a hit has tipped it (like walking). shell: asked for one standing on another beetle (_shell_hold). feet = how much of the stance touches, if not as on a slope (_edge_claws)."""
     k = physics_params.get("CLAW_GRIP", 1.32)
-    if k <= 0.0 or b.airborne_h or getattr(b, 'feet_off', False) or _on_a_back(b) or getattr(b, 'drop_slide', 0.0) > 0.0 or getattr(b, '_on_ice', False):
+    if k <= 0.0 or getattr(b, 'drop_slide', 0.0) > 0.0:
+        return 0.0
+    if not shell and (b.airborne_h or getattr(b, 'feet_off', False) or _on_a_back(b) or getattr(b, '_on_ice', False)):
         return 0.0
     st = BEETLE_TYPE_STATS[b.horn_type_id]
     slip = getattr(b, 'slip_timer', 0.0)
@@ -35970,7 +36003,8 @@ try:
                     drive_mult = 1.0 + (_air_floor - 1.0) * t
                 drive_mult *= _air_grip(beetle)   # knocked off the ground = no digging in
                 if _on_a_back(beetle):
-                    drive_mult = 1.0              # its feet stand on the other one: it can walk off
+                    # its feet stand on the other one: it can walk off, with what they hold there
+                    drive_mult = min(1.0, _shell_hold(beetle, PHYSICS_TIMESTEP) * _aml / max(1e-6, MOVE_FORCE * _idst["accel"] * PHYSICS_TIMESTEP))
                 # While popped up, the speed cap also drops to base (update_physics)
                 beetle.air_no_traction = not on_board and not _sm_keep
 
