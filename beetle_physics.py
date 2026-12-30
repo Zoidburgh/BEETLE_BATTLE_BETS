@@ -11676,11 +11676,19 @@ def scorpion_legs(leg_length):
             for n, (z, x, y) in enumerate(spots):
                 x0, y0 = (x, y) if n == 0 else spots[n - 1][1:]
                 foot = z > out - max(3, int(0.36 * (out - 2)))
-                top = max(y if foot and z >= out - 1 else y + 1, y0)            # (every piece touches the one before)
-                step = 1 if x >= x0 else -1
-                for qx in range(x0, x + step, step):
-                    for qy in range(y, top + 1):
-                        (tip if foot else leg).append((qx, qy, side * z))
+                part = tip if foot else leg
+                # (a thin line of voxels that touch side by side: back and down in turns. The whole block between two steps made the back
+                # legs, which do both at once, a lump)
+                qx, qy = x0, y0
+                part.append((qx, qy, side * z))
+                while (qx, qy) != (x, y):
+                    if abs(x - qx) >= abs(y - qy):
+                        qx += 1 if x > qx else -1
+                    else:
+                        qy += 1 if y > qy else -1
+                    part.append((qx, qy, side * z))
+                if not foot and (x, y + 1, side * z) not in part:               # (the upper leg is two high)
+                    part.append((x, y + 1, side * z))
             legs.append(leg)
             tips.append(tip)
     return legs, tips
