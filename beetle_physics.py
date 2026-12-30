@@ -25708,6 +25708,9 @@ def _edge_fall(b, dt):
             if max(abs(lp), abs(lr)) < math.atan(STEEPEST):          # (steeper than any ground: it lies on nothing)
                 b._lean_now = (lp, lr, 0.0, 0.0, lp, lr)
                 b._slope_follow_prev = (b.pitch, b.roll)
+            else:
+                b._slope_follow_prev = None                          # (kept from before, one at 90 deg touching a flat board again counted as
+                #                                                      standing: turned over in one step)
         hangs = max(0.0, o['rest'][1] - o['high'])                   # how far its weight is below the spot it turns about
         pull, inside = _edge_claws(b, o)                             # its weight outside against its claws inside
         lever = max(0.0, out) - pull * inside
@@ -39234,8 +39237,9 @@ try:
                     _turned_in = 0.0
                     if _rlast is not None and _rlast[1] == _exact and (_exact or not TERRAIN_ON):
                         _turned_in = max(0.0, _reach - _rlast[0])
-                        if TERRAIN_ON:
-                            # WALKING into rising ground deepens it too, that part keeps the
+                        if TERRAIN_ON or _exact:
+                            # WALKING into rising ground deepens it too, and so does board that comes back under a hanging
+                            # leg (moving hole, board break: 6 voxels up in one step). That part keeps the
                             # limit: turning can add at most angle x body length (16 voxels)
                             _turned_in = min(_turned_in, 16.0 * (abs(_rb.pitch - _rlast[2]) + abs(_rb.roll - _rlast[3])))
                     _rb._floor_reach = (_reach, _exact, _rb.pitch, _rb.roll)
