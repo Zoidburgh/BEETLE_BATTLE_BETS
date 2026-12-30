@@ -11775,8 +11775,6 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
                         if abs(dz) <= max_width:
                             body_voxels.append((dx, dy + y_offset, dz))
 
-    belly_end = len(body_voxels)
-
     # THORAX (middle) - LEAN with small pronotum bump, scales with body_width
     # Height directly controlled by front_body_height parameter
     # Width proportional to abdomen (slightly narrower for taper)
@@ -12580,7 +12578,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         _sc_tail_dy = _sc_e * 0.2588 + _sc_rise * 0.9659 + back_body_height - 6
 
     for i, (dx, dy, dz) in enumerate(body_voxels):
-        # Stripe detection: top centerline of body (not horn, not spider; scorpion: rings)
+        # Stripe detection: top centerline of body (not horn, not spider, not scorpion)
         is_stripe = 0
         if horn_type_id == 6:  # Spider - triangle glow on abdomen (wide at back, point at neck)
             abdomen_back = -body_length  # All the way to butt tip
@@ -12600,12 +12598,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
                 # Check if this voxel is within the triangle and on top surface
                 if abs(dz) <= max_z_at_dx and dy >= 2 and dy <= 5:
                     is_stripe = 1
-        elif horn_type_id == 3:
-            # Scorpion - its belly's segments: two rings, two rows thick each, further apart on a longer belly
-            ring = -(body_length // 4) - 1
-            if i < belly_end and (ring - dx in (0, 1) or ring - body_length // 3 - dx in (0, 1)):
-                is_stripe = 1
-        elif dx < 3 and dy >= 3 and abs(dz) <= 1.0:
+        elif horn_type_id != 3 and dx < 3 and dy >= 3 and abs(dz) <= 1.0:
             is_stripe = 1
         stripe_flags.append(is_stripe)
 
