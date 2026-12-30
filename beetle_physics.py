@@ -1544,7 +1544,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "CHARGE_RUN", "HIT_SLIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
+        "BALL_SYSTEM", "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "HIT_SYSTEM", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "HIT_POWER", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP", "HIT_POP_LIMIT", "HIT_TILT", "HORN_PUSH", "CHARGE_GUARD", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_PUSH_OVERLAP", "HIT_DIRECTION", "HIT_SPIN", "CROSSING_CONFIRM", "PUSH_ONLY_ON_TOUCH", "HORN_FOLLOWS_TILT", "TILT_DIRECTION", "EXACT_CONTACT")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -2517,7 +2517,8 @@ def _bot_turn(st, b, diff, start=0.12):
     One fixed limit was less than a tap for fast turners: right, left, right."""
     tap = getattr(b, '_turn_rate', ROTATION_SPEED) * PHYSICS_TIMESTEP
     way = st.get('turning', 0)
-    if way * diff <= tap:                       # (there, or past it)
+    coast = abs(getattr(b, '_wind', {}).get('turn', 0.0)) * getattr(b, '_turn_rate', ROTATION_SPEED) * WINDUP_STOP / 2.0   # (turns on that far after the key, _windup)
+    if way * diff <= max(tap, coast):                       # (there, or past it)
         way = 0
     if way == 0 and abs(diff) > max(start, tap * (BOT_KEY_HOLD - 0.5)):
         way = 1 if diff > 0.0 else -1
@@ -25974,6 +25975,29 @@ def _hit_throw_up(b, up):
 # ================= NEW HIT RULE (plans/hit_system_plan.md) =================
 # One physical hit for beetle vs beetle. Used INSTEAD of beetle_collision while the HIT SYSTEM slider is 1.
 # The ball keeps the old rule.
+WINDUP_STOP = 0.04               # seconds from full speed to standing: let go or pressing the other way, both the same
+
+
+def _windup(b, what, want, seconds, dt):
+    """Horn, tail, aim and turning have weight: how much of its full speed that part has now, -1..1. want: the way the keys ask for, -1 / 0 / 1.
+    Builds up over `seconds` (x the type's weight), brakes quickly. Before, one tap gave full speed at once (a rhino's horn tip then moves faster than
+    its full charge), so tapping back and forth hit as hard as a real swing (user 2026-12-30). seconds 0 = old."""
+    have = b.__dict__.setdefault('_wind', {})
+    seconds *= BEETLE_TYPE_STATS[b.horn_type_id]["weight"]
+    if seconds <= 0.0 or not _new_hits_on():
+        have[what] = float(want)
+        return have[what]
+    s = have.get(what, 0.0)
+    if s != 0.0 and s * want <= 0.0:         # brake first, what is left of this step builds up the other way
+        stop = min(dt, abs(s) * WINDUP_STOP)
+        s = 0.0 if stop < dt else s - math.copysign(dt / WINDUP_STOP, s)
+        dt -= stop
+    if want and s * want >= 0.0:
+        s = max(-1.0, min(1.0, s + want * dt / seconds))
+    have[what] = s
+    return s
+
+
 def _new_hits_on():
     """Never online: the switch is not sent, host and guest could differ (send it before it ships)."""
     if physics_params.get("HIT_SYSTEM", 0) < 0.5:
@@ -33188,6 +33212,8 @@ physics_params = {
     "BALL_SQUASH": 0.71,  # how strongly a hit squeezes the ball (looks only)
     "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
+    "HORN_WINDUP": 0.12,  # Seconds until horn / tail / aim move at full speed, x the type's weight (_windup, new hit system only). 0 = old: at once
+    "TURN_WINDUP": 0.08,  # The same for turning
     "HIT_SLIDE": 0.9,  # Seconds the feet slip after a hard hit (HIT_SLIDE_HARD), less / more with its strength (new hit system only). 0 = old: 0.7 for all
     "CHARGE_RUN": 1.0,  # The charge comes from running, being stopped drains it (_charge_run, new hit system only). 0 = old: from holding the key
     "SPAWN_ANIM": 0,  # TEMPORARY 0 (user 2026-12-30: not in the way while testing): back at once, no assembly / drop / wind (_quick_spawn). BEFORE RELEASE: 1
@@ -35615,7 +35641,8 @@ try:
             beetle.turn_input_rate = 0.0   # turn from the controls this step, rad/s (new hit rule)
             if beetle.active and beetle.is_falling and not hovering[slot] and _new_edges():
                 # Falling to its death it can still turn, like thrown in the air (it stopped dead at the no-return line, user 2026-12-29)
-                beetle.turn_input_rate = (bool(p_inputs & INPUT_RIGHT) - bool(p_inputs & INPUT_LEFT)) * getattr(beetle, '_turn_rate', 0.0)
+                beetle.turn_input_rate = getattr(beetle, '_turn_rate', 0.0) * _windup(
+                    beetle, 'turn', bool(p_inputs & INPUT_RIGHT) - bool(p_inputs & INPUT_LEFT), physics_params.get("TURN_WINDUP", 0.08), PHYSICS_TIMESTEP)
                 beetle.rotation += beetle.turn_input_rate * PHYSICS_TIMESTEP
             if beetle.active and not beetle.is_falling and not hovering[slot]:
                 # Engagement/burial fade once contact ends (collision refreshes them)
@@ -35628,6 +35655,8 @@ try:
                 # Turning while engaged transmits the sweep to the opponent
                 # via the contact-point momentum physics.
                 horn_lock_mult = 1.0
+                _turning = _windup(beetle, 'turn', bool(p_inputs & INPUT_RIGHT) - bool(p_inputs & INPUT_LEFT),
+                                   physics_params.get("TURN_WINDUP", 0.08), PHYSICS_TIMESTEP)
                 if beetle.in_horn_collision:
                     _lock_floor = physics_params.get("HORN_LOCK_TURN_FACTOR", 0.35)
                     if _lock_floor <= 0.001:
@@ -35674,10 +35703,7 @@ try:
                     rotation_multiplier *= BEETLE_TYPE_STATS[beetle.horn_type_id]["turn"]
 
                     beetle._turn_rate = ROTATION_SPEED * rotation_multiplier
-                    if p_inputs & INPUT_LEFT:
-                        beetle.turn_input_rate -= ROTATION_SPEED * rotation_multiplier
-                    if p_inputs & INPUT_RIGHT:
-                        beetle.turn_input_rate += ROTATION_SPEED * rotation_multiplier
+                    beetle.turn_input_rate = beetle._turn_rate * _turning
                 beetle.rotation += beetle.turn_input_rate * PHYSICS_TIMESTEP
 
                 # Air traction: air_gap (lowest geometry point above floor, cached
@@ -35886,10 +35912,12 @@ try:
                         aim_adjust_speed *= max(0.0, 1.0 - (_aim_bury - 1.5) / 4.0)
                     aim_adjust_speed *= 1.0 - min(beetle.aim_damping, _damp_cap)
                     _aim_before = spray_aim[slot]
-                    if p_inputs & INPUT_HORN_LEFT:
-                        spray_aim[slot] = min(1.0, spray_aim[slot] + aim_adjust_speed)
-                    elif p_inputs & INPUT_HORN_RIGHT:
-                        spray_aim[slot] = max(-1.0, spray_aim[slot] - aim_adjust_speed)
+                    _aiming = _windup(beetle, 'aim', 1 if p_inputs & INPUT_HORN_LEFT else -1 if p_inputs & INPUT_HORN_RIGHT else 0,
+                                      physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
+                    if _aiming:
+                        spray_aim[slot] = max(-1.0, min(1.0, spray_aim[slot] + aim_adjust_speed * _aiming))
+                        if spray_aim[slot] == _aim_before:
+                            beetle._wind['aim'] = 0.0     # at its end: it stands
                     # No else - holds current position when no keys pressed
                     # Track the aim tilt RATE (rad/s of body sweep) so ball
                     # contact can credit the rising head's motion as lift
@@ -35904,10 +35932,12 @@ try:
                     aim_adjust_speed = SPIDER_AIM_SPEED * PHYSICS_TIMESTEP  # per physics step (was frame_dt)
                     aim_adjust_speed *= 1.0 - min(beetle.aim_damping, _damp_cap)
                     _sp_aim_before = spider_aim[slot]
-                    if p_inputs & INPUT_HORN_LEFT:
-                        spider_aim[slot] = max(-1.0, spider_aim[slot] - aim_adjust_speed)
-                    elif p_inputs & INPUT_HORN_RIGHT:
-                        spider_aim[slot] = min(0.0, spider_aim[slot] + aim_adjust_speed)
+                    _aiming = _windup(beetle, 'aim', -1 if p_inputs & INPUT_HORN_LEFT else 1 if p_inputs & INPUT_HORN_RIGHT else 0,
+                                      physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
+                    if _aiming:
+                        spider_aim[slot] = max(-1.0, min(0.0, spider_aim[slot] + aim_adjust_speed * _aiming))
+                        if spider_aim[slot] == _sp_aim_before:
+                            beetle._wind['aim'] = 0.0
                     # Abdomen swing rate (rad/s) for the abdomen channel
                     beetle.spider_aim_vel = (spider_aim[slot] - _sp_aim_before) * SPIDER_AIM_MAX / PHYSICS_TIMESTEP
 
@@ -35927,9 +35957,16 @@ try:
                 else:
                     # Horn controls - OPTIMIZED for combined pitch+yaw movements
                     # Calculate proposed pitch and yaw changes
-                    pitch_pressed = (p_inputs & INPUT_HORN_UP) or (p_inputs & INPUT_HORN_DOWN)
-                    yaw_pressed = (p_inputs & INPUT_HORN_LEFT) or (p_inputs & INPUT_HORN_RIGHT)
+                    _pitching = _windup(beetle, 'pitch', 1 if p_inputs & INPUT_HORN_UP else -1 if p_inputs & INPUT_HORN_DOWN else 0,
+                                        physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
+                    _yawing = 0.0 if beetle.horn_type_id == 3 else _windup(
+                        beetle, 'yaw', -1 if p_inputs & INPUT_HORN_LEFT else 1 if p_inputs & INPUT_HORN_RIGHT else 0,
+                        physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
+                    pitch_pressed = _pitching != 0.0     # (it runs on for a moment after the key)
+                    yaw_pressed = _yawing != 0.0
 
+                if beetle.horn_type_id in (5, 6):
+                    _pitching = _yawing = 0.0
                 new_pitch = beetle.horn_pitch
                 new_yaw = beetle.horn_yaw
                 pitch_speed = 0.0
@@ -35943,20 +35980,22 @@ try:
                 # slower, stag snappier, giraffe neck runs at yaw speed)
                 base_tilt_speed = HORN_TILT_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["tilt"]
 
-                if p_inputs & INPUT_HORN_UP:
-                    effective_speed = base_tilt_speed * (1.0 - min(beetle.horn_pitch_damping, _damp_cap))
+                if _pitching > 0.0:
+                    effective_speed = base_tilt_speed * _pitching * (1.0 - min(beetle.horn_pitch_damping, _damp_cap))
                     new_pitch = beetle.horn_pitch + effective_speed * PHYSICS_TIMESTEP
                     new_pitch = min(max_pitch_limit, new_pitch)
                     # Only set velocity if horn actually moved (not clamped at max)
                     if abs(new_pitch - beetle.horn_pitch) > 0.001:
                         pitch_speed = effective_speed
-                elif p_inputs & INPUT_HORN_DOWN:
-                    effective_speed = base_tilt_speed * (1.0 - min(beetle.horn_pitch_damping, _damp_cap))
+                elif _pitching < 0.0:
+                    effective_speed = base_tilt_speed * -_pitching * (1.0 - min(beetle.horn_pitch_damping, _damp_cap))
                     new_pitch = beetle.horn_pitch - effective_speed * PHYSICS_TIMESTEP
                     new_pitch = max(min_pitch_limit, new_pitch)
                     # Only set velocity if horn actually moved (not clamped at min)
                     if abs(new_pitch - beetle.horn_pitch) > 0.001:
                         pitch_speed = -effective_speed
+                if _pitching and new_pitch == beetle.horn_pitch:
+                    beetle._wind['pitch'] = 0.0      # at its end: it stands
 
                 # Calculate new yaw if yaw keys pressed
                 # For scorpion type, V/B control tail rotation angle instead of horn yaw
@@ -35978,15 +36017,19 @@ try:
                     if _tail_bury > 1.5:
                         _tail_mult = max(0.0, 1.0 - (_tail_bury - 1.5) / 4.0)
                     _tail_mult *= 1.0 - min(beetle.aim_damping, _damp_cap)
-                    if p_inputs & INPUT_HORN_LEFT:
+                    _tailing = _windup(beetle, 'tail', -1 if p_inputs & INPUT_HORN_LEFT else 1 if _tail_before < TAIL_MAX_UP else 0,
+                                       physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
+                    if _tailing < 0.0:
                         # V = Push tail down (for striking)
-                        beetle.tail_rotation_angle -= TAIL_ROTATION_SPEED * _tail_mult * PHYSICS_TIMESTEP
+                        beetle.tail_rotation_angle += TAIL_ROTATION_SPEED * _tailing * _tail_mult * PHYSICS_TIMESTEP
                         beetle.tail_rotation_angle = max(TAIL_MAX_DOWN, beetle.tail_rotation_angle)
                     else:
                         # No key = passively return to max up position
                         if beetle.tail_rotation_angle < TAIL_MAX_UP:
-                            beetle.tail_rotation_angle += TAIL_RETURN_SPEED * _tail_mult * PHYSICS_TIMESTEP
+                            beetle.tail_rotation_angle += TAIL_RETURN_SPEED * _tailing * _tail_mult * PHYSICS_TIMESTEP
                             beetle.tail_rotation_angle = min(TAIL_MAX_UP, beetle.tail_rotation_angle)
+                    if beetle.tail_rotation_angle == _tail_before and _tail_mult > 0.0:
+                        beetle._wind['tail'] = 0.0       # at its end: it stands
                     # Tail swing rate (rad/s) — credited as contact velocity
                     # on tail-segment hits so a strike actually smashes
                     beetle.tail_vel = math.radians(beetle.tail_rotation_angle - _tail_before) / PHYSICS_TIMESTEP
@@ -36012,11 +36055,12 @@ try:
                     # OPTIMIZATION: Use lookup table instead of string comparisons
                     max_yaw_limit, min_yaw_limit = HORN_YAW_LIMITS[beetle.horn_type_id]
 
-                    if p_inputs & INPUT_HORN_LEFT:
+                    if _yawing < 0.0:
                         # V key DECREASES yaw = CLOSES pincers (toward min_yaw_limit)
                         base_yaw_speed = HORN_YAW_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["yaw"]  # per-type yaw speed (BEETLE TUNING panel)
                         effective_speed = base_yaw_speed * (1.0 - min(beetle.horn_yaw_damping, _damp_cap))
 
+                        effective_speed *= -_yawing
                         new_yaw = beetle.horn_yaw - effective_speed * PHYSICS_TIMESTEP
                         new_yaw = max(min_yaw_limit, new_yaw)
                         # Only set velocity if horn actually moved (not clamped at min)
@@ -36060,11 +36104,12 @@ try:
                                     _ylb.roll_velocity += forward_z * _ygt
                                 else:
                                     _ylb.pitch_velocity -= _ygt  # old: always the same arena axis
-                    elif p_inputs & INPUT_HORN_RIGHT:
+                    elif _yawing > 0.0:
                         # B key INCREASES yaw = OPENS pincers (toward max_yaw_limit)
                         base_yaw_speed = HORN_YAW_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["yaw"]  # per-type yaw speed (BEETLE TUNING panel)
                         effective_speed = base_yaw_speed * (1.0 - min(beetle.horn_yaw_damping, _damp_cap))
 
+                        effective_speed *= _yawing
                         new_yaw = beetle.horn_yaw + effective_speed * PHYSICS_TIMESTEP
                         new_yaw = min(max_yaw_limit, new_yaw)
                         # Only set velocity if horn actually moved (not clamped at max)
@@ -36106,6 +36151,9 @@ try:
                                     _ylb.roll_velocity += forward_z * _ygt
                                 else:
                                     _ylb.pitch_velocity -= _ygt  # old: always the same arena axis
+
+                    if _yawing and new_yaw == beetle.horn_yaw:
+                        beetle._wind['yaw'] = 0.0        # at its end: it stands
 
                 # PREDICTIVE TIP GATE REMOVED (2026-07-07, user call): the
                 # accidental ablation test proved it dead weight - the old
@@ -45372,6 +45420,8 @@ try:
         physics_params["SPAWN_ANIM"] = window.GUI.slider_int("Spawn Animation (0 off, for testing)", int(physics_params.get("SPAWN_ANIM", 1)), 0, 1)
         physics_params["CHARGE_RUN"] = window.GUI.slider_float("New: Charge From Running (0 old)", physics_params.get("CHARGE_RUN", 1.0), 0.0, 1.0)
         physics_params["HIT_SLIDE"] = window.GUI.slider_float("New: Slide After Hard Hit, s (0 old)", physics_params.get("HIT_SLIDE", 0.9), 0.0, 2.0)
+        physics_params["HORN_WINDUP"] = window.GUI.slider_float("New: Horn Wind-Up, s (0 instant)", physics_params.get("HORN_WINDUP", 0.12), 0.0, 0.4)
+        physics_params["TURN_WINDUP"] = window.GUI.slider_float("New: Turn Wind-Up, s (0 instant)", physics_params.get("TURN_WINDUP", 0.08), 0.0, 0.4)
         physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)
         physics_params["NEW_LIFT_TIP"] = window.GUI.slider_float("New: Lift Tip (1 real)", physics_params.get("NEW_LIFT_TIP", 1.0), 0.0, 20.0)
         physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)

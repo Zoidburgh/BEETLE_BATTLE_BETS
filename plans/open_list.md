@@ -16,6 +16,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 8. **6 players / 3v3:** colliding pairs 6 -> 15; colors, spawns, lives, menus, camera, online are built for 4. Local with bots first, online last.
 
 ## 1. User is testing now
+- [ ] Wind-up (2026-12-30): horn / tail / aim 0.12 s, turning 0.08 s to full speed, x weight, braking 0.04 s (`_windup`). Sliders right under "New: Slide After Hard Hit". Walking was already right. Once it stays: retrain the learned fighter (with human-like fingers and the fight going on after a win); level 7 won 26 of 30 with it, 30 of 30 before.
 - [ ] SPIDER BOT'S SILK (user 2026-12-30), confirm in play: patches, webbing players, is the slowing too much with several spiders? `bot_plan.md`.
 - [ ] BOTS' HORN (user 2026-12-30), confirm in play: low + from the side, then in + up + turn in one motion. NEXT, planned only: bots on slopes. `bot_plan.md`.
 - [ ] BOTS JITTER (user 2026-12-30: "just jittering on narrow bridges, wasn't a huge issue"), confirm in play. Flipped because: the way out was the average of all directions (the two ends of a
