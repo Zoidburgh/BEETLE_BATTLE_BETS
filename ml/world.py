@@ -78,6 +78,9 @@ class World:
         g['BEETLE_TUNING_FILE'] = os.path.join(root, 'beetle_tuning.json')
         if not g['load_beetle_tuning']():        # the user's saved weights and speeds, like the game at boot (the loader itself keeps quiet about errors)
             raise RuntimeError('beetle_tuning.json could not be loaded: ' + g['BEETLE_TUNING_FILE'])
+        g['GAME_TUNING_FILE'] = os.path.join(root, 'game_tuning.json')      # (the knobs; older frozen copies have none)
+        if 'load_game_tuning' in g and not g['load_game_tuning']():
+            raise RuntimeError('game_tuning.json could not be loaded: ' + g['GAME_TUNING_FILE'])
         g['rebuild_horn_limit_tables']()
         self.P, self.stats, self.names = g['physics_params'], g['BEETLE_TYPE_STATS'], [s['name'] for s in g['BEETLE_TYPE_STATS']]
         self._loop(tree, path)

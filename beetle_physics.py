@@ -1865,14 +1865,14 @@ BEETLE_TYPE_STATS = [  # indexed by horn_type_id (NOTE: BEETLE_STATS is taken â€
     # charge = forward hold-bonus cap (was hardcoded 1.50 for all); ramp_time
     # = SPEED_RAMP_TIME mult; weight = received-response divisor (linear shove
     # + lift drain + all 3 inertia axes via apply_weight_to_beetles)
-    dict(name="rhino", fwd=1.0, back=1.0, turn=1.0, tilt=1.01, yaw=1.258, pitch_up=49.065, pitch_dn=-5.0, yaw_max=27.258, yaw_min=-27.258, accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.3),
-    dict(name="stag", fwd=0.914, back=1.0, turn=0.66, tilt=1.15, yaw=1.393, pitch_up=46.742, pitch_dn=2.0, yaw_max=53.0, yaw_min=-14.387, accel=1.209, charge=1.284, ramp_time=0.588, weight=1.195, turn_nerf=0.211),
-    dict(name="hercules", fwd=0.812, back=0.884, turn=1.168, tilt=1.066, yaw=1.386, pitch_up=40.0, pitch_dn=2.0, yaw_max=28.0, yaw_min=-28.0, accel=1.24, charge=1.0, ramp_time=1.189, weight=1.769, turn_nerf=0.3),
-    dict(name="scorpion", fwd=0.67, back=0.8571, turn=0.68, tilt=0.92, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.118, charge=0.926, ramp_time=1.0, weight=1.687, turn_nerf=0.256),
-    dict(name="atlas", fwd=0.934, back=0.945, turn=1.0, tilt=1.187, yaw=1.258, pitch_up=28.548, pitch_dn=-38.226, yaw_max=20.0, yaw_min=-20.0, accel=1.402, charge=2.453, ramp_time=1.311, weight=1.345, turn_nerf=0.684),
-    dict(name="bombardier", fwd=1.189, back=1.728, turn=1.464, tilt=1.0, yaw=1.0, pitch_up=0.0, pitch_dn=0.0, yaw_max=0.0, yaw_min=0.0, accel=1.321, charge=1.347, ramp_time=0.456, weight=0.812, turn_nerf=0.516),
-    dict(name="spider", fwd=1.382, back=1.433, turn=1.504, tilt=1.0, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.769, charge=0.684, ramp_time=1.0, weight=0.784, turn_nerf=0.14),
-    dict(name="giraffe", fwd=0.782, back=1.25, turn=1.0, tilt=0.575, yaw=1.7391, pitch_up=15.0, pitch_dn=-56.806, yaw_max=55.0, yaw_min=-55.0, accel=1.0, charge=2.074, ramp_time=2.247, weight=0.962, turn_nerf=0.112),
+    dict(name="rhino", grip=1.0, weapon=1.0, fwd=1.0, back=1.0, turn=1.0, tilt=1.01, yaw=1.258, pitch_up=49.065, pitch_dn=-5.0, yaw_max=27.258, yaw_min=-27.258, accel=1.0, charge=1.5, ramp_time=1.0, weight=1.0, turn_nerf=0.3),
+    dict(name="stag", grip=1.0, weapon=1.0, fwd=0.914, back=1.0, turn=0.66, tilt=1.15, yaw=1.393, pitch_up=46.742, pitch_dn=2.0, yaw_max=53.0, yaw_min=-14.387, accel=1.209, charge=1.284, ramp_time=0.588, weight=1.195, turn_nerf=0.211),
+    dict(name="hercules", grip=1.0, weapon=1.0, fwd=0.812, back=0.884, turn=1.168, tilt=1.066, yaw=1.386, pitch_up=40.0, pitch_dn=2.0, yaw_max=28.0, yaw_min=-28.0, accel=1.24, charge=1.0, ramp_time=1.189, weight=1.769, turn_nerf=0.3),
+    dict(name="scorpion", grip=1.0, weapon=1.0, fwd=0.67, back=0.8571, turn=0.68, tilt=0.92, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.118, charge=0.926, ramp_time=1.0, weight=1.687, turn_nerf=0.256),
+    dict(name="atlas", grip=1.0, weapon=1.0, fwd=0.934, back=0.945, turn=1.0, tilt=1.187, yaw=1.258, pitch_up=28.548, pitch_dn=-38.226, yaw_max=20.0, yaw_min=-20.0, accel=1.402, charge=2.453, ramp_time=1.311, weight=1.345, turn_nerf=0.684),
+    dict(name="bombardier", grip=1.0, weapon=1.0, fwd=1.189, back=1.728, turn=1.464, tilt=1.0, yaw=1.0, pitch_up=0.0, pitch_dn=0.0, yaw_max=0.0, yaw_min=0.0, accel=1.321, charge=1.347, ramp_time=0.456, weight=0.812, turn_nerf=0.516),
+    dict(name="spider", grip=1.0, weapon=1.0, fwd=1.382, back=1.433, turn=1.504, tilt=1.0, yaw=1.0, pitch_up=58.0, pitch_dn=-18.0, yaw_max=20.0, yaw_min=-20.0, accel=1.769, charge=0.684, ramp_time=1.0, weight=0.784, turn_nerf=0.14),
+    dict(name="giraffe", grip=1.0, weapon=1.0, fwd=0.782, back=1.25, turn=1.0, tilt=0.575, yaw=1.7391, pitch_up=15.0, pitch_dn=-56.806, yaw_max=55.0, yaw_min=-55.0, accel=1.0, charge=2.074, ramp_time=2.247, weight=0.962, turn_nerf=0.112),
 ]
 
 # Pristine CODE defaults, snapshotted BEFORE beetle_tuning.json merges over the
@@ -1880,7 +1880,7 @@ BEETLE_TYPE_STATS = [  # indexed by horn_type_id (NOTE: BEETLE_STATS is taken â€
 # (horn ranges deliberately excluded: those live in the BEETLE TUNING panel
 # and the user's range tune must survive an identity reset)
 IDENTITY_KEYS = ("fwd", "back", "turn", "tilt", "yaw",
-                 "accel", "charge", "ramp_time", "weight", "turn_nerf")
+                 "accel", "charge", "ramp_time", "weight", "turn_nerf", "grip", "weapon")
 BEETLE_TYPE_DEFAULTS = [dict(s) for s in BEETLE_TYPE_STATS]
 
 # Per-type caveat line shown in the TYPE IDENTITY window (GGUI can't grey
@@ -6392,13 +6392,15 @@ def _drop_hit(b, x, y, z, dir_x, dir_z, venom, params):
     pivot, weight counts, and it is the burst that adds up. Before, the first drop alone threw the victim to its top
     tilting (15 deg a step) or sliding speed at once and the rest did nothing: jerky (user 2026-12-27)."""
     push, up, tip, spin = VENOM_DROP if venom else SPRAY_DROP
+    strong = BEETLE_TYPE_STATS[3 if venom else 5]["weapon"]       # (its tuning: Weapon Strength of the scorpion / the bombardier)
+    push, up = push * strong, up * strong
     m = _ground_frame(b)
     q = _hit_side(b, _hit_weight(b), x, y, z, 0.0, m)
     px, py, pz, w, n, r = _hit_answer(q, *_into(m, dir_x * push, up, dir_z * push), 1.0, 1.0)[:6]
     before, before_up = math.hypot(b.vx, b.vz), b.vy
     ex, ey, ez = _out_of(m, px, py, pz)
     b.vx, b.vz, b.vy = b.vx + ex, b.vz + ez, b.vy + ey
-    cap = VENOM_KNOCKBACK_CAP if venom else SPRAY_KNOCKBACK_CAP      # a burst never adds up past this (see STACK CAP)
+    cap = strong * (VENOM_KNOCKBACK_CAP if venom else SPRAY_KNOCKBACK_CAP)      # a burst never adds up past this (see STACK CAP)
     now, most = math.hypot(b.vx, b.vz), max(before, cap)
     if now > most:
         b.vx, b.vz = b.vx * most / now, b.vz * most / now
@@ -6799,7 +6801,7 @@ def _drop_on_ball(ball, n, vel, part, venom, params):
     bounce: straight in it gives all the speed it has more than the ball, sideways as far as the shell grips, which spins the ball.
     Its weight is what makes it push a beetle as hard as VENOM_DROP / SPRAY_DROP say. part = share of a drop (splash)."""
     heavy, burst_up = VENOM_ON_BALL if venom else SPRAY_ON_BALL
-    drop = part * heavy * (VENOM_DROP[0] / VENOM_SPEED if venom else SPRAY_DROP[0] / SPRAY_SPEED)
+    drop = BEETLE_TYPE_STATS[3 if venom else 5]["weapon"] * part * heavy * (VENOM_DROP[0] / VENOM_SPEED if venom else SPRAY_DROP[0] / SPRAY_SPEED)
     weight, _bounce, grip, _lift = _ball_facts(ball, params)
     r, both = ball.radius, 1.0 / drop + 1.0 / weight
     v, w = np.array((ball.vx, ball.vy, ball.vz)), np.array(_ball_spin(ball))
@@ -33105,13 +33107,14 @@ dynamic_lighting_enabled = False  # Camera-relative lighting for cinematic effec
 show_advanced_settings = False
 show_settings_panel = False  # Hide settings panel until game starts
 show_beetle_tuning = True  # Standalone BEETLE TUNING window (horn ranges + combat feel)
-show_type_identity = False  # Standalone TYPE IDENTITY window (per-type movement/weight/horn-speed sliders)
+show_type_identity = True  # (open for the user's tuning pass, off before release) Standalone TYPE IDENTITY window (per-type movement/weight/horn-speed sliders)
 show_edge_tuning = False  # Standalone EDGE TUNING window (edge support / tipping / hinge / recovery)
 edge_tuning_msg = ''      # last SAVE/LOAD/RESET result shown in the window
 type_identity_note = ""     # Last save/load/reset feedback line in the identity window
 show_all_types = False      # Identity window: append compact all-types comparison rows
 hide_settings_panel = False  # perf_plan.md #5: collapsed settings panel saves ~1ms/frame of ImGui draw
 beetle_tuning_sel = 0  # Which horn_type_id the tuning window is editing
+beetle_tuning_advanced = False   # BEETLE TUNING: also show everything besides GAME_KNOBS
 beetle_tuning_note = ""  # Last save/load feedback line in the tuning window
 
 # NOTE: renderer.init_gradient_background() and renderer.init_shimmer_lut() are
@@ -33383,6 +33386,59 @@ physics_params = {
     "CAMERA_BASE_HEIGHT": 74.7,  # Base camera height in voxels (before dynamic adjustment)
     "CAMERA_DISTANCE": 76.35  # Camera horizontal distance from midpoint
 }
+
+# THE KNOBS OF THE GAME (window BEETLE TUNING): (section, [(label, setting, least, most)]). Saved in game_tuning.json, which goes over the values
+# above at boot; what belongs to one beetle is in beetle_tuning.json. Both are part of the repo.
+GAME_KNOBS = [
+    ("HITS", [("Hit Strength (1 real)", "NEW_HIT_STRENGTH", 0.0, 2.0), ("Slide After Hard Hit, s (0 old)", "HIT_SLIDE", 0.0, 2.0),
+              ("Bracing (0 none)", "NEW_FOOTING", 0.0, 0.95)]),
+    ("THROWS", [("Throw Height (1 real)", "NEW_THROW_HEIGHT", 0.0, 8.0), ("Throw Sideways (0 only up)", "THROW_SIDE", 0.0, 1.5),
+                ("Lift Tip (1 real)", "NEW_LIFT_TIP", 0.0, 30.0), ("Air Levelling (0 none)", "AIR_LEVEL", 0.0, 2.0)]),
+    ("HANDLING", [("Horn Wind-Up, s (0 instant)", "HORN_WINDUP", 0.0, 0.4), ("Turn Wind-Up, s (0 instant)", "TURN_WINDUP", 0.0, 0.4),
+                  ("Running Out, s (0 old)", "COAST", 0.0, 0.5)]),
+    ("GROUND", [("Grip, slopes + edges (0 off)", "CLAW_GRIP", 0.0, 3.0)]),
+]
+GAME_TUNING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "game_tuning.json")
+
+
+def save_game_tuning():
+    try:
+        with open(GAME_TUNING_FILE, "w") as f:
+            json.dump({k: round(float(physics_params[k]), 4) for _, rows in GAME_KNOBS for _, k, _, _ in rows}, f, indent=2)
+        print(f"[Tuning] Saved {GAME_TUNING_FILE}")
+        return True
+    except Exception as e:
+        print(f"[Tuning] Save failed: {e}")
+        return False
+
+
+def load_game_tuning():
+    """game_tuning.json over the values in the code. No file = nothing saved yet, that is fine."""
+    try:
+        if os.path.exists(GAME_TUNING_FILE):
+            with open(GAME_TUNING_FILE) as f:
+                saved = json.load(f)
+            for _, rows in GAME_KNOBS:
+                for _, k, _, _ in rows:
+                    if k in saved:
+                        physics_params[k] = float(saved[k])
+        return True
+    except Exception as e:
+        print(f"[Tuning] Load failed: {e}")
+        return False
+
+
+def save_all_tuning():
+    a, b = save_game_tuning(), save_beetle_tuning()
+    return a and b
+
+
+def reload_all_tuning():
+    a, b = load_game_tuning(), load_beetle_tuning()
+    return a and b
+
+
+load_game_tuning()
 
 last_time = time.time()
 accumulator = 0.0  # Time accumulator for fixed timestep physics
@@ -35780,7 +35836,7 @@ try:
                 # silk_counts fetched once per frame before physics loop (GPU sync optimization)
                 if silk_might_exist and silk_counts is not None:
                     # Body silk = ANOTHER spider's strands (own silk never sticks)
-                    silk_slowdown[slot] = max(1.0 - SILK_MAX_EFFECT, 1.0 - SILK_SLOW_PER * silk_counts[slot * 2])
+                    silk_slowdown[slot] = max(1.0 - SILK_MAX_EFFECT, 1.0 - SILK_SLOW_PER * BEETLE_TYPE_STATS[6]["weapon"] * silk_counts[slot * 2])
                     if silk_counts[slot * 2] > 0:
                         weapon_diag['silk_slowed_s'][slot] += PHYSICS_TIMESTEP  # host-vs-guest comparison metric
                     # Floor silk only grips while on/near the board. Popped up =
@@ -35791,7 +35847,7 @@ try:
                     elif beetle.horn_type_id == 6:  # Spider: ANY spider's floor silk boosts
                         floor_modifier[slot] = 1.0 + min(SILK_MAX_BOOST, SILK_SPIDER_BOOST_PER * floor_silk_count)
                     else:
-                        floor_modifier[slot] = max(1.0 - SILK_MAX_EFFECT, 1.0 - SILK_SLOW_PER * floor_silk_count)
+                        floor_modifier[slot] = max(1.0 - SILK_MAX_EFFECT, 1.0 - SILK_SLOW_PER * BEETLE_TYPE_STATS[6]["weapon"] * floor_silk_count)
                     # Combined clamp: body slow x floor slow stack to at most -70%
                     speed_mult[slot] = max(1.0 - SILK_MAX_TOTAL_SLOW,
                                            min(1.0 + SILK_MAX_BOOST, silk_slowdown[slot] * floor_modifier[slot]))
@@ -45267,7 +45323,6 @@ try:
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
             physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
             physics_params["SPIN_WEIGHT"] = float(window.GUI.slider_int("Spin About Weight (1 new, 0 old)", int(physics_params.get("SPIN_WEIGHT", 0.0)), 0, 1))
-            physics_params["CLAW_GRIP"] = window.GUI.slider_float("Claw Grip (0 off)", physics_params.get("CLAW_GRIP", 1.32), 0.0, 2.0)
             physics_params["SLOPE_PULL"] = window.GUI.slider_float("Slope Pull (1 real, 0 old)", physics_params.get("SLOPE_PULL", 0.0), 0.0, 1.5)
             physics_params["GROUND_HITS"] = float(window.GUI.slider_int("Ground Hits (1 new, 0 old)", int(physics_params.get("GROUND_HITS", 1.0)), 0, 1))
             physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))
@@ -45446,7 +45501,25 @@ try:
         window.GUI.end()
     # === BEETLE TUNING WINDOW (standalone, toggled from settings panel) ===
     if show_beetle_tuning and not gui_skip_content:
-        window.GUI.begin("BEETLE TUNING", 0.37, 0.01, 0.26, 0.98)
+        window.GUI.begin("BEETLE TUNING", 0.37, 0.01, 0.26, 0.62)
+        # THE FEW KNOBS THAT MATTER (user 2026-12-30), all the others behind the button below
+        for _gk_name, _gk_rows in GAME_KNOBS:
+            window.GUI.text(f"--- {_gk_name} ---")
+            for _gk_label, _gk, _gk_lo, _gk_hi in _gk_rows:
+                physics_params[_gk] = window.GUI.slider_float(_gk_label, float(physics_params[_gk]), _gk_lo, _gk_hi)
+        window.GUI.text("(each beetle: window TYPE IDENTITY)")
+        if window.GUI.button("SAVE ALL TUNING"):
+            beetle_tuning_note = "saved: knobs + all beetles" if save_all_tuning() else "SAVE FAILED - see console"
+        if window.GUI.button("RELOAD ALL TUNING"):
+            beetle_tuning_note = "back to the last save" if reload_all_tuning() else "RELOAD FAILED - see console"
+        if beetle_tuning_note:
+            window.GUI.text(beetle_tuning_note)
+        if window.GUI.button("HIDE ADVANCED" if beetle_tuning_advanced else "SHOW ADVANCED"):
+            beetle_tuning_advanced = not beetle_tuning_advanced
+    if show_beetle_tuning and not gui_skip_content and not beetle_tuning_advanced:
+        window.GUI.end()
+    if show_beetle_tuning and not gui_skip_content and beetle_tuning_advanced:
+        window.GUI.text("--- ADVANCED ---")
         beetle_tuning_sel = window.GUI.slider_int("Type", beetle_tuning_sel, 0, len(BEETLE_TYPE_STATS) - 1)
         _bs = BEETLE_TYPE_STATS[beetle_tuning_sel]
         window.GUI.text(f">>> {_bs['name'].upper()} <<<")
@@ -45480,17 +45553,7 @@ try:
         physics_params["HIT_SYSTEM"] = window.GUI.slider_int("HIT SYSTEM (0 OLD, 1 NEW)", int(physics_params.get("HIT_SYSTEM", 0)), 0, 1)
         physics_params["SPAWN_ANIM"] = window.GUI.slider_int("Spawn Animation (0 off, for testing)", int(physics_params.get("SPAWN_ANIM", 1)), 0, 1)
         physics_params["CHARGE_RUN"] = window.GUI.slider_float("New: Charge From Running (0 old)", physics_params.get("CHARGE_RUN", 1.0), 0.0, 1.0)
-        physics_params["HIT_SLIDE"] = window.GUI.slider_float("New: Slide After Hard Hit, s (0 old)", physics_params.get("HIT_SLIDE", 0.9), 0.0, 2.0)
-        physics_params["HORN_WINDUP"] = window.GUI.slider_float("New: Horn Wind-Up, s (0 instant)", physics_params.get("HORN_WINDUP", 0.12), 0.0, 0.4)
-        physics_params["TURN_WINDUP"] = window.GUI.slider_float("New: Turn Wind-Up, s (0 instant)", physics_params.get("TURN_WINDUP", 0.08), 0.0, 0.4)
-        physics_params["COAST"] = window.GUI.slider_float("New: Running Out, s (0 old)", physics_params.get("COAST", 0.14), 0.0, 0.5)
-        physics_params["AIR_LEVEL"] = window.GUI.slider_float("New: Air Levelling (1 old, 0 none)", physics_params.get("AIR_LEVEL", 0.5), 0.0, 2.0)
-        physics_params["NEW_THROW_HEIGHT"] = window.GUI.slider_float("New: Throw Height (1 real)", physics_params.get("NEW_THROW_HEIGHT", 1.0), 0.0, 8.0)
-        physics_params["THROW_SIDE"] = window.GUI.slider_float("New: Throw Sideways (1 old, 0 only up)", physics_params.get("THROW_SIDE", 0.5), 0.0, 1.5)
-        physics_params["NEW_LIFT_TIP"] = window.GUI.slider_float("New: Lift Tip (1 real)", physics_params.get("NEW_LIFT_TIP", 1.0), 0.0, 20.0)
         physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)
-        physics_params["NEW_HIT_STRENGTH"] = window.GUI.slider_float("New: Hit Strength (1 real)", physics_params.get("NEW_HIT_STRENGTH", 1.0), 0.0, 3.0)
-        physics_params["NEW_FOOTING"] = window.GUI.slider_float("New: Bracing (0 none)", physics_params.get("NEW_FOOTING", 0.7), 0.0, 0.95)
         physics_params["NEW_SWING_SLOW"] = window.GUI.slider_float("New: Swing Slowdown (0 none)", physics_params.get("NEW_SWING_SLOW", 1.0), 0.0, 3.0)
         physics_params["NEW_HIT_SPIN"] = window.GUI.slider_float("New: Spin (1 real)", physics_params.get("NEW_HIT_SPIN", 1.0), 0.0, 3.0)
         physics_params["NEW_TURN_SLIP"] = window.GUI.slider_float("New: Turn Slip (0.65 = none)", physics_params.get("NEW_TURN_SLIP", 0.99), 0.65, 0.99)
@@ -45580,13 +45643,6 @@ try:
         # Tip-vs-shaft bonus scale: 0 = no tip bonus (experiment), 1 = old 2.5x
         physics_params["TIP_BONUS"] = window.GUI.slider_float("Tip Bonus", physics_params.get("TIP_BONUS", 0.0), 0.0, 1.0)
 
-        window.GUI.text("")
-        if window.GUI.button("SAVE TUNING TO FILE"):
-            beetle_tuning_note = "saved beetle_tuning.json (all types)" if save_beetle_tuning() else "SAVE FAILED - see console"
-        if window.GUI.button("RELOAD TUNING FILE"):
-            beetle_tuning_note = "reloaded from file" if load_beetle_tuning() else "no file found"
-        if beetle_tuning_note:
-            window.GUI.text(beetle_tuning_note)
         window.GUI.end()
 
     # === TYPE IDENTITY WINDOW (standalone, 2026-12-10 identity plan) ===
@@ -45619,16 +45675,19 @@ try:
 
         window.GUI.text("--- Body ---")
         _ts["weight"] = window.GUI.slider_float("Weight x", _ts["weight"], 0.1, 4.0)
+        _ts["grip"] = window.GUI.slider_float("Grip x (slopes, edges)", _ts["grip"], 0.0, 3.0)      # (x CLAW_GRIP, see _claw_grip)
+        if beetle_tuning_sel in (3, 5, 6):
+            _ts["weapon"] = window.GUI.slider_float(("Venom" if beetle_tuning_sel == 3 else "Spray" if beetle_tuning_sel == 5 else "Silk Slow") + " Strength x", _ts["weapon"], 0.0, 3.0)
 
         window.GUI.text("--- Horn Speed (x global base) ---")
         _ts["tilt"] = window.GUI.slider_float("Pitch Speed x", _ts["tilt"], 0.1, 3.0)      # (spider / bombardier: how fast the body aims up and down)
         _ts["yaw"] = window.GUI.slider_float("Yaw Speed x", _ts["yaw"], 0.1, 3.0)
 
         window.GUI.text("")
-        if window.GUI.button("SAVE TUNING TO FILE"):
-            type_identity_note = "saved beetle_tuning.json (all types)" if save_beetle_tuning() else "SAVE FAILED - see console"
-        if window.GUI.button("RELOAD TUNING FILE"):
-            type_identity_note = "reloaded from file" if load_beetle_tuning() else "no file found"
+        if window.GUI.button("SAVE ALL TUNING"):
+            type_identity_note = "saved: knobs + all beetles" if save_all_tuning() else "SAVE FAILED - see console"
+        if window.GUI.button("RELOAD ALL TUNING"):
+            type_identity_note = "back to the last save" if reload_all_tuning() else "RELOAD FAILED - see console"
         if window.GUI.button("RESET TYPE TO CODE DEFAULTS"):
             # Identity keys only â€” horn RANGES (other window) survive a reset
             for _ik in IDENTITY_KEYS:
