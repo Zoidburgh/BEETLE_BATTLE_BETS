@@ -21767,6 +21767,24 @@ def count_floor_silk_kernel(x0: ti.f32, y0: ti.f32, z0: ti.f32, a0: ti.f32,
             if ball_on > 0.5 and bx * bx + by * by + bz * bz < 36.0:
                 simulation.silk_under_ball[None] += 1
 
+web_under_feet = [0] * 4      # per slot: strands under a spider's feet on another beetle's back
+
+
+@ti.kernel
+def silk_under_feet_kernel(x: ti.f32, y: ti.f32, z: ti.f32, low: ti.i32) -> ti.i32:
+    """Strands stuck to beetle low that someone standing on it at x, y, z has under its feet: as far around as on the floor, but only the ones
+    at the height of its feet (not those further down its sides)."""
+    n = 0
+    ti.loop_config(serialize=True)
+    for idx in range(simulation.num_silk[None]):
+        if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 2 and simulation.silk_stuck_beetle[idx] == low:
+            pos = simulation.silk_pos[idx]
+            dx, dz, up = pos.x - x, pos.z - z, pos.y - RENDER_Y_OFFSET - y
+            if dx * dx + dz * dz < 64.0 and -4.0 < up < 1.0:
+                n += 1
+    return n
+
+
 @ti.kernel
 def floor_silk_map_kernel(out: ti.types.ndarray(dtype=ti.f32, ndim=2)):
     """Strands lying on the floor per 4 x 4 voxels (the ones about to fade do not count), for the bots."""
@@ -27994,6 +28012,7 @@ def beetle_hit(b1, b2, params, pack=None, surface=None):
     if on and (_on_a_back(top) or (u2 if on > 0 else u1)[3] in ('body', 'aim', 'abdomen')):   # (once it lies there, all of it does)
         grip = 0.0
         top.on_back_frame = physics_frame
+        top.on_back_of = _slot_of(b2 if on > 0 else b1)      # (whose)
     else:
         on = 0
     own1 = max(0.0, -(u1[0] * nx + u1[1] * ny + u1[2] * nz))
@@ -34121,6 +34140,7 @@ floor_silk_map_kernel(np.zeros((32, 32), dtype=np.float32))
 check_silk_beetle_collisions([_warm_silk_state] * 4)
 check_silk_ball_collision(0.0, -100.0, 0.0, 4.0, 0.0, 0.0, 0.0)
 count_floor_silk_under_all()
+silk_under_feet_kernel(0.0, -100.0, 0.0, 0)
 release_beetle_silk(0)                 # death/respawn silk drop (no silk yet = no-op)
 simulation.stripe_edge_mix[0] = 0.0    # spider silk-tank edge mix (first Python write)
 simulation.warm_shape_arena()          # clover/hexagon/gear builder (dry: floor untouched)
@@ -35603,6 +35623,11 @@ try:
         count_floor_silk_under_all()
         simulation.batch_silk_counts()
         silk_counts = simulation.silk_counts_batched.to_numpy()
+        for _wf in range(active_player_count):       # a spider standing on a webbed beetle
+            _wb = beetles[_wf]
+            web_under_feet[_wf] = 0
+            if _wb.active and _wb.horn_type_id == 6 and _on_a_back(_wb) and silk_counts[_wb.on_back_of * 2] > 0:
+                web_under_feet[_wf] = silk_under_feet_kernel(float(_wb.x), float(_wb.y), float(_wb.z), int(_wb.on_back_of))
         _silk_released[:] = [False] * 4   # fresh counts: release may run again
         _physics_timing['pre_silk_sync'] += (time.perf_counter() - _t_pre) * 1000
 
@@ -35847,7 +35872,9 @@ try:
                     # Floor silk only grips while on/near the board. Popped up =
                     # off the board: no floor slow for others AND no boost for spiders
                     floor_silk_count = silk_counts[slot * 2 + 1]
-                    if not on_board:
+                    if beetle.horn_type_id == 6 and _on_a_back(beetle):     # it walks on the web stuck to the one under it (user 2026-12-30)
+                        floor_modifier[slot] = 1.0 + min(SILK_MAX_BOOST, SILK_SPIDER_BOOST_PER * web_under_feet[slot])
+                    elif not on_board:
                         floor_modifier[slot] = 1.0
                     elif beetle.horn_type_id == 6:  # Spider: ANY spider's floor silk boosts
                         floor_modifier[slot] = 1.0 + min(SILK_MAX_BOOST, SILK_SPIDER_BOOST_PER * floor_silk_count)
