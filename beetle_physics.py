@@ -25497,12 +25497,19 @@ LEGS_PUSHING = 3.0            # leg pace when a key is held but nothing moves (a
 LEGS_LOOK_AHEAD = 8.0         # how far in front a wall counts as uphill: about where the horn meets it
 
 
+def _legs_free(b):
+    """In the air or on another beetle: its feet have no ground to walk on."""
+    return getattr(b, 'airborne_h', False) or getattr(b, 'feet_off', False) or _on_a_back(b)
+
+
 def _leg_pace(b, going, way):
     """How fast the legs walk (drawing only), in the units of the running speed. As fast as it goes, never faster than normal walking
     (FORWARD_SPEED): charging, sliding, turning and flying all ran them up to twice as fast (user 2026-12-29: cut it). Pushing uphill
     they work the harder the steeper it is, up to normal walking from 45 degrees on, also when it gets nowhere (they stood still on
     steep walls). way = +1 forward, -1 back, 0 = no key held."""
     walk = physics_params["FORWARD_SPEED"]
+    if way and _legs_free(b):
+        return walk                  # it tries to walk: the legs go as if it did (user 2026-12-30)
     if getattr(b, 'feet_off', False) and getattr(b, 'airborne_h', False):
         return LEGS_PUSHING
     least = 0.0
@@ -40744,7 +40751,7 @@ try:
             # Rotation-only animation (use constant rotation speed)
             # Cancel animation completion if player resumes input
             b.is_completing_animation = False
-            b.walk_phase += _leg_pace(b, physics_params["FORWARD_SPEED"], 0) * WALK_CYCLE_SPEED * frame_dt
+            b.walk_phase += physics_params["FORWARD_SPEED"] * WALK_CYCLE_SPEED * frame_dt
             b.walk_phase = b.walk_phase % TWO_PI
             b.is_moving = True
             b.is_rotating_only = True
@@ -40763,7 +40770,7 @@ try:
             # The KEY decides which way they walk when it barely moves (it slides back while climbing)
             _key = (1 if p_inputs & INPUT_FORWARD else -1) if p_moving else 0
             _pace = _leg_pace(b, p_speed, _key)
-            if _key and p_speed < _pace:
+            if _key and (p_speed < _pace or _legs_free(b)):     # (in the air always: it may fly the other way)
                 move_dot = _key
             b._leg_pace += (_pace - b._leg_pace) * min(1.0, 10.0 * frame_dt)     # (no jump in pace at a fold or a landing)
             _anim_speed = b._leg_pace
@@ -40850,7 +40857,7 @@ try:
         _dust_gy = terrain_sample(b.x, b.z) if TERRAIN_ON else 0.0   # the beetle's own (physics) ground
         if _dust_gy < -100.0:
             _dust_gy = 0.0
-        if b.active and b.y - _dust_gy < 5.0:
+        if b.active and b.y - _dust_gy < 5.0 and not _legs_free(b):       # (no dust from legs that touch nothing)
             # Walking: legs kick dust on touchdown (back legs when forward, front legs when backward)
             if b.is_moving and not b.is_rotating_only:
                 # Scale dust with ACTUAL speed (2026-07-17: was hold-bonus
