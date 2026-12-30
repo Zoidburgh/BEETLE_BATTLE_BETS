@@ -33429,7 +33429,7 @@ for _ws in range(4):
     silk_collision_kernels[_ws](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
                                 0, 12, 6, 0.0, 0.0, 0.0)        # first web (num_silk 0 = no-op)
     stuck_silk_update_kernels[_ws](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                                   0, 12, 6, 0.0, 0.0, 0.0)
+                                   0, 12, 6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 renderer.num_assembly_particles[None] = 0  # drop the assembly warmup motes
 boot_mark("  P2c per-slot families x4")
 # - Grid-scan cleanups (nothing of theirs exists yet — real ones restamp per frame)
