@@ -9794,7 +9794,7 @@ def _tip_over(b, gx, gz, dt):
     if props is not None and ux * props[0] + uz * props[1] > 0.0:    # (its nose rests on the ground as far up as it goes: feet and horn carry it,
         b._lean_now = (ax, az, 0.0, 0.0, tx, tz)                     # it tips no further that way. It did, and levered itself up on the horn)
         return math.tan(ax), math.tan(az)
-    v = max(0.0, vx * ux + vz * uz) + physics_params.get("TIP_FALL", 14.0) * dt
+    v = max(0.0, vx * ux + vz * uz) + physics_params.get("TIP_FALL", 10.0) * dt
     if v * dt >= far:
         keep = min(v, max(0.0, (tx - ox) * ux + (tz - oz) * uz) / dt)                # (as fast as the ground turns under it)
         ax, az, v = tx, tz, keep
@@ -25197,7 +25197,7 @@ def _edge_fall(b, dt):
         lever = max(0.0, out) - pull * inside
         if lever < 0.0 and ux * b.pitch * math.cos(b.roll) - uz * b.roll >= 0.0:
             lever = 0.0                                              # (they pull it back up, not over to the other side)
-        turn = physics_params.get("TIP_FALL", 14.0) * lever / max(1e-6, math.hypot(max(out, -lever), hangs)) * dt
+        turn = physics_params.get("TIP_FALL", 10.0) * lever / max(1e-6, math.hypot(max(out, -lever), hangs)) * dt
         lies = math.cos(b.roll)                                      # (the nose axis turns over with the roll: upside down it is reversed)
         b.pitch_velocity -= ux * turn * lies                         # (dy = x * pitch * lies - z * roll)
         b.roll_velocity += uz * turn
@@ -28753,7 +28753,7 @@ physics_params = {
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
     "REAL_SHAPES": 2.0,  # Physics legs + horns measured from the drawn beetle. 0 = old, 1 = feet only, 2 = feet + horns
     "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
-    "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
+    "TIP_FALL": 10.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
     "SPIN_WEIGHT": 1.0,  # all arenas: 1 = in the air a beetle spins about its weight (_spin_about_weight), 0 = about its middle (old)
     "CLAW_GRIP": 1.32,   # TERRAIN arenas: how hard a beetle of weight 1 holds on to a slope, in gravities (_claw_grip). 1 or more = stands still on any slope (user 2026-12-29: 0.8, 0.88, now 1.32 to try). 0 = off
@@ -39999,7 +39999,7 @@ try:
             physics_params["GROUND_HITS"] = float(window.GUI.slider_int("Ground Hits (1 new, 0 old)", int(physics_params.get("GROUND_HITS", 1.0)), 0, 1))
             physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))
             physics_params["EDGE_SYSTEM"] = float(window.GUI.slider_int("Edge System (1 new, 0 old)", int(physics_params.get("EDGE_SYSTEM", 1.0)), 0, 1))
-            physics_params["TIP_FALL"] = window.GUI.slider_float("Tip Speed, slopes + edges", physics_params.get("TIP_FALL", 14.0), 4.0, 50.0)
+            physics_params["TIP_FALL"] = window.GUI.slider_float("Tip Speed, slopes + edges", physics_params.get("TIP_FALL", 10.0), 4.0, 50.0)
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
             physics_params["SLOPE_MOMENTUM"] = window.GUI.slider_float("Slope Momentum (0 old)", physics_params.get("SLOPE_MOMENTUM", 1.0), 0.0, 1.5)
