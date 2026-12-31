@@ -14,6 +14,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
    Work: 128 and its middle 64 are written into several hundred places, each needs checking. Forces a full rebuild, so fix the slow one first.
 7. **One big test arena** with 4 players, check fps.
 8. **6 players / 3v3:** colliding pairs 6 -> 15; colors, spawns, lives, menus, camera, online are built for 4. Local with bots first, online last.
+0. **NOW (user 2027-01-01): THE FIGHT PLAYER**, recorded fights played back in the game + finding the fun ones by surprise: `fight_player_plan.md`. For progress videos, the trailer, later the dreams.
 9. **TRAIN YOUR BEETLE** (user's vision 2027-01-01: players spend a training budget, beetles auto-battle; plan soon): the vision `game_vision.md`, building it `train_your_beetle_plan.md`. First a test whether specialising works
    (about an hour of laptop time), and the brain storage: old brains take new inputs, each brain file says run + physics version, a list per beetle, best brains copied into the repo.
 
@@ -227,7 +228,7 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
       Why: the wall pushes on what touches it first; its pincers reach only 8 forward (rhino 18), so 46% of that push lifts the nose (rhino 77%, hercules 65%), the rest shoves it back, and its legs are
       weak for its weight (91 against 120). Real fix: the FRONT LEGS grab the wall and pull the body up, for every type (now only the horn reacts to a wall). Stopgap, ask first: scorpion accel x1.2.
 
-## VIDEO PLAYBACK (user 2026-12-30: "your plan is great", also for trailer shots with a free camera). SAVED FOR LATER, plan it out together first
+## VIDEO PLAYBACK: PRIORITY since 2027-01-01, plan `fight_player_plan.md` (user 2026-12-30: "your plan is great", also for trailer shots with a free camera)
 - Recordings exist: every training stage plays the same 6 fights, both beetles' poses 60 x a second (`BBBB/ml_runs/*/fights/*.npz`). Poses, not keys: they stay the same when the physics change. Keep that folder safe (not in git).
 - In the game: physics off, beetles put where the recording says, normal graphics, camera free to move, filmed with any screen recorder.
 - Small window: stage, fight, play / pause, slow motion. Text on screen "after 8 minutes of practice". "Play all stages": the same fight from the first stage to the last = the progress video.
