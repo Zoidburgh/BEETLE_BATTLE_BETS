@@ -48,6 +48,13 @@ Copies of the beetle fight without pictures, several fights at once. After every
 - What it practises in its sleep comes from the player: what was shown, praised, and bought with the budget. Size of a sleep = a number of fights, the same on every PC; a slow PC only sleeps longer.
 - Decide: short naps (a minute, small change) or one long night. Could show dreams: a few of the real practice fights, the silly ones too.
 
+## DREAMS AND TRAILER CLIPS: which fights are fun? (user likes watching dreams, 2027-01-01)
+Every fight gets points while it runs, only the best are kept (all of them would be ~1 GB an hour as poses).
+- Spectacle: height, tumbling, long fights that end suddenly, saved at the edge, both gone. Tried on 198 recorded fights: `python -m ml.fun_fights`, the usual fight throws 16 high, the top tenth 23 and more.
+- Surprise: the trainer's second net guesses at every moment who wins. A big swing = a comeback or a blunder. Not tried yet, probably the best single number.
+- Dumb: fell off alone, ran past, both slid off. For dreams these are as good as the great ones. Mix: one great, one dumb, one new (a move it did not do before the sleep).
+- Missing: a player in the game that shows recorded poses (camera free, slow motion). Poses keep looking the same after physics changes.
+
 ## HARD PARTS
 1. TIME: 5 minutes on this laptop = about 190 000 decisions. Is that enough to feel a change? Unknown. Runs while the player is in menus, or slower beside the game.
 2. SHIPPING THE TRAINER: PyTorch is big. The learning itself is small, plain numpy may do. The training world reads the game's source file: a release build has to carry that in some form.
