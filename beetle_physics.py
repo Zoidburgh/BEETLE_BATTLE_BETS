@@ -11657,7 +11657,7 @@ def scorpion_legs(leg_length):
     on at the tail they caught on every edge, user 2026-12-31)."""
     legs, tips = [], []
     #      on the body: ahead, up | how long | swept back (deg) | knee this much above the first pair's
-    for attach_x, attach_y, long, swept, higher in ((1, 1, 1.05, -22.0, 0), (-1, 1, 1.1, 8.0, 0), (-3, 1, 1.2, 32.0, 1), (-5, 1, 1.45, 50.0, 1)):
+    for attach_x, attach_y, long, swept, higher in ((1, 1, 1.05, -28.0, 0), (-1, 1, 1.1, 0.0, 0), (-4, 1, 1.2, 25.0, 1), (-6, 1, 1.45, 50.0, 1)):
         far = leg_length * long
         out = int(round(2.0 + far * math.cos(math.radians(swept))))            # the foot's end, across
         back = far * math.sin(math.radians(swept))
