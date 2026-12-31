@@ -8,9 +8,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 3. **User's tuning pass** (section 5), mostly 1v1 so low fps doesn't blur the feel. Claude gives a short list of the few sliders that matter.
 4. ~~Remove the old hit rules~~ DONE 2026-12-31 (beetles, ball, hazards). The old edge code is still there, see the edge part below.
 5. **Optimize**, old vs new must give the same hits. Start: beetle-on-beetle hits (`bc_response`: 3.1 ms average, 6-15 ms in most of the slowest frames),
-   **BEFORE IT: old ways out (found 2027-01-01, needs the user's OK).** After the old edge code: the switches "0 = old" that stand on new: Exact Contact, Real Shapes, Slope Speed, Slope Fixes, Tip Over Edges,
-   Spin About Weight, Slope Pull, Ground Hits, Wall Push, Slope Leg Strength, Slope Momentum, Allowance Along Slope, Charge From Running, Venom / Spray Tip, Bomb / Hazard Tip, Horn Follows Tilt.
-   First look at each: only an on/off switch goes, a number the user tunes stays (wind-up, running out, slide after a hit, knock slide, hit pop limit, air grip). Must play the same.
+   **BEFORE IT: old ways out.** (1) OLD EDGE CODE: the user's OK is there (2027-01-01: "they feel good overall, but we might need more tuning at some point"). Tuning stays: Tip Speed, Grip (all + per type), lip steepness per arena.
+   (2) Pure on/off switches, old half goes: Exact Contact, Real Shapes, Slope Fixes, Tip Over Edges, Spin About Weight, Ground Hits, Wall Push, Horn Follows Tilt. (3) Old BALL arena: ask once more right before.
+   STAY, these are strengths to tune even if 0 says "old": Slope Pull, Slope Momentum, Slope Speed, Slope Leg Strength, Allowance Along Slope, Charge From Running, venom / hazard tip, wind-up, running out, slides. Must play the same.
    **FIRST STEP, before any speeding up (user 2027-01-01): ONE FIGHT STEP for the game and the training**, plan in `ml_fighter_plan.md` "ONE FIGHT STEP". Then every speedup counts for both.
    then drawing, then the slow full rebuild. Baseline: perf_20261226_213524_4p (BALL BOWL, 4 rhinos, 3 balls): 45 fps, ~24.5 ms a frame,
    physics 7.5, scene 7.1, present 3.0, beetles 2.5, gui 1.8. 60 fps = save ~8 ms. If fps gets in the way of tuning, do the hit speedup before 3.
