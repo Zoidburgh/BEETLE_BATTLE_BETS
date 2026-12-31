@@ -4,6 +4,13 @@
 Players train beetles. They choose how to spend their TRAINING BUDGET, then their beetles auto-battle other people's beetles. Depth: if big beetles are the meta, you train against
 big ones, and so on.
 
+Breed (body), train (mind), battle, and BETTING on the battles (user 2027-01-01).
+
+## BETTING (proposal)
+- In-game currency only, never bought or paid out: real money makes it gambling (licences, age limits, store rules). Even play money can raise the age rating: check before release.
+- Skill, not luck: before a bet you see both bodies, records and past fights, not the training plan. Odds from what people bet (pool), or from fights simulated beforehand.
+- Against thrown fights: no betting against your own beetle. The result must not be computable beforehand on a player's PC (referee picks the start late).
+
 ## WHY IT FITS (proposal)
 - `breeding_plan.md` already decided: genes change SHAPE only, never raw stats. So breeding = the BODY, training = the MIND. Two halves of one beetle, neither is a grind for numbers.
 - One brain shares its room and forgets what it does not practise. Annoying for our own bot, but here it IS the depth: training against big ones costs something elsewhere.
