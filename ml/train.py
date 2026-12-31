@@ -1,5 +1,7 @@
 """TRAINING. From the repo: ../ml_env/Scripts/python.exe -m ml.train NAME [--from other/brain.npz] [--hours 1] [--workers 7] [--mix self:0.45,old:0.2,bot:0.3,still:0.05] [--exam bot]
     [--kinds stag-rhino:0.5,rhino-rhino:0.5] (who fights whom, the learner first) [--every 5] (minutes between exams)
+    [--decisions 3200000] (stops there instead of after --hours) [--warmup 120000] (decisions against a standing one first, from scratch) [--exam-kinds stag-stag,stag-rhino]
+Every brain file carries a passport (ml.brain.passport): run, parent, practice, physics version, exam. `python -m ml.library` lists them all and backs up the best.
 First start copies the game's physics into ../ml_runs/NAME/game and trains on THAT copy (tuning goes on undisturbed); a second start goes on where it stopped. Stops: file ../ml_runs/NAME/STOP.
 Waits while the game is open. Writes: progress.csv, brains/ (one per stage), fights/ (the same few fights of each stage as poses, for videos), last.pt."""
 import argparse, csv, json, math, multiprocessing as mp, os, shutil, subprocess, sys, threading, time, traceback
@@ -13,6 +15,7 @@ DRAW = -0.2
 def worker(pipe, number):
     import numpy as np
     from ml.fight import Fight, Brain, HEADS
+    from ml.brain import load
     try:
         import ctypes
         ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x4000)     # below normal
@@ -62,8 +65,7 @@ def worker(pipe, number):
                     if foe == 'old':             # one of its own earlier stages
                         path = job['old'][rng.integers(len(job['old']))]
                         if path not in old:
-                            with np.load(path) as q:
-                                old[path] = Brain([q[f'p{i}'] for i in range(6)])
+                            old[path] = Brain(load(path))
                         foe = old[path]
                 me = [i for i in ((0, 1) if foe == 'self' else (0,)) if i != f.fell]
                 x, before = {i: f.see(i) for i in me}, {i: f.help(i) for i in me}
@@ -111,6 +113,7 @@ def go(a):
     import torch
     from torch import nn
     from ml import fight
+    from ml.brain import SEES, load, passport
     run = os.path.dirname(HERE)
     for d in ('brains', 'fights'):
         os.makedirs(os.path.join(run, d), exist_ok=True)
@@ -133,19 +136,22 @@ def go(a):
     opt = torch.optim.Adam([*pol.parameters(), *val.parameters()], LR)
     mix = {k: float(v) for k, v in (q.split(':') for q in a.mix.split(','))}
     kinds = {tuple(k.split('-')): float(v) for k, v in (q.split(':') for q in a.kinds.split(','))}
-    pairs = list(kinds)
+    pairs = [tuple(k.split('-')) for k in a.exam_kinds.split(',')] if a.exam_kinds else list(kinds)
+    assert size == SEES[fight.SEE_VERSION]
+    with open(os.path.join(run, 'about.json')) as f:
+        about = json.load(f)
+    before = passport(a.start_from) if a.start_from else {}
     s = dict(update=0, seen=0, seconds=0.0, next=0.0, stage=0)
     last = os.path.join(run, 'last.pt')
     if os.path.exists(last):
         q = torch.load(last, weights_only=False)
         pol.load_state_dict(q['pol']); val.load_state_dict(q['val']); opt.load_state_dict(q['opt']); s.update(q['s'])
     elif a.start_from:
-        with np.load(a.start_from) as q:
-            assert int(q['see']) == fight.SEE_VERSION
-            with torch.no_grad():
-                for m, k in ((pol, 'p'), (val, 'v')):
-                    for i, l in enumerate((0, 2, 4)):
-                        m[l].weight.copy_(torch.tensor(q[f'{k}{2 * i}'].T)); m[l].bias.copy_(torch.tensor(q[f'{k}{2 * i + 1}']))
+        with torch.no_grad():
+            for m, k in ((pol, 'p'), (val, 'v')):
+                q = load(a.start_from, k)
+                for i, l in enumerate((0, 2, 4)):
+                    m[l].weight.copy_(torch.tensor(q[2 * i].T)); m[l].bias.copy_(torch.tensor(q[2 * i + 1]))
 
     def weights(m):
         return [q for l in (0, 2, 4) for q in (m[l].weight.detach().numpy().T.copy(), m[l].bias.detach().numpy().copy())]
@@ -166,13 +172,17 @@ def go(a):
         res = [q for r in everybody([dict(what='exam', foe=a.exam, brain=w, kinds=pairs, seeds=range(900_000 + i, 900_240, a.workers)) for i in range(a.workers)]) for q in r]
         film = [q for r in everybody([dict(what='exam', foe=a.exam, brain=w, kinds=pairs, seeds=range(800_000 + i, 800_006, a.workers), record=True) for i in range(min(6, a.workers))]) for q in r]
         name = '%03d_%05.1fmin' % (s['stage'], s['seconds'] / 60)
-        np.savez(os.path.join(run, 'brains', name + '.npz'), see=fight.SEE_VERSION, **{f'p{i}': q for i, q in enumerate(w)}, **{f'v{i}': q for i, q in enumerate(weights(val))})
+        win, lose, both = (sum(q[1] == k for q in res) / len(res) for k in (0, 1, -2))
+        info = dict(run=os.path.basename(run), stage=s['stage'], date=time.strftime('%Y-%m-%d %H:%M'), physics=about['version'], parent=a.start_from and '/'.join(a.start_from.replace(os.sep, '/').split('/')[-3:]),
+                    minutes=round(s['seconds'] / 60, 1), decisions=s['seen'], decisions_in_all=s['seen'] + before.get('decisions_in_all', 0), kinds=a.kinds, mix=a.mix,
+                    win_rule='still on the board 1.5 s later', exam=dict(against=a.exam, fights=len(res), won=round(win, 3), lost=round(lose, 3), both=round(both, 3),
+                                                                         by_kind={'-'.join(k): [sum(q[1] == e for q in res if q[3] == k) for e in (0, 1, -2, -1)] for k in pairs}))
+        np.savez(os.path.join(run, 'brains', name + '.npz'), see=fight.SEE_VERSION, after=1, kinds=sorted({q for k in kinds for q in (k if mix.get('self') else k[:1])}), info=json.dumps(info), **{f'p{i}': q for i, q in enumerate(w)}, **{f'v{i}': q for i, q in enumerate(weights(val))})
         np.savez_compressed(os.path.join(run, 'fights', name + '.npz'), arena='circle', kinds=[q[3] for q in film], what='x y z rotation pitch roll horn_pitch horn_yaw vx vy vz, 60 a second',
                             seconds=s['seconds'], ends=[q[1] for q in film], **{f'fight{q[0] - 800_000}': q[4] for q in film})
         s['stage'] += 1
         by = '  '.join('%s: won %.0f%% lost %.0f%% both %.0f%% draw %.0f%%' % ('-'.join(k), *(100 * sum(q[1] == e for q in res if q[3] == k) / max(1, sum(q[3] == k for q in res)) for e in (0, 1, -2, -1))) for k in pairs)
         print(by, flush=True)
-        win, lose = (sum(q[1] == k for q in res) / len(res) for k in (0, 1))
         return win, lose, sum(q[2] for q in res if q[1] == 0) / max(1, sum(q[1] == 0 for q in res)) / 10, by
 
     def save():
@@ -188,7 +198,7 @@ def go(a):
             time.sleep(3)
         t = time.time()
         test = ['', '', '', '']
-        over = s['seconds'] >= end_at or os.path.exists(os.path.join(run, 'STOP'))
+        over = (s['seen'] >= a.decisions if a.decisions else s['seconds'] >= end_at) or os.path.exists(os.path.join(run, 'STOP'))
         if s['seconds'] >= s['next'] or over:
             *test, by = exam()
             test = ['%.3f' % q for q in test] + [by]
@@ -198,9 +208,9 @@ def go(a):
         if over:
             break
         t = time.time()                          # (the exam is not training time)
-        help_ = 0.0 if a.start_from else max(0.0, 1.0 - s['seen'] / HELP_UNTIL)      # (a brain that can fight needs none)
+        help_ = 0.0 if a.start_from else max(0.0, 1.0 - max(0, s['seen'] - a.warmup) / HELP_UNTIL)      # (a brain that can fight needs none)
         older = sorted(os.path.join(run, 'brains', q) for q in os.listdir(os.path.join(run, 'brains')))
-        got = everybody([dict(what='play', brain=weights(pol), n=a.each, help=help_, seed=s['update'] + 1, mix=mix, kinds=kinds, old=older)] * a.workers)
+        got = everybody([dict(what='play', brain=weights(pol), n=a.each, help=help_, seed=s['update'] + 1, mix=mix if s['seen'] >= a.warmup else dict(still=1.0), kinds=kinds, old=older)] * a.workers)
         X, A, L, R, D, V, ADV = [], [], [], [], [], [], []
         for x, act, logp, r, d, x_end in (q for g in got for q in g[0]):
             with torch.no_grad():
@@ -246,6 +256,7 @@ if __name__ == '__main__':
     p.add_argument('name'); p.add_argument('--from', dest='start_from'); p.add_argument('--hours', type=float, default=1.0)
     p.add_argument('--workers', type=int, default=7); p.add_argument('--each', type=int, default=1024); p.add_argument('--mix', default='self:0.45,old:0.2,bot:0.3,still:0.05'); p.add_argument('--exam', default='bot')
     p.add_argument('--kinds', default='rhino-rhino:1'); p.add_argument('--every', type=float, default=0.0)
+    p.add_argument('--decisions', type=int, default=0); p.add_argument('--warmup', type=int, default=0); p.add_argument('--exam-kinds', default='')
     p.add_argument('--go', action='store_true')
     a = p.parse_args()
     if a.go:
@@ -266,4 +277,4 @@ if __name__ == '__main__':
             os.remove(os.path.join(run, 'STOP'))
         env = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', PYTHONDONTWRITEBYTECODE='1')
         more = ['--from', os.path.abspath(a.start_from)] if a.start_from else []
-        sys.exit(subprocess.run([sys.executable, '-m', 'ml.train', a.name, '--go', '--hours', str(a.hours), '--workers', str(a.workers), '--each', str(a.each), '--mix', a.mix, '--exam', a.exam, '--kinds', a.kinds, '--every', str(a.every), *more], cwd=game, env=env).returncode)
+        sys.exit(subprocess.run([sys.executable, '-m', 'ml.train', a.name, '--go', '--hours', str(a.hours), '--workers', str(a.workers), '--each', str(a.each), '--mix', a.mix, '--exam', a.exam, '--kinds', a.kinds, '--every', str(a.every), '--decisions', str(a.decisions), '--warmup', str(a.warmup), '--exam-kinds', a.exam_kinds, *more], cwd=game, env=env).returncode)

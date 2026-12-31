@@ -1,8 +1,9 @@
 """A learned fighter's head: what it sees, its keys, its brain. Plain numpy, used by the training (ml/fight.py) AND the game (Player), so both see exactly the same."""
-import glob, math, os
+import glob, json, math, os
 import numpy as np
 
 SEE_VERSION = 1        # the list in Fight.see(): it only grows at the END, then this goes up
+SEES = {1: 71}         # how many inputs each version has
 STEPS = 6              # physics steps per decision: 10 decisions a second
 LATE = 2               # decisions the OTHER one is seen late (0.2 s, like a person)
 LONGEST = 200          # decisions per fight (20 s), then it is a draw
@@ -11,6 +12,23 @@ HEADS = 4              # drive, turn, horn up / down, horn left / right: each 0 
 KEYS = np.array([[0, 1, 2], [0, 4, 8], [0, 16, 32], [0, 64, 128]])
 RAY = np.arange(1.0, 49.0, 1.5)
 STATS = (('weight', 1.0), ('accel', 1.0), ('fwd', 1.0), ('charge', 1.0), ('turn', 1.0), ('tilt', 1.0), ('yaw', 1.0), ('pitch_up', 50.0), ('yaw_max', 50.0))
+
+
+def load(path, part='p'):
+    """The weights in a brain file. One that learned with fewer inputs gets the new ones with no effect: it plays as before and can learn to use them."""
+    with np.load(path) as q:
+        assert int(q['see']) <= SEE_VERSION, 'this brain sees more than the game knows: ' + path
+        w = [q[f'{part}{i}'] for i in range(6)]
+    more = SEES[SEE_VERSION] - len(w[0])
+    if more:
+        w[0] = np.vstack([w[0], np.zeros((more, w[0].shape[1]), w[0].dtype)])
+    return w
+
+
+def passport(path):
+    """What a brain file says about where it comes from (written by ml/train.py): {} for one without."""
+    with np.load(path) as q:
+        return json.loads(str(q['info'])) if 'info' in q else {}
 
 
 class Brain:
@@ -75,7 +93,7 @@ def levels(folder):
     out = []
     for path in sorted(glob.glob(os.path.join(folder, 'level_*.npz'))):
         with np.load(path) as q:
-            if int(q['see']) == SEE_VERSION:
+            if int(q['see']) <= SEE_VERSION:
                 out.append((path, str(q['says']), tuple(str(k) for k in q['kinds']) if 'kinds' in q else ('rhino',)))
     return out
 
@@ -83,8 +101,8 @@ def levels(folder):
 class Player:
     """A brain playing in the real game. keys(...) once per physics step."""
     def __init__(self, path):
+        self.brain = Brain(load(path))
         with np.load(path) as q:
-            self.brain = Brain([q[f'p{i}'] for i in range(6)])
             self.after = 'after' in q                # learned to stay on the board after the other one fell
         self.foe, self.gone = None, 0
         self.rng = np.random.default_rng()
