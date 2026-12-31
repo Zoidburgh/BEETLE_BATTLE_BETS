@@ -26064,6 +26064,44 @@ def _quick_spawn():
     return physics_params.get("SPAWN_ANIM", 1) < 0.5
 
 
+def _fair_spots():
+    """[(x, z, rotation)] for beetle 1 and 2: where a match starts, facing each other (user 2026-12-31: with the spawn animation off both go there
+    whenever one comes back). Too close together, or no floor there now (hole, broken board, shrunk): the same distance from the middle on
+    opposite sides, as far out as there is floor, west and east if possible."""
+    def solid(x, z):
+        q = np.arange(-6.0, 7.0, 3.0)
+        return bool(np.all(_floor_there((x + q[:, None] + 0.0 * q).ravel(), (z + 0.0 * q[:, None] + q).ravel())))
+    if not donut_mode:                           # (there it is a random place on the ring)
+        a, b = get_spawn_position(0, is_initial=True), get_spawn_position(1, is_initial=True)
+        if math.hypot(a[0] - b[0], a[1] - b[1]) >= 19.0 and _floor_there(np.array([a[0], b[0]]), np.array([a[1], b[1]])).all():
+            return [a, b]
+    for turn in range(12):
+        way = turn * math.pi / 12
+        c, s = math.cos(way), math.sin(way)
+        for far in (20.0, 26.0, 30.0, 34.0, 17.0, 14.0, 11.0):
+            if solid(-far * c, -far * s) and solid(far * c, far * s):
+                return [(-far * c, -far * s, way), (far * c, far * s, way + math.pi)]
+    return [get_spawn_position(0, is_initial=True), get_spawn_position(1, is_initial=True)]
+
+
+def _quick_spot(slot):
+    """Where one comes back with the spawn animation off."""
+    return _fair_spots()[slot] if active_player_count == 2 else get_spawn_position(slot)
+
+
+def _put_at_spawn(slot, x, z, rotation, above):
+    """Beetle slot stands (above = dropped from how high) at a spawn point, nothing left of what it did before."""
+    b = beetles[slot]
+    b.x, b.y, b.z, b.rotation = x, above + _spawn_ground(x, z), z, rotation
+    b.vx = b.vy = b.vz = b.pitch = b.roll = b.angular_velocity = b.pitch_velocity = b.roll_velocity = 0.0
+    b.active, b.has_exploded, b.is_falling, b.guest_death_falling, b.on_ground = True, False, False, False, False
+    b.air_gap, b.airborne_h = 999.0, True        # in the air until the floor block measures again
+    b.forward_hold_time = b.backward_hold_time = b.forward_bonus = b.backward_bonus = 0.0
+    b.silk_speed_mult = 1.0
+    spawn_immunity[slot] = SPAWN_IMMUNITY_DURATION
+    b.save_previous_state()                      # (no streak from the old place on the first picture)
+
+
 def _hover_spawns():
     """Arenas where one that comes back flies in from the middle first."""
     return (donut_mode or barbell_mode or figure8_mode or yinyang_mode or hourglass_mode or square_bridge_mode
@@ -33090,7 +33128,7 @@ try:
                     # window can pre-pick the same "best" point (neither is
                     # standing there yet) — rotate 90 deg around center if a
                     # pending stash is too close
-                    _sp = get_spawn_position(slot)
+                    _sp = _quick_spot(slot) if _quick else get_spawn_position(slot)
                     for _os in range(active_player_count):
                         if _os != slot and assembly_spawn[_os] is not None:
                             _odx = _sp[0] - assembly_spawn[_os][0]
@@ -33119,10 +33157,10 @@ try:
                     # Use the spawn chosen at assembly start (the ghost formed
                     # there); fall back if assembly never ran (e.g. rematch)
                     if assembly_spawn[slot] is not None:
-                        spawn_x, spawn_z, spawn_rot = assembly_spawn[slot] if not _quick else get_spawn_position(slot)   # (no wind cleared the spot: the free one NOW)
+                        spawn_x, spawn_z, spawn_rot = assembly_spawn[slot] if not _quick else _quick_spot(slot)   # (no wind cleared the spot: the free one NOW)
                         assembly_spawn[slot] = None
                     else:
-                        spawn_x, spawn_z, spawn_rot = get_spawn_position(slot)
+                        spawn_x, spawn_z, spawn_rot = _quick_spot(slot) if _quick else get_spawn_position(slot)
 
                     if _hover_spawns() and not _quick:
                         # Start hover phase - beetle flies from center to spawn point
@@ -33158,34 +33196,14 @@ try:
                         print(f"Beetle {slot} hovering to spawn point!")
                     else:
                         # Normal mode - spawn directly
-                        beetles[slot].x = spawn_x
-                        beetles[slot].y = (2.5 if _quick else 16.5 + spawn_rise[slot]) + _spawn_ground(spawn_x, spawn_z)  # Drop from above (terrain: above the ground there)
+                        _put_at_spawn(slot, spawn_x, spawn_z, spawn_rot, 2.5 if _quick else 16.5 + spawn_rise[slot])      # drop from above
                         spawn_rise[slot] = 0.0
-                        beetles[slot].z = spawn_z
-                        beetles[slot].vx = 0.0
-                        beetles[slot].vy = 0.0
-                        beetles[slot].vz = 0.0
-                        beetles[slot].rotation = spawn_rot
-                        beetles[slot].pitch = 0.0
-                        beetles[slot].roll = 0.0
-                        beetles[slot].angular_velocity = 0.0
-                        beetles[slot].pitch_velocity = 0.0
-                        beetles[slot].roll_velocity = 0.0
-                        beetles[slot].active = True
-                        beetles[slot].has_exploded = False
-                        beetles[slot].is_falling = False
-                        beetles[slot].guest_death_falling = False
-                        beetles[slot].on_ground = False
-                        beetles[slot].air_gap = 999.0  # Airborne until floor block re-measures
-                        beetles[slot].airborne_h = True
-                        beetles[slot].forward_hold_time = 0.0
-                        beetles[slot].backward_hold_time = 0.0
-                        beetles[slot].forward_bonus = 0.0
-                        beetles[slot].backward_bonus = 0.0
-                        beetles[slot].silk_speed_mult = 1.0
-                        spawn_immunity[slot] = SPAWN_IMMUNITY_DURATION
-                        # Sync interp snapshot (kills the 1-frame death->spawn streak)
-                        beetles[slot].save_previous_state()
+                        if _quick and active_player_count == 2:      # a fair start: the other one goes back to its spot too
+                            _os = 1 - slot
+                            if beetles[_os].active and not beetles[_os].is_falling and respawn_timers[_os] <= 0 and not eliminated[_os]:
+                                _put_at_spawn(_os, *_fair_spots()[_os], 2.5)
+                            for _lp in _learned['players'].values():
+                                _lp[1].rest()                        # (they saw the last fight until now)
                         if active_player_count == 2 and slot == 0:
                             red_celebrating = False
                             red_pulse_timer = 0.0
