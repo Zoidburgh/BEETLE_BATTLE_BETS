@@ -18,6 +18,24 @@ BLOCKS = [
     ('for slot in range(active_player_count):', 'MAX_FLOOR_CORRECTION'), ('_tip_scanned =', ''), ('for _slot in range(active_player_count):', 'spawn_immunity[_slot] -='),
     ('for slot in range(active_player_count):', 'b.no_floor_below = floor_y_by_slot'), ('if _new_edges():', '_edge_floor('), ('_glide_before =', ''), ('for _hb in beetles', 'in_horn_collision'),
     ('if physics_frame > 30:', 'beetle_pairs_touch('), ('for _gs in range(active_player_count):', '_hit_glide_step('), ('physics_frame +=', '')]
+# ALARM: everything else in the loop, looked through by hand (2027-01-01): none of it moves a beetle in a fight without hazards, ball and weapons. A piece that is in neither list stops the
+# loading: decide whether it matters for a fight, then put it into BLOCKS (the training runs it) or in here (it does not).
+LEFT_OUT = [
+    # clock, counters, online
+    ('_t_', ''), ('_hz_now =', ''), ('_physics_timing[', ''), ('_bp0_s', ''), ('accumulator -=', ''), ('physics_iterations_this_frame +=', ''), ('input_buffer.advance_frame()', ''),
+    ('if physics_iterations_this_frame >=', ''), ('if game_state == GAME_STATE_ONLINE_PLAY', ''), ('is_host_or_local =', ''), ('if is_host_or_local:', ''), ('g = globals()', ''),
+    # ball and bomb
+    ('for _mb_ball in balls', ''), ('for _pb in balls', ''), ('for _rb in balls', ''), ('_bb_list =', ''), ('if len(_bb_list)', ''), ('_ball_close =', ''), ('if beetle_ball.active:', ''),
+    ('if ball_dust_cooldown', ''), ('if any(_b.active and not _b.has_exploded', ''), ("if g['goal_scored_by']", ''), ('if BALL_TRACE', ''), ('if bomb_mode:', ''), ('tick_blast_waves(', ''),
+    # hazards and arenas
+    ('if ice_mode:', ''), ('if hole_mode:', ''), ('if tornado_mode:', ''), ('if sandstorm_mode:', ''), ('if ufo_mode', ''), ('if comet_mode:', ''), ('if comet_shove_effects:', ''),
+    ('if mine_mode', ''), ('if (geyser_mode', ''), ('if board_break_mode', ''), ('if (shrink_mode', ''), ('if arena_transition_active:', ''), ('update_pending_arena_switch(', ''),
+    # weapons
+    ('for _ws in range(active_player_count):', 'spray_cooldown[_ws]'), ('if spray_might_exist:', ''), ('if silk_might_exist:', ''),
+    # death, coming back, crumbs (a training fight ends at the fall)
+    ('if simulation.num_debris', ''), ('FALL_DEATH_Y =', ''), ('EXPLOSION_', ''), ('TOTAL_PARTICLES =', ''), ('PARTICLES_PER_FRAME =', ''),
+    ('for slot in range(active_player_count):', 'b.explosion_delay = EXPLOSION_DELAY'), ('for slot in range(active_player_count):', 'hover_spin_dir ='), ('def _downwash_push_others(', ''),
+    ('for slot in range(active_player_count):', '_anc = drop_anchor[slot]'), ('for slot in range(active_player_count):', '_spawn_air_step(')]
 SAFE = {'float', 'int', 'max', 'min', 'dict', 'set', 'list', 'range', 'deque', 'frozenset', 'abs', 'tuple', 'sorted', 'len', 'round', 'sum', 'bool', 'zip', 'enumerate'}
 
 
@@ -100,6 +118,13 @@ class World:
             assert hit, f'the game loop changed: no block "{start} ... {has}" any more, look at BLOCKS in ml/world.py'
             at = hit[0] + 1
             take.append(body[hit[0]])
+        new = []
+        for n in body:
+            text = '\n'.join(lines[n.lineno - 1:n.end_lineno])
+            if not any(n is t for t in take) and not any(text.strip().startswith(start) and has in text for start, has in LEFT_OUT):
+                new.append(f'  line {n.lineno}: {lines[n.lineno - 1].strip()[:110]}')
+        if new:
+            raise RuntimeError('ALARM: the game step has pieces the training does not know. Does it matter for a fight? Yes: into BLOCKS, no: into LEFT_OUT (ml/world.py)\n' + '\n'.join(new))
         self.step_code = compile(ast.Module(take, []), path, 'exec')
 
     def _simulation(self, root):

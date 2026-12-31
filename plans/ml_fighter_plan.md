@@ -43,3 +43,24 @@ must survive that: a change may cost a retrain from the last brain, never a rewr
 ## FOR THE VIDEOS, from the first run on
 - Keep a brain at fixed points (start, then more and more rarely) and the same few fights of each as recorded POSES, not only keys: keys play differently after a physics change, poses always look the same.
 - Say clearly: it learns to fight by itself. Not AI made art.
+
+## NEW EYES: what the beetle sees (user 2027-01-01: "don't forget")
+Now 71 numbers: itself, the other one, both beetles' stats, the edge in 16 directions. It does NOT see:
+- [ ] its own and the other's SHAPE (horn length, body sizes, legs): first, needed for bred beetles and for changed horn sizes
+- [ ] slopes: ground height around it (the edge directions could carry it)
+- [ ] hazards, weapons, ball: each also needs the training world to run that part of the game (`LEFT_OUT` -> `BLOCKS`)
+- [ ] more than one opponent (3-4 beetles)
+- Cost, measured 2027-01-01 (928 decisions): seeing 1.8%, thinking 1.0%, the fight itself 97.3% of the time. So more numbers hardly slow a fight down. What does cost: it needs MORE fights to learn what to do
+  with them, and slopes, hazards and more beetles make the fight itself slower to calculate.
+- Old brains go on: `ml/brain.py` adds the new inputs with zero effect, further training gives them a meaning. New version number in `SEES`. Add several at once, then one training.
+
+## ONE FIGHT STEP (agreed 2027-01-01, first step of the speed work: open_list section 0, item 5)
+Today the training picks 28 of the 142 pieces of the game loop by their text (`BLOCKS` in ml/world.py) and runs them. New pieces were not noticed.
+- [x] ALARM 2027-01-01: a piece in neither `BLOCKS` nor `LEFT_OUT` stops the loading and names its line. Tried with a new loop, switch and call: all caught. It only sees whole pieces of the loop:
+  a change inside a left-out piece, or something outside the loop that moves beetles, is only found by the parity check.
+- [ ] PARITY CHECK again (last run 2026-12-31 00:29, before the ground rule for horns), after s1_stag_scratch, about a minute with the game open. Then after every change of the physics, before training.
+- [ ] THE REAL FIX: the fight physics move out of the main loop into functions of their own file, called by the game and by the training. Hazards, ball, weapons, online stay separate calls around them.
+  1. Record hits and fights (existing check tools) before. 2. Move, change nothing. 3. Same numbers after, bit for bit, in the game and in the training. 4. BLOCKS and LEFT_OUT go away.
+  5. Only then speed up, each step checked the same way; measure fights per minute in the training as well as fps.
+- Stays double even then: WHERE beetles touch and their lowest points, measured by the graphics card in the game and done again on the processor in the training. Compare those two directly, on the same poses.
+- OLD RUNS: load them from inside their own folder (../ml_runs/RUN/game has its own ml/), not with today's ml/world.py: m2_rhino and m3_rhino need the old one.

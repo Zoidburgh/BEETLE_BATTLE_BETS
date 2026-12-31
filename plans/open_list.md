@@ -8,13 +8,15 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 3. **User's tuning pass** (section 5), mostly 1v1 so low fps doesn't blur the feel. Claude gives a short list of the few sliders that matter.
 4. ~~Remove the old hit rules~~ DONE 2026-12-31 (beetles, ball, hazards). The old edge code is still there, see the edge part below.
 5. **Optimize**, old vs new must give the same hits. Start: beetle-on-beetle hits (`bc_response`: 3.1 ms average, 6-15 ms in most of the slowest frames),
+   **FIRST STEP, before any speeding up (user 2027-01-01): ONE FIGHT STEP for the game and the training**, plan in `ml_fighter_plan.md` "ONE FIGHT STEP". Then every speedup counts for both.
    then drawing, then the slow full rebuild. Baseline: perf_20261226_213524_4p (BALL BOWL, 4 rhinos, 3 balls): 45 fps, ~24.5 ms a frame,
    physics 7.5, scene 7.1, present 3.0, beetles 2.5, gui 1.8. 60 fps = save ~8 ms. If fps gets in the way of tuning, do the hit speedup before 3.
 6. **Wider world**, sideways only: 128 -> 192 (idea, not decided). Fixes the ladybug being cut off in BALL BOWL (only the middle 124 is drawn, the bowl uses ~116).
    Work: 128 and its middle 64 are written into several hundred places, each needs checking. Forces a full rebuild, so fix the slow one first.
 7. **One big test arena** with 4 players, check fps.
 8. **6 players / 3v3:** colliding pairs 6 -> 15; colors, spawns, lives, menus, camera, online are built for 4. Local with bots first, online last.
-0. **NOW (user 2027-01-01): THE FIGHT PLAYER**, recorded fights played back in the game + finding the fun ones by surprise: `fight_player_plan.md`. For progress videos, the trailer, later the dreams.
+0. **THE FIGHT PLAYER (priority, but WAIT for the user's go, 2027-01-01)**, recorded fights played back in the game + finding the fun ones by surprise: `fight_player_plan.md`. For progress videos, the trailer, later the dreams.
+0. **NEW EYES for the learned fighter** (own shape first, then slopes, hazards, weapons): `ml_fighter_plan.md` "NEW EYES". Before the next big training.
 9. **TRAIN YOUR BEETLE** (user's vision 2027-01-01: players spend a training budget, beetles auto-battle; plan soon): the vision `game_vision.md`, building it `train_your_beetle_plan.md`. First a test whether specialising works
    (about an hour of laptop time), and the brain storage: old brains take new inputs, each brain file says run + physics version, a list per beetle, best brains copied into the repo.
 
