@@ -11657,7 +11657,7 @@ def scorpion_legs(leg_length):
     on at the tail they caught on every edge, user 2026-12-31)."""
     legs, tips = [], []
     #      on the body: ahead, up | how long | swept back (deg) | knee this much above the first pair's
-    for attach_x, attach_y, long, swept, higher in ((1, 1, 1.05, -28.0, 0), (-1, 1, 1.1, 0.0, 0), (-4, 1, 1.2, 25.0, 1), (-6, 1, 1.45, 50.0, 1)):
+    for attach_x, attach_y, long, swept, higher in ((0, 1, 1.05, -28.0, 0), (-2, 1, 1.1, 0.0, 0), (-5, 1, 1.2, 25.0, 1), (-7, 1, 1.45, 50.0, 1)):
         far = leg_length * long
         out = int(round(2.0 + far * math.cos(math.radians(swept))))            # the foot's end, across
         back = far * math.sin(math.radians(swept))
@@ -11822,11 +11822,13 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         # SCORPION - Dense, curved claws with thick arms (pedipalps)
         # Arms extend forward and upward from front of body
         arm_length = 4  # Shortened from 6 to reduce clipping
+        # HEAD: joins the arms to the front plate (they start one ahead of it, room for the front legs)
+        body_voxels.extend((2, dy, dz) for dy in range(1, 4) for dz in range(-2, 3))
 
         # LEFT ARM + CLAW
         # Dense arm that extends forward, upward, and outward
         for i in range(arm_length):
-            dx = 2 + i
+            dx = 3 + i
             dy_base = 2 + (i // 2)  # Rises from 2 to 3
             dz_base = -(i + 2)  # Extends leftward
 
@@ -11843,7 +11845,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
                         body_voxels.append((dx, dy_base + dy_off, dz_base - dz_off))
 
         # Left claw - dense curved pincers at end of arm (shortened)
-        claw_base_x = 2 + arm_length
+        claw_base_x = 3 + arm_length
         claw_base_z = -(arm_length + 2)
 
         # Upper pincer - curves down and inward naturally (shortened tips)
@@ -11877,7 +11879,7 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         # RIGHT ARM + CLAW (mirror of left)
         # Dense arm that extends forward, upward, and outward
         for i in range(arm_length):
-            dx = 2 + i
+            dx = 3 + i
             dy_base = 2 + (i // 2)
             dz_base = (i + 2)  # Extends rightward
 
@@ -12615,8 +12617,8 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
             if dx >= 10:
                 is_horn_tip = 1
         elif horn_type_id == 3:  # Scorpion
-            if abs(dz) > 2:  # Claws (shortened: max dx ~9)
-                if dx >= 7:  # Outer part of claws get tip color
+            if abs(dz) > 2:  # Claws (max dx 10)
+                if dx >= 8:  # Outer part of claws get tip color
                     is_horn_tip = 1
             elif tail_from <= i < tail_end:  # Tail/stinger (not the face or the back under it)
                 if dx >= -2 + _sc_tail_dx and dy >= 6 + _sc_tail_dy:
@@ -12640,8 +12642,8 @@ def generate_beetle_geometry(horn_shaft_len=12, horn_prong_len=5, front_body_hei
         # Very tip detection: for scorpion dual-layer tip coloring only
         is_very_tip = 0
         if horn_type_id == 3:  # Scorpion
-            if abs(dz) > 2:  # Claws (shortened: max dx ~9)
-                if dx >= 8:  # Very tips of claws
+            if abs(dz) > 2:  # Claws (max dx 10)
+                if dx >= 9:  # Very tips of claws
                     is_very_tip = 1
             elif tail_from <= i < tail_end:  # Stinger
                 if dx >= _sc_tail_dx and dy >= 8 + _sc_tail_dy:  # Venom bulb and stinger tip only
@@ -16145,7 +16147,7 @@ def calculate_horn_tip_position(beetle):
         return _real
     # Scorpion - use front of claws for collision
     if beetle.horn_type == "scorpion":
-        tip_local_x = 9.0   # Front of claw pincers
+        tip_local_x = 10.0  # Front of claw pincers
         tip_local_y = 4.0   # Claw height
         tip_local_z = 0.0   # Center (claws spread sideways but cylinder covers width)
 
@@ -16414,7 +16416,7 @@ def _measure_drawn_shape(ht, shaft, prong, back_h, body_len, body_w, leg_len):
             lines += [((2.0, 1.0, 0.0), (_tx, 1.0, _sd * _tz), _how),
                       ((_tx, 1.0, _sd * _tz), (_tx, _ry, _sd * _tz), _how)]
     elif ht == "scorpion":
-        lines = [((2.0, 3.0, -2.5), (8.5, 4.0, -5.0), 'claw_left'), ((2.0, 3.0, 2.5), (8.5, 4.0, 5.0), 'turn')]
+        lines = [((3.0, 3.0, -2.5), (9.5, 4.0, -5.0), 'claw_left'), ((3.0, 3.0, 2.5), (9.5, 4.0, 5.0), 'turn')]
     elif ht == "giraffe":
         lines = [(None, _end(horn), 'neck')]
     return legs, lines
@@ -16713,8 +16715,8 @@ def _horn_collision_segments_impl(beetle, pitch=None, yaw=None):
         # z +-7 — the old single centered chord ran along z=0, the GAP
         # between the claws, where no voxels exist; outer-claw contacts
         # read far-off-shaft and slipped. One chord per claw through the
-        # arm + claw mass (generation: arm (2, 2..3, -/+2..5), claw block
-        # (6..9, 2..6, -/+3..7)), rotated by horn pitch/yaw around the claw
+        # arm + claw mass (generation: arm (3, 2..3, -/+2..5), claw block
+        # (7..10, 2..6, -/+3..7)), rotated by horn pitch/yaw around the claw
         # pivot (2,2) like the placement kernel — default pitch is +20 deg,
         # so unrotated chords would sit ~2 voxels below the real claws.
         # Tail polyline (segs 2-3) uses tail_rotation_angle, not pitch/yaw,
@@ -16728,7 +16730,7 @@ def _horn_collision_segments_impl(beetle, pitch=None, yaw=None):
         segs = []
         for _side in (-1.0, 1.0):
             _wpts = []
-            for _lx, _ly, _lz in ((2.0, 3.0, 2.5 * _side), (8.5, 4.0, 5.0 * _side)):
+            for _lx, _ly, _lz in ((3.0, 3.0, 2.5 * _side), (9.5, 4.0, 5.0 * _side)):
                 _rx = _lx - 2.0
                 _ry = _ly - 2.0
                 _px2 = _rx * _cps - _ry * _sps
