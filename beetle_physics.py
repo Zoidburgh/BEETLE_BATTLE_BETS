@@ -26636,13 +26636,13 @@ NECK_STOP = 0.2         # seconds: how long it swings on (0.2 = 1 rad/s turns it
 #                         both twice as strong while the player swings it against the hit
 
 
-NECK_ABOVE = 1.5         # the keys stop the weevil's end part this high over the ground (0.5 = touching): one voxel of air under it
+NECK_ABOVE = 1.0         # the keys stop the weevil's end part here: on the ground, as low as its feet. (The ground pushes it out from half a voxel in, 0.5: no trembling)
 NECK_LOOK = math.radians(12.0)
 NECK_EASE = math.radians(4.0)    # pushed out of the ground: this much per step, or a quarter of the way
 
 
 def _pitch_limits(b):
-    """How far the horn goes (up, down) right now. The weevil's end part stops above the ground that is really under it (a long one on a short
+    """How far the horn goes (up, down) right now. The weevil's end part stops on the ground that is really under it (a long one on a short
     neck would go into it): over an edge or a hole and in the air it can go all the way in (user 2026-12-31: it was one fixed angle)."""
     up, down = HORN_PITCH_LIMITS[b.horn_type_id]
     if b.horn_type != "giraffe":
@@ -26694,7 +26694,7 @@ def _neck_off_ground(b):
     up, _down = HORN_PITCH_LIMITS[b.horn_type_id]
     if _neck_height(b, np.array([b.horn_pitch]))[0] >= 0.5:
         return
-    angles = np.minimum(up, b.horn_pitch + np.radians(np.arange(1, max(2, int(math.degrees(up - b.horn_pitch)) + 2))))
+    angles = np.minimum(up, b.horn_pitch + np.radians(np.concatenate((np.arange(1, 13) * 0.25, np.arange(4, max(5, int(math.degrees(up - b.horn_pitch)) + 2))))))
     out = np.nonzero(_neck_height(b, angles) >= 0.5)[0]
     if len(out):
         need = float(angles[out[0]]) - b.horn_pitch
