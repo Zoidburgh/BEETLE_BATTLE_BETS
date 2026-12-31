@@ -2587,7 +2587,9 @@ def _bot_horn(b):
         far = v[v[:, 0] >= v[:, 0].max() - 2.0]
         return float(v[:, 0].max()), float(far[:, 1].mean()), float(far[:, 2].mean())
 
-    (hi, lo), (yh, yl) = _pitch_limits(b), HORN_YAW_LIMITS[b.horn_type_id]
+    (hi, lo), (yh, yl) = HORN_PITCH_LIMITS[b.horn_type_id], HORN_YAW_LIMITS[b.horn_type_id]
+    if b.horn_type == "giraffe":
+        lo = _neck_low(b, hi, lo, level=True)
     tips = [(tip(lo + (hi - lo) * n / 8.0, 0.0), lo + (hi - lo) * n / 8.0) for n in range(9)]
     (reach, _h, _s), low = min(tips, key=lambda q: q[0][1]) if b.horn_type_id != 3 else tips[0]     # (scorpion: one claw goes down as the other comes up)
     swing = tip(low, yh)[2] - tip(low, yl)[2]
@@ -26634,24 +26636,70 @@ NECK_STOP = 0.2         # seconds: how long it swings on (0.2 = 1 rad/s turns it
 #                         both twice as strong while the player swings it against the hit
 
 
+NECK_ABOVE = 1.5         # the keys stop the weevil's end part this high over the ground (0.5 = touching): one voxel of air under it
+NECK_LOOK = math.radians(12.0)
+NECK_EASE = math.radians(4.0)    # pushed out of the ground: this much per step, or a quarter of the way
+
+
 def _pitch_limits(b):
-    """How far the horn goes (up, down). The weevil's end part stops one voxel above the floor: a long one on a short neck would go into it."""
+    """How far the horn goes (up, down) right now. The weevil's end part stops above the ground that is really under it (a long one on a short
+    neck would go into it): over an edge or a hole and in the air it can go all the way in (user 2026-12-31: it was one fixed angle)."""
     up, down = HORN_PITCH_LIMITS[b.horn_type_id]
     if b.horn_type != "giraffe":
         return up, down
-    key = (round(b.horn_shaft_len), round(b.horn_prong_len), up, down)
-    have = _weevil_down.get(key)
-    if have is None:
-        vox, px, py = generate_giraffe_weevil_neck(key[0], key[1])
-        end = np.array([v for v in vox if v[0] > px], dtype=float) - (px, py, 0.0)
-        have = down
-        while have < min(0.0, up) and np.rint(end[:, 0] * math.sin(have) + end[:, 1] * math.cos(have) + py).min() < 1.0:
-            have += math.radians(1.0)
-        _weevil_down[key] = have
-    return up, have
+    key = (physics_frame, b.x, b.y, b.z, b.rotation, b.pitch, b.roll, b.horn_yaw, b.horn_pitch, up, down)
+    have = getattr(b, '_neck_down', None)
+    if have is None or have[0] != key:
+        have = b._neck_down = (key, _neck_low(b, up, down))
+    return up, have[1]
 
 
-_weevil_down = {}
+def _neck_low(b, up, down, level=False):
+    """How far down the weevil's end part gets from where it is now before it meets the ground. It looks NECK_LOOK ahead, more than it turns
+    in a step (all the way cost 0.7 ms). level: all the way, as if it stood on a flat floor."""
+    now = up if level else b.horn_pitch
+    if not level:
+        down = min(now, max(down, now - NECK_LOOK))
+    n = max(0, int(math.ceil(math.degrees(now - down) - 1e-6)))
+    if n == 0:
+        return down
+    angles = np.maximum(down, now - np.radians(np.arange(1, n + 1)))
+    hits = np.nonzero(_neck_height(b, angles, level) < NECK_ABOVE)[0]
+    return down if len(hits) == 0 else now if hits[0] == 0 else float(angles[hits[0] - 1])
+
+
+def _neck_height(b, angles, level=False):
+    """How high the weevil's end part is over the ground at each of these pitches, the rest of it as it is now (99 = no ground there). The
+    board's side counts too, what is below the board does not."""
+    vox = next(v for name, v in _shell_parts(b) if name == 'neck')
+    px, py, _joints, _dip = _part_joints(b, 'neck')
+    body = np.eye(3) if level else _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
+    x, y, z = ((vox - (px, py, 0.0)) @ _turns(('y', 0.0 if level else b.horn_yaw)).T).T
+    c, s = np.cos(angles)[:, None], np.sin(angles)[:, None]
+    fwd, high, side = px + x * c - y * s, py + x * s + y * c, np.broadcast_to(z, (len(angles), len(z)))
+    wx, wy, wz = (body[i, 0] * fwd + body[i, 1] * high + body[i, 2] * side for i in range(3))
+    if level:
+        return wy.min(axis=1) + 1.0          # (its feet stand 1 over the floor)
+    wx, wy, wz = (wx + b.x).ravel(), (wy + b.y).ravel(), (wz + b.z).ravel()
+    over = wy - _ground_heights(wx, wz)
+    free = (over < -EDGE_THICK) | ~_floor_there(wx, wz, spawn_immunity[_slot_of(b)] > 0)
+    if _on_ball_bowl():
+        free |= _under_goal(wx, wy, wz)
+    return np.where(free, 99.0, over).reshape(len(angles), -1).min(axis=1)
+
+
+def _neck_off_ground(b):
+    """The ground pushes the weevil's end part up when the beetle carries it in there (back onto the board with it hanging over the edge, a landing):
+    its neck gives, not the whole beetle."""
+    up, _down = HORN_PITCH_LIMITS[b.horn_type_id]
+    if _neck_height(b, np.array([b.horn_pitch]))[0] >= 0.5:
+        return
+    angles = np.minimum(up, b.horn_pitch + np.radians(np.arange(1, max(2, int(math.degrees(up - b.horn_pitch)) + 2))))
+    out = np.nonzero(_neck_height(b, angles) >= 0.5)[0]
+    if len(out):
+        need = float(angles[out[0]]) - b.horn_pitch
+        b.horn_pitch += min(need, max(NECK_EASE, 0.25 * need))
+        b.horn_pitch_velocity = max(0.0, b.horn_pitch_velocity)
 
 
 def _neck_limits(b):
@@ -26734,6 +26782,8 @@ def _turn_necks(hit, necks, tips=(0.0, 0.0)):
 
 def _neck_moves(b, dt):
     """After the keys moved the horn this step: the turn a hit gave the neck goes on until the muscles have stopped it."""
+    if b.horn_type == "giraffe":
+        _neck_off_ground(b)
     vy, vp = getattr(b, 'neck_rate', (0.0, 0.0))
     if vy == 0.0 and vp == 0.0:
         return
@@ -31503,7 +31553,7 @@ try:
 
                 # Calculate new pitch if pitch keys pressed
                 # OPTIMIZATION: Use lookup table instead of string comparisons
-                max_pitch_limit, min_pitch_limit = _pitch_limits(beetle)
+                max_pitch_limit, min_pitch_limit = _pitch_limits(beetle) if _pitching < 0.0 else HORN_PITCH_LIMITS[beetle.horn_type_id]
 
                 # Per-type pitch speed multiplier (BEETLE TUNING panel; scorpion
                 # slower, stag snappier, giraffe neck runs at yaw speed)
