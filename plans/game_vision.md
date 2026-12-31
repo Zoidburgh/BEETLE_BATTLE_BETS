@@ -50,6 +50,14 @@ Everybody trains with the same number of sleep fights, then the tournament plays
 - Cheating: a brain trained at home can have had more fights than allowed. Among friends no matter; for strangers the training has to run on our server (costs money per player) or be replayed there as a check.
 - Few players at first: fill up with our own trained beetles. Start: a tournament for one lobby of friends, 4-8 beetles, whenever they want. The daily one for everybody later (size 3: servers).
 
+## THREE LAYERS OF CHOICE: BODY, SETUP, BRAIN (user 2027-01-01: "a stag with higher spin but less walk speed for the tournament", or slightly other shapes; layers = Claude's proposal, not decided)
+- BODY = breeding, slow, for good: horn, size, legs. The body decides the rough stats (weigh-in of `breeding_plan.md`: shape only, never raw stats. User's decision of 2026-12-17, still stands unless the user changes it).
+- SETUP = before a tournament, free to change: a few points to MOVE, never to add. More turning costs walking speed. Small range (first idea +-10-15%), the same for everybody.
+- BRAIN = teaching. It has to fit body and setup, that is the depth: change the setup and it fights a bit wrong until it has slept again.
+- Already there: the training varies weight, acceleration, speed, charge and turning by +-15% in every fight and the brain sees these numbers, so one brain should cope with such setups (not tested setup by setup).
+- Missing: it does not see SHAPE (NEW EYES in `ml_fighter_plan.md`).
+- Balance check for free: let setups fight each other by the hundred over night. One that beats all others = the exchange rate is wrong.
+
 ## HOW FAR TO GO: THREE SIZES (Claude)
 1. PARTY GAME: friends + learned bots, cheap. Nearly there. Risk: fun for an evening, forgotten.
 2. RAISE A FIGHTER: 1 + training, praise, auto-battle, betting with friends. The hook. **Recommended aim.**
