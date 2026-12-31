@@ -1,0 +1,59 @@
+# WHAT THIS GAME COULD BE (2027-01-01, a map of options, nothing decided)
+How it would be built, the hard parts and the first tests: `train_your_beetle_plan.md`. Bodies: `breeding_plan.md`. How the brains work today: `ml_fighter_plan.md`.
+(user) = the user's idea, (Claude) = proposal.
+
+## IN ONE LINE (Claude)
+Breed a beetle. Teach it to fight. Bet on it against your friends.
+The feeling: YOU RAISED IT, AND NOW YOU CAN ONLY WATCH. It wins with what you taught it, or slides off the edge because you never practised that.
+
+## ONE EVENING (Claude)
+Friends meet in a lobby. Everybody brings a beetle. Look at the others, place bets, watch fights of a few seconds each. Somebody's champion gets launched by a tiny stag. Everybody goes home
+knowing why they lost, praises and scolds a bit, lets it sleep, and is back for the rematch.
+
+## THE PARTS
+| Part | What it is | State |
+|---|---|---|
+| Fight yourself, friends online (user) | the game as it is | works; the new physics never tested online with a real person |
+| Fight a learned bot (user) | levels 1-7, stag and rhino, round board | works |
+| Train (user) | spend a budget: sparring partners, situations, temper | trainer works, no game screen |
+| Praise / scold live (user) | GOOD / BAD while it spars, then it sleeps and practises | idea, untested |
+| Breed (user) | shape only, never raw stats; child may inherit the parent's brain | plan exists |
+| Auto-battle (user) | trained beetles fight each other | works for two on one PC |
+| Bet (user) | in-game money only | idea |
+
+## WHAT OTHER GAMES SHOW (searched 2027-01-01; sales from press and trackers, roughly)
+- Cheap physics chaos with friends sells: R.E.P.O. ($10) ~18.5 M, PEAK ($8) ~15.4 M. Short, clumsy, good in clips. Many copies of it fail.
+- Breeding: Mewgenics, 1 M in a week (famous developer). Training then racing: Umamusume, over 87 000 at once on Steam. Fake-money bets on computer fights: Salty Bet, running since 2013.
+- Bugs: Kabuto Park ($5), 20 000 in the first week, hoped for 1 000. Beetle Sumo, a beetle party game: a handful of reviews. So beetles + party alone is not enough.
+- "Train an AI" as the pitch stays small (AI Arena, Gladiabots): hard to get into. Say raise and teach, not AI.
+- Ratings: Balatro first got PEGI 18 for its gambling theme, 12 after an appeal.
+
+## NOT TALKED ABOUT YET (all Claude, unsorted, to react to)
+- TEACH BY SHOWING: you play your beetle yourself and it copies you, then practises on its own. Joins the two halves of the game: good players and good trainers both matter.
+- FIGHT NEXT TO IT: 2v2, you and your own beetle.
+- WHILE YOU WERE AWAY: it fights other people's beetles overnight, in the morning you get a short report and the best clip.
+- STREAMER BEETLE: the chat praises, scolds, names and bets on it. Probably the cheapest way to be seen.
+- THE STABLE: three beetles, you pick who fights whom after seeing the other side's three. Makes specialists worth having.
+- LEGENDS: beetles we train for days, one new boss a month. "Has anybody beaten it yet?"
+- LEND AND SPAR: use a friend's beetle as a practice partner, share it with a code.
+- A LIFE: it grows old, retires into a hall of fame, its line goes on in its children. Makes breeding matter and losing it hurt.
+- SEASONS: each one bends a rule (ice, heavy hits, tiny board), so an old champion has to learn again.
+- BEETLE BALL TEAMS: trained beetles play the ball mode.
+- CLIPS BY ITSELF: the game saves the wildest throw of the evening.
+
+## HOW FAR TO GO: THREE SIZES (Claude)
+1. PARTY GAME: friends + learned bots, cheap. Nearly there. Risk: fun for an evening, forgotten.
+2. RAISE A FIGHTER: 1 + training, praise, auto-battle, betting with friends. The hook. **Recommended aim.**
+3. THE WHOLE WORLD: 2 + breeding, lines, seasons, ladder, servers. Only after people love 2.
+The Steam page says Q1 2027. That fits size 1, not size 2: a free test with friends first and moving the date is the user's decision.
+
+## WHAT DECIDES IT, cheapest first
+1. Does training make DIFFERENT fighters, not only better ones? (about an hour of laptop time)
+2. Does a beetle visibly change after ~50 clicks of praise and scolding? (same)
+3. Do friends say "again" after losing with a beetle they trained? (the smallest version: one type, a few sizes, one training choice, one fight)
+If 1 or 2 fails, the idea needs another shape. If 3 fails, stay at size 1.
+
+## QUESTIONS FOR THE USER
+- Main game or a mode? Play your own beetle too, or only raise it? Budget earned or the same for all?
+- How long should one "sleep" take: seconds, minutes, over night?
+- Cute, funny or serious? It decides names, sounds, look and the trailer.

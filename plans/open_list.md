@@ -14,7 +14,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
    Work: 128 and its middle 64 are written into several hundred places, each needs checking. Forces a full rebuild, so fix the slow one first.
 7. **One big test arena** with 4 players, check fps.
 8. **6 players / 3v3:** colliding pairs 6 -> 15; colors, spawns, lives, menus, camera, online are built for 4. Local with bots first, online last.
-9. **TRAIN YOUR BEETLE** (user's vision 2027-01-01: players spend a training budget, beetles auto-battle; plan soon): `train_your_beetle_plan.md`. First a test whether specialising works
+9. **TRAIN YOUR BEETLE** (user's vision 2027-01-01: players spend a training budget, beetles auto-battle; plan soon): the vision `game_vision.md`, building it `train_your_beetle_plan.md`. First a test whether specialising works
    (about an hour of laptop time), and the brain storage: old brains take new inputs, each brain file says run + physics version, a list per beetle, best brains copied into the repo.
 
 ## 1. User is testing now
