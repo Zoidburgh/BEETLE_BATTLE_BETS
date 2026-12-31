@@ -34,6 +34,14 @@ Watch it spar, press GOOD or BAD on the spot (known as learning from human feedb
 - Winning always stays the biggest reward, or it learns to please and never wins. How much it listens = part of its character.
 - Test without a player: a fake one that praises only hits from the side, ~50 clicks. Pass: clearly more side hits after a short practice, and it still wins.
 
+## THREE WAYS TO TEACH, one loop (2027-01-01, user likes 1 and 2; proposal, untested)
+1. SHOW: you play it, it copies you. 2. PRAISE: GOOD / BAD while it spars. 3. SPEND: the budget, who and what it practises against. After each: sleep = practice in fast forward.
+- Showing (imitation learning): every step of a fight you play gives what the brain would have seen and what you pressed. 10 decisions a second: 10 minutes = 6 000 examples. Far too few from zero,
+  maybe enough to bend a brain that can already fight.
+- Copying alone breaks down in situations you never showed. So afterwards it practises for winning WITH a penalty for moving away from your style. That penalty is a knob for the player: "like me" <-> "win at any price".
+- It sees 0.2 s late and you do too in your own way: line the examples up with what you had seen, or it learns to react before the reason.
+- Test: our hand-written bot has a clear style, copy IT from 10 minutes of fights, then practise. Pass: another brain can tell whose child it is, and it wins more than the plain copy. Then the same with the user playing.
+
 ## HARD PARTS
 1. TIME: 5 minutes on this laptop = about 190 000 decisions. Is that enough to feel a change? Unknown. Runs while the player is in menus, or slower beside the game.
 2. SHIPPING THE TRAINER: PyTorch is big. The learning itself is small, plain numpy may do. The training world reads the game's source file: a release build has to carry that in some form.

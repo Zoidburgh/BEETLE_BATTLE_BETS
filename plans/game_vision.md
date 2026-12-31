@@ -28,11 +28,11 @@ knowing why they lost, praises and scolds a bit, lets it sleep, and is back for 
 - "Train an AI" as the pitch stays small (AI Arena, Gladiabots): hard to get into. Say raise and teach, not AI.
 - Ratings: Balatro first got PEGI 18 for its gambling theme, 12 after an appeal.
 
-## NOT TALKED ABOUT YET (all Claude, unsorted, to react to)
-- TEACH BY SHOWING: you play your beetle yourself and it copies you, then practises on its own. Joins the two halves of the game: good players and good trainers both matter.
+## NOT TALKED ABOUT YET (all Claude; the first reactions of the user are marked)
+- **TEACH BY SHOWING (user likes it, 2027-01-01: "program" your fighter by playing):** you play your beetle yourself and it copies you, then practises on its own. Joins the two halves of the game: good players and good trainers both matter.
 - FIGHT NEXT TO IT: 2v2, you and your own beetle.
 - WHILE YOU WERE AWAY: it fights other people's beetles overnight, in the morning you get a short report and the best clip.
-- STREAMER BEETLE: the chat praises, scolds, names and bets on it. Probably the cheapest way to be seen.
+- **STREAMER BEETLE (user likes it):** the chat praises, scolds, names and bets on it. Probably the cheapest way to be seen.
 - THE STABLE: three beetles, you pick who fights whom after seeing the other side's three. Makes specialists worth having.
 - LEGENDS: beetles we train for days, one new boss a month. "Has anybody beaten it yet?"
 - LEND AND SPAR: use a friend's beetle as a practice partner, share it with a code.
