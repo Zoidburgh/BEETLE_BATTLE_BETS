@@ -6,6 +6,7 @@ SEE_VERSION = 1        # the list in Fight.see(): it only grows at the END, then
 STEPS = 6              # physics steps per decision: 10 decisions a second
 LATE = 2               # decisions the OTHER one is seen late (0.2 s, like a person)
 LONGEST = 200          # decisions per fight (20 s), then it is a draw
+AFTER = 15             # decisions a winner goes on after the other one fell: it has to stay on the board itself
 HEADS = 4              # drive, turn, horn up / down, horn left / right: each 0 nothing, 1, 2
 KEYS = np.array([[0, 1, 2], [0, 4, 8], [0, 16, 32], [0, 64, 128]])
 RAY = np.arange(1.0, 49.0, 1.5)
@@ -47,6 +48,7 @@ def floor_ways(floor, x, z, ways):
 def see(b, late, stats, floor, last, n):
     """Everything b knows. late: look() of the other one LATE decisions ago, stats: BEETLE_TYPE_STATS rows (own, other), floor: height map, last: its last keys, n: decisions so far."""
     x, y, z, rot, vx, vy, vz, pit, rol, hp, hy = late
+    y, vy = max(-14.0, min(16.0, y)), max(-60.0, min(60.0, vy))      # (falling to its death: no endless numbers)
     c, s = math.cos(b.rotation), math.sin(b.rotation)
 
     def mine(px, pz):                        # world -> as seen from me: ahead, to the right

@@ -1,4 +1,5 @@
 """TRAINING. From the repo: ../ml_env/Scripts/python.exe -m ml.train NAME [--from other/brain.npz] [--hours 1] [--workers 7] [--mix self:0.45,old:0.2,bot:0.3,still:0.05] [--exam bot]
+    [--kinds stag-rhino:0.5,rhino-rhino:0.5] (who fights whom, the learner first) [--every 5] (minutes between exams)
 First start copies the game's physics into ../ml_runs/NAME/game and trains on THAT copy (tuning goes on undisturbed); a second start goes on where it stopped. Stops: file ../ml_runs/NAME/STOP.
 Waits while the game is open. Writes: progress.csv, brains/ (one per stage), fights/ (the same few fights of each stage as poses, for videos), last.pt."""
 import argparse, csv, json, math, multiprocessing as mp, os, shutil, subprocess, sys, threading, time, traceback
@@ -18,7 +19,7 @@ def worker(pipe, number):
     except Exception:
         pass
     f, nothing = Fight(), np.zeros(HEADS, int)
-    rng, going, foe, old = None, False, 'still', {}
+    rng, going, foe, old, kinds = None, False, 'still', {}, None
 
     def other(foe, brain, r):
         """What slot 1 does this decision."""
@@ -36,13 +37,16 @@ def worker(pipe, number):
             res = []
             for seed in job['seeds']:
                 r = np.random.default_rng(seed)
-                f.start(r)
+                kinds = job['kinds'][seed % len(job['kinds'])]
+                f.start(r, kinds)
                 if job.get('record'):
                     f.poses = [[f._pose(b) for b in f.b]]
                 end = None
                 while end is None:
-                    end = f.play((brain.act(f.see(0), r)[0], other(job['foe'], brain, r)))
-                res.append((seed, end, f.n, None if f.poses is None else np.array(f.poses, np.float32)))
+                    end = f.play((brain.act(f.see(0), r)[0], nothing if f.fell == 1 else other(job['foe'], brain, r)))
+                    if f.fell == 0 and end is None:
+                        end = 1
+                res.append((seed, end, f.n, kinds, None if f.poses is None else np.array(f.poses, np.float32)))
             going = False
             pipe.send(res)
             continue
@@ -51,7 +55,8 @@ def worker(pipe, number):
         while len(rows[0]) + len(rows[1]) < job['n']:
             try:
                 if not going:
-                    f.start(rng)
+                    kinds = list(job['kinds'])[rng.choice(len(job['kinds']), p=list(job['kinds'].values()))]
+                    f.start(rng, kinds)
                     going, name = True, rng.choice(list(job['mix']), p=list(job['mix'].values()))
                     foe = str(name)
                     if foe == 'old':             # one of its own earlier stages
@@ -60,10 +65,12 @@ def worker(pipe, number):
                             with np.load(path) as q:
                                 old[path] = Brain([q[f'p{i}'] for i in range(6)])
                         foe = old[path]
-                me = (0, 1) if foe == 'self' else (0,)
-                x, before = [f.see(i) for i in me], [f.help(i) for i in me]
-                did = [brain.act(q, rng) for q in x]
-                end = f.play((did[0][0], did[1][0] if len(me) == 2 else other(foe, brain, rng)))
+                me = [i for i in ((0, 1) if foe == 'self' else (0,)) if i != f.fell]
+                x, before = {i: f.see(i) for i in me}, {i: f.help(i) for i in me}
+                did = {i: brain.act(x[i], rng) for i in me}
+                end = f.play([did[i][0] if i in did else nothing if i == f.fell else other(foe, brain, rng) for i in (0, 1)])
+                if end is None and foe != 'self' and f.fell == 0:
+                    end = 1                      # (it lost: whether the other one stays on is nobody's lesson)
             except Exception:                    # a hole in the physics: write it down, next fight
                 broken.append(traceback.format_exc())
                 going = False
@@ -72,10 +79,11 @@ def worker(pipe, number):
                         q[-1][4] = 1.0
                 continue
             for i in me:
-                r = job['help'] * ((GAMMA * f.help(i) if end is None else 0.0) - before[i])
-                if end is not None:
-                    r += DRAW if end < 0 else (1.0 if end == i else -1.0)
-                rows[i].append([x[i], did[i][0], did[i][1], r, float(end is not None)])
+                done = end is not None or i == f.fell
+                r = job['help'] * ((GAMMA * f.help(i) if not done else 0.0) - before[i])
+                if done:                         # (won, but over the edge behind the other one: worth no more than a draw)
+                    r += -1.0 if i == f.fell else 1.0 if end == i else DRAW
+                rows[i].append([x[i], did[i][0], did[i][1], r, float(done)])
             if end is not None:
                 ends.append((str(name), end, f.n))
                 going = False
@@ -107,6 +115,11 @@ def go(a):
     for d in ('brains', 'fights'):
         os.makedirs(os.path.join(run, d), exist_ok=True)
     torch.set_num_threads(6)
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)      # the laptop does not fall asleep while this runs
+    except Exception:
+        pass
     probe = fight.Fight()
     probe.start(np.random.default_rng(0))
     size = len(probe.see(0))
@@ -119,6 +132,8 @@ def go(a):
         pol[-1].bias *= 0.0
     opt = torch.optim.Adam([*pol.parameters(), *val.parameters()], LR)
     mix = {k: float(v) for k, v in (q.split(':') for q in a.mix.split(','))}
+    kinds = {tuple(k.split('-')): float(v) for k, v in (q.split(':') for q in a.kinds.split(','))}
+    pairs = list(kinds)
     s = dict(update=0, seen=0, seconds=0.0, next=0.0, stage=0)
     last = os.path.join(run, 'last.pt')
     if os.path.exists(last):
@@ -148,15 +163,17 @@ def go(a):
 
     def exam():
         w = weights(pol)
-        res = [q for r in everybody([dict(what='exam', foe=a.exam, brain=w, seeds=range(900_000 + i, 900_200, a.workers)) for i in range(a.workers)]) for q in r]
-        film = [q for r in everybody([dict(what='exam', foe=a.exam, brain=w, seeds=range(800_000 + i, 800_006, a.workers), record=True) for i in range(min(6, a.workers))]) for q in r]
+        res = [q for r in everybody([dict(what='exam', foe=a.exam, brain=w, kinds=pairs, seeds=range(900_000 + i, 900_240, a.workers)) for i in range(a.workers)]) for q in r]
+        film = [q for r in everybody([dict(what='exam', foe=a.exam, brain=w, kinds=pairs, seeds=range(800_000 + i, 800_006, a.workers), record=True) for i in range(min(6, a.workers))]) for q in r]
         name = '%03d_%05.1fmin' % (s['stage'], s['seconds'] / 60)
         np.savez(os.path.join(run, 'brains', name + '.npz'), see=fight.SEE_VERSION, **{f'p{i}': q for i, q in enumerate(w)}, **{f'v{i}': q for i, q in enumerate(weights(val))})
-        np.savez_compressed(os.path.join(run, 'fights', name + '.npz'), arena='circle', kinds=['rhino', 'rhino'], what='x y z rotation pitch roll horn_pitch horn_yaw vx vy vz, 60 a second',
-                            seconds=s['seconds'], ends=[q[1] for q in film], **{f'fight{q[0] - 800_000}': q[3] for q in film})
+        np.savez_compressed(os.path.join(run, 'fights', name + '.npz'), arena='circle', kinds=[q[3] for q in film], what='x y z rotation pitch roll horn_pitch horn_yaw vx vy vz, 60 a second',
+                            seconds=s['seconds'], ends=[q[1] for q in film], **{f'fight{q[0] - 800_000}': q[4] for q in film})
         s['stage'] += 1
+        by = '  '.join('%s: won %.0f%% lost %.0f%% both %.0f%% draw %.0f%%' % ('-'.join(k), *(100 * sum(q[1] == e for q in res if q[3] == k) / max(1, sum(q[3] == k for q in res)) for e in (0, 1, -2, -1))) for k in pairs)
+        print(by, flush=True)
         win, lose = (sum(q[1] == k for q in res) / len(res) for k in (0, 1))
-        return win, lose, sum(q[2] for q in res if q[1] == 0) / max(1, sum(q[1] == 0 for q in res)) / 10
+        return win, lose, sum(q[2] for q in res if q[1] == 0) / max(1, sum(q[1] == 0 for q in res)) / 10, by
 
     def save():
         torch.save(dict(pol=pol.state_dict(), val=val.state_dict(), opt=opt.state_dict(), s=s), last + '.new')
@@ -164,25 +181,26 @@ def go(a):
     table = os.path.join(run, 'progress.csv')
     if not os.path.exists(table):
         with open(table, 'w', newline='') as f:
-            csv.writer(f).writerow('minutes decisions fights won lost seconds_per_fight exam_won exam_lost exam_seconds_to_win'.split())
+            csv.writer(f).writerow('minutes decisions fights won lost seconds_per_fight exam_won exam_lost exam_seconds_to_win exam_by_kind'.split())
     end_at, saved = s['seconds'] + a.hours * 3600, time.time()
     while True:
         while state['open'] and not os.path.exists(os.path.join(run, 'STOP')):
             time.sleep(3)
         t = time.time()
-        test = ['', '', '']
+        test = ['', '', '', '']
         over = s['seconds'] >= end_at or os.path.exists(os.path.join(run, 'STOP'))
         if s['seconds'] >= s['next'] or over:
-            test = ['%.3f' % q for q in exam()]
-            s['next'] = max(60.0, s['seconds'] * 1.6) if s['seconds'] < 1800 else s['seconds'] + 1200     # stages: close together at first
-            print('EXAM after %.1f min: won %s, lost %s, %s s to win' % (s['seconds'] / 60, *test), flush=True)
+            *test, by = exam()
+            test = ['%.3f' % q for q in test] + [by]
+            s['next'] = s['seconds'] + a.every * 60 if a.every else max(60.0, s['seconds'] * 1.6) if s['seconds'] < 1800 else s['seconds'] + 1200     # stages: close together at first
+            print('EXAM after %.1f min: won %s, lost %s, %s s to win' % (s['seconds'] / 60, *test[:3]), flush=True)
             save()
         if over:
             break
         t = time.time()                          # (the exam is not training time)
-        help_ = max(0.0, 1.0 - s['seen'] / HELP_UNTIL)
+        help_ = 0.0 if a.start_from else max(0.0, 1.0 - s['seen'] / HELP_UNTIL)      # (a brain that can fight needs none)
         older = sorted(os.path.join(run, 'brains', q) for q in os.listdir(os.path.join(run, 'brains')))
-        got = everybody([dict(what='play', brain=weights(pol), n=a.each, help=help_, seed=s['update'] + 1, mix=mix, old=older)] * a.workers)
+        got = everybody([dict(what='play', brain=weights(pol), n=a.each, help=help_, seed=s['update'] + 1, mix=mix, kinds=kinds, old=older)] * a.workers)
         X, A, L, R, D, V, ADV = [], [], [], [], [], [], []
         for x, act, logp, r, d, x_end in (q for g in got for q in g[0]):
             with torch.no_grad():
@@ -227,6 +245,7 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser()
     p.add_argument('name'); p.add_argument('--from', dest='start_from'); p.add_argument('--hours', type=float, default=1.0)
     p.add_argument('--workers', type=int, default=7); p.add_argument('--each', type=int, default=1024); p.add_argument('--mix', default='self:0.45,old:0.2,bot:0.3,still:0.05'); p.add_argument('--exam', default='bot')
+    p.add_argument('--kinds', default='rhino-rhino:1'); p.add_argument('--every', type=float, default=0.0)
     p.add_argument('--go', action='store_true')
     a = p.parse_args()
     if a.go:
@@ -247,4 +266,4 @@ if __name__ == '__main__':
             os.remove(os.path.join(run, 'STOP'))
         env = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1', PYTHONDONTWRITEBYTECODE='1')
         more = ['--from', os.path.abspath(a.start_from)] if a.start_from else []
-        sys.exit(subprocess.run([sys.executable, '-m', 'ml.train', a.name, '--go', '--hours', str(a.hours), '--workers', str(a.workers), '--each', str(a.each), '--mix', a.mix, '--exam', a.exam, *more], cwd=game, env=env).returncode)
+        sys.exit(subprocess.run([sys.executable, '-m', 'ml.train', a.name, '--go', '--hours', str(a.hours), '--workers', str(a.workers), '--each', str(a.each), '--mix', a.mix, '--exam', a.exam, '--kinds', a.kinds, '--every', str(a.every), *more], cwd=game, env=env).returncode)

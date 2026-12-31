@@ -23,7 +23,7 @@ class Fight:
             now.update(was)
         for k in VARY_RULES:
             w.P[k] = self.rules[k] * rng.uniform(1 - v, 1 + v)
-        for kind in set(kinds):
+        for kind in dict.fromkeys(kinds):        # (not a set: its order differs from process to process)
             i = w.names.index(kind)
             for k in VARY_STATS:
                 w.stats[i][k] = self.stats[i][k] * rng.uniform(1 - v, 1 + v)
@@ -32,6 +32,7 @@ class Fight:
             if math.dist(*at) > 22.0:
                 break
         w.start([w.beetle(i, kinds[i], *at[i], rng.uniform(-math.pi, math.pi)) for i in (0, 1)])
+        self.fell = self.until = None            # who fell first; the other one goes on until then
         self.n, self.last = 0, [np.zeros(HEADS, int), np.zeros(HEADS, int)]
         self.past = [[look(b)] * (LATE + 1) for b in self.b]
         self.poses = None
@@ -49,18 +50,21 @@ class Fight:
     def help(self, me):
         """Small help at the start of the training: near the other one, and the other one near the edge."""
         b, o = self.b[me], self.b[1 - me]
-        return 0.3 * math.hypot(o.x, o.z) / self.edge + 0.2 * (1.0 - math.dist((b.x, b.z), (o.x, o.z)) / 60.0)
+        return 0.3 * min(1.2, math.hypot(o.x, o.z) / self.edge) + 0.2 * (1.0 - min(1.0, math.dist((b.x, b.z), (o.x, o.z)) / 60.0))
 
     def play(self, acts):
-        """One decision of both ('bot' = today's bot decides, every step, like in the game). Returns None (goes on), 0 / 1 (who won) or -1 (draw)."""
+        """One decision of both ('bot' = today's bot decides, every step, like in the game). 
+        Returns None (goes on), 0 / 1 (who won: it stayed on the board for AFTER decisions more), -1 (nobody fell in time) or -2 (both fell)."""
         keys = [None if isinstance(a, str) else int(KEYS[np.arange(HEADS), a].sum()) for a in acts]
         for _ in range(STEPS):
-            self.w.step([self.w.g['get_bot_inputs'](i) if k is None else k for i, k in enumerate(keys)])
+            self.w.step([0 if i == self.fell else self.w.g['get_bot_inputs'](i) if k is None else k for i, k in enumerate(keys)])
             if self.poses is not None:
                 self.poses.append([self._pose(b) for b in self.b])
             down = [b.is_falling for b in self.b]
-            if any(down):
-                return -1 if all(down) else down.index(False)
+            if all(down):
+                return -2
+            if any(down) and self.fell is None:
+                self.fell, self.until = down.index(True), self.n + 1 + AFTER
         self.last = [np.zeros(HEADS, int) if isinstance(a, str) else np.asarray(a) for a in acts]
         for past, b in zip(self.past, self.b):
             past.pop(0)
@@ -68,6 +72,8 @@ class Fight:
         self.n += 1
         if not all(math.isfinite(b.x + b.y + b.z + b.vx) for b in self.b):
             raise FloatingPointError('a beetle is nowhere')
+        if self.fell is not None:
+            return 1 - self.fell if self.n >= self.until else None
         return -1 if self.n >= LONGEST else None
 
     def _pose(self, b):
