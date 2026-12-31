@@ -1,0 +1,42 @@
+# TRAIN YOUR BEETLE (user's vision, 2027-01-01; an idea, nothing built, nothing decided beyond the first section)
+
+## THE VISION (user)
+Players train beetles. They choose how to spend their TRAINING BUDGET, then their beetles auto-battle other people's beetles. Depth: if big beetles are the meta, you train against
+big ones, and so on.
+
+## WHY IT FITS (proposal)
+- `breeding_plan.md` already decided: genes change SHAPE only, never raw stats. So breeding = the BODY, training = the MIND. Two halves of one beetle, neither is a grind for numbers.
+- One brain shares its room and forgets what it does not practise. Annoying for our own bot, but here it IS the depth: training against big ones costs something elsewhere.
+- A brain is 110 KB: easy to save, send to a friend, put on a ladder. Fights need no players online at the same time.
+- The trainer already has the knobs: who it fights (--kinds, --mix), where it starts, what counts as a win.
+
+## MEASURED (this laptop, 7 processes, 2026-12-31)
+- 1 hour = 2.3 million decisions, roughly 22 000 fights. Most of the gain of that hour came in the first 8 minutes (from a brain that already knew a lot).
+- Nobody has measured yet whether a short training makes a beetle DIFFERENT, only that it makes it better.
+
+## WHAT THE BUDGET BUYS (proposal)
+- Budget = number of FIGHTS, never minutes: a fast PC must not make a better beetle.
+- Sparring partners: type, size, weight, own older self, a friend's beetle. Situations: at the edge, from the side, from behind, when tilted. Arena. Temper: bold / careful (what a win and a fall are worth).
+- Everybody starts from the same basic brain that can already fight. From zero would be hours of a beetle falling off.
+
+## HARD PARTS
+1. TIME: 5 minutes on this laptop = about 190 000 decisions. Is that enough to feel a change? Unknown. Runs while the player is in menus, or slower beside the game.
+2. SHIPPING THE TRAINER: PyTorch is big. The learning itself is small, plain numpy may do. The training world reads the game's source file: a release build has to carry that in some form.
+3. CHEATING: a brain trained at home for a week looks like any other. Friends: does not matter. Ladder: train on a server (costs money) or accept it / separate leagues.
+4. SAME FIGHT, SAME RESULT: two PCs may get different fights. One side has to be the referee (host, or a server).
+5. BALANCE PATCHES change what brains are worth: say so, give free retraining after one.
+6. WATCHING MUST BE FUN: show what it learned (before / after fight, "holds the edge 40% better"), not only a win rate.
+7. Needs all beetles, sizes and later weapons in the training world, and the brain storage of ml_fighter_plan.md (old brains take new inputs, labels, own list per beetle).
+
+## FIRST TEST: DOES SPECIALISING WORK AT ALL? (about an hour of laptop time, no game code)
+Same start brain, same budget (10 min each): A trains only against heavy beetles, B only against light ones, C a mix of both. Then all three against heavy and against light, 280 fights each.
+Pass: A clearly better than B against heavy (more than about 8 points) and B better than A against light. If not: more budget, a stronger difference, or this idea needs another kind of depth.
+
+## THEN, small steps
+1. The test above. 2. Brain storage + all horned beetles, different sizes. 3. A plain training screen offline: pick partners, spend the budget, before / after fight. 4. Friends swap beetles, auto-battle on the host.
+5. Breeding body + trained mind together. 6. Ladder, only if people like 3 and 4.
+
+## TO DECIDE WITH THE USER
+- Is this THE game, or a mode beside the fights people play themselves?
+- Can you also play your own beetle, or only train and watch?
+- Training budget: earned by fighting, or the same for everybody per season / tournament?
