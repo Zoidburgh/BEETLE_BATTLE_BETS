@@ -9587,18 +9587,6 @@ TERRAIN_GRAD_D = 2.0          # gradient sample half-distance (voxels)
 HORN_TERRAIN_MAX_TILT = 0.5   # rad (~28 deg): most a horn may rear the beetle; past it the slope is a WALL
 HORN_NOSE_FALL = 7.0          # how fast a nose nothing holds up any more drops again (rad / s^2: gravity, turning about the far feet)
 HORN_GRIP = 0.6               # friction of a horn resting on the ground, per push out of it: how well it holds against rocking sideways on it
-HORN_HALF_WIDE = 1.0          # the drawn horn is so much wider than its line, to each side and at the tip
-# How far each type's drawn horn UNDERSIDE hangs below its stand-in line (the lines run
-# through the horn's middle). Measured offline from real geometry at 12 horn poses per type
-# (median of the per-pose worst; 2026-12-22). The check used a fixed 1 voxel -> every horn
-# could sink 1.5-3 voxels into slopes. Giraffe: not measurable offline -> 2.5
-HORN_UNDERSIDE_HANG = {0: 2.9, 1: 2.1, 2: 3.5, 3: 3.1, 4: 2.5, 5: 2.5, 7: 2.5}   # by horn_type_id, at prong 3
-# + this much per prong voxel above 3 (measured over shaft 8-15 x prong 3-6: shaft length never
-# mattered; prong length does for the rhino + stag, whose prongs are the hanging parts)
-HORN_UNDERSIDE_HANG_PER_PRONG = {0: 0.2, 1: 0.33}
-# Same, below the lines measured from the drawn horn (REAL_SHAPES 2): no growth with prong
-# length left, the lines themselves follow it (plans/combat_audit_tools/horn_hang.py)
-HORN_UNDERSIDE_HANG_REAL = {0: 2.1, 1: 2.0, 2: 3.3, 3: 2.9, 4: 3.0, 5: 2.5, 7: 1.9}
 
 
 FEET_LINE_SPREAD = 1.0        # voxels (rms): feet closer than this to ONE LINE can't show a slope across it
@@ -9945,36 +9933,6 @@ def _nose_room(p, r, dp, dr):
     return min(1.0, max(0.0, (math.sqrt(max(0.0, h * h - a * c)) - h) / a)) if c < 0.0 else 0.0
 
 
-HEAD_REACH = 6                # voxels ahead of the middle: from here on the horn's own line meets the ground
-_head_cache = {}
-
-
-def _head_points(b):
-    """The underside of the head and the horn's root in the beetle's own space. The floor check leaves everything from 3 voxels ahead
-    to the horn check, the horn's line only starts further out: nobody held the head up, on a hump it was up to 5 in the ground."""
-    k = _drawn_shape_key(b)
-    pts = _head_cache.get(k)
-    if pts is None:
-        low = {}
-        if k[0] != "spider":                                     # (its floor check has no horn part)
-            for name, vox in _drawn_parts(b):
-                if name == 'tail':
-                    continue
-                for x, y, z in vox.tolist():
-                    if (2 <= x <= HEAD_REACH and abs(z) > 2) if k[0] == "scorpion" else 3 <= x <= HEAD_REACH:
-                        low[x, z] = min(y, low.get((x, z), 99.0))
-            legs = {(x, z) for x, _y, z in _leg_cells(b)[0].tolist()}
-            low = {q: y for q, y in low.items() if q not in legs}
-        pts = []
-        for x in sorted({q[0] for q in low}):
-            row = sorted((z, y) for (qx, z), y in low.items() if qx == x)
-            least = min(y for _z, y in row)
-            under = [(z, y) for z, y in row if y <= least + 1.0]
-            pts += [(x, y, z) for z, y in dict.fromkeys((under[0], under[len(under) // 2], under[-1]))]
-        _head_cache[k] = pts
-    return pts
-
-
 HORN_PARTS = frozenset(('horn', 'right', 'middle', 'low', 'top', 'neck', 'right claw', 'left claw'))
 HORN_SPOTS = 12               # so many spots of a horn at most push at once, the deepest first, 2 voxels apart
 _horn_mask_cache = {}
@@ -9989,27 +9947,52 @@ def _horn_mask(b):
     return m
 
 
+_front_cache = {}
+
+
+def _front_voxels(b):
+    """[(part, voxels)] the ground meets by the horn rule. On slopes the floor check leaves everything from 3 voxels ahead to it: the horn and the
+    front of the head (scorpion: its claws; spider: nothing). On a flat board only the horn."""
+    k = (_drawn_shape_key(b), TERRAIN_ON)
+    parts = _front_cache.get(k)
+    if parts is None:
+        parts, legs = [], {tuple(q) for q in np.rint(_leg_cells(b)[0]).astype(int).tolist()}
+        for name, vox in _shell_parts(b):
+            if TERRAIN_ON:
+                x, z = vox[:, 0], vox[:, 2]
+                front = (x >= 2.0) & (abs(z) > 2.0) if b.horn_type == "scorpion" else x >= (99.0 if b.horn_type == "spider" else 3.0)
+                if name == 'body':
+                    front = front & np.array([tuple(q) not in legs for q in np.rint(vox).astype(int).tolist()], dtype=bool)
+                vox = vox[front]
+            elif name not in HORN_PARTS:
+                continue
+            if len(vox):
+                parts.append((name, vox))
+        _front_cache[k] = parts
+    return parts
+
+
 def _horn_voxels(b):
-    """The drawn voxels of its horn as it holds it now, in the body's own space (before the body's turn and tilt)."""
-    key = (_drawn_shape_key(b), b.horn_pitch, b.horn_yaw)
+    """Those voxels as it holds its horn now, in the body's own space (before the body's turn and tilt), and which of them are the weevil's end part."""
+    key = (_drawn_shape_key(b), TERRAIN_ON, b.horn_pitch, b.horn_yaw, spray_aim[_slot_of(b)] if b.horn_type == "bombardier" else 0.0)
     have = getattr(b, '_horn_vox', None)
     if have is None or have[0] != key:
-        out = [np.zeros((0, 3))]
-        for name, vox in _shell_parts(b):
-            if name in HORN_PARTS:
-                px, py, joints, _dip = _part_joints(b, name)
-                out.append((vox - (px, py, 0.0)) @ _turns(*((axis, angle) for axis, angle, _r in joints)).T + (px, py, 0.0))
+        out, neck = [np.zeros((0, 3))], []
+        for name, vox in _front_voxels(b):
+            px, py, joints, _dip = _part_joints(b, name)
+            out.append((vox - (px, py, 0.0)) @ _turns(*((axis, angle) for axis, angle, _r in joints)).T + (px, py, 0.0))
+            neck += [name == 'neck'] * len(vox)
         out = np.vstack(out)
-        have = b._horn_vox = (key, out, float(out[:, 1].min()) if len(out) else 99.0)
-    return have[1]
+        have = b._horn_vox = (key, out, float(out[:, 1].min()) if len(out) else 99.0, np.array(neck, dtype=bool))
+    return have[1], have[3]
 
 
 def _horn_in_ground(b, pitch, roll, y, room=1.0):
     """Where the drawn horn is in the ground or less than room over it, the body tilted like that at height y: [(depth, x, y, z from the
     beetle's middle, ground height)], the deepest first. Half a voxel in is still touching, as for the feet."""
+    v, neck = _horn_voxels(b)
     if getattr(b, '_neck_gives', False):                             # (the board's side folds its neck up: until it is out, not its nose)
-        return []
-    v = _horn_voxels(b)
+        v = v[~neck]
     if not len(v) or (not TERRAIN_ON and pitch == 0.0 and roll == 0.0 and y + b._horn_vox[2] >= 0.5 + room):
         return []
     p = v @ _turns(('y', b.rotation), ('z', pitch), ('x', roll)).T
@@ -10020,17 +10003,22 @@ def _horn_in_ground(b, pitch, roll, y, room=1.0):
     x, z, immune = p[:, 0] + b.x, p[:, 2] + b.z, spawn_immunity[_slot_of(b)] > 0
     ground = _ground_heights(x, z)
     deep = ground + 0.5 - (y + p[:, 1])
-    on = (deep > -room) & (deep < EDGE_THICK + 0.5) & _floor_there(x, z, immune)
+    on = (deep > -room) & _floor_there(x, z, immune)
+    if not TERRAIN_ON:
+        on &= deep < EDGE_THICK + 0.5                                # (else it is under the board)
     if _on_ball_bowl():
         on &= ~_under_goal(x, y + p[:, 1], z)
     # BESIDE THE BOARD: the way out is past its edge, not up through it (_edge_clear pushes it there, the weevil's neck gives)
-    n = np.nonzero(on & (deep > 0.5))[0]
+    # (on slopes only the neck: a wall can run right up to the edge, there the ground's own direction pushes)
+    n = np.nonzero(on & (deep > 0.5))[0] if not TERRAIN_ON or b.horn_type == "giraffe" else ()
     if len(n) and _edge_near(b.x, b.z):
+        inside = np.ones(len(n), dtype=bool)
         for ex, ez in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
-            on[n] &= _floor_there(x[n] + ex * deep[n], z[n] + ez * deep[n], immune)
-        if not on[n].all() and b.horn_type == "giraffe":
+            inside &= _floor_there(x[n] + ex * deep[n], z[n] + ez * deep[n], immune)
+        if not inside.all() and b.horn_type == "giraffe":
             b._neck_gives = True
-            return []
+            return [] if not TERRAIN_ON else _horn_in_ground(b, pitch, roll, y, room)
+        on[n] &= inside
     p, deep, ground = p[on], deep[on], ground[on]
     out = []
     while len(p) and len(out) < HORN_SPOTS:
@@ -10055,32 +10043,6 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
         # HELD UP (in the air, or propped on its horn): measure the horn where it IS
         rest_y = max(rest_y, b.y)
     b._horn_props = None
-    _hid = getattr(b, 'horn_type_id', 0)
-    _hang = (HORN_UNDERSIDE_HANG.get(_hid, 2.5)                          # the horn's underside, not its middle
-             + HORN_UNDERSIDE_HANG_PER_PRONG.get(_hid, 0.0) * max(0.0, float(getattr(b, 'horn_prong_len', 3)) - 3.0))
-    if physics_params.get("REAL_SHAPES", 2.0) >= 1.5:
-        _hang = HORN_UNDERSIDE_HANG_REAL.get(_hid, 2.5)
-    try:
-        segs = horn_collision_segments(b) if TERRAIN_ON else []      # (a flat board: the drawn voxels, _horn_in_ground)
-    except Exception:
-        segs = []
-    # Along each horn piece: its underside, and both sides and the tip (a cliff is met by those: left out, it was 1 in all around)
-    pts = []
-    for sg in segs:
-        dx, dy, dz = sg[3] - sg[0], sg[4] - sg[1], sg[5] - sg[2]
-        flat = math.hypot(dx, dz)
-        wx, wz = (-dz / flat, dx / flat) if flat > 0.1 else (0.0, 0.0)
-        for _f in (0.2, 0.4, 0.6, 0.8, 1.0):
-            pts.append((sg[0] + dx * _f, sg[1] + dy * _f - _hang, sg[2] + dz * _f))
-        for _f in (0.3, 0.5, 0.7, 0.9):
-            for side in (HORN_HALF_WIDE, -HORN_HALF_WIDE):
-                pts.append((sg[0] + dx * _f + wx * side, sg[1] + dy * _f - _hang + 0.5, sg[2] + dz * _f + wz * side))
-        k = 1.0 + HORN_HALF_WIDE / max(0.1, math.sqrt(dx * dx + dy * dy + dz * dz))
-        pts.append((sg[0] + dx * k, sg[1] + dy * k - _hang + 0.5, sg[2] + dz * k))
-    n_line = len(pts)
-    c_, s_ = math.cos(b.rotation), math.sin(b.rotation)
-    if TERRAIN_ON:
-        pts += [(b.x + x * c_ - z * s_, b.y + y, b.z + x * s_ + z * c_) for x, y, z in _head_points(b)]
     # The pose it has this step (the drawing's order: pitch, then roll): slope + rear-up so far + the hit's tilt still on it
     off_p, off_r = getattr(b, '_rear_off', (0.0, 0.0))
     _sfp = getattr(b, '_slope_follow_prev', None)
@@ -10093,34 +10055,9 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
     _goes_along = _sfp is not None and not past_edge and getattr(b, '_slope_follow_src', 0) != 0 and not _flying(b)
     _hit_p = b.pitch - (_sfp[0] if _goes_along else b.slope_pitch + off_p)
     _hit_r = b.roll - (_sfp[1] if _goes_along else b.slope_roll + off_r)
-    _cp, _sp = math.cos(b.slope_pitch + off_p + _hit_p), math.sin(b.slope_pitch + off_p + _hit_p)
-    _cr, _sr = math.cos(b.slope_roll + off_r + _hit_r), math.sin(b.slope_roll + off_r + _hit_r)
-    # TAKING OVER a horn the clearance was holding (tipped past the check, then back): it already rests on the ground, so what this
-    # rougher horn line reads as depth is its own error, not a new dig. Let that much through; it only ever shrinks
-    _slack = 1e9 if _one_rule and not getattr(b, '_horn_chk', False) else (getattr(b, '_horn_slack', 0.0) if _one_rule else 0.0)
-    b._horn_chk = True
-    _deep = 0.0
     sgx, sgz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
     _, _, k_turn, k_nose, k_side = _body_spread(b)
-    near = []
-    for n, (qx, qy, qz) in enumerate(pts):
-        ox, oz = qx - b.x, qz - b.z       # (body-yaw only)
-        if n < n_line and ox * ox + oz * oz < 9.0:
-            continue                      # near the center: the head's own points and the body clearance own it
-        ly = qy - b.y
-        px = ox * _cp - ly * _sp
-        t2y = ox * _sp + ly * _cp
-        py, pz = t2y * _cr - oz * _sr, t2y * _sr + oz * _cr
-        surf = _foot_ground_now(b, b.x + px, b.z + pz, rest_y + py)      # the ground where the horn REALLY is (over the bowl's rim: as for feet)
-        if surf < -100.0:
-            continue
-        pen = surf + 0.5 - (rest_y + py)
-        _deep = max(_deep, pen)
-        if pen - _slack > -1.0:           # (further off: nothing reaches the ground within a step)
-            near.append((pen - _slack, px, py, pz, surf))
-    b._horn_slack = min(_slack, _deep)
-    if not TERRAIN_ON:
-        near = _horn_in_ground(b, b.slope_pitch + off_p + _hit_p, b.slope_roll + off_r + _hit_r, rest_y)
+    near = _horn_in_ground(b, b.slope_pitch + off_p + _hit_p, b.slope_roll + off_r + _hit_r, rest_y)
     if not near and off_p == 0.0 and off_r == 0.0:
         b._nose_v = (0.0, 0.0)
         b._tr_rear = ('', 0.0, 0)
@@ -25432,7 +25369,7 @@ def _horn_on_flat(b, lean, was, exact):
     """The ground holds b's horn out of a flat board: (its lean with what that lifts its nose, the lean it had before); lean as it was if
     nothing meets the board."""
     b._horn_props = None
-    rear = getattr(b, '_rear_off', (0.0, 0.0))
+    rear = b._rear_off = getattr(b, '_rear_off', (0.0, 0.0))
     held = b.on_ground and math.hypot(b.pitch - was[0], b.roll - was[1]) <= HORN_TERRAIN_MAX_TILT      # (tipped further the horn is what it lies on: _lean_low)
     b._horn_held = held
     if not held:
@@ -34717,7 +34654,6 @@ try:
                         if _hsf is not None and (_ro[0] or _ro[1]):
                             _tb._slope_follow_prev = (_hsf[0] - _ro[0], _hsf[1] - _ro[1])
                         _tb._rear_off = _tb._nose_v = (0.0, 0.0)
-                        _tb._horn_chk = False
                     # TILT FOLLOWS THE GROUND: the slope target's change this step is
                     # added straight to the tilt (no spring lag -> no legs/horn in the
                     # slope while moving/turning); the spring only handles hit tilt
@@ -34853,10 +34789,15 @@ try:
                     _lp_air |= 1 << _s
             if TERRAIN_ON:
                 sync_shot_holes()       # (what is missing of the board, for the ground under each part)
-            _lp_rows = lowest_point_batch(_lp_mask, _lp_args, _lp_xz, _lp_ht, 1 if TERRAIN_ON else 0, _lp_air,
+            _lp_rows = lowest_point_batch(_lp_mask, _lp_args, _lp_xz, _lp_ht, 1 if TERRAIN_ON else 0, 0,
                                           sum(1 << _s for _s in range(4) if spawn_immunity[_s] > 0))
             for _s in _lp_slots:
                 _lp_vals[_s] = _lp_rows[_s][0]
+                if TERRAIN_ON and (_lp_air >> _s) & 1:               # (it lies on its horn where that really is: measured at its resting angle)
+                    _ab = beetles[_s]
+                    _ahorn = _horn_in_ground(_ab, _ab.pitch, _ab.roll, _ab.y, 1e3)
+                    if _ahorn and 0.5 - _ahorn[0][0] < _lp_rows[_s][1]:
+                        _lp_rows[_s] = [_lp_rows[_s][0], 0.5 - _ahorn[0][0], 0.0, _lp_rows[_s][3], _ab.x + _ahorn[0][1], _ab.z + _ahorn[0][3]]
                 if TERRAIN_ON and _lp_rows[_s][2] >= 0.0:
                     _lp_clear[_s] = (_lp_rows[_s][1], int(_lp_rows[_s][2]))
                     if _on_ball_bowl() and _lp_rows[_s][1] < 0.5 - EDGE_THICK:
