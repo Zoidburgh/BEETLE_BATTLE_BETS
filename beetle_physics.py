@@ -24448,8 +24448,9 @@ LEGS_LOOK_AHEAD = 8.0         # how far in front a wall counts as uphill: about 
 
 
 def _legs_free(b):
-    """In the air or on another beetle: its feet have no ground to walk on."""
-    return getattr(b, 'airborne_h', False) or getattr(b, 'feet_off', False) or _on_a_back(b)
+    """In the air, on another beetle or going over an edge: its feet have no ground to walk on. (Over an edge the legs went the way it slid, or
+    hardly at all, while the player pressed back: user 2026-12-31)"""
+    return (getattr(b, 'airborne_h', False) or getattr(b, 'feet_off', False) or getattr(b, 'no_floor_below', False) or _on_a_back(b))
 
 
 def _leg_pace(b, going, way):
