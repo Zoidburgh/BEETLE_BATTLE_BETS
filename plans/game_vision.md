@@ -56,6 +56,7 @@ Everybody trains with the same number of sleep fights, then the tournament plays
 - BRAIN = teaching. It has to fit body and setup, that is the depth: change the setup and it fights a bit wrong until it has slept again.
 - Already there: the training varies weight, acceleration, speed, charge and turning by +-15% in every fight and the brain sees these numbers, so one brain should cope with such setups (not tested setup by setup).
 - Missing: it does not see SHAPE (NEW EYES in `ml_fighter_plan.md`).
+- Missing: stats belong to the TYPE (`BEETLE_TYPE_STATS`), in the game and in the training. Two stags with different setups in one fight need stats per BEETLE, and the training has to vary them per beetle. Do it with ONE FIGHT STEP.
 - Balance check for free: let setups fight each other by the hundred over night. One that beats all others = the exchange rate is wrong.
 
 ## HOW FAR TO GO: THREE SIZES (Claude)
