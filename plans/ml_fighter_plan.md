@@ -32,8 +32,11 @@ must survive that: a change may cost a retrain from the last brain, never a rewr
   `ml/world.py` + parity check with the real game. Pass: speeds, turning and charge within about 5%, hits and falls alike. (Needs the game to run a minute: ask the user first.)
 - [x] M2 DONE 2026-12-30: 14.5% -> 100% of 200 exam fights after 1.1 min of training (run m2_rhino). It turns to the other one, meets it horn first and drives. For comparison: hand-made "turn and drive" 25 of 25, random keys 10 of 25. `ml/fight.py` (what it sees, keys), `ml/train.py` (training).
   Learns to push a standing rhino off. Pass: over 90% within one evening. If not: the setup is wrong, stop and look.
-- [ ] M3 One or more nights against the mix above. Pass: beats today's bot in clearly more than half of the exam. Chart of the win rate over time.
-- [ ] M4 BUILT 2026-12-30, user play-tests: window LEARNED FIGHTER, level slider; plays beetle 2 in a local match, rhino bots in a bot match. Levels = files in `brains/`, made by `python -m ml.make_levels`. Seen: runs over the edge behind the one it just threw off (a fight ends there in training, so nothing taught it to stop: let the fight go on 1-2 s after the win).
+- [x] M3 DONE 2026-12-31: run m3_rhino (61 min, rhino only), then m4_both (60 min, 2.3 million decisions, FROM m3): one brain for stag AND rhino, all four pairings, 50% itself / 20% older / 30% our bot.
+  New, stricter count: a win only counts if the winner is still on the board 1.5 s after the other one fell. Under it the old rhino won only 50% (in 45% both went over); now rhino 91%, stag 86% (56 fights each).
+  Against the old trained rhino brain (140 fights each): as rhino 59 won : 26 lost, as stag 56 : 25, the rest both fell. Our bot is too easy now: measure new brains against m4_both, not only against the bot. Most of the gain came in the first 8 min.
+  `python -m ml.train NAME --from BRAIN --kinds stag-stag:0.3,stag-rhino:0.3,... --mix self:0.5,old:0.2,bot:0.3 --every 7.5`
+- [ ] M4 BUILT 2026-12-30, user play-tests: window LEARNED FIGHTER, level slider; plays beetle 2 in a local match, rhino bots in a bot match. Levels = files in `brains/`, made by `python -m ml.make_levels`. Sliders for beetle 1 and beetle 2 since 2026-12-31 (both on = they fight each other). FIXED: ran over the edge behind the one it threw off (training ended there).
   In the real game as a bot choice; the user fights it. Pass: feels fair and not jittery, and as good as in the simulator.
 - Later, when physics and tuning are final: all types (one brain), arenas with holes and slopes, weapons, fighting styles and switching between them during a match (this is the "adapts to you"), generations as difficulty levels.
 ## FOR THE VIDEOS, from the first run on

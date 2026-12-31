@@ -71,12 +71,12 @@ def see(b, late, stats, floor, last, n):
 
 
 def levels(folder):
-    """The learned brains to choose from, weakest first: [(path, what it says about itself)]."""
+    """The learned brains to choose from, weakest first: [(path, what it says about itself, the beetles it can play)]."""
     out = []
     for path in sorted(glob.glob(os.path.join(folder, 'level_*.npz'))):
         with np.load(path) as q:
             if int(q['see']) == SEE_VERSION:
-                out.append((path, str(q['says'])))
+                out.append((path, str(q['says']), tuple(str(k) for k in q['kinds']) if 'kinds' in q else ('rhino',)))
     return out
 
 
@@ -85,6 +85,8 @@ class Player:
     def __init__(self, path):
         with np.load(path) as q:
             self.brain = Brain([q[f'p{i}'] for i in range(6)])
+            self.after = 'after' in q                # learned to stay on the board after the other one fell
+        self.foe, self.gone = None, 0
         self.rng = np.random.default_rng()
         self.rest()
 
