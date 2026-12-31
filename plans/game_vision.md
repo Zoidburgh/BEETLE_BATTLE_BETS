@@ -41,6 +41,15 @@ knowing why they lost, praises and scolds a bit, lets it sleep, and is back for 
 - BEETLE BALL TEAMS: trained beetles play the ball mode.
 - CLIPS BY ITSELF: the game saves the wildest throw of the evening.
 
+## DAILY TOURNAMENT (user's idea 2027-01-01; the form below is Claude's proposal, nothing decided)
+Everybody trains with the same number of sleep fights, then the tournament plays by itself and everybody watches (and bets).
+- DAILY: all start from the SAME beetle and the same budget, today's rule on top ("heavy rhinos, small board"). Only the teaching decides, a new player can win on day one. Then it is gone.
+- WEEKLY: bring your own raised beetle, in weight or experience classes, or the oldest always win.
+- Best of 3 or 5: single fights between equals are close to a coin toss (our best rhino against our best stag: 56 to 42).
+- ONE computer plays the tournament and sends the recorded fights, all others play them back (`fight_player_plan.md`). Nobody has to calculate the same fight, all see the same.
+- Cheating: a brain trained at home can have had more fights than allowed. Among friends no matter; for strangers the training has to run on our server (costs money per player) or be replayed there as a check.
+- Few players at first: fill up with our own trained beetles. Start: a tournament for one lobby of friends, 4-8 beetles, whenever they want. The daily one for everybody later (size 3: servers).
+
 ## HOW FAR TO GO: THREE SIZES (Claude)
 1. PARTY GAME: friends + learned bots, cheap. Nearly there. Risk: fun for an evening, forgotten.
 2. RAISE A FIGHTER: 1 + training, praise, auto-battle, betting with friends. The hook. **Recommended aim.**
