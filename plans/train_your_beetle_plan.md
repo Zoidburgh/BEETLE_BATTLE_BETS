@@ -26,6 +26,14 @@ Breed (body), train (mind), battle, and BETTING on the battles (user 2027-01-01)
 - Sparring partners: type, size, weight, own older self, a friend's beetle. Situations: at the edge, from the side, from behind, when tilted. Arena. Temper: bold / careful (what a win and a fall are worth).
 - Everybody starts from the same basic brain that can already fight. From zero would be hours of a beetle falling off.
 
+## LIVE PRAISE AND SCOLDING (user's idea 2027-01-01, proposal, untested)
+Watch it spar, press GOOD or BAD on the spot (known as learning from human feedback).
+- A click counts for the last 1-2 seconds (people react late), strongest for the newest moment.
+- Clicks are far too few to learn from alone: a person sees ~8 fights a minute, the trainer does ~370. So the clicks teach a small second net WHAT THIS PLAYER LIKES, and the beetle then
+  practises hundreds of fights in fast forward with that taste added to winning and losing. Watch, click, "sleep", watch again.
+- Winning always stays the biggest reward, or it learns to please and never wins. How much it listens = part of its character.
+- Test without a player: a fake one that praises only hits from the side, ~50 clicks. Pass: clearly more side hits after a short practice, and it still wins.
+
 ## HARD PARTS
 1. TIME: 5 minutes on this laptop = about 190 000 decisions. Is that enough to feel a change? Unknown. Runs while the player is in menus, or slower beside the game.
 2. SHIPPING THE TRAINER: PyTorch is big. The learning itself is small, plain numpy may do. The training world reads the game's source file: a release build has to carry that in some form.
