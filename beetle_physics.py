@@ -24444,6 +24444,8 @@ def _walk_pace(b, way, slow, dt):
 
 
 LEGS_PUSHING = 3.0            # leg pace when a key is held but nothing moves (a shoving match), and in the air
+LEGS_SCRAMBLE = 2.0           # x normal walking, with a key held and nothing under the feet (_legs_scramble). A fall to the death takes ~0.6 s, a
+                              # knock-up ~0.8 s: at walking pace each leg lifted once in it and they looked dead (user 2026-12-31)
 LEGS_LOOK_AHEAD = 8.0         # how far in front a wall counts as uphill: about where the horn meets it
 
 
@@ -24453,12 +24455,19 @@ def _legs_free(b):
     return (getattr(b, 'airborne_h', False) or getattr(b, 'feet_off', False) or getattr(b, 'no_floor_below', False) or _on_a_back(b))
 
 
+def _legs_scramble(b):
+    """Clearly in the air or going over an edge, and not on another beetle: nothing to push on, so with a key held its legs kick faster."""
+    return (getattr(b, 'airborne_h', False) or getattr(b, 'no_floor_below', False)) and not _on_a_back(b)
+
+
 def _leg_pace(b, going, way):
     """How fast the legs walk (drawing only), in the units of the running speed. As fast as it goes, never faster than normal walking
     (FORWARD_SPEED): charging, sliding, turning and flying all ran them up to twice as fast (user 2026-12-29: cut it). Pushing uphill
     they work the harder the steeper it is, up to normal walking from 45 degrees on, also when it gets nowhere (they stood still on
     steep walls). way = +1 forward, -1 back, 0 = no key held."""
     walk = physics_params["FORWARD_SPEED"]
+    if way and _legs_scramble(b):
+        return walk * LEGS_SCRAMBLE
     if way and _legs_free(b):
         return walk                  # it tries to walk: the legs go as if it did (user 2026-12-30)
     if getattr(b, 'feet_off', False) and getattr(b, 'airborne_h', False):
@@ -28928,6 +28937,7 @@ load_game_tuning()
 
 last_time = time.time()
 accumulator = 0.0  # Time accumulator for fixed timestep physics
+frame_inputs = [0, 0, 0, 0]  # keys per slot of the last physics step
 shadows_were_placed = False  # Track if shadows existed last frame (for cleanup)
 background_time = 0.0  # Time accumulator for background animation (continuous, not fixed timestep)
 render_frame = 0  # Render frame counter for background animation frame-skipping
@@ -31042,7 +31052,9 @@ try:
     # Get inputs for physics (updated inside loop for network mode)
     # Also track last known inputs for animation when network stalls
     blue_inputs, red_inputs = 0, 0
-    frame_inputs = [0, 0, 0, 0]
+    # A drawn frame without a physics step (more than 60 a second) keeps the keys of the last step: with none, the legs stopped or
+    # stepped the wrong way on every such frame (user 2026-12-31)
+    frame_inputs = (list(frame_inputs) + [0, 0, 0, 0])[:4]
     network_stalled = False  # Track if we're waiting for opponent inputs
 
     MAX_PHYSICS_STEPS_PER_FRAME = 4  # Cap catch-up to prevent freeze during lag spikes
@@ -35755,7 +35767,8 @@ try:
             # Rotation-only animation (use constant rotation speed)
             # Cancel animation completion if player resumes input
             b.is_completing_animation = False
-            b.walk_phase += physics_params["FORWARD_SPEED"] * WALK_CYCLE_SPEED * frame_dt
+            b.walk_phase += (physics_params["FORWARD_SPEED"] * (LEGS_SCRAMBLE if _legs_scramble(b) else 1.0)
+                             * WALK_CYCLE_SPEED * frame_dt)
             b.walk_phase = b.walk_phase % TWO_PI
             b.is_moving = True
             b.is_rotating_only = True
