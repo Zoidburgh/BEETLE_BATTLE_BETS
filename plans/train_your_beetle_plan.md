@@ -42,6 +42,12 @@ Watch it spar, press GOOD or BAD on the spot (known as learning from human feedb
 - It sees 0.2 s late and you do too in your own way: line the examples up with what you had seen, or it learns to react before the reason.
 - Test: our hand-written bot has a clear style, copy IT from 10 minutes of fights, then practise. Pass: another brain can tell whose child it is, and it wins more than the plain copy. Then the same with the user playing.
 
+## THE SLEEP = practice in fast forward (what ml/train.py does today)
+Copies of the beetle fight without pictures, several fights at once. After every ~65 fights the brain is nudged a little: more of what was pressed in fights that went well, less of the rest. Then again.
+- Measured with 7 processes: ~370 fights a minute, about 45 times faster than watching. Our stag, from the rhino's brain: 46% -> 82% against our bot in 8 minutes.
+- What it practises in its sleep comes from the player: what was shown, praised, and bought with the budget. Size of a sleep = a number of fights, the same on every PC; a slow PC only sleeps longer.
+- Decide: short naps (a minute, small change) or one long night. Could show dreams: a few of the real practice fights, the silly ones too.
+
 ## HARD PARTS
 1. TIME: 5 minutes on this laptop = about 190 000 decisions. Is that enough to feel a change? Unknown. Runs while the player is in menus, or slower beside the game.
 2. SHIPPING THE TRAINER: PyTorch is big. The learning itself is small, plain numpy may do. The training world reads the game's source file: a release build has to carry that in some form.

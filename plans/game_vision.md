@@ -50,8 +50,9 @@ The Steam page says Q1 2027. That fits size 1, not size 2: a free test with frie
 ## WHAT DECIDES IT, cheapest first
 1. Does training make DIFFERENT fighters, not only better ones? (about an hour of laptop time)
 2. Does a beetle visibly change after ~50 clicks of praise and scolding? (same)
-3. Do friends say "again" after losing with a beetle they trained? (the smallest version: one type, a few sizes, one training choice, one fight)
-If 1 or 2 fails, the idea needs another shape. If 3 fails, stay at size 1.
+3. Can it copy a STYLE from about 10 minutes of play? First our hand-written bot's, then the user's. (Claude: start with this one, the user can feel it.)
+4. Then, with a small version: do friends say "again" after losing with a beetle they trained? (one type, a few sizes, one training choice, one fight)
+If 1 to 3 all fail, the idea needs another shape. One that works is enough to go on. If 4 fails, stay at size 1.
 
 ## QUESTIONS FOR THE USER
 - Main game or a mode? Play your own beetle too, or only raise it? Budget earned or the same for all?
