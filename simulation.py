@@ -342,14 +342,8 @@ silk_active_count = ti.field(dtype=ti.i32, shape=())  # Actual live particle cou
 silk_stuck_beetle = ti.field(dtype=ti.i32, shape=MAX_SILK)  # -1=none/floor, 0-3=player slot, 9=ball
 # Silk counters per player slot (for slowdown effects)
 silk_on = ti.field(dtype=ti.i32, shape=4)     # Count of silk stuck to each player's beetle
-# Floor silk counters per player slot (speed effects when walking over silk)
-silk_under = ti.field(dtype=ti.i32, shape=4)  # Floor silk near each player
 # Ball silk counters (for friction effects in ball mode)
 silk_on_ball = ti.field(dtype=ti.i32, shape=())     # Count of silk stuck to ball
-silk_under_ball = ti.field(dtype=ti.i32, shape=())  # Floor silk near ball
-# OPTIMIZATION: Batched silk counts array for single GPU->CPU transfer
-# Indices: [slot*2]=on, [slot*2+1]=under for slots 0-3; [8]=on_ball, [9]=under_ball
-silk_counts_batched = ti.field(dtype=ti.i32, shape=10)
 silk_stuck_voxel_idx = ti.field(dtype=ti.i32, shape=MAX_SILK)  # index into body cache
 silk_stuck_offset = ti.Vector.field(3, dtype=ti.f32, shape=MAX_SILK)  # small random offset for variation
 
@@ -1192,19 +1186,25 @@ ARENAS = {
                         spawn=((-20.0, 0.0), (20.0, 0.0)), respawn=((-8.0, 0.0), (8.0, 0.0))),
     'lip_yinyang': dict(kind=10, r=56.9, inner=37.0, bridge=9.5, curve_r=28.0, round=8.0, terrain='lip', lip=5.0, lip_slope=1.5, up=4.0,
                         spawn=((-47.0, 0.0), (47.0, 0.0)), respawn=((-47.0, 0.0), (47.0, 0.0))),
+    # BIG TEST BOARDS (user 2027-01-01, plans/bigger_world_plan.md): reach 80. Four starting places, every player its own
+    'big_flat': dict(kind=8, r=80.0, hole_r=-999.0,
+                     spawn=((-30.0, 0.0), (30.0, 0.0), (0.0, -30.0), (0.0, 30.0)), respawn=((-20.0, 0.0), (20.0, 0.0), (0.0, -20.0), (0.0, 20.0))),
+    # king of the hill, twice as high: the ramps end at the board's edge (10 + 48 / 0.6857 = 80)
+    'big_hill': dict(kind=7, r=80.0, terrain='koth', top_r=10.0, peak=48.0, side_slope=2.4, ramp_slope=48.0 / 70.0, ramp_half=6.0, apron_slope=0.375,
+                     spawn=((-62.0, 0.0), (62.0, 0.0), (0.0, -62.0), (0.0, 62.0)), respawn=((-62.0, 0.0), (62.0, 0.0), (0.0, -62.0), (0.0, 62.0))),
 }
 
-TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe', 'ballbowl', 'lip_circle', 'lip_yinyang')
-SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test') + TERRAIN_PROTOTYPES
-TERRAIN_MIN_H = -2.0     # terrain voxels live in grid rows 31..57 (builders clear 30..40;
-TERRAIN_MAX_H = 24.0     # clear_terrain_high_rows wipes 41..60 on every arena switch)
+TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe', 'ballbowl', 'lip_circle', 'lip_yinyang', 'big_hill')
+SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test', 'big_flat') + TERRAIN_PROTOTYPES
+TERRAIN_MIN_H = -2.0     # the ground's lowest and highest (builders clear rows 30..40, clear_terrain_high_rows the rest above
+TERRAIN_MAX_H = 48.0     # on every arena switch)
 
 
 @ti.kernel
 def clear_terrain_high_rows():
-    """Wipe floor voxels above the rows every arena builder clears (41..60):
+    """Wipe floor voxels above the rows every arena builder clears:
     only terrain arenas put floor there, and it must not survive a switch."""
-    for i, j, k in ti.ndrange(n_grid, (41, 61), n_grid):
+    for i, j, k in ti.ndrange(n_grid, (41, 33 + int(TERRAIN_MAX_H) + 4), n_grid):
         if voxel_type[i, j, k] == CONCRETE:
             voxel_type[i, j, k] = EMPTY
 
@@ -5125,7 +5125,7 @@ def _move_background(time):
 
 @ti.func
 def _show_background(cam_x, cam_y, cam_z, hor_r, hor_g, hor_b, zen_r, zen_g, zen_b,
-                     fog_start, fog_end, fog_max, sky_level, sky_spread, mute_strength, bg_ceil):
+                     fog_start, fog_end, fog_max, sky_level, sky_spread, mute_strength, bg_ceil, spread):
     """Pre-compute renderer-ready bg data. Only call at animation frequency.
 
     Atmosphere pass (per-voxel, GGUI has no shaders so it's baked into
@@ -5160,10 +5160,17 @@ def _show_background(cam_x, cam_y, cam_z, hor_r, hor_g, hor_b, zen_r, zen_g, zen
         pos.x += bg_offset_x[idx]
         pos.y += bg_offset_y[idx]
         pos.z += bg_offset_z[idx]
+        # A big board: everything up to 120 from the middle stands that much further out and is as much bigger; from there to the sky (300)
+        # less and less
+        far = ti.sqrt(pos.x * pos.x + (pos.y - 33.0) * (pos.y - 33.0) + pos.z * pos.z)
+        grow = spread
+        if far > 120.0:
+            grow = ti.max(1.0, (120.0 * spread + (far - 120.0) * (300.0 - 120.0 * spread) / 180.0) / far)
+        pos = ti.Vector([pos.x * grow, 33.0 + (pos.y - 33.0) * grow, pos.z * grow])
 
         base_color = bg_colors[idx]
         anim = bg_anim_type[idx]
-        radius = bg_size[idx]
+        radius = bg_size[idx] * grow
         color = base_color * bright
         out_radius = radius
 
@@ -5246,9 +5253,9 @@ def _show_background(cam_x, cam_y, cam_z, hor_r, hor_g, hor_b, zen_r, zen_g, zen
 @ti.kernel
 def background_frame(a: ti.types.ndarray()):
     """The background's whole frame in ONE call: moved, then colored for the camera. a: time, camera (3), horizon color (3), zenith color (3),
-    fog start, end, most, sky level, spread, mute, contrast ceiling."""
+    fog start, end, most, sky level, spread, mute, contrast ceiling, how far out it stands (1 = as it was made)."""
     _move_background(a[0])
-    _show_background(a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16])
+    _show_background(a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10] * a[17], a[11] * a[17], a[12], a[13], a[14], a[15], a[16], a[17])
 
 
 def clear_background():

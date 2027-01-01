@@ -1,7 +1,7 @@
 # Bigger world: wider, taller, and cameras that fit (plan, 2027-01-01)
 
 User: "lets get bigger world plan. if we can increase vertical space that is good too, we also need to adapt camera to bigger/smaller
-boards, and 3rd person needs to scale with height". Status: steps 1 and 2 DONE 2027-01-01 (`camera_rules.py`), (user: "everything seems fine"), step 3 dropped, steps 4 and 5 DONE (192 wide), next = step 6 (taller).
+boards, and 3rd person needs to scale with height". Status: steps 1 and 2 DONE 2027-01-01 (`camera_rules.py`), (user: "everything seems fine"), step 3 dropped, steps 4 and 5 DONE (192 wide), steps 6 and 7 BUILT 2027-01-02, next = THE USER PLAYS the two big boards and says which boards get bigger (then 6 players).
 
 ## What it is today (looked up in the code)
 
@@ -79,16 +79,26 @@ flat 19, slopes 14, 40 training fights, bot fights all exactly the same.
   (there are 78 kinds of voxels) = 4.7 MB, less than today.
 - Fixes by itself: the ladybug cut off at BALL BOWL.
 
-### Step 6: taller
+### Step 6: taller (DONE 2027-01-02)
 - Ground up to +48 (`TERRAIN_MAX_H` 24 -> 48), rows cleaned up to there, drawing up to the top of the grid.
 - Things at a fixed height have to know the ground: score digits (+20, already INSIDE the hill's top at +24), referee, comet and bomb
   start, throws that go higher than the top. The UFO already does.
 - Slope limit stays 68 deg: a +48 mountain is at least 20 wide on each side.
 
-### Step 7: two test boards, 4 players, real numbers
+### Step 7: two test boards, 4 players, real numbers (BUILT 2027-01-02, user plays them next)
 - BIG FLAT (circle, reach 80) and BIG MOUNTAIN (reach 80, top +48).
 - Measure: fps, and how it plays. Background things that start 55 to 110 from the middle (fireflies, clouds, trees) have to move out.
 - Then the user decides which boards get bigger. After that: 6 players.
+
+#### What was built in steps 6 and 7 (2027-01-02)
+- `TERRAIN_MAX_H` 24 -> 48, drawing goes to the top of the grid. Score digits stand 4 over the ground under them (at least 20 up, so today's boards have them where they were).
+- Boards `big_flat` (T: BIG FLAT, reach 80) and `big_hill` (T: BIG HILL, reach 80, top +48, 4 ramps of 34 degrees, banks 67 degrees), a starting place for each of 4 players. Protocol 23.
+- The referee flies at board reach + 18, at most 72 from the middle: over a big board it flies 14 above the ground there. Background: bigger and further out on boards that reach past 62.
+- Floor pieces: `MAX_FLOOR_QUADS` 12000 -> 20000. BIG HILL needs 16008, all other boards under 8000 (they draw the smaller buffers as before).
+- Real bug found: the UFO was wiped at guessed places and left pieces behind on steep ground. Now wiped where it was drawn.
+- Checked: 19 flat + 14 slope fights, 40 training fights, 28 bot fights identical. Ramp, top, over the edge, coming back, all hazards on both boards: 0 drawing differences.
+- 4 players, ms a frame (second round, same conditions): circle 13.2, BIG FLAT 13.1, KOTH 16.1 (first round), BIG HILL 18.0, BIG HILL + moving hole 20.4 (redoing the whole floor: 4.4 instead of 0.7).
+- Not tested: online, ball on the big boards, six players, 6 of the 8 beetle types on them.
 
 ## Biggest risk: drawing big SLOPED boards
 Flat boards are cheap (the floor is merged into big pieces, only the edge counts). Slopes are not: about one piece per voxel of ground, all of

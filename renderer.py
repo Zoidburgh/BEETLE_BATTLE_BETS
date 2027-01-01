@@ -89,7 +89,7 @@ owner_frac_offset = ti.Vector.field(3, dtype=ti.f32, shape=10)  # 0-3 beetles, 4
 # Capacity kept tight: scene.mesh() uploads the FULL vertex buffer every frame
 # regardless of vertex_count, so slack costs milliseconds. Observed peak across
 # arenas ~1500 quads; render() warns if a rebuild ever overflows this.
-MAX_FLOOR_QUADS = 12000  # BUILD target (2026-12-23: draw tiers SMALL 1700 / MED 4800 / LARGE 8000 / BIG 12000;
+MAX_FLOOR_QUADS = 20000  # BUILD target (draw tiers SMALL 1700 / MED 4800 / LARGE 8000 / BIG 20000 (T: BIG HILL needs 16000);
                          # each frame draws the smallest tier that fits, so only a floor that
                          # NEEDS > 4800 quads pays the big upload)
 MAX_FLOOR_VERTS = MAX_FLOOR_QUADS * 4
@@ -316,7 +316,7 @@ def copy_floor_block_to_med(quad_count: ti.i32):
 
 
 # === FLOOR MESH LARGE TIER (2026-12-23): 8000, so only a floor that needs more
-# than 8000 quads (KOTH's max mountain) pays the 12000 BIG upload ===
+# than 8000 quads (T: BIG HILL) pays the BIG upload ===
 LARGE_FLOOR_QUADS = 8000
 LARGE_FLOOR_VERTS = LARGE_FLOOR_QUADS * 4
 SHADOW_VERT_BASE_LARGE = LARGE_FLOOR_VERTS + SKY_DOME_VERTS
@@ -2523,7 +2523,7 @@ def set_dynamic_boxes(boxes):
         x0, y0, z0, x1, y1, z1 = boxes[b]
         # Clamp to the same region the full scan covers: (2,126),(1,100),(2,126)
         x0 = max(2, min(GRID_W - 2, x0)); x1 = max(2, min(GRID_W - 2, x1))
-        y0 = max(1, min(100, y0)); y1 = max(1, min(100, y1))
+        y0 = max(1, min(GRID_H - 1, y0)); y1 = max(1, min(GRID_H - 1, y1))
         z0 = max(2, min(GRID_W - 2, z0)); z1 = max(2, min(GRID_W - 2, z1))
         data[b] = (x0, y0, z0, x1, y1, z1, slices)
         slices += max(0, x1 - x0)
@@ -2562,7 +2562,7 @@ def build_static_index(voxel_field: ti.template()) -> ti.i32:
     """Full scan collecting the CELLS of all static non-floor voxels.
     Runs only on invalidation (arena build) — not per frame."""
     num_static_index[None] = 0
-    for i, j, k in ti.ndrange((2, GRID_W - 2), (1, 100), (2, GRID_W - 2)):
+    for i, j, k in ti.ndrange((2, GRID_W - 2), (1, GRID_H - 1), (2, GRID_W - 2)):
         vtype = voxel_field[i, j, k]
         if vtype != 0 and vtype != 4:  # EMPTY / DEBRIS
             if _is_floor_vtype(vtype) == 0 and _is_dynamic_vtype(vtype) == 0:
@@ -2656,7 +2656,7 @@ def audit_find_uncovered(voxel_field: ti.template(), audit_frame: ti.i32):
     VISITED this frame (cell outside every window + not in static index) —
     names the blind spot instead of just flagging it."""
     num_audit_report[None] = 0
-    for i, j, k in ti.ndrange((2, GRID_W - 2), (1, 100), (2, GRID_W - 2)):
+    for i, j, k in ti.ndrange((2, GRID_W - 2), (1, GRID_H - 1), (2, GRID_W - 2)):
         vtype = voxel_field[i, j, k]
         if vtype != 0 and vtype != 4 and _is_floor_vtype(vtype) == 0:
             if audit_cover[i, j, k] != audit_frame:
@@ -3203,7 +3203,7 @@ def _extract_cell(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: ti
 def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: ti.i32, skip_floor: ti.i32,
                    j0: ti.i32, j1: ti.i32, floor_only: ti.i32):
     """Extract arena/beetle voxels into render buffer (split from megakernel for faster compilation).
-    Rows j0 to j1 - 1 (1, 100 = all). floor_only: the board alone, the rest comes from the windows (a hazard changes the board every frame).
+    Rows j0 to j1 - 1 (1, GRID_H - 1 = all). floor_only: the board alone, the rest comes from the windows (a hazard changes the board every frame).
     Three plain loops, not one ndrange: with rows that are not fixed that one was 3 times slower."""
     for i in range(2, GRID_W - 2):
         for j in range(j0, j1):
@@ -3603,7 +3603,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             new_path = False
             print(f"[Extract] WARNING: static index overflow ({_static_index_count} > {MAX_STATIC_INDEX}) — dirty-region extract disabled, using full scan")
     if new_path and hazard_floor and not (terrain_smooth_py and _terrain_mode_py):       # (smooth slopes: the merge and rim kernels below draw all of it)
-        _rows = (1, 100) if _terrain_mode_py else (33, 34)                               # (flat: the board is one row)
+        _rows = (1, GRID_H - 1) if _terrain_mode_py else (33, 34)                               # (flat: the board is one row)
         extract_voxels(voxel_field, n_grid, use_mesh, 0, *_rows, 1)
     if new_path:
         if dirty_extract_mode == 'audit':
@@ -3622,7 +3622,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             # Reference pass (old full scan) — ALSO what gets rendered in
             # audit mode, so visuals stay reference while the machine compares
             num_voxels[None] = 0
-            extract_voxels(voxel_field, n_grid, use_mesh, skip_floor, 1, 100, 0)
+            extract_voxels(voxel_field, n_grid, use_mesh, skip_floor, 1, GRID_H - 1, 0)
             extract_checksum()
             old_count = num_voxels[None]
             old_cs = [checksum_out[0], checksum_out[1], checksum_out[2]]
@@ -3661,7 +3661,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
                 emit_dynamic_windows(voxel_field, n_grid, _dyn_box_count,
                                      _dyn_box_slices, -1)
     else:
-        extract_voxels(voxel_field, n_grid, use_mesh, skip_floor, 1, 100, 0)
+        extract_voxels(voxel_field, n_grid, use_mesh, skip_floor, 1, GRID_H - 1, 0)
     extract_particles()
     _t_merge0 = time.perf_counter()
     if use_mesh and not skip_floor:

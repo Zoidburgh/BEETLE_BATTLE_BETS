@@ -4867,9 +4867,7 @@ def reset_match():
     # Reset spider silk particles
     simulation.num_silk[None] = 0
     simulation.silk_on.fill(0)
-    simulation.silk_under.fill(0)
     simulation.silk_on_ball[None] = 0
-    simulation.silk_under_ball[None] = 0
     silk_might_exist = False  # GPU sync optimization flag
 
     # Reset floor collision cache (CPU optimization)
@@ -4960,7 +4958,6 @@ def reset_match():
     ufo_dust_timer = 0.0
     ufo_prev_x = 0.0
     ufo_prev_z = 0.0
-    ufo_beam_needs_clear = False
 
     # Reset ice patches hazard state
     ice_mode = False
@@ -5488,6 +5485,7 @@ STAR_VARIANT = 'star'   # 'star' (5 points) or 'tristar' (3 prongs) while star_m
 STAR_FAMILY = {'star': 1, 'tristar': 2, 'clover': 3, 'hexagon': 4, 'gear': 5, 'bubbles': 6, 'lily': 7,
                'slope_test': 8,
                'crater': 9, 'koth': 10, 'tilt': 11, 'dunes': 12, 'ridge': 13,   # terrain prototypes (protocol v17)
+               'big_flat': 20, 'big_hill': 21,                                  # (protocol v23)
                'lip_circle': 18, 'lip_yinyang': 19,                             # (protocol v20)
                'ballbowl': 17,                                                  # (protocol v19; + ball on)
                'saddle': 14, 'funnel': 15, 'halfpipe': 16}                      # (protocol v18)
@@ -5506,7 +5504,7 @@ arena_transition_timer = 0.0
 arena_transition_radius = 0.0
 arena_transition_pending = False  # Flag to trigger transition at frame start (before render)
 ARENA_TRANSITION_DURATION = 0.07  # seconds
-ARENA_TRANSITION_MAX_RADIUS = 45.0  # expands outward
+ARENA_TRANSITION_PAST = 13.0  # expands outward to this far past the board's edge
 
 # Delayed arena mode switch (animation starts immediately, arena switches after delay)
 pending_arena_switch = None  # Tuple: (mode_name, delay_remaining) or None
@@ -5579,6 +5577,10 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         _sx, _sz = _bc[0] if slot == 2 else _bc[-1]
         return (_sx, _sz, math.atan2(-_sz, -_sx))
 
+    _places = simulation.ARENAS.get(STAR_VARIANT, {}).get('spawn' if is_initial else 'respawn', ()) if star_mode else ()
+    if slot >= 2 and len(_places) > slot:      # (a board with a place for each)
+        return (*_places[slot], math.atan2(-_places[slot][1], -_places[slot][0]))
+
     if slot >= 2:
         # Players 3/4: ring spawn facing center. Slot 0 is west and slot 1
         # east historically; evenly spacing from west keeps that pattern
@@ -5589,13 +5591,13 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         # reworked donut hole (r 20) — slide outward along the same direction
         # until a 5x5 patch of solid floor is under the spawn point
         _d = dist
-        while _d < 60.0:
+        while _d < MID - 4.0:
             _gi = int(math.cos(angle) * _d + MID)
             _gk = int(math.sin(angle) * _d + MID)
             if 2 <= _gi < GRID_W - 2 and 2 <= _gk < GRID_W - 2 and (floor_height_np[_gi - 2:_gi + 3, _gk - 2:_gk + 3] > -100.0).all():
                 break
             _d += 1.0
-        if _d < 60.0:
+        if _d < MID - 4.0:
             dist = _d
         x = math.cos(angle) * dist
         z = math.sin(angle) * dist
@@ -7846,7 +7848,8 @@ ufo_target_z = 0.0
 ufo_dust_timer = 0.0
 ufo_prev_x = 0.0
 ufo_prev_z = 0.0
-ufo_beam_needs_clear = False
+_ufo_drawn = None              # where the saucer is in the grid (x, y, z), and its beam (x, z, y of the saucer)
+_ufo_beam_drawn = None
 # Abduction variant state (2026-12-15): 0 = none, 1 = tractor beaming,
 # 2 = carrying a victim. The cycle clock FREEZES while nonzero and resumes
 # at the cooldown phase on release (end_ufo_abduction)
@@ -8599,6 +8602,7 @@ def _draw_score_digit(digit, base_x, base_y, base_z, voxel_type, scale_x, scale_
                         box[p, 5] = ti.max(box[p, 5], vz + 1)
 
 
+score_rows = [53, 53]
 _digit_boxes = np.zeros((2, 6), dtype=np.int32)      # what each score digit covers in the grid (max exclusive)
 
 
@@ -8616,25 +8620,14 @@ def render_score_digits(a: ti.types.ndarray(), box: ti.types.ndarray()):
 
 
 @ti.func
-def _clear_score_digits():
-    """Clear score digit voxels - OPTIMIZED: only scan known digit locations instead of full grid
-    Score digits are at fixed positions: Blue=(96,53,64), Red=(32,53,64)
-    Digits can scale up to 3x height during bounce animation, so Y range needs to be 43-85
-    Still ~25k voxels vs 2.1M (80x faster)
-    """
-    # Clear blue digit area (x=96, y=53, z=64) - extended Y for bounce animation
-    ti.loop_config(serialize=True)
-    for i, j, k in ti.ndrange((GRID_MID + 24, GRID_MID + 40), (43, 85), (GRID_MID - 8, GRID_MID + 8)):
-        if simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_BLUE or \
-           simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_RED:
-            simulation.voxel_type[i, j, k] = simulation.EMPTY
-
-    # Clear red digit area (x=32, y=53, z=64) - extended Y for bounce animation
-    ti.loop_config(serialize=True)
-    for i, j, k in ti.ndrange((GRID_MID - 40, GRID_MID - 24), (43, 85), (GRID_MID - 8, GRID_MID + 8)):
-        if simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_BLUE or \
-           simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_RED:
-            simulation.voxel_type[i, j, k] = simulation.EMPTY
+def _clear_score_digits(box: ti.template()):
+    """Take the two score digits out again: what they covered when they were drawn (_digit_boxes)."""
+    for p in range(2):
+        for i in range(box[p, 0], box[p, 3]):
+            for j in range(box[p, 1], box[p, 4]):
+                for k in range(box[p, 2], box[p, 5]):
+                    if simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_BLUE or simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_RED:
+                        simulation.voxel_type[i, j, k] = simulation.EMPTY
 
 # ============================================================================
 # TITLE SCREEN RENDERING
@@ -10093,6 +10086,8 @@ def build_floor_height_cache():
         simulation.HAZARD_SCALE_LIVE = float(np.percentile(_hd, 90)) / simulation.HAZARD_BASE_R90
         simulation.HAZARD_REACH_LIVE = float(_hd.max())
         simulation.HAZARD_SCALE_ARENA = simulation.CURRENT_ARENA
+    # The score digits float 20 over the board's zero, over higher ground 4 above that (row of their lowest part: blue, red)
+    score_rows[:] = [53 + max(0, math.ceil(_ground_top_near(_dx, 0.0, 9) + 4.0 - 20.0)) for _dx in (32.0, -32.0)]
     # Invalidate Python-level position caches so they re-query the new Taichi cache.
     # Without this, a stale cached -1000 (no floor) can persist after arena rebuild,
     # causing entities to fall through the floor.
@@ -14721,7 +14716,7 @@ def place_beetles(rows):
     return bounds
 
 @ti.kernel
-def clear_dirty_voxels():
+def clear_dirty_voxels(digits: ti.types.ndarray(dtype=ti.i32, ndim=2)):
     """Clear only the voxels we tracked during placement (~600 a beetle), then restart the
     tracking. One thread: waking them all cost more than the work."""
     n = ti.min(dirty_voxel_count[None], MAX_DIRTY_VOXELS)
@@ -14732,7 +14727,9 @@ def clear_dirty_voxels():
         # Only clear beetle voxels (not floor/concrete/shadow) - shadows cleared separately
         if vtype >= simulation.BEETLE_BLUE and vtype != simulation.SHADOW and vtype != simulation.MINE and vtype != simulation.MINE_CORE:
             simulation.voxel_type[dirty_voxel_x[i], dirty_voxel_y[i], dirty_voxel_z[i]] = simulation.EMPTY
-    _clear_score_digits()            # (drawn again every frame too; a call of its own cost 0.2 ms)
+    ti.loop_config(serialize=True)
+    for _ in range(1):
+        _clear_score_digits(digits)  # (drawn again every frame too; a call of its own cost 0.2 ms)
 
 @ti.kernel
 def clear_beetles_bounded(x1: ti.f32, y1: ti.f32, z1: ti.f32, x2: ti.f32, y2: ti.f32, z2: ti.f32):
@@ -17026,7 +17023,7 @@ def update_arena_transition(dt):
 
     # Calculate target radius based on time
     progress = arena_transition_timer / ARENA_TRANSITION_DURATION
-    target_radius = progress * ARENA_TRANSITION_MAX_RADIUS
+    target_radius = progress * ((simulation.HAZARD_REACH_LIVE or ARENA_RADIUS) + ARENA_TRANSITION_PAST)
 
     # Count rings to spawn, then batch into single kernel launch
     ring_spacing = 4.0
@@ -20538,9 +20535,12 @@ def toggle_referee():
         referee_beam_active = False  # Stop any active beam
         print("Flying referee DISABLED")
 
+referee_rise = 0.0       # how much higher it flies because there is board under it
+
+
 def update_referee_position(camera_angle, mid_x, mid_z, dt=0.016, stay_far=False):
     """Update referee position to stay opposite camera with organic exploration"""
-    global referee_ladybug, referee_time
+    global referee_ladybug, referee_time, referee_rise
     if referee_ladybug is None or not referee_enabled:
         return
 
@@ -20566,7 +20566,7 @@ def update_referee_position(camera_angle, mid_x, mid_z, dt=0.016, stay_far=False
     # Apply variations to base position
     final_angle = opposite_angle + angle_wander
     # Keep within grid bounds to prevent wing/leg tips going out of bounds
-    referee_radius = ARENA_RADIUS + 18 + radius_breathe
+    referee_radius = min((simulation.HAZARD_REACH_LIVE or ARENA_RADIUS) + 18, MID - 24) + radius_breathe      # (outside the board, as far as the world goes)
 
     target_x = math.cos(final_angle) * referee_radius
     target_z = math.sin(final_angle) * referee_radius
@@ -20614,7 +20614,10 @@ def update_referee_position(camera_angle, mid_x, mid_z, dt=0.016, stay_far=False
     # Slow vertical drift (±4 voxels on top of base height)
     height_drift = math.sin(referee_time * 0.2) * 3.0
     height_drift += math.sin(referee_time * 0.45) * 1.5
-    referee_ladybug.y = 8.0 + height_drift
+    _li, _lk = int(referee_ladybug.x + MID), int(referee_ladybug.z + MID)
+    over = float(floor_height_np[max(0, _li - 12):_li + 13, max(0, _lk - 12):_lk + 13].max())      # (a board so big that it has to fly over it: above everybody there)
+    referee_rise += ((over + 14.0 if over > -500.0 else 0.0) - referee_rise) * min(1.0, 1.5 * dt)
+    referee_ladybug.y = 8.0 + referee_rise + height_drift
 
 def get_referee_antenna_tips():
     """Get world positions of referee's antenna tips for beam effect"""
@@ -20789,9 +20792,8 @@ def update_and_render_referee_beam(dt):
     else:
         end_x = MID - 32.0 - simulation.n_grid / 2.0
         end_z = MID - simulation.n_grid / 2.0
-    # Target the center of the digit (y=53 in grid = 20 in world coords)
-    # Overshoot significantly to ensure beam reaches the digit
-    end_y = 53.0 - RENDER_Y_OFFSET + 6.0
+    # The middle of the digit, and a good bit further so the beam really gets there
+    end_y = score_rows[0 if referee_beam_target == 'blue' else 1] - RENDER_Y_OFFSET + 6.0
 
     # Progress: head leads, tail follows (creates traveling beam effect)
     # Total animation: head goes 0->1, then tail catches up 0->1
@@ -25241,6 +25243,8 @@ ARENA_MODES = [
     ('T: HALFPIPE', 'halfpipe'),
     ('T: LIP CIRCLE', 'lip_circle'),
     ('T: LIP YIN-YANG', 'lip_yinyang'),
+    ('T: BIG FLAT', 'big_flat'),
+    ('T: BIG HILL', 'big_hill'),
 ]
 
 
@@ -26243,6 +26247,13 @@ def _third_person_view(x, z, rot, y, dt):
     return x + way_x * back, full + up, z + way_z * back, pitch
 
 
+def _background_spread():
+    """How much further out the background stands (1 = as it was made: its nearest things circle 50 from the middle, and the boards it was made
+    for reach up to 58)."""
+    reach = simulation.HAZARD_REACH_LIVE or 0.0
+    return (reach + 2.0) / 50.0 if reach > 62.0 else 1.0
+
+
 _fixed_fit = (None, 0.0, None)       # (settings, how far back, the board it was worked out for)
 
 
@@ -26775,7 +26786,7 @@ show_imgui_loading("Compiling voxel engine...", 0.10)
 renderer.num_voxels[None] = 0
 _t0 = time.perf_counter()
 pump_messages()
-renderer.extract_voxels(simulation.voxel_type, GRID_W, 1, 0, 1, 100, 0)
+renderer.extract_voxels(simulation.voxel_type, GRID_W, 1, 0, 1, GRID_H - 1, 0)
 print(f"[Timing] Phase 0c-1: extract_voxels compile: {time.perf_counter() - _t0:.2f}s")
 boot_mark("  P0c-1 extract_voxels")
 show_imgui_loading("Compiling render pipeline...", 0.15)
@@ -27216,7 +27227,7 @@ for _wf in (renderer.hole_params, renderer.ice_params, simulation.stadium_excite
 for _wf in (floor_height_cache, floor_height_ext, renderer.terrain_col_top, renderer.terrain_h,
             renderer.terrain_h_ext):
     _wf.from_numpy(_wf.to_numpy())
-for _wf in (simulation.silk_on, simulation.silk_under, simulation.spray_active):
+for _wf in (simulation.silk_on, simulation.spray_active):
     _wf.fill(0)   # as reset_match does; nothing is alive yet
 simulation.upload_lily_pads()
 simulation.voxel_type.to_numpy()
@@ -27292,11 +27303,11 @@ simulation.star_ripple_time[None] = -999.0  # No ripple at startup
 _fog_hor, _fog_zen = get_fog_sky_colors()
 simulation.background_frame(np.array([                     # all animation branches, and the colors
     0.0, camera.pos_x, camera.pos_y, camera.pos_z, *_fog_hor[:3], *_fog_zen[:3],
-    BG_FOG_START, BG_FOG_END, BG_FOG_MAX, BG_SKY_LEVEL, BG_SKY_SPREAD, BG_MUTE_STRENGTH, BG_CONTRAST_CEIL], dtype=np.float32))
+    BG_FOG_START, BG_FOG_END, BG_FOG_MAX, BG_SKY_LEVEL, BG_SKY_SPREAD, BG_MUTE_STRENGTH, BG_CONTRAST_CEIL, 1.0], dtype=np.float32))
 # Quick render pass to compile renderer's split kernels (PHASE 6 path)
 renderer.num_voxels[None] = 0
 _t_ev = time.perf_counter()
-renderer.extract_voxels(simulation.voxel_type, GRID_W, 1, 0, 1, 100, 0)
+renderer.extract_voxels(simulation.voxel_type, GRID_W, 1, 0, 1, GRID_H - 1, 0)
 print(f"[Timing]   extract_voxels compile: {time.perf_counter() - _t_ev:.2f}s")
 _t_ep = time.perf_counter()
 renderer.extract_particles()
@@ -30482,11 +30493,8 @@ try:
                         ufo_dust_timer = 0.0
                         ufo_prev_x = 0.0
                         ufo_prev_z = 0.0
-                        ufo_beam_needs_clear = False
                         print("UFO LASER HAZARD ENABLED (from host)")
                     else:
-                        clear_ufo_bounded(ufo_x, _ufo_y(ufo_x, ufo_z), ufo_z)
-                        clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, _ufo_y(ufo_target_x, ufo_target_z))
                         ufo_time = 0.0
                         ufo_phase = 0.0
                         ufo_x = 0.0
@@ -30496,7 +30504,6 @@ try:
                         ufo_dust_timer = 0.0
                         ufo_prev_x = 0.0
                         ufo_prev_z = 0.0
-                        ufo_beam_needs_clear = False
                         print("UFO laser hazard disabled (from host)")
 
                 # Apply ice mode state (hazard, independent of arena)
@@ -33127,7 +33134,7 @@ try:
     # === VOXEL CLEAR TIMING ===
     perf_monitor.start('voxel_clear')
     # OPTIMIZATION: Use dirty voxel tracking instead of scanning 250K voxels
-    clear_dirty_voxels()  # Clear voxels from previous frame (only ~600 voxels)
+    clear_dirty_voxels(_digit_boxes)  # Clear voxels from previous frame (only ~600 voxels)
     perf_monitor.stop('voxel_clear')
 
     # Shadow discs for airborne beetles (mesh-based, no voxel grid stamping)
@@ -33539,7 +33546,13 @@ try:
     perf_monitor.stop('br_ladybug')
     perf_monitor.start('br_ufo')
 
-    # Render UFO saucer and beam (interpolated for smooth movement)
+    # The saucer and its beam: the old ones out, exactly where they were drawn (also the last time, when it was switched off), then the new
+    if _ufo_drawn:
+        clear_ufo_bounded(*_ufo_drawn)
+        _ufo_drawn = None
+    if _ufo_beam_drawn:
+        clear_ufo_beam_bounded(*_ufo_beam_drawn)
+        _ufo_beam_drawn = None
     if ufo_mode:
         # Interpolate UFO position for smooth rendering (same as beetle alpha lerp)
         ufo_render_x = ufo_prev_x + (ufo_x - ufo_prev_x) * alpha
@@ -33554,26 +33567,12 @@ try:
             ufo_render_z + simulation.n_grid / 2.0 - int(ufo_render_z + simulation.n_grid / 2.0))
         renderer.owner_rot_residual_np[9] = (0.0, 0.0, 0.0)
 
-        # Clear previous and current positions (skip if overlapping render pos)
-        clear_ufo_bounded(ufo_render_x, _ufo_y(ufo_render_x, ufo_render_z), ufo_render_z)
-        if abs(ufo_prev_x - ufo_render_x) > 2.0 or abs(ufo_prev_z - ufo_render_z) > 2.0:
-            clear_ufo_bounded(ufo_prev_x, _ufo_y(ufo_prev_x, ufo_prev_z), ufo_prev_z)
-        if abs(ufo_x - ufo_render_x) > 2.0 or abs(ufo_z - ufo_render_z) > 2.0:
-            clear_ufo_bounded(ufo_x, _ufo_y(ufo_x, ufo_z), ufo_z)
         # Place UFO at interpolated position
         place_ufo_kernel(ufo_render_x, _ufo_y(ufo_render_x, ufo_render_z), ufo_render_z, ufo_time)
+        _ufo_drawn = (ufo_render_x, _ufo_y(ufo_render_x, ufo_render_z), ufo_render_z)
 
         # Determine cycle phase for beam rendering
         cycle_pos = ufo_time % UFO_CYCLE_TOTAL
-        # Only clear beam voxels if beam was recently rendered
-        if ufo_beam_needs_clear:
-            clear_ufo_beam_bounded(ufo_render_x, ufo_render_z, _ufo_y(ufo_render_x, ufo_render_z))
-            if abs(ufo_prev_x - ufo_render_x) > 2.0 or abs(ufo_prev_z - ufo_render_z) > 2.0:
-                clear_ufo_beam_bounded(ufo_prev_x, ufo_prev_z, _ufo_y(ufo_prev_x, ufo_prev_z))
-            if abs(ufo_x - ufo_render_x) > 2.0 or abs(ufo_z - ufo_render_z) > 2.0:
-                clear_ufo_beam_bounded(ufo_x, ufo_z, _ufo_y(ufo_x, ufo_z))
-            if abs(ufo_target_x - ufo_render_x) > 2.0 or abs(ufo_target_z - ufo_render_z) > 2.0:
-                clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, _ufo_y(ufo_target_x, ufo_target_z))
         if ufo_abduct_state == 0 and \
            cycle_pos >= UFO_CRUISE_DURATION + UFO_TELEGRAPH_DURATION and \
            cycle_pos < UFO_CRUISE_DURATION + UFO_TELEGRAPH_DURATION + UFO_FIRE_DURATION:
@@ -33586,10 +33585,7 @@ try:
             tail_prog = max(0.0, (fire_progress - 0.6) * 2.5)  # Tail starts retracting at 60%
             spiral_phase = ufo_time * 15.0  # Fast spinning spiral
             render_ufo_beam(ufo_render_x, _ufo_y(ufo_render_x, ufo_render_z), ufo_render_z, _spawn_ground(ufo_render_x, ufo_render_z), head_prog, tail_prog, spiral_phase)
-            ufo_beam_needs_clear = True
-        else:
-            # After fire phase ends, one final clear already happened above; stop clearing
-            ufo_beam_needs_clear = False
+            _ufo_beam_drawn = (ufo_render_x, ufo_render_z, _ufo_y(ufo_render_x, ufo_render_z))
 
     perf_monitor.stop('br_ufo')
     perf_monitor.stop('beetle_render')
@@ -33943,16 +33939,15 @@ try:
     # Digit positions in grid coords:
     # Blue score hovers above RED goal pit (east, x=96)
     # Red score hovers above BLUE goal pit (west, x=32)
-    digit_y = 53  # Height above floor (floor is at y=33)
 
     # Blue score digit above red goal (east)
     blue_digit_x = MID + 32.0  # Center over red goal pit
     # Red score digit above blue goal (west)
     red_digit_x = MID - 32.0  # Center over blue goal pit
     render_score_digits(np.array([
-        [scores[0] % 10, blue_digit_x, digit_y, MID, simulation.SCORE_DIGIT_BLUE,
+        [scores[0] % 10, blue_digit_x, score_rows[0], MID, simulation.SCORE_DIGIT_BLUE,
          blue_scale_x, blue_scale_y, camera.pos_x, camera.pos_z, blue_reveal],
-        [scores[1] % 10, red_digit_x, digit_y, MID, simulation.SCORE_DIGIT_RED,
+        [scores[1] % 10, red_digit_x, score_rows[1], MID, simulation.SCORE_DIGIT_RED,
          red_scale_x, red_scale_y, camera.pos_x, camera.pos_z, red_reveal]], dtype=np.float32), _digit_boxes)
 
     # === SCENE RENDER TIMING ===
@@ -34037,7 +34032,8 @@ try:
             _fog_hor, _fog_zen = get_fog_sky_colors()
             simulation.background_frame(np.array([
                 background_time, camera.pos_x, camera.pos_y, camera.pos_z, *_fog_hor[:3], *_fog_zen[:3],
-                BG_FOG_START, BG_FOG_END, BG_FOG_MAX, BG_SKY_LEVEL, BG_SKY_SPREAD, BG_MUTE_STRENGTH, BG_CONTRAST_CEIL], dtype=np.float32))
+                BG_FOG_START, BG_FOG_END, BG_FOG_MAX, BG_SKY_LEVEL, BG_SKY_SPREAD, BG_MUTE_STRENGTH, BG_CONTRAST_CEIL,
+                _background_spread()], dtype=np.float32))
         simulation.decay_stadium_excitement(frame_dt)
     perf_monitor.stop('background')
 
@@ -34410,13 +34406,11 @@ try:
                             if ufo_mode:
                                 ufo_time = 0.0; ufo_phase = 0.0; ufo_x = 0.0; ufo_z = 0.0
                                 ufo_target_x = 0.0; ufo_target_z = 0.0; ufo_dust_timer = 0.0
-                                ufo_prev_x = 0.0; ufo_prev_z = 0.0; ufo_beam_needs_clear = False
+                                ufo_prev_x = 0.0; ufo_prev_z = 0.0
                             else:
-                                clear_ufo_bounded(ufo_x, _ufo_y(ufo_x, ufo_z), ufo_z)
-                                clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, _ufo_y(ufo_target_x, ufo_target_z))
                                 ufo_time = 0.0; ufo_phase = 0.0; ufo_x = 0.0; ufo_z = 0.0
                                 ufo_target_x = 0.0; ufo_target_z = 0.0; ufo_dust_timer = 0.0
-                                ufo_prev_x = 0.0; ufo_prev_z = 0.0; ufo_beam_needs_clear = False
+                                ufo_prev_x = 0.0; ufo_prev_z = 0.0
                             print(f"UFO Laser {'ON' if ufo_mode else 'OFF'}")
                         elif haz_id == 'ice':
                             ice_mode = not ice_mode
@@ -35953,12 +35947,8 @@ try:
                     ufo_dust_timer = 0.0
                     ufo_prev_x = 0.0
                     ufo_prev_z = 0.0
-                    ufo_beam_needs_clear = False
                     print("UFO LASER HAZARD ENABLED - watch the skies!")
                 else:
-                    # Clear UFO voxels when disabling
-                    clear_ufo_bounded(ufo_x, _ufo_y(ufo_x, ufo_z), ufo_z)
-                    clear_ufo_beam_bounded(ufo_target_x, ufo_target_z, _ufo_y(ufo_target_x, ufo_target_z))
                     ufo_time = 0.0
                     ufo_phase = 0.0
                     ufo_x = 0.0
@@ -35968,7 +35958,6 @@ try:
                     ufo_dust_timer = 0.0
                     ufo_prev_x = 0.0
                     ufo_prev_z = 0.0
-                    ufo_beam_needs_clear = False
                     print("UFO laser hazard disabled")
                 # Sync to guest
                 if network_manager and network_manager.is_host:
