@@ -63,6 +63,8 @@ Every fight gets points while it runs, only the best are kept (all of them would
   Why not level 7: the half-trained stag (7 min) wins 16% and loses 79% against it. Bot 66/21, level 3 30/32, level 4 22/37, level 5 18/71 (won/lost, 120 fights each, normal weights, 2027-01-01).
 - Each teaching TWICE with other luck: how far do A and A2 differ? That is the noise, only more than that counts.
 - Exam: all six and the untaught start against heavy and against light, 280 fights each (luck ~ +-6 points). Plus style: seconds to win, attacks from the side, distance to the edge.
+- ALONG THE WAY (user 2027-01-01): snapshots after about 1, 2, 4, 7 and 10 min, each against heavy and light, 140 fights (A and A2 together 280). Gives the gap between A and B over time = how long a sleep has to be
+  before it shows, and whether it is still growing at the end (then train all six on from their last snapshot). Done after the training, from the snapshots, so it costs no training time: ~20 min extra.
 - Yes if: A beats heavy at least 10 points more often than B does, B beats light 10 more than A, both pairs agree. Also look at: did A get WORSE against light than the start (forgetting)? Is C nearly as good at both (then specialists are pointless)?
 - Needs: the trainer with fixed opponent stats and a fixed opponent brain (small). About an hour of laptop time.
 
