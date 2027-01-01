@@ -57,7 +57,10 @@ Every fight gets points while it runs, only the best are kept (all of them would
 
 ## TEST 1: DOES TEACHING MAKE DIFFERENT BEETLES? (plan 2027-01-01, explain to the user first, then run on their go)
 - Same start for all: one stag brain of middle strength (s1 after ~7 min, 68% in the exam): a finished one has little left to learn, and a player starts with a beginner.
-- Three teachings, same amount (~400 000 decisions, ~10 min): A only heavy slow rhinos, B only light fast ones, C half and half. Opponent brain: today's rhino, always the same. (Stats are per type, so learner = stag, opponent = rhino.)
+- Three teachings, same amount (~400 000 decisions, ~10 min): A only heavy slow rhinos, B only light fast ones, C half and half. Opponent brains: see below. (Stats are per type, so learner = stag, opponent = rhino.)
+- Heavy = weight 1.5, top speed 0.85, turning 0.85. Light = 0.7, 1.2, 1.2. Only inside the training.
+- Opponent brains (proposal): practice against our hand-written bot, level 3, 4 and 5 mixed. Exam also against level 6, which none of them has met: learned to fight, or only learned these opponents by heart?
+  Why not level 7: the half-trained stag (7 min) wins 16% and loses 79% against it. Bot 66/21, level 3 30/32, level 4 22/37, level 5 18/71 (won/lost, 120 fights each, normal weights, 2027-01-01).
 - Each teaching TWICE with other luck: how far do A and A2 differ? That is the noise, only more than that counts.
 - Exam: all six and the untaught start against heavy and against light, 280 fights each (luck ~ +-6 points). Plus style: seconds to win, attacks from the side, distance to the edge.
 - Yes if: A beats heavy at least 10 points more often than B does, B beats light 10 more than A, both pairs agree. Also look at: did A get WORSE against light than the start (forgetting)? Is C nearly as good at both (then specialists are pointless)?
