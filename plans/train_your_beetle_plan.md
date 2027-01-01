@@ -58,8 +58,8 @@ Every fight gets points while it runs, only the best are kept (all of them would
 ## TEST 1: DOES TEACHING MAKE DIFFERENT BEETLES? (plan 2027-01-01, explain to the user first, then run on their go)
 - Same start for all: one stag brain of middle strength (s1 after ~7 min, 68% in the exam): a finished one has little left to learn, and a player starts with a beginner.
 - Three teachings, same amount (300 000 decisions, ~15 min, ~3 800 fights): A only heavy rhinos, B only light ones, C half and half. Opponent brains: see below. (Stats are per type, so learner = stag, opponent = rhino.)
-- STARTED 2027-01-01 09:40 (runs t1_heavy_1, t1_light_1, t1_both_1, then _2). Heavy = weight 1.5, legs 1.5, top speed 0.85, turning 0.85. Light = 0.7, 0.8, 1.2, 1.2 (`SETUPS` in ml/fight.py, only inside the training, measured there).
-  Without the stronger legs the heavy one was only slow and hit softer than a normal one.
+- STARTED 2027-01-01 09:40 (runs t1_heavy_1, t1_light_1, t1_both_1, then _2). Heavy = Weight 1.5, Accel 1.5, Fwd Speed 0.85, turning 0.85. Light = Weight 0.7, Accel 0.8, Fwd Speed 1.2, turning 1.2 (`SETUPS` in ml/fight.py, only inside the training, measured there).
+  With Accel left at 1.0 the heavy one was only slow and hit softer than a normal one.
 - Opponent brains (proposal): practice against our hand-written bot, level 3, 4 and 5 mixed. Exam also against level 6, which none of them has met: learned to fight, or only learned these opponents by heart?
   Why not level 7: the half-trained stag (7 min) wins 16% and loses 79% against it. Bot 66/21, level 3 30/32, level 4 22/37, level 5 18/71 (won/lost, 120 fights each, normal weights, 2027-01-01).
 - Each teaching TWICE with other luck: how far do A and A2 differ? That is the noise, only more than that counts.
