@@ -14051,9 +14051,9 @@ def lowest_point_batch(need_mask, pose, xz, horn_types, terrain, horn_air, immun
 _NO_BEND = [0.0] * 128
 
 
-def make_place_beetle_kernel(slot):
+def _make_place_beetle(slot):
     """
-    Generate the animated beetle placement kernel for one player slot.
+    The animated beetle placement for one player slot (a part of place_beetles_kernel).
 
     The body below is the (formerly duplicated) blue kernel verbatim, with
     per-slot geometry fields and voxel-type ids bound via closure so Taichi
@@ -14085,8 +14085,8 @@ def make_place_beetle_kernel(slot):
     (_body_id, _legs_id, _leg_tip_id, _stripe_id,
      _horn_tip_id, _hook_id, _venom_id) = simulation.PLAYER_VOXEL_IDS[slot]
 
-    @ti.kernel
-    def place_animated_beetle(a: ti.types.ndarray()):
+    @ti.func
+    def place_animated_beetle(a: ti.template()):
         """Beetle placement with 3D rotation (yaw/pitch/roll) and animated legs
 
         Args:
@@ -14098,32 +14098,32 @@ def make_place_beetle_kernel(slot):
             spray_aim_pitch: Bombardier aim angle (radians) - tilts beetle from rear pivot
             spider_aim_pitch: Spider abdomen aim angle (radians) - tilts abdomen from front pivot
         """
-        # One array in: 26 separate arguments cost ~0.2 ms per beetle to hand over
-        world_x = a[0]
-        world_y = a[1]
-        world_z = a[2]
-        rotation = a[3]
-        pitch = a[4]
-        roll = a[5]
-        horn_pitch = a[6]
-        horn_yaw = a[7]
-        tail_pitch = a[8]
-        horn_type_id = int(a[9])
-        body_pitch_offset = a[10]
-        body_color = int(a[11])
-        leg_color = int(a[12])
-        leg_tip_color = int(a[13])
-        walk_phase = a[14]
-        default_horn_pitch = a[16]
-        body_length = int(a[17])
-        back_body_height = int(a[18])
-        is_rotating_only = int(a[19])
-        rotation_direction = int(a[20])
-        butt_wiggle = a[21]
-        butt_wiggle_dir = a[22]
-        charge_glow = a[23]
-        spray_aim_pitch = a[24]
-        spider_aim_pitch = a[25]
+        # a = one row per slot
+        world_x = a[slot, 0]
+        world_y = a[slot, 1]
+        world_z = a[slot, 2]
+        rotation = a[slot, 3]
+        pitch = a[slot, 4]
+        roll = a[slot, 5]
+        horn_pitch = a[slot, 6]
+        horn_yaw = a[slot, 7]
+        tail_pitch = a[slot, 8]
+        horn_type_id = int(a[slot, 9])
+        body_pitch_offset = a[slot, 10]
+        body_color = int(a[slot, 11])
+        leg_color = int(a[slot, 12])
+        leg_tip_color = int(a[slot, 13])
+        walk_phase = a[slot, 14]
+        default_horn_pitch = a[slot, 16]
+        body_length = int(a[slot, 17])
+        back_body_height = int(a[slot, 18])
+        is_rotating_only = int(a[slot, 19])
+        rotation_direction = int(a[slot, 20])
+        butt_wiggle = a[slot, 21]
+        butt_wiggle_dir = a[slot, 22]
+        charge_glow = a[slot, 23]
+        spray_aim_pitch = a[slot, 24]
+        spider_aim_pitch = a[slot, 25]
         center_x = int(world_x + simulation.n_grid / 2.0)
         center_z = int(world_z + simulation.n_grid / 2.0)
         base_y = int(world_y + RENDER_Y_OFFSET)  # Apply Y offset for rendering below floor
@@ -14591,7 +14591,7 @@ def make_place_beetle_kernel(slot):
                     local_y = int(ti.round(rotated_y - y_compensation))
 
                 # 3D rotation (same as body)
-                ly = float(local_y) - a[26 + leg_id * 16 + ti.min(15, int(ti.abs(local_z)))]     # bent down to the ground (_leg_table)
+                ly = float(local_y) - a[slot, 26 + leg_id * 16 + ti.min(15, int(ti.abs(local_z)))]     # bent down to the ground (_leg_table)
 
                 # Yaw
                 temp_x = local_x * cos_yaw - local_z * sin_yaw
@@ -14649,7 +14649,7 @@ def make_place_beetle_kernel(slot):
                     local_y = int(ti.round(rotated_y - y_compensation))
 
                 # 3D rotation (same as legs)
-                ly = float(local_y) - a[26 + leg_id * 16 + ti.min(15, int(ti.abs(local_z)))]     # bent down to the ground (_leg_table)
+                ly = float(local_y) - a[slot, 26 + leg_id * 16 + ti.min(15, int(ti.abs(local_z)))]     # bent down to the ground (_leg_table)
 
                 # Yaw
                 temp_x = local_x * cos_yaw - local_z * sin_yaw
@@ -14692,9 +14692,30 @@ def make_place_beetle_kernel(slot):
 
 
 # One placement kernel per player slot (compiled lazily on first call/warmup)
-place_beetle_kernels = [make_place_beetle_kernel(_s) for _s in range(4)]
-place_animated_beetle_blue = place_beetle_kernels[0]
-place_animated_beetle_red = place_beetle_kernels[1]
+_place_beetle = [_make_place_beetle(_s) for _s in range(4)]
+PLACE_COLS = 26 + 128 + 1       # (pose, colors, aims; how far each leg is bent, 8 x 16; is this beetle drawn at all)
+
+
+@ti.kernel
+def place_beetles_kernel(a: ti.types.ndarray(), bounds: ti.types.ndarray()):
+    """All beetles into the voxel grid in ONE call, on one thread. One call each cost 0.3 - 0.4 ms (most of it the call and waking all threads for
+    ~400 voxels).
+    bounds: what each of them covers in the grid (beetle_stamp_bounds)."""
+    for s in ti.static(range(4)):
+        if a[s, PLACE_COLS - 1] > 0.5:
+            _place_beetle[s](a)
+    ti.loop_config(serialize=True)
+    for n in range(24):
+        bounds[n // 6, n % 6] = beetle_stamp_bounds[n // 6, n % 6]
+
+
+def place_beetles(rows):
+    """rows: {slot: its numbers, see _make_place_beetle}. Gives back beetle_stamp_bounds."""
+    a, bounds = np.zeros((4, PLACE_COLS), dtype=np.float32), np.empty((4, 6), dtype=np.int32)
+    for slot, row in rows.items():
+        a[slot, :-1], a[slot, -1] = row, 1.0
+    place_beetles_kernel(a, bounds)
+    return bounds
 
 @ti.kernel
 def clear_dirty_voxels():
@@ -26799,7 +26820,7 @@ renderer.emit_static_index(simulation.voxel_type, simulation.n_grid, -1)
 renderer.emit_dynamic_windows(simulation.voxel_type, simulation.n_grid, 0, 0, -1)
 renderer.num_voxels[None] = 0  # discard the warmup emits
 boot_mark("  P2e dirty-region extract kernels")
-for _rs in (comet_batch_hit, beetle_stamp_bounds, collision_pack):
+for _rs in (comet_batch_hit, collision_pack):
     read_small(_rs)   # one small copy kernel per field: compile at boot
 # FIRST-BOMB spike (2-PC test 2026-12-17: hz_bomb ~130ms + ball_render ~340ms
 # over 2 frames on the mini PC): in a combat match the bomb is the FIRST
@@ -26944,10 +26965,8 @@ boot_mark("warmup P3: debris")
 # PHASE 4: Beetle placement, and beetle clear kernels
 # Warm up beetle placement kernels for all player slots (540 lines each,
 # compile on first game frame otherwise)
-for _wslot in range(4):
-    _wbody, _wlegs, _wtip = simulation.PLAYER_VOXEL_IDS[_wslot][:3]
-    place_beetle_kernels[_wslot](np.array([0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, _wbody, _wlegs, _wtip, 0.0, 0, 0.0, 12, 6, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                                          *_NO_BEND], dtype=np.float32))
+place_beetles({_wslot: [0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, *simulation.PLAYER_VOXEL_IDS[_wslot][:3], 0.0, 0, 0.0, 12, 6,
+                        0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, *_NO_BEND] for _wslot in range(4)})
 clear_beetles()  # kept: grid hygiene after the placement warmups
 # (dropped 2026-12-17: clear_beetles_bounded — never called in the game)
 update_loading(4)
@@ -28418,6 +28437,8 @@ try:
     actual_fps = 1.0 / frame_dt if frame_dt > 0 else 0
 
     frame_dt = min(frame_dt, 0.1)  # Cap at 100ms (allows catch-up down to ~10fps)
+    if PARITY:
+        frame_dt = PHYSICS_TIMESTEP         # (legs walk by the clock, and touches are measured on the drawn legs: the test repeats itself exactly only like this)
 
     # Smooth camera distance transitions
     update_camera_distance_smooth(frame_dt)
@@ -33445,6 +33466,7 @@ try:
     _ui_body_len = (window.blue_body_length_value, window.red_body_length_value, 12, 12)
     _ui_back_height = (window.blue_back_body_height_value, window.red_back_body_height_value, 6, 6)
 
+    _place_rows = {}
     for slot in range(active_player_count):
         b = beetles[slot]
         if not b.active:
@@ -33488,7 +33510,7 @@ try:
         _bend = _leg_table(b, render_spray_aim[slot] * SPRAY_AIM_MAX)
         _rest = _leg_rest(b, render_spray_aim[slot] * SPRAY_AIM_MAX)
         renderer.set_leg_rest(slot, None if _rest is None else _turns(('y', _rot_q), ('z', _pitch_q), ('x', _roll_q)).astype(np.float32), _rest)
-        place_beetle_kernels[slot](np.array([
+        _place_rows[slot] = [
             render_x[slot], _row - RENDER_Y_OFFSET, render_z[slot],
             _rot_q, _pitch_q, _roll_q,
             render_horn_pitch[slot], render_horn_yaw[slot], render_tail_pitch[slot],
@@ -33502,13 +33524,13 @@ try:
             charge_glow_by_slot[slot],
             render_spray_aim[slot] * SPRAY_AIM_MAX,
             render_spider_aim[slot] * SPIDER_AIM_MAX,
-            *(_NO_BEND if _bend is None else _bend.ravel())], dtype=np.float32))
+            *(_NO_BEND if _bend is None else _bend.ravel())]
 
     # Refresh the collision pair-window bounds cache (perf_bigwins Part B):
-    # one to_numpy sync per frame, AFTER the stamps — the grid the NEXT
+    # they come back from the stamping itself — the grid the NEXT
     # frame's physics scans is exactly what these bounds describe.
     # (Main loop is module scope, so plain assignment rebinds the global.)
-    _beetle_bounds_cache = read_small(beetle_stamp_bounds)
+    _beetle_bounds_cache = place_beetles(_place_rows)
 
     perf_monitor.stop('br_stamp')
     perf_monitor.start('br_assembly')

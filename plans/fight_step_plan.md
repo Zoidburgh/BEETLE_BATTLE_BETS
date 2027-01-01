@@ -23,8 +23,9 @@ only the game does is seen by the training. After this, both CALL THE SAME FUNCT
 ## Checks (short ones)
 1. The moved code is the old code: compared piece by piece by a script, not by eye.
 2. 40 fixed fights in the training, 17 759 steps: bit for bit the same (hash 97e8a45d8131ca268d236344b08d876f with today's tuning files).
-3. Real game `--parity`: cases 0-4, 6, 7, 10, 11, 13, 17 repeat themselves exactly and must stay the same. The others split while two beetles overlap, in every version: the graphics card decides by chance whose
-   voxel gets a spot both want, and touches are measured on that picture. (2027-01-01 the test itself got steadier: one step per picture, and two pictures of the new places before a case counts.)
+3. Real game `--parity`: ALL 19 cases repeat themselves exactly (since 2027-01-01 evening) and must stay the same. They did not before because the legs' walk runs by the real clock and touches are measured on the
+   drawn legs; the test now gives every picture exactly one step of time. To compare with an older version, give that one the same three lines (`if PARITY:` in the main loop) and today's ml/parity.py.
+   The version before all speed work (4da568c) and the one after it: the same in 19 of 19.
    Game against training: no difference at all in 9 of 19 cases, the others differ from the first touches on.
 4. Real game with two beetles over flat, sloped and holed arenas, all types, the ball: no errors.
 
