@@ -1516,7 +1516,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "COAST", "AIR_LEVEL", "THROW_SIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP_LIMIT", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "REAL_SHAPES", "SLOPE_SPEED", "SLOPE_FIXES", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM", "HORN_FOLLOWS_TILT", "EXACT_CONTACT")))
+        "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "COAST", "AIR_LEVEL", "THROW_SIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP_LIMIT", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "SLOPE_SPEED", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -3974,11 +3974,6 @@ class Beetle:
         self.horn_yaw_damping = 0.0    # Horn yaw resistance during collision (0.0-1.0)
         self.aim_damping = 0.0         # Same for tail / abdomen / spray aim (new hit rule only)
 
-        # OPTIMIZATION: Cached horn tip positions to avoid recalculating every frame
-        self.cached_horn_pitch = HORN_DEFAULT_PITCH  # Last pitch used for calculation
-        self.cached_horn_yaw = 0.0  # Last yaw used for calculation
-        self.cached_min_distance = 999.0  # Cached minimum distance result
-
         # Horn geometry (set during geometry generation)
         self.horn_shaft_len = 12  # Default horn shaft length in voxels
         self.horn_prong_len = 5   # Default horn prong length in voxels
@@ -4338,7 +4333,7 @@ class Beetle:
             # Don't blend when on ground being tipped by hazards (vy >= -1)
             tilt = abs(self.pitch) + abs(self.roll)
             _landing = self.vy < -1.0
-            if TERRAIN_ON and physics_params.get("SLOPE_FIXES", 1.0) >= 0.5:
+            if TERRAIN_ON:
                 # Tilt FROM THE GROUND, and standing is not landing (vy is one gravity
                 # step here, flat arenas zero it): a slope counted as a tilted landing,
                 # so the same hit tipped a beetle up to 2x further than on flat
@@ -9231,41 +9226,6 @@ HORN_NOSE_FALL = 7.0          # how fast a nose nothing holds up any more drops 
 HORN_GRIP = 0.6               # friction of a horn resting on the ground, per push out of it: how well it holds against rocking sideways on it
 
 
-FEET_LINE_SPREAD = 1.0        # voxels (rms): feet closer than this to ONE LINE can't show a slope across it
-
-
-def _fit_feet_plane(pts):
-    """Best-fit ground plane (c, gx, gz) through feet [(ox, oz, h)], or None when
-    they can't define one: fewer than 3, or all (nearly) in a LINE. Standing
-    along a board edge leaves exactly the 3 feet of one side - a straight line.
-    The old check (determinant < 1e-6) only caught that by luck: a hit that left
-    the position in float32 (geysers) made rounding noise pass it, and the target
-    jumped up to 90 deg per step (2026-12-24 clip_trace: 317 of 349 one-step
-    tilt jumps over 30 deg had exactly 3 feet on the board)."""
-    n = float(len(pts))
-    if n < 3.0:
-        return None
-    mx = sum(float(q[0]) for q in pts) / n
-    mz = sum(float(q[1]) for q in pts) / n
-    mh = sum(float(q[2]) for q in pts) / n
-    sxx = szz = sxz = shx = shz = 0.0
-    for ox, oz, h in pts:
-        dx, dz, dh = float(ox) - mx, float(oz) - mz, float(h) - mh
-        sxx += dx * dx
-        szz += dz * dz
-        sxz += dx * dz
-        shx += dh * dx
-        shz += dh * dz
-    # spread across the feet's own long direction (smaller principal axis)
-    small = 0.5 * (sxx + szz) - math.sqrt((0.5 * (sxx - szz)) ** 2 + sxz * sxz)
-    if small < n * FEET_LINE_SPREAD ** 2:
-        return None
-    det = sxx * szz - sxz * sxz
-    gx = (shx * szz - shz * sxz) / det
-    gz = (shz * sxx - shx * sxz) / det
-    return mh - gx * mx - gz * mz, gx, gz
-
-
 def _floor_gone(x, z, immune=False):
     """Is the board missing at this spot right now: moving hole, shrunk edge, board break? (_floor_there for one spot. immune: the break
     does not count for one that just came back.)"""
@@ -9341,7 +9301,7 @@ def _underside(b):
 
 
 def _edge_ground(x, z):
-    """terrain_past_edge for the NEW EDGES: how much of a foot is on the board decides how much it pushes (_board_share)."""
+    """terrain_past_edge as the edges use it: how much of a foot is on the board decides how much it pushes (_board_share)."""
     if _on_ball_bowl() and math.hypot(x, z) > _bowl_top():
         return _foot_ground(x, z)
     return terrain_past_edge(x, z)
@@ -9449,8 +9409,6 @@ def _tip_over(b, gx, gz, dt):
 def _off_its_feet(b):
     """The ground's slope right under b (gx, gz) if it does not stand on its legs now, None if it does. Falling: the last one it had.
     Its body is not turned along with the ground then (it took over the whole difference at once, up to 178 deg in a step)."""
-    if physics_params.get("STAND_ON_WEIGHT", 1.0) < 0.5:
-        return None
     if getattr(b, 'no_floor_below', False):
         b._slope_follow_src = 0
         lean = getattr(b, '_lean_now', None)
@@ -9503,26 +9461,22 @@ def terrain_support(b, dt=0.0):
     # if it falls). From the feet still on the ground alone, each foot crossing the edge snapped the lean, up to 62 deg in a step
     # (slope test corner, user 2026-12-29); riding past a goal of the ball bowl did the same
     # (past the edge nothing pushes, the body starts to tip there like over the edge of a slope, no snap: it falls into its lean)
-    past = _edge_ground if physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5 else terrain_past_edge
-    ground = [h if r else past(b.x + ox, b.z + oz) for (ox, oz), h, r in zip(offs, hs, real)]
-    if physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5:
-        cr, sr = math.cos(b.rotation), math.sin(b.rotation)
-        for ahead, across, up in _underside(b):
-            ox, oz = ahead * cr - across * sr, ahead * sr + across * cr
-            h = terrain_sample(b.x + ox, b.z + oz)
-            ground.append((h if h > -500.0 else past(b.x + ox, b.z + oz)) - up)
-        share = points = None
-        if past is _edge_ground and _edge_near(b.x, b.z):
-            points, high, share = _edge_stance(b)
-            if points is not None:
-                ground = high
-        c, gx, gz = _lean_at_rest(b, ground, share, points)
-        if dt > 0.0:
-            gx, gz = _tip_over(b, gx, gz, dt)
-        elif getattr(b, '_lean_now', None) is not None:      # (only asked where it stands: as it leans right now)
-            gx, gz = math.tan(b._lean_now[0]), math.tan(b._lean_now[1])
-    else:
-        c, gx, gz = _fit_feet_plane([(ox, oz, h) for (ox, oz), h in zip(offs, ground)])
+    ground = [h if r else _edge_ground(b.x + ox, b.z + oz) for (ox, oz), h, r in zip(offs, hs, real)]
+    cr, sr = math.cos(b.rotation), math.sin(b.rotation)
+    for ahead, across, up in _underside(b):
+        ox, oz = ahead * cr - across * sr, ahead * sr + across * cr
+        h = terrain_sample(b.x + ox, b.z + oz)
+        ground.append((h if h > -500.0 else _edge_ground(b.x + ox, b.z + oz)) - up)
+    share = points = None
+    if _edge_near(b.x, b.z):
+        points, high, share = _edge_stance(b)
+        if points is not None:
+            ground = high
+    c, gx, gz = _lean_at_rest(b, ground, share, points)
+    if dt > 0.0:
+        gx, gz = _tip_over(b, gx, gz, dt)
+    elif getattr(b, '_lean_now', None) is not None:      # (only asked where it stands: as it leans right now)
+        gx, gz = math.tan(b._lean_now[0]), math.tan(b._lean_now[1])
     # raise the plane so no real foot is under the ground, and the belly clears a bump
     lift = 0.0
     src = -1
@@ -9661,10 +9615,8 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
     falls (HORN_NOSE_FALL). Heights are measured from rest_y (where the beetle RESTS on its feet), not the live b.y: that bobs.
     past_edge: its middle is past the board's edge. Height and tipping are the edge system's there, so the push only moves it sideways
     and stops the turn (off altogether, a horn went 8+ voxels into a wall that runs up to the edge, user 2026-12-29)."""
-    _one_rule = physics_params.get("SLOPE_FIXES", 1.0) >= 0.5
-    if _one_rule:
-        # HELD UP (in the air, or propped on its horn): measure the horn where it IS
-        rest_y = max(rest_y, b.y)
+    # HELD UP (in the air, or propped on its horn): measure the horn where it IS
+    rest_y = max(rest_y, b.y)
     b._horn_props = None
     # The pose it has this step (the drawing's order: pitch, then roll): slope + rear-up so far + the hit's tilt still on it
     off_p, off_r = getattr(b, '_rear_off', (0.0, 0.0))
@@ -9823,7 +9775,7 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
             back = min(0.0, (nv_p * off_p + nv_r * off_r) / size) / max(1e-9, math.hypot(off_p, off_r))
             nv_p, nv_r = off_p * back, off_r * back
     up = math.hypot(up_p, up_r)
-    if _one_rule and up > 0.0 and getattr(b, '_slope_follow_src', 0) == 1:
+    if up > 0.0 and getattr(b, '_slope_follow_src', 0) == 1:
         # THE GROUND STOPS THE HEAD: what only undoes a hit's tilt ends that part of the hit, it is no rear-up. (Stored in both, it
         # came out as one snap later: 32 deg in a step)
         a = min(up, max(0.0, -(_hit_p * up_p + _hit_r * up_r) / up)) / up
@@ -10501,15 +10453,6 @@ def clear_beetles():
 # the drawn position of every beetle voxel is exactly derivable from its cell.
 # Physics substeps run on the grid of the last render stamp, and the frac/residual
 # fields hold that same stamp's values = exactly what is on screen.
-exact_contact_on = ti.field(ti.i32, shape=())   # 1 = confirm on drawn voxels, 0 = old rule
-_exact_contact_cache = [-1]
-
-
-def _sync_exact_contact():
-    _v = 1 if physics_params.get("EXACT_CONTACT", 1.0) >= 0.5 else 0
-    if _v != _exact_contact_cache[0]:
-        exact_contact_on[None] = _v
-        _exact_contact_cache[0] = _v
 
 
 @ti.func
@@ -10682,8 +10625,7 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
     contact = 0
     # EXACT CONTACT: beetle-beetle only (the ball keeps its own rules)
     exact_on = 0
-    if exact_contact_on[None] == 1 and simulation.is_ball_color(color1) == 0 \
-            and simulation.is_ball_color(color2) == 0:
+    if simulation.is_ball_color(color1) == 0 and simulation.is_ball_color(color2) == 0:
         exact_on = 1
     need_exact = 0
 
@@ -15557,190 +15499,7 @@ beetles[1].horn_shaft_len = default_shaft
 beetles[1].horn_prong_len = default_prong
 beetles[1].horn_length = initial_horn_length
 
-def calculate_horn_tip_position(beetle):
-    """Calculate world position of horn tip using exact voxel placement transform chain"""
-    _real = _real_horn_tip(beetle, beetle.horn_pitch, beetle.horn_yaw)
-    if _real is not None:
-        return _real
-    # Scorpion - use front of claws for collision
-    if beetle.horn_type == "scorpion":
-        tip_local_x = 10.0  # Front of claw pincers
-        tip_local_y = 4.0   # Claw height
-        tip_local_z = 0.0   # Center (claws spread sideways but cylinder covers width)
-
-        # Apply beetle body rotation only (no horn rotation)
-        cos_rotation = math.cos(beetle.rotation)
-        sin_rotation = math.sin(beetle.rotation)
-        rotated_x = tip_local_x * cos_rotation - tip_local_z * sin_rotation
-        rotated_z = tip_local_x * sin_rotation + tip_local_z * cos_rotation
-
-        return beetle.x + rotated_x, beetle.y + tip_local_y, beetle.z + rotated_z
-
-    # Spider - use front of prosoma/fangs for collision (wider coverage than just fang tips)
-    if beetle.horn_type == "spider":
-        # Prosoma extends to dx=7, fangs to dx=11
-        # Use dx=11 for tip with Y at prosoma height for better collision coverage
-        tip_local_x = 11.0  # Front of fangs
-        tip_local_y = 2.0   # Prosoma height (not down at fang level)
-        tip_local_z = 0.0   # Center
-
-        # Apply beetle body rotation only (no horn rotation)
-        cos_rotation = math.cos(beetle.rotation)
-        sin_rotation = math.sin(beetle.rotation)
-        rotated_x = tip_local_x * cos_rotation - tip_local_z * sin_rotation
-        rotated_z = tip_local_x * sin_rotation + tip_local_z * cos_rotation
-
-        return beetle.x + rotated_x, beetle.y + tip_local_y, beetle.z + rotated_z
-
-    # Bombardier - use front of head/mandibles for collision
-    if beetle.horn_type == "bombardier":
-        # Head extends to dx=7, mandibles to dx=10
-        tip_local_x = 10.0  # Front of mandibles
-        tip_local_y = 5.0   # Head height (elevated due to tilted body)
-        tip_local_z = 0.0   # Center
-
-        # Apply beetle body rotation only (no horn rotation)
-        cos_rotation = math.cos(beetle.rotation)
-        sin_rotation = math.sin(beetle.rotation)
-        rotated_x = tip_local_x * cos_rotation - tip_local_z * sin_rotation
-        rotated_z = tip_local_x * sin_rotation + tip_local_z * cos_rotation
-
-        return beetle.x + rotated_x, beetle.y + tip_local_y, beetle.z + rotated_z
-
-    # Giraffe weevil: custom two-segment collision (fixed shaft + rotating prong at dynamic pivot)
-    if beetle.horn_type == "giraffe":
-        # Get dynamic pivot (shaft tip where prong attaches)
-        pivot_x, pivot_y = _giraffe_pivot_local(beetle)
-
-        # Head knob tip: prong extends head_len voxels from pivot, angling down ~45deg
-        head_len = round(beetle.horn_prong_len) + 6
-        tip_local_x = pivot_x + 1.0 + head_len + 3.0  # +3 safety buffer
-        tip_local_y = pivot_y - round((head_len - 1) * 1.0)
-        tip_local_z = 0.0
-
-        # Translate to pivot
-        rel_x = tip_local_x - pivot_x
-        rel_y = tip_local_y - pivot_y
-        rel_z = tip_local_z
-
-        # Giraffe rotation order: yaw first, then pitch (matches Taichi kernel)
-        cos_horn_yaw = math.cos(beetle.horn_yaw)
-        sin_horn_yaw = math.sin(beetle.horn_yaw)
-        cos_horn_pitch = math.cos(beetle.horn_pitch)
-        sin_horn_pitch = math.sin(beetle.horn_pitch)
-
-        # Step A: Yaw on raw rel coords
-        temp_x = rel_x * cos_horn_yaw - rel_z * sin_horn_yaw
-        temp_z = rel_x * sin_horn_yaw + rel_z * cos_horn_yaw
-        # Step B: Pitch on yawed result
-        yawed_x = temp_x * cos_horn_pitch - rel_y * sin_horn_pitch
-        yawed_y = temp_x * sin_horn_pitch + rel_y * cos_horn_pitch
-        yawed_z = temp_z
-
-        # Translate back from pivot
-        local_x = yawed_x + pivot_x
-        local_y = float(int(ti.round(yawed_y + pivot_y)))
-        local_z = yawed_z
-
-        # Apply beetle body rotation
-        cos_rotation = math.cos(beetle.rotation)
-        sin_rotation = math.sin(beetle.rotation)
-        rotated_x = local_x * cos_rotation - local_z * sin_rotation
-        rotated_z = local_x * sin_rotation + local_z * cos_rotation
-
-        return beetle.x + rotated_x, beetle.y + local_y, beetle.z + rotated_z
-
-    # Horn tip in local coordinates (furthest voxel + safety margin)
-    # For both rhino and stag: max_x = 3 + shaft_len + prong_len (approx)
-    tip_local_x = beetle.horn_shaft_len + beetle.horn_prong_len + 3.0  # Actual furthest voxel + margin
-    # Rhino Y-fork prongs extend upward, stag pincers pitch forward into Y - both need Y-buffer
-    tip_local_y = 1.0 + (beetle.horn_prong_len + 2.0 if beetle.horn_type == "rhino" else
-                         beetle.horn_prong_len + 2.0 if beetle.horn_type == "stag" else
-                         3.0 if beetle.horn_type == "scorpion" else
-                         beetle.horn_prong_len * 2 if beetle.horn_type == "atlas" else 0.0)
-    tip_local_z = 0.0 if beetle.horn_type == "rhino" else beetle.horn_prong_len  # Stag pincers extend sideways
-
-    # Add safety buffer for tip width (2-3 voxels wide) + voxel edge + rotation margin
-    if beetle.horn_type == "stag":
-        tip_local_z += 3.0  # Stag tips extend further in Z (was 1.5)
-    else:
-        tip_local_x += 3.0  # Rhino tips extend further in X (was 1.0)
-
-    # Step 1: Translate to horn pivot (3.0, 1, 0)
-    rel_x = tip_local_x - 3.0
-    rel_y = tip_local_y - 1.0
-    rel_z = tip_local_z
-
-    # Step 2: Apply horn pitch rotation (around Z-axis)
-    cos_horn_pitch = math.cos(beetle.horn_pitch)
-    sin_horn_pitch = math.sin(beetle.horn_pitch)
-    pitched_x = rel_x * cos_horn_pitch - rel_y * sin_horn_pitch
-    pitched_y = rel_x * sin_horn_pitch + rel_y * cos_horn_pitch
-    pitched_z = rel_z
-
-    # Step 3: Apply horn yaw rotation - behavior differs by beetle type
-    cos_horn_yaw = math.cos(beetle.horn_yaw)
-    sin_horn_yaw = math.sin(beetle.horn_yaw)
-
-    if beetle.horn_type == "stag":
-        # Stag: Y-axis rotation (use right pincer position - maximum extent)
-        yawed_x = pitched_x * cos_horn_yaw - pitched_z * sin_horn_yaw
-        yawed_z = pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-        yawed_y = pitched_y
-    elif beetle.horn_type == "hercules":
-        # Hercules: X-axis rotation (roll/twist around forward axis)
-        yawed_x = pitched_x
-        yawed_y = pitched_y * cos_horn_yaw - pitched_z * sin_horn_yaw
-        yawed_z = pitched_y * sin_horn_yaw + pitched_z * cos_horn_yaw
-    else:
-        # Rhino: Y-axis rotation (horizontal sweep)
-        yawed_x = pitched_x * cos_horn_yaw + pitched_z * sin_horn_yaw
-        yawed_z = -pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-        yawed_y = pitched_y
-
-    # Step 4: Translate back from pivot
-    local_x = yawed_x + 3.0
-    local_y = float(int(ti.round(yawed_y + 1.0)))  # Round to match rendering
-    local_z = yawed_z
-
-    # Step 5: Apply beetle body yaw rotation (around Y-axis)
-    cos_rotation = math.cos(beetle.rotation)
-    sin_rotation = math.sin(beetle.rotation)
-    rotated_x = local_x * cos_rotation - local_z * sin_rotation
-    rotated_z = local_x * sin_rotation + local_z * cos_rotation
-    rotated_y = local_y
-
-    # Step 6: Translate to world position
-    world_x = beetle.x + rotated_x
-    world_y = beetle.y + rotated_y
-    world_z = beetle.z + rotated_z
-
-    return world_x, world_y, world_z
-
 _COLOR_TO_SLOT = None
-
-def _stag_pincer_point(beetle, pitch_angle, yaw_angle, lx, ly, lz_signed):
-    """World position of an arbitrary stag-pincer-local point, using the
-    exact transform pipeline of calculate_stag_pincer_tips (pivot (3,1),
-    pitch, per-side yaw, body yaw). lz_signed < 0 = left pincer."""
-    _s = 1.0 if lz_signed > 0.0 else -1.0
-    rel_x = lx - 3.0
-    rel_y = ly - 1.0
-    rel_z = lz_signed
-    cp = math.cos(pitch_angle)
-    sp = math.sin(pitch_angle)
-    px = rel_x * cp - rel_y * sp
-    py = rel_x * sp + rel_y * cp
-    cy = math.cos(yaw_angle)
-    sy = math.sin(yaw_angle)
-    yx = px * cy - _s * rel_z * sy
-    yz = _s * px * sy + rel_z * cy
-    lxx = yx + 3.0
-    lyy = py + 1.0
-    cr = math.cos(beetle.rotation)
-    sr = math.sin(beetle.rotation)
-    return (beetle.x + lxx * cr - yz * sr, beetle.y + lyy,
-            beetle.z + lxx * sr + yz * cr)
 
 def _slot_of(beetle):
     """Slot index for a beetle object (color is a VOXEL ID, never compare
@@ -15759,7 +15518,6 @@ def _slot_of(beetle):
 # together (drawn: opposite), the horn turning around a point 1 voxel low, and tip heights
 # rounded to whole voxels (a slow horn read as 0 / 60 voxels per second).
 # Audit: plans/combat_audit_tools/shape_audit.py + shape_audit_legs.py
-# REAL_SHAPES slider: 0 = old, 1 = feet only, 2 = feet + horns
 _drawn_shape_cache = {}
 _drawn_mass_cache = {}   # same keys: (middle forward, middle height, spread^2 nose-up, spread^2 sideways) of all drawn voxels
 
@@ -15881,9 +15639,7 @@ def _real_horn_point(beetle, pt, how, pitch, yaw):
 
 
 def _real_horn_lines(beetle, pitch, yaw):
-    """The measured horn lines in world space, or None (old shapes / a type that has none)."""
-    if physics_params.get("REAL_SHAPES", 2.0) < 1.5:
-        return None
+    """The measured horn lines in world space, or None (bombardier and spider have none)."""
     lines = _drawn_shape(beetle)[1]
     if lines is None:
         return None
@@ -15901,65 +15657,15 @@ def _real_horn_lines(beetle, pitch, yaw):
     return segs
 
 
-def _real_horn_tip(beetle, pitch, yaw):
-    """One point for 'the horn's tip': between the two tips of a forked horn. None = old."""
-    if beetle.horn_type not in ("rhino", "stag", "hercules", "atlas", "giraffe"):
-        return None
-    segs = _real_horn_lines(beetle, pitch, yaw)
-    if segs is None:
-        return None
-    _a, _b = {"rhino": (1, 2), "stag": (0, 2), "hercules": (0, 1), "giraffe": (1, 1)}.get(beetle.horn_type, (0, 0))
-    return tuple(0.5 * (segs[_a][_i] + segs[_b][_i]) for _i in (3, 4, 5))
-
-
 def _leg_strut_capsules(beetle):
-    """Coarse leg capsules for types whose stance opens ball-sized gaps
-    (plan F4) — the ball ghosted through leg voxels because legs have no
-    analytic presence. Derived from the leg-generation constants (attach
-    x, attach height, per-pair length multiplier; legs cascade sideways
-    from z=3, tibia drifts ~2 forward, feet at ground). Static stance
-    pose — gait swing accepted as unmodeled. Ball layer only."""
-    ht = beetle.horn_type
-    _slot = _slot_of(beetle)
-    _bl, _bb = _slot_body_dims(_slot)
-    _ll = float(_slot_leg_length(_slot))
+    """The legs as capsules (attach point, foot, radius), measured from the drawn beetle (_drawn_shape). Standing pose, the
+    gait's swing is left out. The feet of the slope physics too."""
     _cr = math.cos(beetle.rotation)
     _sr = math.sin(beetle.rotation)
-    if physics_params.get("REAL_SHAPES", 2.0) >= 0.5:
-        return [(beetle.x + _a[0] * _cr - _a[2] * _sr, beetle.y + max(2.0, _a[1]), beetle.z + _a[0] * _sr + _a[2] * _cr,
-                 beetle.x + _f[0] * _cr - _f[2] * _sr, beetle.y + 0.5, beetle.z + _f[0] * _sr + _f[2] * _cr, 1.2)
-                for _a, _f in _drawn_shape(beetle)[0]]
-    # (attach_x, attach_y, length multiplier) per covered pair
-    if ht == "bombardier":
-        # Raised front stands on stilts (attach +4/+2 elevation)
-        _pairs = ((0.0, 5.0, 1.15), (-3.0, 3.0, 1.1))
-    elif ht == "scorpion":
-        # Long rear pairs under the raised rear (generation:
-        # rear at -(bl//2)-1, rear2 at -(bl*3//4)-2)
-        _pairs = ((-float(int(_bl) // 2) - 1.0, 2.0, 1.2),
-                  (-float(int(_bl) * 3 // 4) - 2.0, 2.0, 1.3))
-    elif ht == "spider":  # 4 splayed pairs; peaked arch approximated straight
-        _pairs = ((4.0, 2.0, 0.9), (1.0, 2.0, 1.0),
-                  (-2.0, 2.0, 1.1), (-5.0, 2.0, 1.0))
-    else:
-        # STANDARD BEETLES (rhino/stag/hercules/atlas/giraffe): front/mid/
-        # rear pairs at ground level — a ball rolling off the back slid
-        # down the body side and ghosted straight through the leg voxels
-        # (legs had no analytic presence for these types at all)
-        _pairs = ((0.0, 2.0, 1.0), (-3.0, 2.0, 1.0),
-                  (-float(int(_bl) // 2) - 1.0, 2.0, 1.0))
-    segs = []
-    for _ax, _ay, _mult in _pairs:
-        _fx = _ax + 2.0
-        _fz = 3.0 + _ll * _mult
-        for _side in (-1.0, 1.0):
-            _z1 = 3.0 * _side
-            _z2 = _fz * _side
-            segs.append((beetle.x + _ax * _cr - _z1 * _sr, beetle.y + _ay,
-                         beetle.z + _ax * _sr + _z1 * _cr,
-                         beetle.x + _fx * _cr - _z2 * _sr, beetle.y + 0.5,
-                         beetle.z + _fx * _sr + _z2 * _cr, 1.2))
-    return segs
+    return [(beetle.x + _a[0] * _cr - _a[2] * _sr, beetle.y + max(2.0, _a[1]), beetle.z + _a[0] * _sr + _a[2] * _cr,
+             beetle.x + _f[0] * _cr - _f[2] * _sr, beetle.y + 0.5, beetle.z + _f[0] * _sr + _f[2] * _cr, 1.2)
+            for _a, _f in _drawn_shape(beetle)[0]]
+
 
 def _giraffe_pivot_local(beetle):
     """Beetle-local (x, y) of the giraffe neck/head pivot from the beetle's
@@ -16071,96 +15777,10 @@ def _horn_collision_segments_impl(beetle, pitch=None, yaw=None):
     values to build the skeleton at predicted angles (articulation velocity)."""
     _p = beetle.horn_pitch if pitch is None else pitch
     _y = beetle.horn_yaw if yaw is None else yaw
-    _current = pitch is None and yaw is None
     _real = _real_horn_lines(beetle, _p, _y)
     if _real is not None:
         return _real
-    bx, by, bz = calculate_horn_shaft_base_position(beetle)
     ht = beetle.horn_type
-    if ht == "giraffe":
-        ex, ey, ez = calculate_giraffe_elbow_position(beetle)
-        if _current:
-            tx, ty, tz = calculate_horn_tip_position(beetle)
-        else:
-            tx, ty, tz = _giraffe_tip_with_angles(beetle, _p, _y)
-        return [(bx, by, bz, ex, ey, ez), (ex, ey, ez, tx, ty, tz)]
-    if ht == "stag":
-        lt, rt = calculate_stag_pincer_tips(beetle, _p, _y)
-        # L-RISERS (push-face consistency): the real pincer is an L — a low
-        # horizontal arm (y~1) plus a VERTICAL riser at its end (the raised
-        # tips, ~prong+1 tall). Only the arm was modeled: a thin rod under
-        # the ball's center wedged pushed balls UP and over the top instead
-        # of forward (ball rolled off behind the stag mid-dribble). The
-        # riser is rigid with the arm — same pivot/pitch/yaw transform
-        # Riser stands at the REAL elbow (same corrected formulas as
-        # calculate_stag_pincer_tips), topping at y = vlen+1 per generation
-        _hlen2 = max(1.0, float(round(beetle.horn_shaft_len - 2)))
-        _tlx = 3.0 + _hlen2 - 1.0
-        _tlz = float(int((_hlen2 - 1.0) * 0.36) + 1)
-        _rh = 1.0 + float(round(beetle.horn_prong_len))  # riser top local y
-        _ltop = _stag_pincer_point(beetle, _p, _y, _tlx, _rh, -_tlz)
-        _rtop = _stag_pincer_point(beetle, _p, _y, _tlx, _rh, _tlz)
-        return [(bx, by, bz) + lt, lt + _ltop,
-                (bx, by, bz) + rt, rt + _rtop]
-    if ht == "hercules":
-        tt, bt = calculate_hercules_jaw_tips(beetle, _p, _y)
-        # Bottom jaw roots at its own pivot, local (3,1,0) — NOT the top
-        # attachment (3,6,0) both segments shared at first: that diagonal
-        # chord left the low/mid bottom jaw uncovered, so pitching it
-        # up/down clipped through horns and bodies
-        _cr = math.cos(beetle.rotation)
-        _sr = math.sin(beetle.rotation)
-        _bjbase = (beetle.x + 3.0 * _cr, beetle.y + 1.0, beetle.z + 3.0 * _sr)
-        return [(bx, by, bz) + tt, _bjbase + bt]
-    if ht == "rhino":
-        # Midline shaft chord (the old single segment — keeps shaft-vs-body
-        # coverage) PLUS both splayed prong chords
-        if _current:
-            mx, my, mz = calculate_horn_tip_position(beetle)
-        else:
-            mx, my, mz = calculate_horn_tip_position_with_both(beetle, _p, _y)
-        lt, rt = calculate_rhino_prong_tips(beetle, _p, _y)
-        return [(bx, by, bz, mx, my, mz), (bx, by, bz) + lt, (bx, by, bz) + rt]
-    if ht == "atlas":
-        if _current:
-            tx, ty, tz = calculate_horn_tip_position(beetle)
-        else:
-            tx, ty, tz = calculate_horn_tip_position_with_both(beetle, _p, _y)
-        return [(bx, by, bz, tx, ty, tz)] + _atlas_pronotum_segments(beetle)
-    if ht == "scorpion":
-        # L/R CLAW CHORDS (plan step 4): the claws are two arms spread to
-        # z +-7 — the old single centered chord ran along z=0, the GAP
-        # between the claws, where no voxels exist; outer-claw contacts
-        # read far-off-shaft and slipped. One chord per claw through the
-        # arm + claw mass (generation: arm (3, 2..3, -/+2..5), claw block
-        # (7..10, 2..6, -/+3..7)), rotated by horn pitch/yaw around the claw
-        # pivot (2,2) like the placement kernel — default pitch is +20 deg,
-        # so unrotated chords would sit ~2 voxels below the real claws.
-        # Tail polyline (segs 2-3) uses tail_rotation_angle, not pitch/yaw,
-        # so it is identical in current and predicted skeletons
-        _crs = math.cos(beetle.rotation)
-        _srs = math.sin(beetle.rotation)
-        _cps = math.cos(_p)
-        _sps = math.sin(_p)
-        _cys = math.cos(_y)
-        _sys = math.sin(_y)
-        segs = []
-        for _side in (-1.0, 1.0):
-            _wpts = []
-            for _lx, _ly, _lz in ((3.0, 3.0, 2.5 * _side), (9.5, 4.0, 5.0 * _side)):
-                _rx = _lx - 2.0
-                _ry = _ly - 2.0
-                _px2 = _rx * _cps - _ry * _sps
-                _py2 = _rx * _sps + _ry * _cps
-                _qx = _px2 * _cys + _lz * _sys
-                _qz = -_px2 * _sys + _lz * _cys
-                _fx = _qx + 2.0
-                _fy = _py2 + 2.0
-                _wpts.append((beetle.x + _fx * _crs - _qz * _srs,
-                              beetle.y + _fy,
-                              beetle.z + _fx * _srs + _qz * _crs))
-            segs.append(_wpts[0] + _wpts[1])
-        return segs + _scorpion_tail_segments(beetle)
     if ht == "bombardier":
         # Mandible chord + HEAD BLOCK segment, both tracking the AIM TILT
         # around the rear pivot exactly like the placement kernel (the
@@ -16195,7 +15815,6 @@ def _horn_collision_segments_impl(beetle, pitch=None, yaw=None):
         # pedicel pivot (3,0) — same transform as the placement kernel —
         # and previously had no segment at all, so beetle-vs-beetle passed
         # through it and the abdomen's swing velocity had nothing to key on
-        tx, ty, tz = calculate_horn_tip_position(beetle)
         _sslot = _slot_of(beetle)
         _sbl, _sbb = _slot_body_dims(_sslot)
         _sad2 = spider_aim[_sslot] * SPIDER_AIM_MAX
@@ -16211,12 +15830,9 @@ def _horn_collision_segments_impl(beetle, pitch=None, yaw=None):
             _ays = _rxs * _sasp + _lys * _casp
             _wpts.append((beetle.x + _axs * _crsp, beetle.y + _ays,
                           beetle.z + _axs * _srsp))
-        return [(bx, by, bz, tx, ty, tz), _wpts[0] + _wpts[1]]
-    if _current:
-        tx, ty, tz = calculate_horn_tip_position(beetle)
-    else:
-        tx, ty, tz = calculate_horn_tip_position_with_both(beetle, _p, _y)
-    return [(bx, by, bz, tx, ty, tz)]
+        return [calculate_horn_shaft_base_position(beetle) + (beetle.x + 11.0 * _crsp, beetle.y + 2.0, beetle.z + 11.0 * _srsp),
+                _wpts[0] + _wpts[1]]
+    raise ValueError(f"no horn lines for {ht!r}")
 
 def calculate_horn_shaft_base_position(beetle):
     """Calculate world position of horn shaft base (attachment point) for cylinder collision"""
@@ -16426,337 +16042,6 @@ def closest_points_between_segments(ax, ay, az, bx, by, bz, cx, cy, cz, dx_, dy_
     return p1x, p1y, p1z, p2x, p2y, p2z, s, t, math.sqrt(ddx*ddx + ddy*ddy + ddz*ddz)
 
 
-def _giraffe_tip_with_angles(beetle, pitch_angle, yaw_angle):
-    """Giraffe weevil tip position with given pitch/yaw (shared by predictive collision helpers)"""
-    pivot_x, pivot_y = _giraffe_pivot_local(beetle)
-
-    head_len = round(beetle.horn_prong_len) + 6
-    tip_local_x = pivot_x + 1.0 + head_len + 3.0
-    tip_local_y = pivot_y - round((head_len - 1) * 1.0)
-
-    rel_x = tip_local_x - pivot_x
-    rel_y = tip_local_y - pivot_y
-    rel_z = 0.0
-
-    cos_yaw = math.cos(yaw_angle)
-    sin_yaw = math.sin(yaw_angle)
-    cos_pitch = math.cos(pitch_angle)
-    sin_pitch = math.sin(pitch_angle)
-
-    temp_x = rel_x * cos_yaw - rel_z * sin_yaw
-    temp_z = rel_x * sin_yaw + rel_z * cos_yaw
-    yawed_x = temp_x * cos_pitch - rel_y * sin_pitch
-    yawed_y = temp_x * sin_pitch + rel_y * cos_pitch
-    yawed_z = temp_z
-
-    local_x = yawed_x + pivot_x
-    local_y = float(int(ti.round(yawed_y + pivot_y)))
-    local_z = yawed_z
-
-    cos_rotation = math.cos(beetle.rotation)
-    sin_rotation = math.sin(beetle.rotation)
-    rotated_x = local_x * cos_rotation - local_z * sin_rotation
-    rotated_z = local_x * sin_rotation + local_z * cos_rotation
-
-    return beetle.x + rotated_x, beetle.y + local_y, beetle.z + rotated_z
-
-def calculate_horn_tip_position_with_yaw(beetle, yaw_angle):
-    """Calculate horn tip position with a specific yaw angle (for predictive collision checking)"""
-    if beetle.horn_type == "giraffe":
-        return _giraffe_tip_with_angles(beetle, beetle.horn_pitch, yaw_angle)
-
-    # Horn tip in local coordinates (same as base function)
-    tip_local_x = beetle.horn_shaft_len + beetle.horn_prong_len + 3.0
-    # Y-buffer per type (must match base calculate_horn_tip_position)
-    tip_local_y = 1.0 + (beetle.horn_prong_len + 2.0 if beetle.horn_type == "rhino" else
-                         beetle.horn_prong_len + 2.0 if beetle.horn_type == "stag" else
-                         3.0 if beetle.horn_type == "scorpion" else
-                         beetle.horn_prong_len * 2 if beetle.horn_type == "atlas" else 0.0)
-    tip_local_z = 0.0 if beetle.horn_type == "rhino" else beetle.horn_prong_len
-
-    # Add safety buffer for tip width + voxel edge + rotation margin
-    if beetle.horn_type == "stag":
-        tip_local_z += 3.0  # (was 1.5)
-    else:
-        tip_local_x += 3.0  # (was 1.0)
-
-    # Step 1: Translate to horn pivot
-    rel_x = tip_local_x - 3.0
-    rel_y = tip_local_y - 1.0
-    rel_z = tip_local_z
-
-    # Step 2: Apply horn pitch rotation (around Z-axis) - use current pitch
-    cos_horn_pitch = math.cos(beetle.horn_pitch)
-    sin_horn_pitch = math.sin(beetle.horn_pitch)
-    pitched_x = rel_x * cos_horn_pitch - rel_y * sin_horn_pitch
-    pitched_y = rel_x * sin_horn_pitch + rel_y * cos_horn_pitch
-    pitched_z = rel_z
-
-    # Step 3: Apply horn yaw rotation - behavior differs by beetle type
-    cos_horn_yaw = math.cos(yaw_angle)
-    sin_horn_yaw = math.sin(yaw_angle)
-
-    if beetle.horn_type == "stag":
-        # Stag: Y-axis rotation (left/right pincers spread)
-        yawed_x = pitched_x * cos_horn_yaw - pitched_z * sin_horn_yaw
-        yawed_z = pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-        yawed_y = pitched_y
-    elif beetle.horn_type == "hercules":
-        # Hercules: X-axis rotation (roll/twist around forward axis)
-        yawed_x = pitched_x
-        yawed_y = pitched_y * cos_horn_yaw - pitched_z * sin_horn_yaw
-        yawed_z = pitched_y * sin_horn_yaw + pitched_z * cos_horn_yaw
-    else:
-        # Rhino: Y-axis rotation (horizontal sweep)
-        yawed_x = pitched_x * cos_horn_yaw + pitched_z * sin_horn_yaw
-        yawed_z = -pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-        yawed_y = pitched_y
-
-    # Step 4: Translate back from pivot
-    local_x = yawed_x + 3.0
-    local_y = float(int(ti.round(yawed_y + 1.0)))  # Round to match rendering
-    local_z = yawed_z
-
-    # Step 5: Apply beetle body yaw rotation
-    cos_rotation = math.cos(beetle.rotation)
-    sin_rotation = math.sin(beetle.rotation)
-    rotated_x = local_x * cos_rotation - local_z * sin_rotation
-    rotated_z = local_x * sin_rotation + local_z * cos_rotation
-    rotated_y = local_y
-
-    # Step 6: Translate to world position
-    world_x = beetle.x + rotated_x
-    world_y = beetle.y + rotated_y
-    world_z = beetle.z + rotated_z
-
-    return world_x, world_y, world_z
-
-def calculate_horn_tip_position_with_pitch(beetle, pitch_angle):
-    """Calculate horn tip position with a specific pitch angle (for predictive collision checking)"""
-    if beetle.horn_type == "giraffe":
-        return _giraffe_tip_with_angles(beetle, pitch_angle, beetle.horn_yaw)
-
-    # Horn tip in local coordinates (same as base function)
-    tip_local_x = beetle.horn_shaft_len + beetle.horn_prong_len + 3.0
-    # Y-buffer per type (must match base calculate_horn_tip_position)
-    tip_local_y = 1.0 + (beetle.horn_prong_len + 2.0 if beetle.horn_type == "rhino" else
-                         beetle.horn_prong_len + 2.0 if beetle.horn_type == "stag" else
-                         3.0 if beetle.horn_type == "scorpion" else
-                         beetle.horn_prong_len * 2 if beetle.horn_type == "atlas" else 0.0)
-    tip_local_z = 0.0 if beetle.horn_type == "rhino" else beetle.horn_prong_len
-
-    # Add safety buffer for tip width + voxel edge + rotation margin
-    if beetle.horn_type == "stag":
-        tip_local_z += 3.0  # (was 1.5)
-    else:
-        tip_local_x += 3.0  # (was 1.0)
-
-    # Step 1: Translate to horn pivot
-    rel_x = tip_local_x - 3.0
-    rel_y = tip_local_y - 1.0
-    rel_z = tip_local_z
-
-    # Step 2: Apply horn pitch rotation (around Z-axis) - use PROPOSED pitch_angle
-    cos_horn_pitch = math.cos(pitch_angle)
-    sin_horn_pitch = math.sin(pitch_angle)
-    pitched_x = rel_x * cos_horn_pitch - rel_y * sin_horn_pitch
-    pitched_y = rel_x * sin_horn_pitch + rel_y * cos_horn_pitch
-    pitched_z = rel_z
-
-    # Step 3: Apply horn yaw rotation - behavior differs by beetle type (use current yaw)
-    cos_horn_yaw = math.cos(beetle.horn_yaw)
-    sin_horn_yaw = math.sin(beetle.horn_yaw)
-
-    if beetle.horn_type == "stag":
-        # Stag: Y-axis rotation (left/right pincers spread)
-        yawed_x = pitched_x * cos_horn_yaw - pitched_z * sin_horn_yaw
-        yawed_z = pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-        yawed_y = pitched_y
-    elif beetle.horn_type == "hercules":
-        # Hercules: X-axis rotation (roll/twist around forward axis)
-        yawed_x = pitched_x
-        yawed_y = pitched_y * cos_horn_yaw - pitched_z * sin_horn_yaw
-        yawed_z = pitched_y * sin_horn_yaw + pitched_z * cos_horn_yaw
-    else:
-        # Rhino: Y-axis rotation (horizontal sweep)
-        yawed_x = pitched_x * cos_horn_yaw + pitched_z * sin_horn_yaw
-        yawed_z = -pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-        yawed_y = pitched_y
-
-    # Step 4: Translate back from pivot
-    local_x = yawed_x + 3.0
-    local_y = float(int(ti.round(yawed_y + 1.0)))  # Round to match rendering
-    local_z = yawed_z
-
-    # Step 5: Apply beetle body yaw rotation
-    cos_rotation = math.cos(beetle.rotation)
-    sin_rotation = math.sin(beetle.rotation)
-    rotated_x = local_x * cos_rotation - local_z * sin_rotation
-    rotated_z = local_x * sin_rotation + local_z * cos_rotation
-    rotated_y = local_y
-
-    # Step 6: Translate to world position
-    world_x = beetle.x + rotated_x
-    world_y = beetle.y + rotated_y
-    world_z = beetle.z + rotated_z
-
-    return world_x, world_y, world_z
-
-def calculate_horn_tip_position_with_both(beetle, pitch_angle, yaw_angle):
-    """Calculate horn tip position with both pitch and yaw (optimized for combined movements)"""
-    _real = _real_horn_tip(beetle, pitch_angle, yaw_angle)
-    if _real is not None:
-        return _real
-    if beetle.horn_type == "giraffe":
-        return _giraffe_tip_with_angles(beetle, pitch_angle, yaw_angle)
-
-    # Horn tip in local coordinates (same as base function)
-    tip_local_x = beetle.horn_shaft_len + beetle.horn_prong_len + 3.0
-    # Y-buffer per type (must match base calculate_horn_tip_position)
-    tip_local_y = 1.0 + (beetle.horn_prong_len + 2.0 if beetle.horn_type == "rhino" else
-                         beetle.horn_prong_len + 2.0 if beetle.horn_type == "stag" else
-                         3.0 if beetle.horn_type == "scorpion" else
-                         beetle.horn_prong_len * 2 if beetle.horn_type == "atlas" else 0.0)
-    tip_local_z = 0.0 if beetle.horn_type == "rhino" else beetle.horn_prong_len
-
-    # Add safety buffer for tip width + voxel edge + rotation margin
-    if beetle.horn_type == "stag":
-        tip_local_z += 3.0  # (was 1.5)
-    else:
-        tip_local_x += 3.0  # (was 1.0)
-
-    # Step 1: Translate to horn pivot
-    rel_x = tip_local_x - 3.0
-    rel_y = tip_local_y - 1.0
-    rel_z = tip_local_z
-
-    # Step 2: Apply horn pitch rotation (around Z-axis) - use PROPOSED pitch_angle
-    cos_horn_pitch = math.cos(pitch_angle)
-    sin_horn_pitch = math.sin(pitch_angle)
-    pitched_x = rel_x * cos_horn_pitch - rel_y * sin_horn_pitch
-    pitched_y = rel_x * sin_horn_pitch + rel_y * cos_horn_pitch
-    pitched_z = rel_z
-
-    # Step 3: Apply horn yaw rotation - behavior differs by beetle type
-    cos_horn_yaw = math.cos(yaw_angle)
-    sin_horn_yaw = math.sin(yaw_angle)
-
-    if beetle.horn_type == "stag":
-        # Stag: Y-axis rotation (left/right pincers spread)
-        yawed_x = pitched_x * cos_horn_yaw - pitched_z * sin_horn_yaw
-        yawed_z = pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-        yawed_y = pitched_y
-    elif beetle.horn_type == "hercules":
-        # Hercules: X-axis rotation (roll/twist around forward axis)
-        yawed_x = pitched_x
-        yawed_y = pitched_y * cos_horn_yaw - pitched_z * sin_horn_yaw
-        yawed_z = pitched_y * sin_horn_yaw + pitched_z * cos_horn_yaw
-    else:
-        # Rhino: Y-axis rotation (horizontal sweep)
-        yawed_x = pitched_x * cos_horn_yaw + pitched_z * sin_horn_yaw
-        yawed_z = -pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-        yawed_y = pitched_y
-
-    # Step 4: Translate back from pivot
-    local_x = yawed_x + 3.0
-    local_y = float(int(ti.round(yawed_y + 1.0)))  # Round to match rendering
-    local_z = yawed_z
-
-    # Step 5: Apply beetle body yaw rotation
-    cos_rotation = math.cos(beetle.rotation)
-    sin_rotation = math.sin(beetle.rotation)
-    rotated_x = local_x * cos_rotation - local_z * sin_rotation
-    rotated_z = local_x * sin_rotation + local_z * cos_rotation
-    rotated_y = local_y
-
-    # Step 6: Translate to world position
-    world_x = beetle.x + rotated_x
-    world_y = beetle.y + rotated_y
-    world_z = beetle.z + rotated_z
-
-    return world_x, world_y, world_z
-
-def calculate_stag_pincer_tips(beetle, pitch_angle, yaw_angle):
-    """Calculate both left and right pincer tip positions for stag beetles.
-
-    2026-07-16 GEOMETRY CORRECTION: now matches generate_stag_pincers
-    exactly — the arm runs (3,1,-/+1) to the elbow at a 20-deg INWARD
-    curve (elbow_z = int((hlen-1)*0.36)+1). The old values (x: shaft+
-    prong+3 ~= 20, z: prong+3 = +-8, a "safety buffer" from the single-
-    chord era) pointed EIGHT voxels past and ~2x wider than the real
-    pincers — every ball/combat response computed on phantom arms, and a
-    charging ball rode up over a rod that visually doesn't exist."""
-    _hlen = max(1.0, float(round(beetle.horn_shaft_len - 2)))
-    tip_local_x = 3.0 + _hlen - 1.0
-    tip_local_y = 1.0
-    tip_local_z = float(int((_hlen - 1.0) * 0.36) + 1)
-
-    # === LEFT PINCER (extends in -Z direction) ===
-    # Step 1: Translate to horn pivot
-    rel_x = tip_local_x - 3.0
-    rel_y = tip_local_y - 1.0
-    rel_z = -tip_local_z  # Negative Z for left pincer
-
-    # Step 2: Apply horn pitch rotation
-    cos_horn_pitch = math.cos(pitch_angle)
-    sin_horn_pitch = math.sin(pitch_angle)
-    pitched_x = rel_x * cos_horn_pitch - rel_y * sin_horn_pitch
-    pitched_y = rel_x * sin_horn_pitch + rel_y * cos_horn_pitch
-    pitched_z = rel_z
-
-    # Step 3: Apply horn yaw rotation (positive yaw opens left pincer outward)
-    cos_horn_yaw = math.cos(yaw_angle)
-    sin_horn_yaw = math.sin(yaw_angle)
-    yawed_x_left = pitched_x * cos_horn_yaw + pitched_z * sin_horn_yaw
-    yawed_z_left = -pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-    yawed_y_left = pitched_y
-
-    # Step 4: Translate back from pivot
-    local_x_left = yawed_x_left + 3.0
-    local_y_left = yawed_y_left + 1.0
-    local_z_left = yawed_z_left
-
-    # Step 5: Apply beetle body yaw rotation
-    cos_rotation = math.cos(beetle.rotation)
-    sin_rotation = math.sin(beetle.rotation)
-    rotated_x_left = local_x_left * cos_rotation - local_z_left * sin_rotation
-    rotated_z_left = local_x_left * sin_rotation + local_z_left * cos_rotation
-    rotated_y_left = local_y_left
-
-    # Step 6: Translate to world position
-    left_tip_x = beetle.x + rotated_x_left
-    left_tip_y = beetle.y + rotated_y_left
-    left_tip_z = beetle.z + rotated_z_left
-
-    # === RIGHT PINCER (extends in +Z direction) ===
-    # Step 1: Translate to horn pivot
-    rel_z = tip_local_z  # Positive Z for right pincer
-
-    # Step 2: Pitch rotation (same as left)
-    pitched_z = rel_z
-
-    # Step 3: Apply horn yaw rotation (inverse rotation for right pincer)
-    yawed_x_right = pitched_x * cos_horn_yaw - pitched_z * sin_horn_yaw
-    yawed_z_right = pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-    yawed_y_right = pitched_y
-
-    # Step 4: Translate back from pivot
-    local_x_right = yawed_x_right + 3.0
-    local_y_right = yawed_y_right + 1.0
-    local_z_right = yawed_z_right
-
-    # Step 5: Apply beetle body yaw rotation
-    rotated_x_right = local_x_right * cos_rotation - local_z_right * sin_rotation
-    rotated_z_right = local_x_right * sin_rotation + local_z_right * cos_rotation
-    rotated_y_right = local_y_right
-
-    # Step 6: Translate to world position
-    right_tip_x = beetle.x + rotated_x_right
-    right_tip_y = beetle.y + rotated_y_right
-    right_tip_z = beetle.z + rotated_z_right
-
-    return (left_tip_x, left_tip_y, left_tip_z), (right_tip_x, right_tip_y, right_tip_z)
-
 def get_stag_pincer_inner_points(beetle, pitch_angle, yaw_angle):
     """Get sample points along the inner edges of stag pincers for collision detection.
 
@@ -16856,553 +16141,6 @@ def get_stag_pincer_inner_points(beetle, pitch_angle, yaw_angle):
         inner_points.append(transform_point(local_x, local_y, local_z, False))
 
     return inner_points
-
-def calculate_rhino_prong_tips(beetle, pitch_angle, yaw_angle):
-    """Calculate both left and right Y-fork prong tip positions for rhino beetles"""
-    import math
-
-    # Rhino Y-fork prong tips extend diagonally up and outward from shaft end
-    # Based on geometry at lines 1083-1106: prongs extend in both +Z and -Z directions
-    prong_len = beetle.horn_prong_len
-    shaft_len = beetle.horn_shaft_len
-
-    # Prong tip positions in local coordinates (matching geometry generation)
-    # Prongs start at: (3 + shaft_segments, prong_start_y, ±prong_len)
-    tip_local_x = 3.0 + shaft_len + prong_len + 2.0  # Extend forward + safety buffer
-    tip_local_y = 1.0 + int(shaft_len * 0.3) + prong_len + 1.5  # Rise diagonally + buffer
-    tip_local_z = prong_len + 2.0  # Extend sideways + safety buffer
-
-    # === LEFT PRONG (extends in -Z direction) ===
-    # Step 1: Translate to horn pivot (3.0, 1.0, 0.0)
-    rel_x = tip_local_x - 3.0
-    rel_y = tip_local_y - 1.0
-    rel_z = -tip_local_z  # Negative Z for left prong
-
-    # Step 2: Apply horn pitch rotation (around Z-axis)
-    cos_horn_pitch = math.cos(pitch_angle)
-    sin_horn_pitch = math.sin(pitch_angle)
-    pitched_x = rel_x * cos_horn_pitch - rel_y * sin_horn_pitch
-    pitched_y = rel_x * sin_horn_pitch + rel_y * cos_horn_pitch
-    pitched_z = rel_z
-
-    # Step 3: Apply horn yaw rotation (Y-axis rotation, horizontal sweep)
-    cos_horn_yaw = math.cos(yaw_angle)
-    sin_horn_yaw = math.sin(yaw_angle)
-    yawed_x_left = pitched_x * cos_horn_yaw + pitched_z * sin_horn_yaw
-    yawed_z_left = -pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-    yawed_y_left = pitched_y
-
-    # Step 4: Translate back from pivot
-    local_x_left = yawed_x_left + 3.0
-    local_y_left = yawed_y_left + 1.0
-    local_z_left = yawed_z_left
-
-    # Step 5: Apply beetle body yaw rotation
-    cos_rotation = math.cos(beetle.rotation)
-    sin_rotation = math.sin(beetle.rotation)
-    rotated_x_left = local_x_left * cos_rotation - local_z_left * sin_rotation
-    rotated_z_left = local_x_left * sin_rotation + local_z_left * cos_rotation
-    rotated_y_left = local_y_left
-
-    # Step 6: Translate to world position
-    left_tip_x = beetle.x + rotated_x_left
-    left_tip_y = beetle.y + rotated_y_left
-    left_tip_z = beetle.z + rotated_z_left
-
-    # === RIGHT PRONG (extends in +Z direction) ===
-    # Step 1: Translate to horn pivot
-    rel_x = tip_local_x - 3.0
-    rel_y = tip_local_y - 1.0
-    rel_z = tip_local_z  # Positive Z for right prong
-
-    # Step 2: Apply horn pitch rotation
-    pitched_x = rel_x * cos_horn_pitch - rel_y * sin_horn_pitch
-    pitched_y = rel_x * sin_horn_pitch + rel_y * cos_horn_pitch
-    pitched_z = rel_z
-
-    # Step 3: Apply horn yaw rotation
-    yawed_x_right = pitched_x * cos_horn_yaw + pitched_z * sin_horn_yaw
-    yawed_z_right = -pitched_x * sin_horn_yaw + pitched_z * cos_horn_yaw
-    yawed_y_right = pitched_y
-
-    # Step 4: Translate back from pivot
-    local_x_right = yawed_x_right + 3.0
-    local_y_right = yawed_y_right + 1.0
-    local_z_right = yawed_z_right
-
-    # Step 5: Apply beetle body yaw rotation
-    rotated_x_right = local_x_right * cos_rotation - local_z_right * sin_rotation
-    rotated_z_right = local_x_right * sin_rotation + local_z_right * cos_rotation
-    rotated_y_right = local_y_right
-
-    # Step 6: Translate to world position
-    right_tip_x = beetle.x + rotated_x_right
-    right_tip_y = beetle.y + rotated_y_right
-    right_tip_z = beetle.z + rotated_z_right
-
-    return (left_tip_x, left_tip_y, left_tip_z), (right_tip_x, right_tip_y, right_tip_z)
-
-def calculate_hercules_jaw_tips(beetle, pitch_angle, yaw_angle):
-    """Calculate both top and bottom jaw tip positions for Hercules beetles"""
-    import math
-
-    # Calculate actual horn lengths using 1:1 linear slider response with scaling (same as geometry generation)
-    actual_top_len = 5 + beetle.horn_shaft_len  # Slider 5→10, Slider 12→17
-    actual_bottom_len = 7 + beetle.horn_prong_len  # Slider 0→7, Slider 6→13
-
-    # === TOP JAW (extends from Y=7, rotated +10° around pivot (3,7)) ===
-    # Calculate EXACT position of the last voxel (using same formula as geometry generation)
-    i = actual_top_len - 1  # Last voxel index
-    progress = float(i) / float(actual_top_len) if actual_top_len > 0 else 0.0
-
-    dx = 3 + i  # Extends forward from pivot
-    base_angle_rise = int(i * 0.364)  # 20 degree base angle
-
-    # Height curve: rises in first 40%, levels 40-70%, hooks down 70-100%
-    if progress < 0.4:
-        # Rising section
-        dy = 7 + base_angle_rise + int(i * 0.4)
-    elif progress < 0.7:
-        # Level section at peak
-        dy = 7 + base_angle_rise + int(actual_top_len * 0.4 * 0.4)
-    else:
-        # Downward hook at tip
-        hook_progress = (progress - 0.7) / 0.3
-        peak_height = 7 + int(actual_top_len * 0.4 * 0.4)
-        dy = base_angle_rise + peak_height - int(hook_progress * actual_top_len * 0.15)
-
-    # Step 1: Translate to top horn pivot (3, 7)
-    top_pivot_x = 3.0
-    top_pivot_y = 7.0
-    top_rel_x = float(dx) - top_pivot_x
-    top_rel_y = float(dy) - top_pivot_y
-    top_rel_z = 0.0
-
-    # Step 2: Apply +10° rotation around top pivot (same as geometry generation)
-    top_rotation_angle = math.radians(10)
-    cos_top_rot = math.cos(top_rotation_angle)
-    sin_top_rot = math.sin(top_rotation_angle)
-    top_rotated_x = top_rel_x * cos_top_rot - top_rel_y * sin_top_rot
-    top_rotated_y = top_rel_x * sin_top_rot + top_rel_y * cos_top_rot
-    top_rotated_z = top_rel_z
-
-    # Get center position after rotation
-    center_x = top_rotated_x + top_pivot_x
-    center_y = top_rotated_y + top_pivot_y
-
-    # Account for 2x2x2 block placement (dx_off: [0,1], dy_off: [0,1], dz: [-1,0])
-    # The furthest voxel is at int(center_x) + 1 in X, int(center_y) + 1 in Y
-    # Z voxels at -1 and 0 can rotate to extend Y when roll applied (up to ±0.5 voxels at ±20° twist)
-    top_tip_local_x = float(int(center_x) + 1) + 1.5  # +1 for block, +1.5 for width
-    top_tip_local_y = float(int(center_y) + 1) + 2.0  # +1 for block, +2.0 for width + rotation safety
-    top_tip_local_z = 0.0
-
-    # Recalculate rotation from the buffered tip position
-    top_rel_x = top_tip_local_x - 3.0
-    top_rel_y = top_tip_local_y - 7.0
-    top_rel_z = top_tip_local_z
-
-    top_rotated_x = top_rel_x
-    top_rotated_y = top_rel_y
-    top_rotated_z = top_rel_z
-
-    # Step 3: Apply yaw/roll (X-axis rotation) - top horn does NOT apply pitch
-    cos_horn_yaw = math.cos(yaw_angle)
-    sin_horn_yaw = math.sin(yaw_angle)
-    top_yawed_x = top_rotated_x
-    top_yawed_y = top_rotated_y * cos_horn_yaw - top_rotated_z * sin_horn_yaw
-    top_yawed_z = top_rotated_y * sin_horn_yaw + top_rotated_z * cos_horn_yaw
-
-    # Step 4: Translate back from top pivot (add 7 to Y, 3 to X)
-    top_local_x = top_yawed_x + 3.0
-    top_local_y = float(int(ti.round(top_yawed_y + 7.0)))  # Round to match rendering
-    top_local_z = top_yawed_z
-
-    # Step 5: Apply beetle body rotation
-    cos_rotation = math.cos(beetle.rotation)
-    sin_rotation = math.sin(beetle.rotation)
-    top_rotated_x_body = top_local_x * cos_rotation - top_local_z * sin_rotation
-    top_rotated_z_body = top_local_x * sin_rotation + top_local_z * cos_rotation
-    top_rotated_y_body = top_local_y
-
-    # Step 6: Translate to world position
-    top_tip_x = beetle.x + top_rotated_x_body
-    top_tip_y = beetle.y + top_rotated_y_body
-    top_tip_z = beetle.z + top_rotated_z_body
-
-    # === BOTTOM JAW (extends from Y=1, rotated -30° around pivot (3,1)) ===
-    # Calculate EXACT position of the last voxel (using same formula as geometry generation)
-    i_bottom = actual_bottom_len - 1  # Last voxel index
-
-    dx_bottom = 3 + i_bottom  # Extends forward from pivot
-    base_angle_rise_bottom = int(i_bottom * 0.364)  # 20 degree base angle
-    curve_rise_bottom = int((i_bottom * i_bottom) / float(actual_bottom_len) * 0.5)  # Accelerating upward curve
-    dy_bottom = 1 + base_angle_rise_bottom + curve_rise_bottom
-
-    # Step 1: Translate to bottom horn pivot (3, 1)
-    bottom_pivot_x = 3.0
-    bottom_pivot_y = 1.0
-    bottom_rel_x_pre = float(dx_bottom) - bottom_pivot_x
-    bottom_rel_y_pre = float(dy_bottom) - bottom_pivot_y
-    bottom_rel_z_pre = 0.0
-
-    # Step 2: Apply -30° rotation around bottom pivot (same as geometry generation)
-    bottom_rotation_angle = math.radians(-30)
-    cos_bottom_rot = math.cos(bottom_rotation_angle)
-    sin_bottom_rot = math.sin(bottom_rotation_angle)
-    bottom_pre_rotated_x = bottom_rel_x_pre * cos_bottom_rot - bottom_rel_y_pre * sin_bottom_rot
-    bottom_pre_rotated_y = bottom_rel_x_pre * sin_bottom_rot + bottom_rel_y_pre * cos_bottom_rot
-    bottom_pre_rotated_z = bottom_rel_z_pre
-
-    # Get center position after -30° rotation
-    center_x_bottom = bottom_pre_rotated_x + bottom_pivot_x
-    center_y_bottom = bottom_pre_rotated_y + bottom_pivot_y
-
-    # Account for 2x2x2 block placement - furthest voxel is at int(center_x) + 1, int(center_y) + 1
-    # Z voxels at -1 and 0 can rotate to extend Y when roll applied (up to ±0.5 voxels at ±20° twist)
-    bottom_tip_local_x = float(int(center_x_bottom) + 1) + 1.5  # +1 for block, +1.5 for width
-    bottom_tip_local_y = float(int(center_y_bottom) + 1) + 2.0  # +1 for block, +2.0 for width + rotation safety
-    bottom_tip_local_z = 0.0
-
-    # Recalculate from buffered tip position for pitch/yaw application
-    bottom_rel_x = bottom_tip_local_x - 3.0
-    bottom_rel_y = bottom_tip_local_y - 1.0
-    bottom_rel_z = bottom_tip_local_z
-
-    # Step 3: Apply pitch rotation (R/Y keys) - ONLY bottom jaw rotates with pitch
-    cos_horn_pitch = math.cos(pitch_angle)
-    sin_horn_pitch = math.sin(pitch_angle)
-    bottom_pitched_x = bottom_rel_x * cos_horn_pitch - bottom_rel_y * sin_horn_pitch
-    bottom_pitched_y = bottom_rel_x * sin_horn_pitch + bottom_rel_y * cos_horn_pitch
-    bottom_pitched_z = bottom_rel_z
-
-    # Don't re-apply the -30° rotation - it's already baked into the tip position
-    bottom_rotated_x = bottom_pitched_x
-    bottom_rotated_y = bottom_pitched_y
-    bottom_rotated_z = bottom_pitched_z
-
-    # Step 4: Apply yaw/roll (X-axis rotation)
-    bottom_yawed_x = bottom_rotated_x
-    bottom_yawed_y = bottom_rotated_y * cos_horn_yaw - bottom_rotated_z * sin_horn_yaw
-    bottom_yawed_z = bottom_rotated_y * sin_horn_yaw + bottom_rotated_z * cos_horn_yaw
-
-    # Step 5: Translate back from bottom pivot (add 1 to Y, 3 to X)
-    bottom_local_x = bottom_yawed_x + 3.0
-    bottom_local_y = float(int(ti.round(bottom_yawed_y + 1.0)))  # Round to match rendering
-    bottom_local_z = bottom_yawed_z
-
-    # Step 6: Apply beetle body rotation
-    bottom_rotated_x_body = bottom_local_x * cos_rotation - bottom_local_z * sin_rotation
-    bottom_rotated_z_body = bottom_local_x * sin_rotation + bottom_local_z * cos_rotation
-    bottom_rotated_y_body = bottom_local_y
-
-    # Step 7: Translate to world position
-    bottom_tip_x = beetle.x + bottom_rotated_x_body
-    bottom_tip_y = beetle.y + bottom_rotated_y_body
-    bottom_tip_z = beetle.z + bottom_rotated_z_body
-
-    return (top_tip_x, top_tip_y, top_tip_z), (bottom_tip_x, bottom_tip_y, bottom_tip_z)
-
-def calculate_min_horn_distance(beetle1, beetle2, pitch1, yaw1, pitch2, yaw2):
-    """Calculate minimum distance between horn tips (handles stag, rhino, and hercules)"""
-
-    # OPTIMIZATION: Early distance rejection before expensive calculations
-    # Fast 2D planar distance check (cheaper than 3D calculations with sqrt)
-    dx_2d = beetle1.x - beetle2.x
-    dz_2d = beetle1.z - beetle2.z
-    planar_dist_sq = dx_2d * dx_2d + dz_2d * dz_2d
-
-    # Early rejection: if beetles more than combined horn reach apart, skip calculations
-    # Max horn reach per beetle ≈ 17 voxels, so 2× + safety margin = 40 voxels
-    MAX_HORN_REACH_SQ = 1600.0  # 40^2
-    if planar_dist_sq > MAX_HORN_REACH_SQ:
-        return 999.0  # Definitely safe, no collision possible
-
-    # OPTIMIZATION: Cache check - if horn angles haven't changed, return cached distance
-    # Use small tolerance (0.01 radians ≈ 0.6 degrees) to catch tiny floating point differences
-    ANGLE_TOLERANCE = 0.01
-    pitch1_unchanged = abs(pitch1 - beetle1.cached_horn_pitch) < ANGLE_TOLERANCE
-    yaw1_unchanged = abs(yaw1 - beetle1.cached_horn_yaw) < ANGLE_TOLERANCE
-    pitch2_unchanged = abs(pitch2 - beetle2.cached_horn_pitch) < ANGLE_TOLERANCE
-    yaw2_unchanged = abs(yaw2 - beetle2.cached_horn_yaw) < ANGLE_TOLERANCE
-
-    if pitch1_unchanged and yaw1_unchanged and pitch2_unchanged and yaw2_unchanged:
-        # All angles unchanged - return cached result
-        return beetle1.cached_min_distance
-
-    # CASE 1: Both rhino - check all 4 Y-fork prong tip combinations
-    if beetle1.horn_type == "rhino" and beetle2.horn_type == "rhino":
-        (b1_left_x, b1_left_y, b1_left_z), (b1_right_x, b1_right_y, b1_right_z) = calculate_rhino_prong_tips(beetle1, pitch1, yaw1)
-        (b2_left_x, b2_left_y, b2_left_z), (b2_right_x, b2_right_y, b2_right_z) = calculate_rhino_prong_tips(beetle2, pitch2, yaw2)
-
-        # Calculate all 4 distances: left-left, left-right, right-left, right-right
-        dx = b1_left_x - b2_left_x
-        dy = b1_left_y - b2_left_y
-        dz = b1_left_z - b2_left_z
-        dist_ll = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        dx = b1_left_x - b2_right_x
-        dy = b1_left_y - b2_right_y
-        dz = b1_left_z - b2_right_z
-        dist_lr = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        dx = b1_right_x - b2_left_x
-        dy = b1_right_y - b2_left_y
-        dz = b1_right_z - b2_left_z
-        dist_rl = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        dx = b1_right_x - b2_right_x
-        dy = b1_right_y - b2_right_y
-        dz = b1_right_z - b2_right_z
-        dist_rr = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        result = min(dist_ll, dist_lr, dist_rl, dist_rr)
-        # Update cache
-        beetle1.cached_horn_pitch = pitch1
-        beetle1.cached_horn_yaw = yaw1
-        beetle2.cached_horn_pitch = pitch2
-        beetle2.cached_horn_yaw = yaw2
-        beetle1.cached_min_distance = result
-        return result
-
-    # CASE 2: Both stag - check all 4 pincer tip combinations
-    if beetle1.horn_type == "stag" and beetle2.horn_type == "stag":
-        (b1_left_x, b1_left_y, b1_left_z), (b1_right_x, b1_right_y, b1_right_z) = calculate_stag_pincer_tips(beetle1, pitch1, yaw1)
-        (b2_left_x, b2_left_y, b2_left_z), (b2_right_x, b2_right_y, b2_right_z) = calculate_stag_pincer_tips(beetle2, pitch2, yaw2)
-
-        # Calculate all 4 distances inline
-        dx = b1_left_x - b2_left_x
-        dy = b1_left_y - b2_left_y
-        dz = b1_left_z - b2_left_z
-        dist_ll = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        dx = b1_left_x - b2_right_x
-        dy = b1_left_y - b2_right_y
-        dz = b1_left_z - b2_right_z
-        dist_lr = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        dx = b1_right_x - b2_left_x
-        dy = b1_right_y - b2_left_y
-        dz = b1_right_z - b2_left_z
-        dist_rl = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        dx = b1_right_x - b2_right_x
-        dy = b1_right_y - b2_right_y
-        dz = b1_right_z - b2_right_z
-        dist_rr = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        result = min(dist_ll, dist_lr, dist_rl, dist_rr)
-        # Update cache
-        beetle1.cached_horn_pitch = pitch1
-        beetle1.cached_horn_yaw = yaw1
-        beetle2.cached_horn_pitch = pitch2
-        beetle2.cached_horn_yaw = yaw2
-        beetle1.cached_min_distance = result
-        return result
-
-    # CASE 3: Both hercules - check all 4 jaw tip combinations
-    if beetle1.horn_type == "hercules" and beetle2.horn_type == "hercules":
-        (b1_top_x, b1_top_y, b1_top_z), (b1_bot_x, b1_bot_y, b1_bot_z) = calculate_hercules_jaw_tips(beetle1, pitch1, yaw1)
-        (b2_top_x, b2_top_y, b2_top_z), (b2_bot_x, b2_bot_y, b2_bot_z) = calculate_hercules_jaw_tips(beetle2, pitch2, yaw2)
-
-        # Calculate all 4 distances: top-top, top-bottom, bottom-top, bottom-bottom
-        dx = b1_top_x - b2_top_x
-        dy = b1_top_y - b2_top_y
-        dz = b1_top_z - b2_top_z
-        dist_tt = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        dx = b1_top_x - b2_bot_x
-        dy = b1_top_y - b2_bot_y
-        dz = b1_top_z - b2_bot_z
-        dist_tb = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        dx = b1_bot_x - b2_top_x
-        dy = b1_bot_y - b2_top_y
-        dz = b1_bot_z - b2_top_z
-        dist_bt = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        dx = b1_bot_x - b2_bot_x
-        dy = b1_bot_y - b2_bot_y
-        dz = b1_bot_z - b2_bot_z
-        dist_bb = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-        result = min(dist_tt, dist_tb, dist_bt, dist_bb)
-        # Update cache
-        beetle1.cached_horn_pitch = pitch1
-        beetle1.cached_horn_yaw = yaw1
-        beetle2.cached_horn_pitch = pitch2
-        beetle2.cached_horn_yaw = yaw2
-        beetle1.cached_min_distance = result
-        return result
-
-    # CASE 4: Mixed types - check dual-tip beetle against single or other dual-tip
-    # Handle: stag vs rhino, hercules vs rhino, stag vs hercules
-
-    # Get tips for beetle1
-    if beetle1.horn_type == "stag":
-        (b1_tip1_x, b1_tip1_y, b1_tip1_z), (b1_tip2_x, b1_tip2_y, b1_tip2_z) = calculate_stag_pincer_tips(beetle1, pitch1, yaw1)
-    elif beetle1.horn_type == "hercules":
-        (b1_tip1_x, b1_tip1_y, b1_tip1_z), (b1_tip2_x, b1_tip2_y, b1_tip2_z) = calculate_hercules_jaw_tips(beetle1, pitch1, yaw1)
-    else:  # rhino
-        b1_tip1_x, b1_tip1_y, b1_tip1_z = calculate_horn_tip_position_with_both(beetle1, pitch1, yaw1)
-        b1_tip2_x, b1_tip2_y, b1_tip2_z = b1_tip1_x, b1_tip1_y, b1_tip1_z  # Same tip twice for rhino
-
-    # Get tips for beetle2
-    if beetle2.horn_type == "stag":
-        (b2_tip1_x, b2_tip1_y, b2_tip1_z), (b2_tip2_x, b2_tip2_y, b2_tip2_z) = calculate_stag_pincer_tips(beetle2, pitch2, yaw2)
-    elif beetle2.horn_type == "hercules":
-        (b2_tip1_x, b2_tip1_y, b2_tip1_z), (b2_tip2_x, b2_tip2_y, b2_tip2_z) = calculate_hercules_jaw_tips(beetle2, pitch2, yaw2)
-    else:  # rhino
-        b2_tip1_x, b2_tip1_y, b2_tip1_z = calculate_horn_tip_position_with_both(beetle2, pitch2, yaw2)
-        b2_tip2_x, b2_tip2_y, b2_tip2_z = b2_tip1_x, b2_tip1_y, b2_tip1_z  # Same tip twice for rhino
-
-    # Calculate all 4 distances (even if some are duplicates for rhino)
-    dx = b1_tip1_x - b2_tip1_x
-    dy = b1_tip1_y - b2_tip1_y
-    dz = b1_tip1_z - b2_tip1_z
-    dist_11 = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-    dx = b1_tip1_x - b2_tip2_x
-    dy = b1_tip1_y - b2_tip2_y
-    dz = b1_tip1_z - b2_tip2_z
-    dist_12 = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-    dx = b1_tip2_x - b2_tip1_x
-    dy = b1_tip2_y - b2_tip1_y
-    dz = b1_tip2_z - b2_tip1_z
-    dist_21 = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-    dx = b1_tip2_x - b2_tip2_x
-    dy = b1_tip2_y - b2_tip2_y
-    dz = b1_tip2_z - b2_tip2_z
-    dist_22 = math.sqrt(dx*dx + dy*dy + dz*dz)
-
-    result = min(dist_11, dist_12, dist_21, dist_22)
-    # Update cache
-    beetle1.cached_horn_pitch = pitch1
-    beetle1.cached_horn_yaw = yaw1
-    beetle2.cached_horn_pitch = pitch2
-    beetle2.cached_horn_yaw = yaw2
-    beetle1.cached_min_distance = result
-    return result
-
-def check_stag_inner_edge_collision(stag_beetle, target_beetle, pitch, yaw):
-    """Check if opponent or their horn is pressing against pincer inner edges.
-
-    Checks:
-    1. Opponent body near either pincer inner edge
-    2. Opponent horn tips near pincer bases (critical for preventing clip-through)
-    Returns (is_collision, min_distance, push_direction_x, push_direction_z)
-    """
-    # Calculate stag beetle's forward and right directions
-    forward_x = math.cos(stag_beetle.rotation)
-    forward_z = math.sin(stag_beetle.rotation)
-    right_x = -forward_z
-    right_z = forward_x
-
-    collision_detected = False
-    min_dist = 999.0
-
-    # === CHECK 1: Opponent body position ===
-    dx = target_beetle.x - stag_beetle.x
-    dz = target_beetle.z - stag_beetle.z
-    dist_to_target = math.sqrt(dx*dx + dz*dz)
-
-    if dist_to_target < 22.0:
-        dot_forward = dx * forward_x + dz * forward_z
-        dot_right = dx * right_x + dz * right_z
-
-        horn_reach = stag_beetle.horn_shaft_len + stag_beetle.horn_prong_len + 5.0
-
-        if dot_forward > 1.0 and dot_forward < horn_reach:
-            # Calculate pincer inner edge positions based on yaw
-            pincer_offset = 2.0 + max(0.0, yaw) * 15.0
-
-            dist_to_left_inner = abs(dot_right - (-pincer_offset))
-            dist_to_right_inner = abs(dot_right - pincer_offset)
-
-            inner_edge_threshold = 2.5
-            near_left_inner = dist_to_left_inner < inner_edge_threshold and dot_right < 0
-            near_right_inner = dist_to_right_inner < inner_edge_threshold and dot_right > 0
-
-            # Only trigger squeeze when actually touching pincer inner edges
-            # No center gap check - squeeze requires contact with the pincers themselves
-            if near_left_inner or near_right_inner:
-                collision_detected = True
-                min_dist = min(dist_to_left_inner, dist_to_right_inner)
-
-    # === CHECK 2: Opponent horn tips near pincer BASES ===
-    # This catches horns rotating through the inner base attachment point
-    # Get opponent horn tip positions
-    if target_beetle.horn_type == "stag":
-        (tip1_x, tip1_y, tip1_z), (tip2_x, tip2_y, tip2_z) = calculate_stag_pincer_tips(
-            target_beetle, target_beetle.horn_pitch, target_beetle.horn_yaw)
-    elif target_beetle.horn_type == "hercules":
-        (tip1_x, tip1_y, tip1_z), (tip2_x, tip2_y, tip2_z) = calculate_hercules_jaw_tips(
-            target_beetle, target_beetle.horn_pitch, target_beetle.horn_yaw)
-    elif target_beetle.horn_type == "rhino":
-        (tip1_x, tip1_y, tip1_z), (tip2_x, tip2_y, tip2_z) = calculate_rhino_prong_tips(
-            target_beetle, target_beetle.horn_pitch, target_beetle.horn_yaw)
-    else:
-        # Single-tip horn types
-        tip1_x, tip1_y, tip1_z = calculate_horn_tip_position(
-            target_beetle, target_beetle.horn_pitch, target_beetle.horn_yaw)
-        tip2_x, tip2_y, tip2_z = tip1_x, tip1_y, tip1_z
-
-    # Check multiple points along the inner edge of each pincer shaft
-    # Sample from base (x=3) to halfway down the horizontal section
-    cos_yaw = math.cos(yaw)
-    sin_yaw = math.sin(yaw)
-
-    # 20 degrees inward factor (matches geometry generation)
-    inward_factor = 0.36
-
-    # Sample points along the inner shaft (base to mid-shaft)
-    horizontal_length = stag_beetle.horn_shaft_len - 2  # Matches generate_stag_pincers
-    sample_points = 4  # Check 4 points along the shaft
-
-    base_threshold = 5.0  # Detection radius around each sample point
-
-    for tip_x, tip_z in [(tip1_x, tip1_z), (tip2_x, tip2_z)]:
-        for sample in range(sample_points):
-            # Progress along shaft (0 = base, 1 = mid-shaft)
-            progress = sample / float(sample_points - 1) if sample_points > 1 else 0.0
-            shaft_dist = progress * (horizontal_length * 0.6)  # Check first 60% of shaft
-
-            # Local position along left pincer inner edge
-            local_x = 3.0 + shaft_dist
-            local_z_left = -int(shaft_dist * inward_factor) - 1 + 1  # Inner edge (+1 toward center)
-            local_z_right = int(shaft_dist * inward_factor) + 1 - 1  # Inner edge (-1 toward center)
-
-            # Apply yaw rotation
-            left_x = local_x * cos_yaw - local_z_left * sin_yaw
-            left_z = local_x * sin_yaw + local_z_left * cos_yaw
-            right_x = local_x * cos_yaw - local_z_right * sin_yaw
-            right_z = local_x * sin_yaw + local_z_right * cos_yaw
-
-            # Transform to world space
-            left_world_x = stag_beetle.x + left_x * forward_x - left_z * right_x
-            left_world_z = stag_beetle.z + left_x * forward_z - left_z * right_z
-            right_world_x = stag_beetle.x + right_x * forward_x - right_z * right_x
-            right_world_z = stag_beetle.z + right_x * forward_z - right_z * right_z
-
-            # Check distance to left inner edge point
-            d_left = math.sqrt((tip_x - left_world_x)**2 + (tip_z - left_world_z)**2)
-            if d_left < base_threshold:
-                collision_detected = True
-                min_dist = min(min_dist, d_left)
-
-            # Check distance to right inner edge point
-            d_right = math.sqrt((tip_x - right_world_x)**2 + (tip_z - right_world_z)**2)
-            if d_right < base_threshold:
-                collision_detected = True
-                min_dist = min(min_dist, d_right)
-
-    # Push direction: push target away from stag beetle
-    push_dir_x = forward_x if collision_detected else 0.0
-    push_dir_z = forward_z if collision_detected else 0.0
-
-    return (collision_detected, min_dist, push_dir_x, push_dir_z)
 
 # Stag squeeze damping constant (70% reduction when squeezing - closes at 30% speed)
 STAG_SQUEEZE_DAMPING = 0.70
@@ -22680,11 +21418,9 @@ def foot_on_ground(b, leg_id):
 
 
 def _body_tilt_segs(b, segs):
-    """_body_tilt_point on both ends of each segment/capsule (a radius is kept)."""
-    if (abs(b.pitch) < 1e-4 and abs(b.roll) < 1e-4) \
-            or physics_params.get("HORN_FOLLOWS_TILT", 1.0) < 0.5:
+    """Both ends of each segment/capsule turned along with the body's tilt (a radius is kept)."""
+    if abs(b.pitch) < 1e-4 and abs(b.roll) < 1e-4:
         return segs
-    # same math as _body_tilt_point, sin / cos once per beetle instead of per point
     cp, sp = math.cos(b.pitch), math.sin(b.pitch)
     cr, sr = math.cos(b.roll), math.sin(b.roll)
     bx, by, bz = b.x, b.y, b.z
@@ -23367,8 +22103,7 @@ def _leg_pace(b, going, way):
 def _flying(b):
     """Thrown up by a hit and clearly over the ground (on_ground stays True through
     hit pops). Running off a crest or downhill is not flying."""
-    return (physics_params.get("SLOPE_FIXES", 1.0) >= 0.5
-            and getattr(b, 'feet_off', False) and getattr(b, 'airborne_h', False))
+    return getattr(b, 'feet_off', False) and getattr(b, 'airborne_h', False)
 
 
 def _air_grip(b):
@@ -24139,8 +22874,8 @@ def _weight_from_middle(b, yaw, pitch, roll):
 
 def _spin_about_weight(b):
     """In the air a body spins about its WEIGHT: whatever turned it in this step, its weight stays on its path and its middle moves around it
-    (the scorpion's is ~6 voxels off). SPIN_WEIGHT 0 = old: about its middle. Falling off an edge has its own (_turn_about_weight)."""
-    if (physics_params.get("SPIN_WEIGHT", 0.0) < 0.5 or b.horn_type == "ball" or not b.airborne_h or b.is_falling
+    (the scorpion's is ~6 voxels off). Falling off an edge has its own (_turn_about_weight)."""
+    if (b.horn_type == "ball" or not b.airborne_h or b.is_falling
             or _on_a_back(b) or physics_frame - getattr(b, '_falls_free', -9) <= 1):
         return
     was, now = _weight_from_middle(b, b.prev_rotation, b.prev_pitch, b.prev_roll), _weight_from_middle(b, b.rotation, b.pitch, b.roll)
@@ -27667,16 +26402,10 @@ physics_params = {
     "AIR_GRACE_LIFT": 1.0,  # At/below this lift: full drive + board silk applies (small hops unchanged)
     "AIR_DEAD_LIFT": 2.5,  # At/above this lift: drive at the AIR_CONTROL floor until landing
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
-    "REAL_SHAPES": 2.0,  # Physics legs + horns measured from the drawn beetle. 0 = old, 1 = feet only, 2 = feet + horns
-    "SLOPE_FIXES": 1.0,  # TERRAIN arenas: rules that meant "level floor at height 0" use the real ground (plans/slope_physics_plan.md 1-3). 0 = old
     "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
-    "SPIN_WEIGHT": 1.0,  # all arenas: 1 = in the air a beetle spins about its weight (_spin_about_weight), 0 = about its middle (old)
     "CLAW_GRIP": 1.32,   # TERRAIN arenas: how hard a beetle of weight 1 holds on to a slope, in gravities (_claw_grip). 1 or more = stands still on any slope (user 2026-12-29: 0.8, 0.88, now 1.32 to try). 0 = off
     "SLOPE_PULL": 1.0,   # TERRAIN arenas: downhill pull of the real shape (_slope_pull), 1 = real strength. 0 = the old one (SLOPE_GRAVITY)
-    "GROUND_HITS": 1.0,  # TERRAIN arenas: falling or thrown into the ground it pushes square to its surface (_meets_ground). 0 = it only stops the fall
-    "WALL_PUSH": 1.0,    # TERRAIN arenas: turning a part into a steep wall shoves the body away and holds the turn back (_wall_push). 0 = it only lifts
-    "STAND_ON_WEIGHT": 1.0,  # TERRAIN arenas: the body lies on the feet that carry its weight and tips over an edge. 0 = the average lean of all feet
     "LEGS_BEND": 1.0,  # TERRAIN arenas: each leg bends down until its foot is on the ground (_bend_legs). 0 = straight legs
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
     "SLOPE_MOMENTUM": 1.0,  # TERRAIN arenas: downhill raises / uphill lowers the top speed, small gaps keep the charge (see _slope_momentum_step). 0 = old
@@ -27734,11 +26463,9 @@ physics_params = {
     "HIT_GLIDE": 0.6,  # PICTURE ONLY: share of an anti-clip pop still to glide after each step (0.6 = gone in ~4 steps), 0 = off
     "KNOCK_SLIDE": 0.99,  # Speed kept per step along a real hit, right after it (lost footing); fades to the normal grip over KNOCKBACK_GRACE. 0.88 = old ground grip
     "HIT_GRIP": 0.5,  # Shell grip on glancing hits (friction share; only with HIT_DIRECTION > 0), 0 = ice
-    "HORN_FOLLOWS_TILT": 1.0,  # 1 = beetle-vs-beetle horn/body/leg shapes tilt with the body (as drawn), 0 = old (always level)
     # Smoothness caps (2026-07-16 plans/smoothness_plan.md S1 — kill single-step spikes)
     # Body-body analytic separation (2026-07-16 body-clip audit)
     "LEG_CONTACT_FORCE": 0.6,  # Response scale when the contact is LEG-ONLY (impulse + body tilt). Feel history 2026-07-16: 0.35 too weak in fights, 1.0 shoved still beetles too hard — 0.6 is the live middle; TUNE IN-GAME with the slider. NOTE: does NOT touch ball physics (ball has its own impulse branch)
-    "EXACT_CONTACT": 1.0,  # 1 = beetle contact confirmed on the DRAWN voxels (no ghost pushes), 0 = old grid-neighbour rule
     "RESTORING_STRENGTH": 35.0,  # How fast beetles level out when settled on ground
     "WEAK_RESTORING": 25.0,  # How fast beetles level out while bouncing
 
@@ -33509,10 +32236,10 @@ try:
                         # horn rests on mounds, never through them (measured from the REST
                         # height: feet contact + surface + this pose's origin-above-lowest)
                         horn_terrain_contact(_tb, _cy + 0.5 + getattr(_tb, '_y_above_low', 0.9))
-                    elif physics_params.get("SLOPE_FIXES", 1.0) >= 0.5 and _sup is None and _tb.on_ground and _hhit <= HORN_TERRAIN_MAX_TILT \
+                    elif _sup is None and _tb.on_ground and _hhit <= HORN_TERRAIN_MAX_TILT \
                             and _tb.y >= EDGE_RESUPPORT_MIN_Y + min(getattr(_tb, 'fall_ref', 0.0), terrain_past_edge(_tb.x, _tb.z)):   # (sunk below the rim: it falls)
                         horn_terrain_contact(_tb, _tb.y, past_edge=True)
-                    elif physics_params.get("SLOPE_FIXES", 1.0) >= 0.5:
+                    else:
                         # tipped past the check: the rear-up it was holding becomes plain tilt.
                         # Dropped from the target, it was turned back out of the body in one step
                         _ro = getattr(_tb, '_rear_off', (0.0, 0.0))
@@ -33533,7 +32260,7 @@ try:
                             and not _flying(_tb)
                             # ...nor tumbling: tipped past its feet it lies ON the ground, rolling over
                             # a rim added the rim's turn to its own (10-25 deg snaps, crater 112038)
-                            and not (_hhit > HORN_TERRAIN_MAX_TILT and physics_params.get("SLOPE_FIXES", 1.0) >= 0.5)):
+                            and _hhit <= HORN_TERRAIN_MAX_TILT):
                         _tb.pitch += _tb.slope_pitch - _sfp[0]
                         _tb.roll += _tb.slope_roll - _sfp[1]
                     _legs_on_slope(_tb, PHYSICS_TIMESTEP)
@@ -33745,12 +32472,12 @@ try:
                     elif lowest_point < floor_surface:
                         # Penetration detected - use small instant correction to prevent sinking
                         penetration_depth = floor_surface - lowest_point
-                        if (TERRAIN_ON and _pole_low == 'off' and physics_params.get("WALL_PUSH", 1.0) >= 0.5
+                        if (TERRAIN_ON and _pole_low == 'off'
                                 and not (_lp_air >> slot) & 1):         # (on its feet, not tumbling)
                             penetration_depth = _wall_push(_rb, _lp_rows[slot][4], _lp_rows[slot][5], penetration_depth, PHYSICS_TIMESTEP)
 
                         _vy_in, _met = beetles[slot].vy, None
-                        if TERRAIN_ON and _pole_low == 'off' and physics_params.get("GROUND_HITS", 1.0) >= 0.5:
+                        if TERRAIN_ON and _pole_low == 'off':
                             _met = _meets_ground(_rb, _lp_rows[slot][4], _lp_rows[slot][5], min(penetration_depth, 1.2 + _turned_in))
                             if _met is not None:
                                 penetration_depth = _met
@@ -34269,7 +32996,6 @@ try:
                     _pair_np_data[_pi, 9] = _pw[3]
                     _pair_np_colors[_pi, 0] = beetles[_bi].color
                     _pair_np_colors[_pi, 1] = beetles[_bj].color
-                _sync_exact_contact()
                 _pair_results = beetle_pairs_touch(len(_active_pairs))
                 _t_batch_ms = (time.perf_counter() - _t_batch_start) * 1000
                 collision_stats['batch_check_ms'].append(_t_batch_ms)
@@ -38552,7 +37278,6 @@ try:
             physics_params["SVS_VERTICAL_SCALE"] = window.GUI.slider_float("Horn Sep Vertical", physics_params.get("SVS_VERTICAL_SCALE", 1.0), 0.0, 1.0)
             # Smoothness caps (plans/smoothness_plan.md S1; max = old uncapped feel)
             physics_params["LEG_CONTACT_FORCE"] = window.GUI.slider_float("Leg Contact Force", physics_params["LEG_CONTACT_FORCE"], 0.0, 1.0)
-            physics_params["EXACT_CONTACT"] = window.GUI.slider_float("Exact Contact (0 old, 1 on)", physics_params.get("EXACT_CONTACT", 1.0), 0.0, 1.0)
             physics_params["FORWARD_SPEED"] = window.GUI.slider_float("Forward Speed", physics_params["FORWARD_SPEED"], 1.0, 15.0)
             physics_params["BACKWARD_SPEED"] = window.GUI.slider_float("Backward Speed", physics_params["BACKWARD_SPEED"], 1.0, 15.0)
             physics_params["SPEED_RAMP_TIME"] = window.GUI.slider_float("Speed Ramp Time", physics_params["SPEED_RAMP_TIME"], 0.5, 5.0)
@@ -38578,14 +37303,8 @@ try:
             physics_params["AIR_GRACE_LIFT"] = window.GUI.slider_float("Air Grace Lift", physics_params["AIR_GRACE_LIFT"], 0.5, 3.0)
             physics_params["AIR_DEAD_LIFT"] = window.GUI.slider_float("Air Dead Lift", physics_params["AIR_DEAD_LIFT"], 1.5, 7.0)
             physics_params["SLOPE_SPEED"] = window.GUI.slider_float("Slope Speed / Hops (0 old)", physics_params.get("SLOPE_SPEED", 1.0), 0.0, 1.0)
-            physics_params["REAL_SHAPES"] = float(window.GUI.slider_int("Real Shapes (0 old, 1 feet, 2 all)", int(physics_params.get("REAL_SHAPES", 2.0)), 0, 2))
-            physics_params["SLOPE_FIXES"] = float(window.GUI.slider_int("Slope Fixes (1 on, 0 old)", int(physics_params.get("SLOPE_FIXES", 1.0)), 0, 1))
             physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
-            physics_params["STAND_ON_WEIGHT"] = float(window.GUI.slider_int("Tip Over Edges (1 on, 0 old)", int(physics_params.get("STAND_ON_WEIGHT", 1.0)), 0, 1))
-            physics_params["SPIN_WEIGHT"] = float(window.GUI.slider_int("Spin About Weight (1 new, 0 old)", int(physics_params.get("SPIN_WEIGHT", 0.0)), 0, 1))
             physics_params["SLOPE_PULL"] = window.GUI.slider_float("Slope Pull (1 real, 0 old)", physics_params.get("SLOPE_PULL", 0.0), 0.0, 1.5)
-            physics_params["GROUND_HITS"] = float(window.GUI.slider_int("Ground Hits (1 new, 0 old)", int(physics_params.get("GROUND_HITS", 1.0)), 0, 1))
-            physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))
             physics_params["TIP_FALL"] = window.GUI.slider_float("Tip Speed, slopes + edges", physics_params.get("TIP_FALL", 14.0), 4.0, 50.0)
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
@@ -38726,9 +37445,6 @@ try:
         physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
         physics_params["KNOCK_SLIDE"] = window.GUI.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.99), 0.88, 0.99)
-        # Horn math follows the drawn horn when a beetle is tilted: 1 = yes,
-        # 0 = old (invisible level horn). Beetle-vs-beetle only
-        physics_params["HORN_FOLLOWS_TILT"] = window.GUI.slider_float("Horn Follows Tilt (0 old, 1 on)", physics_params.get("HORN_FOLLOWS_TILT", 1.0), 0.0, 1.0)
         # Air/ground switch band: stops hover-height flicker of friction/
         # nudge/traction. 0 = old knife-edge at exactly Air Grace Lift
         physics_params["AIR_HYST"] = window.GUI.slider_float("Air Hysteresis", physics_params.get("AIR_HYST", 0.2), 0.0, 0.5)

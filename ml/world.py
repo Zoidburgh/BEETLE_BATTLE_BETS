@@ -85,7 +85,7 @@ class World:
             for k, v in dict(horn_shaft=12, horn_prong=5, back_body_height=6, body_length=12, body_width=7, leg_length=8).items():
                 setattr(window, f'{c}_{k}_value', v)
         g.update(window=window, network_manager=None, _COLOR_TO_SLOT={5: 0, 6: 1, 7: 2, 8: 3}, TERRAIN_ON=False, beetle_ball=type('B', (), {'active': False})(),
-                 balls=[], bomb_ball=type('B', (), {'active': False})(), _beetle_bounds_cache=None, _sync_exact_contact=lambda: None, sync_shot_holes=lambda: None,
+                 balls=[], bomb_ball=type('B', (), {'active': False})(), _beetle_bounds_cache=None, sync_shot_holes=lambda: None,
                  beetle_pairs_touch=lambda n: [0] * 6, lowest_point_batch=self._lowest, lowest_point_kernels=[lambda *a, s=s: self._low(s, *a) for s in range(4)], _gather_cross_voxels=self._near, _pair_window_beetles=lambda *a: (0, 0, 0, 0), BOT_AI_MODE='seek')
         for k in ('floor_height_np', 'floor_height_ext_np'):
             g[k] = np.zeros((128, 128), np.float32)
