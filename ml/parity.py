@@ -1,6 +1,8 @@
 """IS THE TRAINING WORLD THE GAME? The same fixed keys in both, side by side (plans/ml_fighter_plan.md, M1).
 1) python beetle_physics.py --parity     real game, hands off, about 80 s, closes by itself, writes ../ml_runs/parity_game.json
-2) python -m ml.parity                   the same in ml/world.py, prints both next to each other"""
+2) python -m ml.parity                   the same in ml/world.py, prints both next to each other
+SLOPES (the game only, the training world has none): python beetle_physics.py --parity slopes    writes ../ml_runs/parity_slopes.json. For changes that
+must not change a thing: run it before and after, both files have to be the same."""
 import json, math, os, random
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'ml_runs', 'parity_game.json')
 F, B, L, R, UP, DN, HL, HR = 1, 2, 4, 8, 16, 32, 64, 128
@@ -30,27 +32,64 @@ CASES = [
     ('sweep the horn into it', ((-6, 0, -0.3), (12, 10, PI)), lambda s: (HL if s < 40 else HR, 0), 150),
 ] + [(f'random keys {n}', ((-20, 0, 0.0), (20, 0, PI)), _random(n), 300) for n in range(8)]
 
+# arena, both types, seed of the keys. All types, all sloped boards; they start facing each other, keys that fire a weapon are left out (sprays are made of chance)
+SLOPES = [('funnel', 'scorpion', 'spider', 1), ('funnel', 'rhino', 'stag', 2), ('dunes', 'stag', 'scorpion', 3), ('dunes', 'giraffe', 'hercules', 4),
+          ('koth', 'spider', 'stag', 5), ('koth', 'atlas', 'rhino', 6), ('crater', 'rhino', 'giraffe', 7), ('slope_test', 'bombardier', 'giraffe', 8),
+          ('ridge', 'hercules', 'atlas', 9), ('tilt', 'scorpion', 'bombardier', 10), ('saddle', 'atlas', 'spider', 11), ('halfpipe', 'stag', 'rhino', 12),
+          ('lip_circle', 'rhino', 'scorpion', 13), ('lip_yinyang', 'giraffe', 'stag', 14)]
+NO_FIRE = {'scorpion': ~HR, 'bombardier': F | B | L | R, 'spider': F | B | L | R}
+
+
+def _slope_case(arena, one, two, seed):
+    keys = _random(seed)
+    at = ((-23, 0, 0.0), (23, 0, PI)) if arena != 'funnel' else ((-20, -14, PI / 2), (-20, 14, -PI / 2))      # (funnel: along the ring, not into its hole)
+    return (f'{arena} {one} {two}', at,
+            lambda s: tuple((F if s < 70 else k) & NO_FIRE.get(t, 255) for k, t in zip(keys(s), (one, two))), 260, arena, (one, two))
+
 
 class Player:
     """step(g): called before each step with the game's (or the world's) names; writes down where both are, gives the keys. None = all played."""
-    def __init__(self):
-        self.case, self.s, self.rows, self.done = 0, -1, [[] for _ in CASES], False
-        self.placed = 0
+    def __init__(self, slopes=False):
+        self.cases = [_slope_case(*c) for c in SLOPES] if slopes else CASES
+        self.out = OUT.replace('parity_game', 'parity_slopes') if slopes else OUT
+        self.case, self.s, self.rows, self.done = 0, -1, [[] for _ in self.cases], False
+        self.placed, self.wait = 0, None
+
+    def _board(self, g):
+        """Slopes: this case's board and types first, then a moment until all of it is there. True = ready."""
+        arena, kinds = self.cases[self.case][4:]
+        if self.wait is None:
+            g['queue_arena_switch'](arena)
+            self.wait = 0
+        if g['simulation'].CURRENT_ARENA != arena:
+            return False
+        self.wait += 1
+        if self.wait == 60:
+            g['blue_horn_type'], g['red_horn_type'] = kinds
+            for i in (0, 1):
+                g['apply_horn_defaults'](g['beetles'][i], kinds[i])
+                g['rebuild_beetle'](i, 12, 5, horn_type=kinds[i])
+        return self.wait > 90
 
     def step(self, g):
         if self.done or any(g['hovering'][:2]) or g['physics_frame'] < 60:
             return (0, 0)
-        name, at, keys, steps = CASES[self.case]
+        if len(self.cases[self.case]) > 4 and not self._board(g):
+            return (0, 0)
+        name, at, keys, steps = self.cases[self.case][:4]
         if self.s >= 0 and not self.placed:
             self.rows[self.case].append([[round(float(v), 4) for v in (b.x, b.y, b.z, b.rotation, b.pitch, b.roll, b.vx, b.vz, b.forward_bonus, b.horn_pitch, b.horn_yaw)]
                                          + [int(b.is_falling)] for b in g['beetles'][:2]])
         self.s = 0 if self.placed else self.s + 1
         if self.s >= steps or (self.s and any(b.is_falling for b in g['beetles'][:2])):   # a fall ends it, as in training (else the game's respawn gets into the next one)
-            self.case, self.s = self.case + 1, 0
-            if self.case == len(CASES):
+            self.case, self.s, self.wait = self.case + 1, 0, None
+            if self.case == len(self.cases):
                 self.done = True
                 return (0, 0)
-            name, at, keys, steps = CASES[self.case]
+            if len(self.cases[self.case]) > 4:
+                self.s = -1
+                return (0, 0)
+            name, at, keys, steps = self.cases[self.case][:4]
         if self.s == 0:
             for i, b in enumerate(g['beetles'][:2]):
                 new = g['Beetle'](*at[i], 5 + i)
@@ -58,6 +97,8 @@ class Player:
                 b.__dict__.update(new.__dict__)
                 for k in [k for k in b.__dict__ if k not in new.__dict__]:
                     del b.__dict__[k]
+                if len(self.cases[self.case]) > 4:
+                    b.y = max(0.0, float(g['probe_floor_height'](b.x, b.z))) + 1.0
                 b.save_previous_state()
                 for k in ('spawn_immunity', 'geyser_save_t'):
                     g[k][i] = 0.0
@@ -67,7 +108,7 @@ class Player:
         return keys(self.s)
 
     def save(self):
-        with open(OUT, 'w') as f:
+        with open(self.out, 'w') as f:
             json.dump(self.rows, f)
 
 

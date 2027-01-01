@@ -10,7 +10,7 @@ simulation.init_beetle_arena()
 print("[smoke] full extract (JIT ~60s on cache miss)...")
 renderer.num_voxels[None] = 0
 renderer.num_floor_quads[None] = 0
-renderer.extract_voxels(simulation.voxel_type, simulation.n_grid, 1, 0)
+renderer.extract_voxels(simulation.voxel_type, simulation.n_grid, 1, 0, 1, 100, 0)
 full_count = renderer.num_voxels[None]
 print(f"[smoke] full extract OK, nonfloor voxels = {full_count}, floor quads = {renderer.num_floor_quads[None]}")
 

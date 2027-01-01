@@ -639,7 +639,7 @@ if BALL_TRACE:
 PARITY = None
 if '--parity' in sys.argv:
     from ml.parity import Player as _ParityPlayer
-    PARITY = _ParityPlayer()
+    PARITY = _ParityPlayer('slopes' in sys.argv)
 CANARY_SECONDS = 75.0
 _canary_play_start = None  # Set when gameplay begins (canary end timer)
 if CANARY_MODE:
@@ -1320,13 +1320,12 @@ pair_collision_last = {}
 def _build_extract_boxes():
     """Dirty-region extract (plans/dirty_region_plan.md): one grid-space AABB
     (max-EXCLUSIVE) per dynamic stamper active this frame. Returning [] forces
-    the full-scan extract — the correct fallback — outside gameplay and while
-    the referee goal beam spirals (freeform path, rare, not worth a window).
+    the full-scan extract — the correct fallback — outside gameplay.
     MUST stay in sync with renderer._is_dynamic_vtype: every vtype classified
     dynamic needs a box here while its stamper runs."""
     if game_state not in (GAME_STATE_LOCAL_PLAY, GAME_STATE_ONLINE_PLAY):
         return []
-    if referee_beam_active or _beetle_bounds_cache is None:
+    if _beetle_bounds_cache is None:
         return []
     boxes = []
     # Beetles: EXACT stamped AABB from the stamp kernel's atomics (+1 margin;
@@ -1351,7 +1350,7 @@ def _build_extract_boxes():
             _bk = int(_bx.z) + 64
             boxes.append((_bi - _br, _bj - _br, _bk - _br,
                           _bi + _br + 1, _bj + _br + 1, _bk + _br + 1))
-    for _q in _digit_boxes.tolist():         # score digits (out of their drawing, as the beetles)
+    for _q in _digit_boxes.tolist() + [_beam_box.tolist()]:      # score digits, the referee's beam (out of their drawing, as the beetles)
         if _q[3] > _q[0]:
             boxes.append(tuple(_q))
     # Landmines: tiny box per mine (dynamic voxel type 77 — must be inside a
@@ -9814,9 +9813,14 @@ _ts_rows = _ts_ext_rows = None
 def _terrain_lists():
     """floor_height_np / floor_height_ext_np as plain lists: terrain_sample reads 4 single
     heights ~200 times per step, and one numpy element costs several list reads."""
-    global _ts_src, _ts_ext_src, _ts_rows, _ts_ext_rows
+    global _ts_src, _ts_ext_src, _ts_rows, _ts_ext_rows, _ts_joined, _ts_none
     _ts_src, _ts_ext_src = floor_height_np, floor_height_ext_np
     _ts_rows, _ts_ext_rows = _ts_src.tolist(), _ts_ext_src.tolist()
+    # ...and for whole arrays of spots: a missing cell with the ground continued past the edge, and which squares of 4 cells have no board at all
+    _ts_joined = np.where(_ts_src < -500.0, _ts_ext_src, _ts_src).ravel()
+    none = np.ones((128, 128), dtype=bool)
+    none[:127, :127] = np.maximum.reduce([_ts_src[:127, :127], _ts_src[1:, :127], _ts_src[:127, 1:], _ts_src[1:, 1:]]) < -500.0
+    _ts_none = none.ravel()
 
 
 def terrain_sample(x, z):
@@ -12696,6 +12700,7 @@ def _rebuild_beetle_impl(slot, shaft_len, prong_len, front_body_height=4, back_b
     if horn_type == "giraffe" and hasattr(generate_beetle_geometry, '_giraffe_pivot'):
         giraffe_pivot_x[None] = float(generate_beetle_geometry._giraffe_pivot[0])
         giraffe_pivot_y[None] = float(generate_beetle_geometry._giraffe_pivot[1])
+        geo.pop('pivot', None)               # (_giraffe_pivot_local reads it anew)
 
     # Scorpion doesn't use body_pitch_offset - its tilt is built into the geometry
     beetles[slot].body_pitch_offset = 0.0
@@ -15484,7 +15489,10 @@ def _giraffe_pivot_local(beetle):
         _COLOR_TO_SLOT = {simulation.BEETLE_BLUE: 0, simulation.BEETLE_RED: 1,
                           simulation.BEETLE_P3: 2, simulation.BEETLE_P4: 3}
     _geo = beetle_geo[_COLOR_TO_SLOT.get(beetle.color, 0)]
-    return float(_geo['giraffe_pivot_x'][None]), float(_geo['giraffe_pivot_y'][None])
+    have = _geo.get('pivot')                                     # (kept by rebuild_beetle: reading the two fields cost 60 us, 2 times a step)
+    if have is None:
+        have = _geo['pivot'] = float(_geo['giraffe_pivot_x'][None]), float(_geo['giraffe_pivot_y'][None])
+    return have
 
 def calculate_giraffe_elbow_position(beetle):
     """World position of the giraffe neck/head pivot (the horn's bend).
@@ -15972,7 +15980,8 @@ def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
     # (After spray attacks, num_debris can grow to 20000 but most are inactive)
     check_count = ti.min(simulation.num_debris[None], simulation.MAX_DEBRIS_CHECK)
 
-    # Update all particles in parallel - skip inactive slots (free list pattern)
+    # Update all particles - skip inactive slots (free list pattern). One thread: a few hundred light ones, waking 8 threads cost more
+    ti.loop_config(serialize=True)
     for idx in range(check_count):
         # Skip inactive particles (free list pattern - no compaction needed)
         if simulation.debris_active[idx] == 0:
@@ -17334,6 +17343,7 @@ def update_spray_particles(dt: ti.f32, terrain: ti.i32):
     # Cap iteration to prevent performance spiral when high water mark grows
     check_count = ti.min(simulation.num_spray[None], simulation.MAX_SPRAY_CHECK)
 
+    ti.loop_config(serialize=True)
     for idx in range(check_count):
         # Skip inactive particles (free list pattern - no compaction needed)
         if simulation.spray_active[idx] == 0:
@@ -17810,8 +17820,10 @@ def update_silk_particles(dt: ti.f32, terrain: ti.i32,
         if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 0:
             flying += 1
     if flying > 0:
+        ti.loop_config(serialize=True)
         for i, j in ti.ndrange(simulation.SILK_GRID_SIZE, simulation.SILK_GRID_SIZE):
             simulation.silk_grid_count[i, j] = 0
+        ti.loop_config(serialize=True)
         for idx in range(check_count):
             if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 1:
                 cell = silk_pos_to_grid(simulation.silk_pos[idx].x, simulation.silk_pos[idx].z)
@@ -17883,6 +17895,7 @@ def update_silk_particles(dt: ti.f32, terrain: ti.i32,
     near = 0
     if flying > 0:
         bs = ti.Matrix([[x0, y0, z0, a0], [x1, y1, z1, a1], [x2, y2, z2, a2], [x3, y3, z3, a3]])
+        ti.loop_config(serialize=True)
         for idx in range(check_count):
             if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 0:
                 near = near | 16
@@ -18153,32 +18166,28 @@ def cleanup_dead_silk():
 
 
 @ti.kernel
-def count_floor_silk_kernel(x0: ti.f32, y0: ti.f32, z0: ti.f32, a0: ti.f32,
-                            x1: ti.f32, y1: ti.f32, z1: ti.f32, a1: ti.f32,
-                            x2: ti.f32, y2: ti.f32, z2: ti.f32, a2: ti.f32,
-                            x3: ti.f32, y3: ti.f32, z3: ti.f32, a3: ti.f32,
-                            ball_x: ti.f32, ball_y: ti.f32, ball_z: ti.f32, ball_r: ti.f32, ball_on: ti.f32):
-    """Floor strands within 8 of each beetle and 6 of the ball (speed effects).
-    x, y, z, a (1 = active) of each. Height counts too (minus the standing height), so
+def count_silk_kernel(at: ti.types.ndarray(dtype=ti.f32, ndim=1), out: ti.types.ndarray(dtype=ti.i32, ndim=1)):
+    """out: per beetle the strands on it and the floor strands within 8 of it, then the same of the ball (within 6): speed effects.
+    at: x, y, z, 1 = active of each beetle, then x, y, z, radius, 1 = active of the ball. Height counts too (minus the standing height), so
     webs far up / down a hill or far below a flying beetle do not slow it."""
+    ti.loop_config(serialize=True)
     for s in range(4):
-        simulation.silk_under[s] = 0
-    simulation.silk_under_ball[None] = 0
+        out[s * 2], out[s * 2 + 1] = simulation.silk_on[s], 0
+    out[8], out[9] = simulation.silk_on_ball[None], 0
     ti.loop_config(serialize=True)
     for idx in range(simulation.num_silk[None]):
         if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 1:
             pos = simulation.silk_pos[idx]
             wy = pos.y - RENDER_Y_OFFSET
-            bs = ti.Matrix([[x0, y0, z0, a0], [x1, y1, z1, a1], [x2, y2, z2, a2], [x3, y3, z3, a3]])
-            for s in ti.static(range(4)):
-                dx, dz = pos.x - bs[s, 0], pos.z - bs[s, 2]
-                dy = ti.max(ti.abs(wy - bs[s, 1]) - 2.0, 0.0)
-                if bs[s, 3] > 0.5 and dx * dx + dy * dy + dz * dz < 64.0:
-                    simulation.silk_under[s] += 1
-            bx, bz = pos.x - ball_x, pos.z - ball_z
-            by = ti.max(ti.abs(wy - ball_y) - ball_r - 1.0, 0.0)
-            if ball_on > 0.5 and bx * bx + by * by + bz * bz < 36.0:
-                simulation.silk_under_ball[None] += 1
+            for s in range(4):
+                dx, dz = pos.x - at[s * 4], pos.z - at[s * 4 + 2]
+                dy = ti.max(ti.abs(wy - at[s * 4 + 1]) - 2.0, 0.0)
+                if at[s * 4 + 3] > 0.5 and dx * dx + dy * dy + dz * dz < 64.0:
+                    out[s * 2 + 1] += 1
+            bx, bz = pos.x - at[16], pos.z - at[18]
+            by = ti.max(ti.abs(wy - at[17]) - at[19] - 1.0, 0.0)
+            if at[20] > 0.5 and bx * bx + by * by + bz * bz < 36.0:
+                out[9] += 1
 
 web_under_feet = [0] * 4      # per slot: strands under a spider's feet on another beetle's back
 
@@ -18213,16 +18222,15 @@ def floor_silk_map_kernel(out: ti.types.ndarray(dtype=ti.f32, ndim=2)):
                 out[i, k] += 1.0
 
 
-def count_floor_silk_under_all():
-    """Count floor silk near every active beetle + the ball. Once per frame, right before
-    the counts are read (it ran every physics step, the result was only read per frame)."""
-    a = [0.0] * 16
+def count_silk():
+    """Strands on and near every active beetle + the ball: 0/1 = on, near the first beetle, ... 8/9 = the ball. Once per frame."""
+    a, out = [0.0] * 16, np.empty(10, dtype=np.int32)
     for slot in range(active_player_count):
         b = beetles[slot]
         if b.active:
             a[slot * 4:slot * 4 + 4] = float(b.x), float(b.y), float(b.z), 1.0
-    count_floor_silk_kernel(*a, float(beetle_ball.x), float(beetle_ball.y), float(beetle_ball.z),
-                            float(beetle_ball.radius), 1.0 if beetle_ball.active else 0.0)
+    count_silk_kernel(np.array([*a, beetle_ball.x, beetle_ball.y, beetle_ball.z, beetle_ball.radius, 1.0 if beetle_ball.active else 0.0], dtype=np.float32), out)
+    return out.tolist()
 
 
 @ti.kernel
@@ -20654,10 +20662,13 @@ referee_beam_target = None  # 'blue' or 'red'
 referee_beam_hit_target = False  # True when beam head first reaches the score digit
 REFEREE_BEAM_DURATION = 0.75  # Duration of beam effect (2x length)
 
+_beam_box = np.zeros(6, dtype=np.int32)      # what the drawn beam covers in the grid (max exclusive)
+
+
 @ti.kernel
-def clear_referee_beam_voxels():
-    """Clear ALL score digit colored voxels - they get re-rendered each frame anyway"""
-    for i, j, k in ti.ndrange(simulation.n_grid, simulation.n_grid, simulation.n_grid):
+def clear_referee_beam_voxels(box: ti.types.ndarray(dtype=ti.i32, ndim=1)):
+    """Clear the beam: score digit colored voxels in its box (the digits themselves are drawn again each frame anyway)"""
+    for i, j, k in ti.ndrange((box[0], box[3]), (box[1], box[4]), (box[2], box[5])):
         vtype = simulation.voxel_type[i, j, k]
         if vtype == simulation.SCORE_DIGIT_BLUE or vtype == simulation.SCORE_DIGIT_RED:
             simulation.voxel_type[i, j, k] = simulation.EMPTY
@@ -20676,13 +20687,16 @@ def get_referee_belly_position():
 def render_referee_beam(start_x: ti.f32, start_y: ti.f32, start_z: ti.f32,
                         end_x: ti.f32, end_y: ti.f32, end_z: ti.f32,
                         head_progress: ti.f32, tail_progress: ti.f32,
-                        spiral_phase: ti.f32, beam_type: ti.i32):
-    """Render a magical spiral beam from referee to score"""
+                        spiral_phase: ti.f32, beam_type: ti.i32, box: ti.types.ndarray(dtype=ti.i32, ndim=1)):
+    """Render a magical spiral beam from referee to score. box: gets what it covers"""
+    lo = ti.math.ivec3(simulation.n_grid)
+    hi = ti.math.ivec3(0)
     # Beam travels from start to end based on progress (0-1)
     # Head leads, tail follows - creates a traveling beam effect
     beam_length = ti.sqrt((end_x - start_x)**2 + (end_y - start_y)**2 + (end_z - start_z)**2)
     num_points = int(beam_length * 1.5)  # Points along beam
 
+    ti.loop_config(serialize=True)
     for i in range(num_points):
         t = float(i) / float(num_points)
 
@@ -20717,6 +20731,11 @@ def render_referee_beam(start_x: ti.f32, start_y: ti.f32, start_z: ti.f32,
                         existing = simulation.voxel_type[grid_x, grid_y, grid_z]
                         if existing == simulation.EMPTY:
                             simulation.voxel_type[grid_x, grid_y, grid_z] = beam_type
+                            at = ti.math.ivec3(grid_x, grid_y, grid_z)
+                            lo = ti.min(lo, at)
+                            hi = ti.max(hi, at + 1)
+    for n in ti.static(range(3)):
+        box[n], box[n + 3] = ti.min(lo[n], hi[n]), hi[n]
 
 def trigger_referee_beam(target):
     """Start the referee beam effect toward a score"""
@@ -20732,14 +20751,15 @@ def update_and_render_referee_beam(dt):
     """Update beam timer and render if active. Returns True if beam just hit target this frame."""
     global referee_beam_active, referee_beam_timer, referee_time, referee_beam_hit_target
 
+    if _beam_box[3] > _beam_box[0]:                              # (last frame's beam)
+        clear_referee_beam_voxels(_beam_box)
+        _beam_box[:] = 0
+
     # Skip entirely if referee is disabled and beam is not active
     if not referee_enabled and not referee_beam_active:
         return
 
-    # Clear beam voxels if beam is/was active (need to clear when beam ends too)
     if referee_beam_active:
-        clear_referee_beam_voxels()
-
         referee_beam_timer -= dt
         if referee_beam_timer <= 0:
             referee_beam_active = False
@@ -20802,7 +20822,7 @@ def update_and_render_referee_beam(dt):
         beam_type = simulation.SCORE_DIGIT_RED
 
     render_referee_beam(start_x, start_y, start_z, end_x, end_y, end_z,
-                        head_progress, tail_progress, spiral_phase, beam_type)
+                        head_progress, tail_progress, spiral_phase, beam_type, _beam_box)
 
 # ============== END LADYBUG CHEERLEADER SYSTEM ==============
 
@@ -21374,20 +21394,16 @@ def _leg_room(b, m, most):
     v = where @ m.T + (b.x, b.y, b.z)
     down = np.arange(int(most) + 2.0)
     x, y, z = (v[:, None, n] - m[n, 1] * down for n in range(3))
-    fx, fz = np.clip(x + 63.5, 0.0, 126.999), np.clip(z + 63.5, 0.0, 126.999)
-    i, k = fx.astype(int), fz.astype(int)
-    fx, fz = fx - i, fz - k
-    here, on = floor_height_np, floor_height_ext_np              # (next to the edge the ground goes on, as in terrain_sample)
-    c = [np.where(here[i + di, k + dk] < -500.0, on[i + di, k + dk], here[i + di, k + dk]) for di in (0, 1) for dk in (0, 1)]
-    none = np.maximum.reduce([here[i + di, k + dk] for di in (0, 1) for dk in (0, 1)]) < -500.0
-    gap = y - 0.5 - np.where(none, -1000.0, (c[0] * (1 - fz) + c[1] * fz) * (1 - fx) + (c[2] * (1 - fz) + c[3] * fz) * fx)
+    h, at = _heights_at(x, z)                                    # (next to the edge the ground goes on, as in terrain_sample)
+    h[_ts_none.take(at)] = -1000.0
+    gap = y - 0.5 - h
     hit = gap < 0.0
     n = hit.argmax(1)                                            # (the first whole voxel down that is in the ground)
     r = np.arange(len(n))
     a, z1 = gap[r, np.maximum(n - 1, 0)], gap[r, n]
     free = np.where(hit.any(1), np.where(n > 0, n - 1 + a / np.maximum(a - z1, 1e-6), 0.0), 99.0)
     room = np.full((8, 16), 99.0)
-    np.minimum.at(room, (which, out), free)
+    np.minimum.at(room.reshape(-1), which * 16 + out, free)
     return np.minimum.accumulate(room[:, ::-1], axis=1)[:, ::-1]
 
 
@@ -22436,12 +22452,19 @@ def _ground_heights(x, z):
 
 
 def _heights_inside(x, z):
-    fx, fz = np.clip(x + 63.5, 0.0, 126.999), np.clip(z + 63.5, 0.0, 126.999)
-    i, k = fx.astype(int), fz.astype(int)
-    fx, fz = fx - i, fz - k
-    c = [np.where(floor_height_np[i + di, k + dk] < -500.0, floor_height_ext_np[i + di, k + dk], floor_height_np[i + di, k + dk])
-         for di in (0, 1) for dk in (0, 1)]
-    return (c[0] * (1 - fz) + c[1] * fz) * (1 - fx) + (c[2] * (1 - fz) + c[3] * fz) * fx
+    return _heights_at(x, z)[0]
+
+
+def _heights_at(x, z):
+    """(ground heights, which square of cells each spot is in)"""
+    if _ts_src is not floor_height_np or _ts_ext_src is not floor_height_ext_np:
+        _terrain_lists()
+    fx, fz = np.minimum(np.maximum(x + 63.5, 0.0), 126.999), np.minimum(np.maximum(z + 63.5, 0.0), 126.999)
+    i, k = fx.astype(np.int64), fz.astype(np.int64)
+    fx -= i
+    fz -= k
+    at, lx, lz, c = i * 128 + k, 1 - fx, 1 - fz, _ts_joined
+    return (c.take(at) * lz + c.take(at + 1) * fz) * lx + (c.take(at + 128) * lz + c.take(at + 129) * fz) * fx, at
 
 
 def _edge_look(b):
@@ -26706,7 +26729,7 @@ show_imgui_loading("Compiling voxel engine...", 0.10)
 renderer.num_voxels[None] = 0
 _t0 = time.perf_counter()
 pump_messages()
-renderer.extract_voxels(simulation.voxel_type, 128, 1, 0)
+renderer.extract_voxels(simulation.voxel_type, 128, 1, 0, 1, 100, 0)
 print(f"[Timing] Phase 0c-1: extract_voxels compile: {time.perf_counter() - _t0:.2f}s")
 boot_mark("  P0c-1 extract_voxels")
 show_imgui_loading("Compiling render pipeline...", 0.15)
@@ -27095,19 +27118,18 @@ floor_silk_map_kernel(np.zeros((32, 32), dtype=np.float32))
 # first silk contact with a bot now that silk targets every slot)
 check_silk_beetle_collisions([_warm_silk_state] * 4)
 check_silk_ball_collision(0.0, -100.0, 0.0, 4.0, 0.0, 0.0, 0.0)
-count_floor_silk_under_all()
+count_silk()
 silk_under_feet_kernel(0.0, -100.0, 0.0, 0)
 release_beetle_silk(0)                 # death/respawn silk drop (no silk yet = no-op)
 simulation.stripe_edge_mix[0] = 0.0    # spider silk-tank edge mix (first Python write)
 simulation.warm_shape_arena()          # clover/hexagon/gear builder (dry: floor untouched)
 cleanup_dead_silk()
-simulation.batch_silk_counts()
 update_loading(7)
 
 boot_mark("warmup P7: silk")
 # PHASE 8: Referee, score digits, and ladybug kernels
-clear_referee_beam_voxels()
-render_referee_beam(0.0, -100.0, 0.0, 0.0, -100.0, 0.0, 0.5, 0.0, 0.0, simulation.SCORE_DIGIT_BLUE)
+clear_referee_beam_voxels(_beam_box)
+render_referee_beam(0.0, -100.0, 0.0, 0.0, -100.0, 0.0, 0.5, 0.0, 0.0, simulation.SCORE_DIGIT_BLUE, _beam_box)
 render_score_digits(np.array([[0, 0.0, -100.0, 0.0, simulation.SCORE_DIGIT_BLUE, 1.0, 1.0, 0.0, 0.0, 7]] * 2, dtype=np.float32), _digit_boxes)  # Score digit warmup
 spawn_score_burst(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1, 0, 1)
 clear_ladybug_exact(7)  # sentinel bounds -> zero work, JIT-compiles the kernel
@@ -27133,7 +27155,6 @@ if not SPRAY_BATCH:  # per-field spray readbacks: only the --oldspray path reads
     _ = simulation.spray_pos.to_numpy()
     _ = simulation.spray_vel.to_numpy()
     _ = simulation.spray_color.to_numpy()
-_ = simulation.silk_counts_batched.to_numpy()
 update_loading(9)
 
 # FIRST-USE FREEZES (2026-12-26): Taichi compiles a small kernel the first time Python reads, and
@@ -27229,7 +27250,7 @@ simulation.background_frame(np.array([                     # all animation branc
 # Quick render pass to compile renderer's split kernels (PHASE 6 path)
 renderer.num_voxels[None] = 0
 _t_ev = time.perf_counter()
-renderer.extract_voxels(simulation.voxel_type, 128, 1, 0)
+renderer.extract_voxels(simulation.voxel_type, 128, 1, 0, 1, 100, 0)
 print(f"[Timing]   extract_voxels compile: {time.perf_counter() - _t_ev:.2f}s")
 _t_ep = time.perf_counter()
 renderer.extract_particles()
@@ -29632,9 +29653,7 @@ try:
     silk_counts = None
     if silk_might_exist:
         _t_pre = time.perf_counter()
-        count_floor_silk_under_all()
-        simulation.batch_silk_counts()
-        silk_counts = simulation.silk_counts_batched.to_numpy()
+        silk_counts = count_silk()
         for _wf in range(active_player_count):       # a spider standing on a webbed beetle
             _wb = beetles[_wf]
             web_under_feet[_wf] = 0
@@ -29999,7 +30018,8 @@ try:
         # === DEBRIS UPDATE ===
         _t_debris_start = time.perf_counter()
         # Update debris particles (physics, aging) - skip if no debris
-        if simulation.num_debris[None] > 0:
+        debris_count = simulation.num_debris[None]
+        if debris_count > 0:
             # Vortex center: tornado owns it when active; otherwise the last
             # bomb blast (spiral smoke). Tornado + bomb together = smoke drifts
             # toward the funnel, which reads as intentional
@@ -30018,7 +30038,6 @@ try:
             # Compact when approaching MAX_DEBRIS_CHECK (5000) to keep particles renderable
             # Hysteresis: trigger at 2500, don't re-trigger until below 1500
             # Prevents thrashing the expensive serialized cleanup during sustained effects
-            debris_count = simulation.num_debris[None]
             if debris_count > 2500 or (debris_count > 1500 and debris_cleanup_was_high):
                 cleanup_dead_debris()
                 debris_cleanup_was_high = simulation.num_debris[None] > 1800

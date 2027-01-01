@@ -2802,408 +2802,414 @@ def _emit_skirts(open_side: ti.math.vec4, px: ti.math.vec4, py: ti.math.vec4, pz
                     floor_colors[base + v] = col
 
 
-@ti.kernel
-def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: ti.i32, skip_floor: ti.i32):
-    """Extract arena/beetle voxels into render buffer (split from megakernel for faster compilation)."""
-    # ===== PHASE 1: Extract arena/beetle voxels =====
-    # Static bounding box optimization: only scan active arena region
-    EMPTY = ti.static(0)
-    DEBRIS_TYPE = ti.static(4)
-
+@ti.func
+def _extract_cell(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: ti.i32, skip_floor: ti.i32, i: ti.i32, j: ti.i32, k: ti.i32, vtype: ti.i32):
+    """One filled cell of the grid: a piece of the board -> its quads, anything else -> a ball to draw."""
     CONCRETE = ti.static(2)
     HALF = ti.static(0.5)
+    world_x = float(i) - n_grid / 2.0
+    world_y = float(j)
+    world_z = float(k) - n_grid / 2.0
+    color = get_voxel_color(vtype, world_x, world_z)
 
-    for i, j, k in ti.ndrange((2, 126), (1, 100), (2, 126)):
-        vtype = voxel_field[i, j, k]
-        if vtype != EMPTY and vtype != DEBRIS_TYPE:
-            world_x = float(i) - n_grid / 2.0
-            world_y = float(j)
-            world_z = float(k) - n_grid / 2.0
-            color = get_voxel_color(vtype, world_x, world_z)
-
-            if vtype == CONCRETE:
-                # Check if floor voxel is inside or on the edge of the moving hole
-                hp = hole_params[None]
-                in_hole = 0
+    if vtype == CONCRETE:
+        # Check if floor voxel is inside or on the edge of the moving hole
+        hp = hole_params[None]
+        in_hole = 0
+        is_hole_edge = 0
+        # Pre-init corner positions (may be snapped for hole edge)
+        c0x = world_x - HALF
+        c0z = world_z - HALF
+        c1x = world_x + HALF
+        c1z = world_z - HALF
+        c2x = world_x + HALF
+        c2z = world_z + HALF
+        c3x = world_x - HALF
+        c3z = world_z + HALF
+        hx_h = hp[0]
+        hz_h = hp[1]
+        hr_h = hp[2]
+        r2_h = hr_h * hr_h
+        c0_in = 0
+        c1_in = 0
+        c2_in = 0
+        c3_in = 0
+        if hr_h > 0.0:
+            # Corner-based hole detection (smooth boundary)
+            d0x = c0x - hx_h
+            d0z = c0z - hz_h
+            d1x = c1x - hx_h
+            d1z = c1z - hz_h
+            d2x = c2x - hx_h
+            d2z = c2z - hz_h
+            d3x = c3x - hx_h
+            d3z = c3z - hz_h
+            if d0x * d0x + d0z * d0z < r2_h:
+                c0_in = 1
+            if d1x * d1x + d1z * d1z < r2_h:
+                c1_in = 1
+            if d2x * d2x + d2z * d2z < r2_h:
+                c2_in = 1
+            if d3x * d3x + d3z * d3z < r2_h:
+                c3_in = 1
+            corners_in = c0_in + c1_in + c2_in + c3_in
+            if corners_in == 4:
+                in_hole = 1  # All corners inside — fully hidden
+            elif corners_in > 0:
+                is_hole_edge = 1  # Partial — snap inside corners
+                if c0_in == 1:
+                    dd = ti.sqrt(d0x * d0x + d0z * d0z)
+                    if dd > 0.01:
+                        c0x = hx_h + d0x / dd * hr_h
+                        c0z = hz_h + d0z / dd * hr_h
+                if c1_in == 1:
+                    dd = ti.sqrt(d1x * d1x + d1z * d1z)
+                    if dd > 0.01:
+                        c1x = hx_h + d1x / dd * hr_h
+                        c1z = hz_h + d1z / dd * hr_h
+                if c2_in == 1:
+                    dd = ti.sqrt(d2x * d2x + d2z * d2z)
+                    if dd > 0.01:
+                        c2x = hx_h + d2x / dd * hr_h
+                        c2z = hz_h + d2z / dd * hr_h
+                if c3_in == 1:
+                    dd = ti.sqrt(d3x * d3x + d3z * d3z)
+                    if dd > 0.01:
+                        c3x = hx_h + d3x / dd * hr_h
+                        c3z = hz_h + d3z / dd * hr_h
+        # Board break mask check (grid-based broken floor)
+        is_bb_edge = 0
+        bb_mx = 0
+        bb_px = 0
+        bb_mz = 0
+        bb_pz = 0
+        if board_break_mask_active[None] == 1:
+            if board_break_mask[i, k] != 0:
+                in_hole = 1
                 is_hole_edge = 0
-                # Pre-init corner positions (may be snapped for hole edge)
-                c0x = world_x - HALF
-                c0z = world_z - HALF
-                c1x = world_x + HALF
-                c1z = world_z - HALF
-                c2x = world_x + HALF
-                c2z = world_z + HALF
-                c3x = world_x - HALF
-                c3z = world_z + HALF
-                hx_h = hp[0]
-                hz_h = hp[1]
-                hr_h = hp[2]
-                r2_h = hr_h * hr_h
-                c0_in = 0
-                c1_in = 0
-                c2_in = 0
-                c3_in = 0
-                if hr_h > 0.0:
-                    # Corner-based hole detection (smooth boundary)
-                    d0x = c0x - hx_h
-                    d0z = c0z - hz_h
-                    d1x = c1x - hx_h
-                    d1z = c1z - hz_h
-                    d2x = c2x - hx_h
-                    d2z = c2z - hz_h
-                    d3x = c3x - hx_h
-                    d3z = c3z - hz_h
-                    if d0x * d0x + d0z * d0z < r2_h:
-                        c0_in = 1
-                    if d1x * d1x + d1z * d1z < r2_h:
-                        c1_in = 1
-                    if d2x * d2x + d2z * d2z < r2_h:
-                        c2_in = 1
-                    if d3x * d3x + d3z * d3z < r2_h:
-                        c3_in = 1
-                    corners_in = c0_in + c1_in + c2_in + c3_in
-                    if corners_in == 4:
-                        in_hole = 1  # All corners inside — fully hidden
-                    elif corners_in > 0:
-                        is_hole_edge = 1  # Partial — snap inside corners
-                        if c0_in == 1:
-                            dd = ti.sqrt(d0x * d0x + d0z * d0z)
-                            if dd > 0.01:
-                                c0x = hx_h + d0x / dd * hr_h
-                                c0z = hz_h + d0z / dd * hr_h
-                        if c1_in == 1:
-                            dd = ti.sqrt(d1x * d1x + d1z * d1z)
-                            if dd > 0.01:
-                                c1x = hx_h + d1x / dd * hr_h
-                                c1z = hz_h + d1z / dd * hr_h
-                        if c2_in == 1:
-                            dd = ti.sqrt(d2x * d2x + d2z * d2z)
-                            if dd > 0.01:
-                                c2x = hx_h + d2x / dd * hr_h
-                                c2z = hz_h + d2z / dd * hr_h
-                        if c3_in == 1:
-                            dd = ti.sqrt(d3x * d3x + d3z * d3z)
-                            if dd > 0.01:
-                                c3x = hx_h + d3x / dd * hr_h
-                                c3z = hz_h + d3z / dd * hr_h
-                # Board break mask check (grid-based broken floor)
-                is_bb_edge = 0
-                bb_mx = 0
-                bb_px = 0
-                bb_mz = 0
-                bb_pz = 0
-                if board_break_mask_active[None] == 1:
-                    if board_break_mask[i, k] != 0:
-                        in_hole = 1
-                        is_hole_edge = 0
-                    elif in_hole == 0 and is_hole_edge == 0:
-                        if board_break_mask[i - 1, k] != 0: bb_mx = 1
-                        if board_break_mask[i + 1, k] != 0: bb_px = 1
-                        if board_break_mask[i, k - 1] != 0: bb_mz = 1
-                        if board_break_mask[i, k + 1] != 0: bb_pz = 1
-                        if bb_mx + bb_px + bb_mz + bb_pz > 0:
-                            is_bb_edge = 1
-                if use_mesh_floor and terrain_floor_mode[None] == 1 and terrain_smooth[None] == 1:
-                    in_hole = 1    # smooth slopes: the merge and rim kernels draw all of the floor, its holes too
-                if in_hole:
-                    pass  # Skip - floor voxel is inside the hole/break
-                elif is_hole_edge and use_mesh_floor:
-                    # Emit snapped floor quad with round hole edge
-                    top_y_h = world_y + VOXEL_RADIUS
-                    up_h = ti.math.vec3(0.0, 1.0, 0.0)
-                    qi = ti.atomic_add(num_floor_quads[None], 1)
-                    if qi < MAX_FLOOR_QUADS:
-                        base = qi * 4
-                        floor_vertices[base + 0] = ti.math.vec3(c0x, top_y_h, c0z)
-                        floor_vertices[base + 1] = ti.math.vec3(c1x, top_y_h, c1z)
-                        floor_vertices[base + 2] = ti.math.vec3(c2x, top_y_h, c2z)
-                        floor_vertices[base + 3] = ti.math.vec3(c3x, top_y_h, c3z)
-                        for v in range(4):
-                            floor_normals[base + v] = up_h
-                            ci = i + (1 if v == 1 or v == 2 else 0)
-                            ck = k + (1 if v == 2 or v == 3 else 0)
-                            floor_colors[base + v] = stone_texture_color(color, ci, ck)
-                    # Bevel quads on sides facing the hole
-                    side_h = ti.math.vec4(0.0, 0.0, 0.0, 0.0)
-                    nmx_t = voxel_field[i - 1, j, k]
-                    npx_t = voxel_field[i + 1, j, k]
-                    nmz_t = voxel_field[i, j, k - 1]
-                    npz_t = voxel_field[i, j, k + 1]
-                    if nmx_t == CONCRETE and (world_x - 1.0 - hx_h) ** 2 + (world_z - hz_h) ** 2 < r2_h:
-                        side_h[0] = 1.0
-                    if npx_t == CONCRETE and (world_x + 1.0 - hx_h) ** 2 + (world_z - hz_h) ** 2 < r2_h:
-                        side_h[1] = 1.0
-                    if nmz_t == CONCRETE and (world_x - hx_h) ** 2 + (world_z - 1.0 - hz_h) ** 2 < r2_h:
-                        side_h[2] = 1.0
-                    if npz_t == CONCRETE and (world_x - hx_h) ** 2 + (world_z + 1.0 - hz_h) ** 2 < r2_h:
-                        side_h[3] = 1.0
-                    _emit_skirts(side_h, ti.math.vec4(c0x, c1x, c2x, c3x), ti.math.vec4(top_y_h, top_y_h, top_y_h, top_y_h),
-                                 ti.math.vec4(c0z, c1z, c2z, c3z), color * SKIRT_SHADE)
-                elif is_bb_edge and use_mesh_floor:
-                    # Board break edge — emit top face quad + bevel on exposed sides
-                    top_y_bb = world_y + VOXEL_RADIUS
-                    up_bb = ti.math.vec3(0.0, 1.0, 0.0)
-                    qi_bb = ti.atomic_add(num_floor_quads[None], 1)
-                    if qi_bb < MAX_FLOOR_QUADS:
-                        base_bb = qi_bb * 4
-                        floor_vertices[base_bb + 0] = ti.math.vec3(c0x, top_y_bb, c0z)
-                        floor_vertices[base_bb + 1] = ti.math.vec3(c1x, top_y_bb, c1z)
-                        floor_vertices[base_bb + 2] = ti.math.vec3(c2x, top_y_bb, c2z)
-                        floor_vertices[base_bb + 3] = ti.math.vec3(c3x, top_y_bb, c3z)
-                        for v_bb in range(4):
-                            floor_normals[base_bb + v_bb] = up_bb
-                            ci_bb = i + (1 if v_bb == 1 or v_bb == 2 else 0)
-                            ck_bb = k + (1 if v_bb == 2 or v_bb == 3 else 0)
-                            floor_colors[base_bb + v_bb] = stone_texture_color(color, ci_bb, ck_bb)
-                    # Bevel quads on sides facing broken cells
-                    _emit_skirts(ti.math.vec4(bb_mx, bb_px, bb_mz, bb_pz), ti.math.vec4(c0x, c1x, c2x, c3x),
-                                 ti.math.vec4(top_y_bb, top_y_bb, top_y_bb, top_y_bb), ti.math.vec4(c0z, c1z, c2z, c3z), color * SKIRT_SHADE)
-                elif use_mesh_floor and skip_floor:
-                    # Floor mesh cached — skip entirely
-                    pass
-                elif use_mesh_floor:
-                    shape_mode = arena_shape_mode[None]
-                    if shape_mode > 0:
-                        # SDF snap mode — cache 4 cardinal neighbors
-                        n_mx = voxel_field[i - 1, j, k]
-                        n_px = voxel_field[i + 1, j, k]
-                        n_mz = voxel_field[i, j, k - 1]
-                        n_pz = voxel_field[i, j, k + 1]
-                        is_floor_mx = n_mx == CONCRETE
-                        is_floor_px = n_px == CONCRETE
-                        is_floor_mz = n_mz == CONCRETE
-                        is_floor_pz = n_pz == CONCRETE
-                        t_mx = -1
-                        t_px = -1
-                        t_mz = -1
-                        t_pz = -1
-                        if terrain_floor_mode[None] == 1:
-                            # TERRAIN: a neighbor COLUMN with floor at any height
-                            # is not an arena edge (stairs are not rims)
-                            t_mx = _col_top_j(voxel_field, i - 1, k)
-                            t_px = _col_top_j(voxel_field, i + 1, k)
-                            t_mz = _col_top_j(voxel_field, i, k - 1)
-                            t_pz = _col_top_j(voxel_field, i, k + 1)
-                            is_floor_mx = t_mx >= 0
-                            is_floor_px = t_px >= 0
-                            is_floor_mz = t_mz >= 0
-                            is_floor_pz = t_pz >= 0
-                        all_cardinal = is_floor_mx and is_floor_px and is_floor_mz and is_floor_pz
+            elif in_hole == 0 and is_hole_edge == 0:
+                if board_break_mask[i - 1, k] != 0: bb_mx = 1
+                if board_break_mask[i + 1, k] != 0: bb_px = 1
+                if board_break_mask[i, k - 1] != 0: bb_mz = 1
+                if board_break_mask[i, k + 1] != 0: bb_pz = 1
+                if bb_mx + bb_px + bb_mz + bb_pz > 0:
+                    is_bb_edge = 1
+        if use_mesh_floor and terrain_floor_mode[None] == 1 and terrain_smooth[None] == 1:
+            in_hole = 1    # smooth slopes: the merge and rim kernels draw all of the floor, its holes too
+        if in_hole:
+            pass  # Skip - floor voxel is inside the hole/break
+        elif is_hole_edge and use_mesh_floor:
+            # Emit snapped floor quad with round hole edge
+            top_y_h = world_y + VOXEL_RADIUS
+            up_h = ti.math.vec3(0.0, 1.0, 0.0)
+            qi = ti.atomic_add(num_floor_quads[None], 1)
+            if qi < MAX_FLOOR_QUADS:
+                base = qi * 4
+                floor_vertices[base + 0] = ti.math.vec3(c0x, top_y_h, c0z)
+                floor_vertices[base + 1] = ti.math.vec3(c1x, top_y_h, c1z)
+                floor_vertices[base + 2] = ti.math.vec3(c2x, top_y_h, c2z)
+                floor_vertices[base + 3] = ti.math.vec3(c3x, top_y_h, c3z)
+                for v in range(4):
+                    floor_normals[base + v] = up_h
+                    ci = i + (1 if v == 1 or v == 2 else 0)
+                    ck = k + (1 if v == 2 or v == 3 else 0)
+                    floor_colors[base + v] = stone_texture_color(color, ci, ck)
+            # Bevel quads on sides facing the hole
+            side_h = ti.math.vec4(0.0, 0.0, 0.0, 0.0)
+            nmx_t = voxel_field[i - 1, j, k]
+            npx_t = voxel_field[i + 1, j, k]
+            nmz_t = voxel_field[i, j, k - 1]
+            npz_t = voxel_field[i, j, k + 1]
+            if nmx_t == CONCRETE and (world_x - 1.0 - hx_h) ** 2 + (world_z - hz_h) ** 2 < r2_h:
+                side_h[0] = 1.0
+            if npx_t == CONCRETE and (world_x + 1.0 - hx_h) ** 2 + (world_z - hz_h) ** 2 < r2_h:
+                side_h[1] = 1.0
+            if nmz_t == CONCRETE and (world_x - hx_h) ** 2 + (world_z - 1.0 - hz_h) ** 2 < r2_h:
+                side_h[2] = 1.0
+            if npz_t == CONCRETE and (world_x - hx_h) ** 2 + (world_z + 1.0 - hz_h) ** 2 < r2_h:
+                side_h[3] = 1.0
+            _emit_skirts(side_h, ti.math.vec4(c0x, c1x, c2x, c3x), ti.math.vec4(top_y_h, top_y_h, top_y_h, top_y_h),
+                         ti.math.vec4(c0z, c1z, c2z, c3z), color * SKIRT_SHADE)
+        elif is_bb_edge and use_mesh_floor:
+            # Board break edge — emit top face quad + bevel on exposed sides
+            top_y_bb = world_y + VOXEL_RADIUS
+            up_bb = ti.math.vec3(0.0, 1.0, 0.0)
+            qi_bb = ti.atomic_add(num_floor_quads[None], 1)
+            if qi_bb < MAX_FLOOR_QUADS:
+                base_bb = qi_bb * 4
+                floor_vertices[base_bb + 0] = ti.math.vec3(c0x, top_y_bb, c0z)
+                floor_vertices[base_bb + 1] = ti.math.vec3(c1x, top_y_bb, c1z)
+                floor_vertices[base_bb + 2] = ti.math.vec3(c2x, top_y_bb, c2z)
+                floor_vertices[base_bb + 3] = ti.math.vec3(c3x, top_y_bb, c3z)
+                for v_bb in range(4):
+                    floor_normals[base_bb + v_bb] = up_bb
+                    ci_bb = i + (1 if v_bb == 1 or v_bb == 2 else 0)
+                    ck_bb = k + (1 if v_bb == 2 or v_bb == 3 else 0)
+                    floor_colors[base_bb + v_bb] = stone_texture_color(color, ci_bb, ck_bb)
+            # Bevel quads on sides facing broken cells
+            _emit_skirts(ti.math.vec4(bb_mx, bb_px, bb_mz, bb_pz), ti.math.vec4(c0x, c1x, c2x, c3x),
+                         ti.math.vec4(top_y_bb, top_y_bb, top_y_bb, top_y_bb), ti.math.vec4(c0z, c1z, c2z, c3z), color * SKIRT_SHADE)
+        elif use_mesh_floor and skip_floor:
+            # Floor mesh cached — skip entirely
+            pass
+        elif use_mesh_floor:
+            shape_mode = arena_shape_mode[None]
+            if shape_mode > 0:
+                # SDF snap mode — cache 4 cardinal neighbors
+                n_mx = voxel_field[i - 1, j, k]
+                n_px = voxel_field[i + 1, j, k]
+                n_mz = voxel_field[i, j, k - 1]
+                n_pz = voxel_field[i, j, k + 1]
+                is_floor_mx = n_mx == CONCRETE
+                is_floor_px = n_px == CONCRETE
+                is_floor_mz = n_mz == CONCRETE
+                is_floor_pz = n_pz == CONCRETE
+                t_mx = -1
+                t_px = -1
+                t_mz = -1
+                t_pz = -1
+                if terrain_floor_mode[None] == 1:
+                    # TERRAIN: a neighbor COLUMN with floor at any height
+                    # is not an arena edge (stairs are not rims)
+                    t_mx = _col_top_j(voxel_field, i - 1, k)
+                    t_px = _col_top_j(voxel_field, i + 1, k)
+                    t_mz = _col_top_j(voxel_field, i, k - 1)
+                    t_pz = _col_top_j(voxel_field, i, k + 1)
+                    is_floor_mx = t_mx >= 0
+                    is_floor_px = t_px >= 0
+                    is_floor_mz = t_mz >= 0
+                    is_floor_pz = t_pz >= 0
+                all_cardinal = is_floor_mx and is_floor_px and is_floor_mz and is_floor_pz
 
-                        top_y = world_y + VOXEL_RADIUS
-                        if terrain_floor_mode[None] == 1 and terrain_smooth[None] == 0:
-                            # RISERS: one shaded side quad per step, on the side
-                            # facing LOWER floor, down to that neighbor's top
-                            r_col = color * SKIRT_SHADE
-                            for rs in range(4):
-                                nt = t_mx
+                top_y = world_y + VOXEL_RADIUS
+                if terrain_floor_mode[None] == 1 and terrain_smooth[None] == 0:
+                    # RISERS: one shaded side quad per step, on the side
+                    # facing LOWER floor, down to that neighbor's top
+                    r_col = color * SKIRT_SHADE
+                    for rs in range(4):
+                        nt = t_mx
+                        if rs == 1:
+                            nt = t_px
+                        elif rs == 2:
+                            nt = t_mz
+                        elif rs == 3:
+                            nt = t_pz
+                        if 0 <= nt < j:
+                            rbot = float(nt) + VOXEL_RADIUS
+                            rqi = ti.atomic_add(num_floor_quads[None], 1)
+                            if rqi < MAX_FLOOR_QUADS:
+                                rb = rqi * 4
+                                ax = world_x - HALF
+                                az = world_z - HALF
+                                bx = world_x - HALF
+                                bz = world_z + HALF
+                                rn = ti.math.vec3(-1.0, 0.0, 0.0)
                                 if rs == 1:
-                                    nt = t_px
+                                    ax = world_x + HALF
+                                    az = world_z + HALF
+                                    bx = world_x + HALF
+                                    bz = world_z - HALF
+                                    rn = ti.math.vec3(1.0, 0.0, 0.0)
                                 elif rs == 2:
-                                    nt = t_mz
+                                    ax = world_x + HALF
+                                    az = world_z - HALF
+                                    bx = world_x - HALF
+                                    bz = world_z - HALF
+                                    rn = ti.math.vec3(0.0, 0.0, -1.0)
                                 elif rs == 3:
-                                    nt = t_pz
-                                if 0 <= nt < j:
-                                    rbot = float(nt) + VOXEL_RADIUS
-                                    rqi = ti.atomic_add(num_floor_quads[None], 1)
-                                    if rqi < MAX_FLOOR_QUADS:
-                                        rb = rqi * 4
-                                        ax = world_x - HALF
-                                        az = world_z - HALF
-                                        bx = world_x - HALF
-                                        bz = world_z + HALF
-                                        rn = ti.math.vec3(-1.0, 0.0, 0.0)
-                                        if rs == 1:
-                                            ax = world_x + HALF
-                                            az = world_z + HALF
-                                            bx = world_x + HALF
-                                            bz = world_z - HALF
-                                            rn = ti.math.vec3(1.0, 0.0, 0.0)
-                                        elif rs == 2:
-                                            ax = world_x + HALF
-                                            az = world_z - HALF
-                                            bx = world_x - HALF
-                                            bz = world_z - HALF
-                                            rn = ti.math.vec3(0.0, 0.0, -1.0)
-                                        elif rs == 3:
-                                            ax = world_x - HALF
-                                            az = world_z + HALF
-                                            bx = world_x + HALF
-                                            bz = world_z + HALF
-                                            rn = ti.math.vec3(0.0, 0.0, 1.0)
-                                        floor_vertices[rb + 0] = ti.math.vec3(ax, rbot, az)
-                                        floor_vertices[rb + 1] = ti.math.vec3(bx, rbot, bz)
-                                        floor_vertices[rb + 2] = ti.math.vec3(bx, top_y, bz)
-                                        floor_vertices[rb + 3] = ti.math.vec3(ax, top_y, az)
-                                        for rv in range(4):
-                                            floor_normals[rb + rv] = rn
-                                            floor_colors[rb + rv] = r_col
-                        up = ti.math.vec3(0.0, 1.0, 0.0)
+                                    ax = world_x - HALF
+                                    az = world_z + HALF
+                                    bx = world_x + HALF
+                                    bz = world_z + HALF
+                                    rn = ti.math.vec3(0.0, 0.0, 1.0)
+                                floor_vertices[rb + 0] = ti.math.vec3(ax, rbot, az)
+                                floor_vertices[rb + 1] = ti.math.vec3(bx, rbot, bz)
+                                floor_vertices[rb + 2] = ti.math.vec3(bx, top_y, bz)
+                                floor_vertices[rb + 3] = ti.math.vec3(ax, top_y, az)
+                                for rv in range(4):
+                                    floor_normals[rb + rv] = rn
+                                    floor_colors[rb + rv] = r_col
+                up = ti.math.vec3(0.0, 1.0, 0.0)
 
-                        if terrain_floor_mode[None] == 1 and terrain_smooth[None] == 1:
-                            pass  # SMOOTH terrain: emit_terrain_rim draws every non-interior cell
-                        elif all_cardinal:
-                            # Check diagonals to distinguish fully-interior vs partial
+                if terrain_floor_mode[None] == 1 and terrain_smooth[None] == 1:
+                    pass  # SMOOTH terrain: emit_terrain_rim draws every non-interior cell
+                elif all_cardinal:
+                    # Check diagonals to distinguish fully-interior vs partial
+                    n_mxmz = voxel_field[i - 1, j, k - 1]
+                    n_pxmz = voxel_field[i + 1, j, k - 1]
+                    n_pxpz = voxel_field[i + 1, j, k + 1]
+                    n_mxpz = voxel_field[i - 1, j, k + 1]
+                    all_diag = n_mxmz == CONCRETE and \
+                               n_pxmz == CONCRETE and \
+                               n_pxpz == CONCRETE and \
+                               n_mxpz == CONCRETE
+                    if terrain_floor_mode[None] == 1:
+                        all_diag = (_col_top_j(voxel_field, i - 1, k - 1) >= 0 and
+                                    _col_top_j(voxel_field, i + 1, k - 1) >= 0 and
+                                    _col_top_j(voxel_field, i + 1, k + 1) >= 0 and
+                                    _col_top_j(voxel_field, i - 1, k + 1) >= 0)
+                    if all_diag:
+                        pass  # Fully interior — merge kernel handles
+                    else:
+                        # Partial interior: diag-triggered snap, no bevel
+                        qi = ti.atomic_add(num_floor_quads[None], 1)
+                        if qi < MAX_FLOOR_QUADS:
+                            base = qi * 4
+                            for v in range(4):
+                                corner_x = world_x + (-HALF if v == 0 or v == 3 else HALF)
+                                corner_z = world_z + (-HALF if v == 0 or v == 1 else HALF)
+                                n_diag = n_mxmz  # default (v==0)
+                                if v == 1:
+                                    n_diag = n_pxmz
+                                elif v == 2:
+                                    n_diag = n_pxpz
+                                elif v == 3:
+                                    n_diag = n_mxpz
+                                if n_diag != CONCRETE:
+                                    corner_ci = 2 * i + (-1 if v == 0 or v == 3 else 1)
+                                    corner_ck = 2 * k + (-1 if v == 0 or v == 1 else 1)
+                                    snapped = sdf_snap_corner_cached(corner_ci, corner_ck)
+                                    corner_x = snapped[0]
+                                    corner_z = snapped[1]
+                                _vy = top_y
+                                _vs = 1.0
+                                floor_vertices[base + v] = ti.math.vec3(corner_x, _vy, corner_z)
+                                floor_normals[base + v] = up
+                                ci = i + (1 if v == 1 or v == 2 else 0)
+                                ck = k + (1 if v == 2 or v == 3 else 0)
+                                floor_colors[base + v] = stone_texture_color(color, ci, ck) * _vs
+                            _fix_quad_order(base)
+                else:
+                        # Edge voxel: full snap + bevel (uses cached cardinals)
+                        qi = ti.atomic_add(num_floor_quads[None], 1)
+                        if qi < MAX_FLOOR_QUADS:
+                            base = qi * 4
                             n_mxmz = voxel_field[i - 1, j, k - 1]
                             n_pxmz = voxel_field[i + 1, j, k - 1]
                             n_pxpz = voxel_field[i + 1, j, k + 1]
                             n_mxpz = voxel_field[i - 1, j, k + 1]
-                            all_diag = n_mxmz == CONCRETE and \
-                                       n_pxmz == CONCRETE and \
-                                       n_pxpz == CONCRETE and \
-                                       n_mxpz == CONCRETE
-                            if terrain_floor_mode[None] == 1:
-                                all_diag = (_col_top_j(voxel_field, i - 1, k - 1) >= 0 and
-                                            _col_top_j(voxel_field, i + 1, k - 1) >= 0 and
-                                            _col_top_j(voxel_field, i + 1, k + 1) >= 0 and
-                                            _col_top_j(voxel_field, i - 1, k + 1) >= 0)
-                            if all_diag:
-                                pass  # Fully interior — merge kernel handles
-                            else:
-                                # Partial interior: diag-triggered snap, no bevel
-                                qi = ti.atomic_add(num_floor_quads[None], 1)
-                                if qi < MAX_FLOOR_QUADS:
-                                    base = qi * 4
-                                    for v in range(4):
-                                        corner_x = world_x + (-HALF if v == 0 or v == 3 else HALF)
-                                        corner_z = world_z + (-HALF if v == 0 or v == 1 else HALF)
-                                        n_diag = n_mxmz  # default (v==0)
-                                        if v == 1:
-                                            n_diag = n_pxmz
-                                        elif v == 2:
-                                            n_diag = n_pxpz
-                                        elif v == 3:
-                                            n_diag = n_mxpz
-                                        if n_diag != CONCRETE:
-                                            corner_ci = 2 * i + (-1 if v == 0 or v == 3 else 1)
-                                            corner_ck = 2 * k + (-1 if v == 0 or v == 1 else 1)
-                                            snapped = sdf_snap_corner_cached(corner_ci, corner_ck)
-                                            corner_x = snapped[0]
-                                            corner_z = snapped[1]
-                                        _vy = top_y
-                                        _vs = 1.0
-                                        floor_vertices[base + v] = ti.math.vec3(corner_x, _vy, corner_z)
-                                        floor_normals[base + v] = up
-                                        ci = i + (1 if v == 1 or v == 2 else 0)
-                                        ck = k + (1 if v == 2 or v == 3 else 0)
-                                        floor_colors[base + v] = stone_texture_color(color, ci, ck) * _vs
-                                    _fix_quad_order(base)
-                        else:
-                                # Edge voxel: full snap + bevel (uses cached cardinals)
-                                qi = ti.atomic_add(num_floor_quads[None], 1)
-                                if qi < MAX_FLOOR_QUADS:
-                                    base = qi * 4
-                                    n_mxmz = voxel_field[i - 1, j, k - 1]
-                                    n_pxmz = voxel_field[i + 1, j, k - 1]
-                                    n_pxpz = voxel_field[i + 1, j, k + 1]
-                                    n_mxpz = voxel_field[i - 1, j, k + 1]
 
-                                    snap_x = ti.Vector([0.0, 0.0, 0.0, 0.0])
-                                    snap_y = ti.Vector([0.0, 0.0, 0.0, 0.0])
-                                    snap_z = ti.Vector([0.0, 0.0, 0.0, 0.0])
+                            snap_x = ti.Vector([0.0, 0.0, 0.0, 0.0])
+                            snap_y = ti.Vector([0.0, 0.0, 0.0, 0.0])
+                            snap_z = ti.Vector([0.0, 0.0, 0.0, 0.0])
 
-                                    for v in range(4):
-                                        corner_x = world_x + (-HALF if v == 0 or v == 3 else HALF)
-                                        corner_z = world_z + (-HALF if v == 0 or v == 1 else HALF)
-                                        nc = is_floor_mx  # default (v==0)
-                                        nz_v = is_floor_mz
-                                        nd = n_mxmz == CONCRETE
-                                        if v == 1:
-                                            nc = is_floor_px
-                                            nz_v = is_floor_mz
-                                            nd = n_pxmz == CONCRETE
-                                        elif v == 2:
-                                            nc = is_floor_px
-                                            nz_v = is_floor_pz
-                                            nd = n_pxpz == CONCRETE
-                                        elif v == 3:
-                                            nc = is_floor_mx
-                                            nz_v = is_floor_pz
-                                            nd = n_mxpz == CONCRETE
-                                        if not nc or not nz_v or not nd:
-                                            corner_ci = 2 * i + (-1 if v == 0 or v == 3 else 1)
-                                            corner_ck = 2 * k + (-1 if v == 0 or v == 1 else 1)
-                                            snapped = sdf_snap_corner_cached(corner_ci, corner_ck)
-                                            corner_x = snapped[0]
-                                            corner_z = snapped[1]
+                            for v in range(4):
+                                corner_x = world_x + (-HALF if v == 0 or v == 3 else HALF)
+                                corner_z = world_z + (-HALF if v == 0 or v == 1 else HALF)
+                                nc = is_floor_mx  # default (v==0)
+                                nz_v = is_floor_mz
+                                nd = n_mxmz == CONCRETE
+                                if v == 1:
+                                    nc = is_floor_px
+                                    nz_v = is_floor_mz
+                                    nd = n_pxmz == CONCRETE
+                                elif v == 2:
+                                    nc = is_floor_px
+                                    nz_v = is_floor_pz
+                                    nd = n_pxpz == CONCRETE
+                                elif v == 3:
+                                    nc = is_floor_mx
+                                    nz_v = is_floor_pz
+                                    nd = n_mxpz == CONCRETE
+                                if not nc or not nz_v or not nd:
+                                    corner_ci = 2 * i + (-1 if v == 0 or v == 3 else 1)
+                                    corner_ck = 2 * k + (-1 if v == 0 or v == 1 else 1)
+                                    snapped = sdf_snap_corner_cached(corner_ci, corner_ck)
+                                    corner_x = snapped[0]
+                                    corner_z = snapped[1]
 
-                                        _vy = top_y
-                                        _vs = 1.0
-                                        snap_x[v] = corner_x
-                                        snap_y[v] = _vy
-                                        snap_z[v] = corner_z
-                                        floor_vertices[base + v] = ti.math.vec3(corner_x, _vy, corner_z)
-                                        floor_normals[base + v] = up
-                                        ci = i + (1 if v == 1 or v == 2 else 0)
-                                        ck = k + (1 if v == 2 or v == 3 else 0)
-                                        floor_colors[base + v] = stone_texture_color(color, ci, ck) * _vs
-                                    _fix_quad_order(base)
+                                _vy = top_y
+                                _vs = 1.0
+                                snap_x[v] = corner_x
+                                snap_y[v] = _vy
+                                snap_z[v] = corner_z
+                                floor_vertices[base + v] = ti.math.vec3(corner_x, _vy, corner_z)
+                                floor_normals[base + v] = up
+                                ci = i + (1 if v == 1 or v == 2 else 0)
+                                ck = k + (1 if v == 2 or v == 3 else 0)
+                                floor_colors[base + v] = stone_texture_color(color, ci, ck) * _vs
+                            _fix_quad_order(base)
 
-                                    # Bevel (skirt) quads — merged into floor mesh
-                                    # All bevels use downward normal so lighting is uniform (hides seams)
-                                    side_e = ti.math.vec4(0.0, 0.0, 0.0, 0.0)
-                                    if not is_floor_mx:
-                                        side_e[0] = 1.0
-                                    if not is_floor_px:
-                                        side_e[1] = 1.0
-                                    if not is_floor_mz:
-                                        side_e[2] = 1.0
-                                    if not is_floor_pz:
-                                        side_e[3] = 1.0
-                                    _emit_skirts(side_e, snap_x, snap_y, snap_z, color * SKIRT_SHADE)
-                    else:
-                        # Non-circle arena: original edge/interior logic
-                        is_edge = 0
-                        for di, dk in ti.static([(-1, 0), (1, 0), (0, -1), (0, 1)]):
-                            ntype = voxel_field[i + di, j, k + dk]
-                            if ntype != CONCRETE:
-                                is_edge = 1
-                        if is_edge:
-                            # Edge → sphere fallback
-                            idx = ti.atomic_add(num_voxels[None], 1)
-                            if idx < MAX_VOXELS:
-                                voxel_positions[idx] = ti.math.vec3(world_x, world_y, world_z)
-                                voxel_colors[idx] = color
-                                voxel_radii[idx] = 0.47
-                        else:
-                            # Check diagonals — fully interior skipped (merge kernel handles)
-                            all_diag_nonsdf = 1
-                            for di, dk in ti.static([(-1, -1), (1, -1), (1, 1), (-1, 1)]):
-                                ntype2 = voxel_field[i + di, j, k + dk]
-                                if ntype2 != CONCRETE:
-                                    all_diag_nonsdf = 0
-                            if all_diag_nonsdf:
-                                pass  # Fully interior — merge kernel handles
-                            else:
-                                # Partial interior → flat mesh quad
-                                qi = ti.atomic_add(num_floor_quads[None], 1)
-                                if qi < MAX_FLOOR_QUADS:
-                                    base = qi * 4
-                                    top_y = world_y + VOXEL_RADIUS
-                                    floor_vertices[base + 0] = ti.math.vec3(world_x - HALF, top_y, world_z - HALF)
-                                    floor_vertices[base + 1] = ti.math.vec3(world_x + HALF, top_y, world_z - HALF)
-                                    floor_vertices[base + 2] = ti.math.vec3(world_x + HALF, top_y, world_z + HALF)
-                                    floor_vertices[base + 3] = ti.math.vec3(world_x - HALF, top_y, world_z + HALF)
-                                    up = ti.math.vec3(0.0, 1.0, 0.0)
-                                    floor_normals[base + 0] = up
-                                    floor_normals[base + 1] = up
-                                    floor_normals[base + 2] = up
-                                    floor_normals[base + 3] = up
-                                    for v in range(4):
-                                        ci = i + (1 if v == 1 or v == 2 else 0)
-                                        ck = k + (1 if v == 2 or v == 3 else 0)
-                                        floor_colors[base + v] = stone_texture_color(color, ci, ck)
-                else:
-                    # Old style: all floor as spheres
+                            # Bevel (skirt) quads — merged into floor mesh
+                            # All bevels use downward normal so lighting is uniform (hides seams)
+                            side_e = ti.math.vec4(0.0, 0.0, 0.0, 0.0)
+                            if not is_floor_mx:
+                                side_e[0] = 1.0
+                            if not is_floor_px:
+                                side_e[1] = 1.0
+                            if not is_floor_mz:
+                                side_e[2] = 1.0
+                            if not is_floor_pz:
+                                side_e[3] = 1.0
+                            _emit_skirts(side_e, snap_x, snap_y, snap_z, color * SKIRT_SHADE)
+            else:
+                # Non-circle arena: original edge/interior logic
+                is_edge = 0
+                for di, dk in ti.static([(-1, 0), (1, 0), (0, -1), (0, 1)]):
+                    ntype = voxel_field[i + di, j, k + dk]
+                    if ntype != CONCRETE:
+                        is_edge = 1
+                if is_edge:
+                    # Edge → sphere fallback
                     idx = ti.atomic_add(num_voxels[None], 1)
                     if idx < MAX_VOXELS:
                         voxel_positions[idx] = ti.math.vec3(world_x, world_y, world_z)
                         voxel_colors[idx] = color
-                        voxel_radii[idx] = VOXEL_RADIUS
-            else:
-                # Non-floor voxels → particle buffer (spheres); emit logic
-                # shared with the dirty-region extract paths (ONE copy)
-                _emit_nonfloor_voxel(vtype, world_x, world_y, world_z, color)
+                        voxel_radii[idx] = 0.47
+                else:
+                    # Check diagonals — fully interior skipped (merge kernel handles)
+                    all_diag_nonsdf = 1
+                    for di, dk in ti.static([(-1, -1), (1, -1), (1, 1), (-1, 1)]):
+                        ntype2 = voxel_field[i + di, j, k + dk]
+                        if ntype2 != CONCRETE:
+                            all_diag_nonsdf = 0
+                    if all_diag_nonsdf:
+                        pass  # Fully interior — merge kernel handles
+                    else:
+                        # Partial interior → flat mesh quad
+                        qi = ti.atomic_add(num_floor_quads[None], 1)
+                        if qi < MAX_FLOOR_QUADS:
+                            base = qi * 4
+                            top_y = world_y + VOXEL_RADIUS
+                            floor_vertices[base + 0] = ti.math.vec3(world_x - HALF, top_y, world_z - HALF)
+                            floor_vertices[base + 1] = ti.math.vec3(world_x + HALF, top_y, world_z - HALF)
+                            floor_vertices[base + 2] = ti.math.vec3(world_x + HALF, top_y, world_z + HALF)
+                            floor_vertices[base + 3] = ti.math.vec3(world_x - HALF, top_y, world_z + HALF)
+                            up = ti.math.vec3(0.0, 1.0, 0.0)
+                            floor_normals[base + 0] = up
+                            floor_normals[base + 1] = up
+                            floor_normals[base + 2] = up
+                            floor_normals[base + 3] = up
+                            for v in range(4):
+                                ci = i + (1 if v == 1 or v == 2 else 0)
+                                ck = k + (1 if v == 2 or v == 3 else 0)
+                                floor_colors[base + v] = stone_texture_color(color, ci, ck)
+        else:
+            # Old style: all floor as spheres
+            idx = ti.atomic_add(num_voxels[None], 1)
+            if idx < MAX_VOXELS:
+                voxel_positions[idx] = ti.math.vec3(world_x, world_y, world_z)
+                voxel_colors[idx] = color
+                voxel_radii[idx] = VOXEL_RADIUS
+    else:
+        # Non-floor voxels → particle buffer (spheres); emit logic
+        # shared with the dirty-region extract paths (ONE copy)
+        _emit_nonfloor_voxel(vtype, world_x, world_y, world_z, color)
+
+
+@ti.kernel
+def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: ti.i32, skip_floor: ti.i32,
+                   j0: ti.i32, j1: ti.i32, floor_only: ti.i32):
+    """Extract arena/beetle voxels into render buffer (split from megakernel for faster compilation).
+    Rows j0 to j1 - 1 (1, 100 = all). floor_only: the board alone, the rest comes from the windows (a hazard changes the board every frame).
+    Three plain loops, not one ndrange: with rows that are not fixed that one was 3 times slower."""
+    for i in range(2, 126):
+        for j in range(j0, j1):
+            for k in range(2, 126):
+                vtype = voxel_field[i, j, k]
+                if vtype != 0 and vtype != 4 and (floor_only == 0 or vtype == 2):        # (empty, debris, the board)
+                    _extract_cell(voxel_field, n_grid, use_mesh_floor, skip_floor, i, j, k, vtype)
+
 
 # Rotation-residual smoothing: beetles/ball are STAMPED into the grid at a
 # QUANTIZED rotation; the leftover angle (continuous render rotation minus
@@ -3579,10 +3585,13 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
         num_floor_quads[None] = 0  # Reset floor mesh counter (rebuilding)
 
     # Dirty-region path (plans/dirty_region_plan.md): static index + dynamic
-    # windows instead of the 1.52M-cell full scan. Only when the floor mesh is
-    # cached (floor-rebuild frames — ice/hole/board-break — need the full
-    # kernel anyway) and the caller has supplied window boxes this frame.
-    new_path = (dirty_extract_mode != 'off' and skip_floor == 1
+    # windows instead of the 1.52M-cell full scan, when the caller has supplied
+    # window boxes this frame. While ice / hole / board-break change the board
+    # every frame, only the board is rebuilt (below), the rest comes from the
+    # windows too (the full scan for it cost 3.5 ms a frame). A new arena's
+    # first frame: full scan.
+    hazard_floor = skip_floor == 0 and use_mesh and (ice_active or hole_active or board_break_active)
+    new_path = (dirty_extract_mode != 'off' and (skip_floor == 1 or hazard_floor)
                 and not static_index_overflow and _dyn_box_count > 0)
     if new_path and not static_index_valid:
         _static_index_count = build_static_index(voxel_field)
@@ -3591,6 +3600,9 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             static_index_overflow = True
             new_path = False
             print(f"[Extract] WARNING: static index overflow ({_static_index_count} > {MAX_STATIC_INDEX}) — dirty-region extract disabled, using full scan")
+    if new_path and hazard_floor and not (terrain_smooth_py and _terrain_mode_py):       # (smooth slopes: the merge and rim kernels below draw all of it)
+        _rows = (1, 100) if _terrain_mode_py else (33, 34)                               # (flat: the board is one row)
+        extract_voxels(voxel_field, n_grid, use_mesh, 0, *_rows, 1)
     if new_path:
         if dirty_extract_mode == 'audit':
             _audit_frame_no += 1
@@ -3602,21 +3614,25 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             extract_checksum()
             new_count = num_voxels[None]
             new_cs = [checksum_out[0], checksum_out[1], checksum_out[2]]
+            new_quads = num_floor_quads[None]
+            if skip_floor == 0:
+                num_floor_quads[None] = 0
             # Reference pass (old full scan) — ALSO what gets rendered in
             # audit mode, so visuals stay reference while the machine compares
             num_voxels[None] = 0
-            extract_voxels(voxel_field, n_grid, use_mesh, skip_floor)
+            extract_voxels(voxel_field, n_grid, use_mesh, skip_floor, 1, 100, 0)
             extract_checksum()
             old_count = num_voxels[None]
             old_cs = [checksum_out[0], checksum_out[1], checksum_out[2]]
-            if (new_count != old_count
+            if (new_count != old_count or new_quads != num_floor_quads[None]
                     or any(abs(a - b) > 0.01 for a, b in zip(new_cs, old_cs))):
                 _audit_mismatch_count += 1
                 if _audit_mismatch_count <= 20:
                     _lines = [f"[ExtractAudit] MISMATCH #{_audit_mismatch_count} frame {_audit_frame_no}: "
                               f"count new={new_count} old={old_count}, "
                               f"possum new={new_cs[0]:.3f} old={old_cs[0]:.3f}, "
-                              f"colsum new={new_cs[1]:.3f} old={old_cs[1]:.3f}"]
+                              f"colsum new={new_cs[1]:.3f} old={old_cs[1]:.3f}, "
+                              f"floor quads new={new_quads} old={num_floor_quads[None]}"]
                     audit_find_uncovered(voxel_field, _audit_frame_no)
                     n_rep = min(num_audit_report[None], MAX_AUDIT_REPORT)
                     rep = audit_report.to_numpy()
@@ -3643,7 +3659,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
                 emit_dynamic_windows(voxel_field, n_grid, _dyn_box_count,
                                      _dyn_box_slices, -1)
     else:
-        extract_voxels(voxel_field, n_grid, use_mesh, skip_floor)
+        extract_voxels(voxel_field, n_grid, use_mesh, skip_floor, 1, 100, 0)
     extract_particles()
     _t_merge0 = time.perf_counter()
     if use_mesh and not skip_floor:

@@ -9524,20 +9524,6 @@ def init_golden_gate():
                 for z in range(bridge_z + deck_width // 2, bridge_z + deck_width // 2 + 2):
                     voxel_type[x, y, z] = STEEL
 
-# OPTIMIZATION: Batch all silk counts into single array for one GPU->CPU transfer
-@ti.kernel
-def batch_silk_counts():
-    """Copy all silk count scalars into single array for efficient GPU->CPU transfer.
-
-    Reduces 10 separate GPU reads to 1, saving ~1-1.5ms on dedicated GPUs.
-    Indices: [slot*2]=on, [slot*2+1]=under for slots 0-3; [8]=on_ball, [9]=under_ball
-    """
-    for s in range(4):
-        silk_counts_batched[s * 2] = silk_on[s]
-        silk_counts_batched[s * 2 + 1] = silk_under[s]
-    silk_counts_batched[8] = silk_on_ball[None]
-    silk_counts_batched[9] = silk_under_ball[None]
-
 # Initialize voxel sphere on module load
 print(f"Initializing voxel grid: {n_grid}x{n_grid}x{n_grid}")
 init_beetle_arena()  # Changed to beetle arena
