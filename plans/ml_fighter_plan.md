@@ -48,13 +48,13 @@ must survive that: a change may cost a retrain from the last brain, never a rewr
 Now 71 numbers: itself, the other one, both beetles' stats, the edge in 16 directions. It does NOT see:
 - [ ] its own and the other's SHAPE (horn length, body sizes, legs): first, needed for bred beetles and for changed horn sizes
 - [ ] slopes: ground height around it (the edge directions could carry it)
-- [ ] hazards, weapons, ball: each also needs the training world to run that part of the game (`LEFT_OUT` -> `BLOCKS`)
+- [ ] hazards, weapons, ball: each also needs the training world to run that part of the game (call it from its step, next to fight_step())
 - [ ] more than one opponent (3-4 beetles)
 - Cost, measured 2027-01-01 (928 decisions): seeing 1.8%, thinking 1.0%, the fight itself 97.3% of the time. So more numbers hardly slow a fight down. What does cost: it needs MORE fights to learn what to do
   with them, and slopes, hazards and more beetles make the fight itself slower to calculate.
 - Old brains go on: `ml/brain.py` adds the new inputs with zero effect, further training gives them a meaning. New version number in `SEES`. Add several at once, then one training.
 
-## ONE FIGHT STEP (agreed 2027-01-01, first step of the speed work: open_list section 0, item 5)
+## ONE FIGHT STEP (agreed 2027-01-01): NOW IN `fight_step_plan.md`. Part A done: game and training call the same functions, BLOCKS / LEFT_OUT / the alarm below are history
 Today the training picks 28 of the 142 pieces of the game loop by their text (`BLOCKS` in ml/world.py) and runs them. New pieces were not noticed.
 - [x] ALARM 2027-01-01: a piece in neither `BLOCKS` nor `LEFT_OUT` stops the loading and names its line. Tried with a new loop, switch and call: all caught. It only sees whole pieces of the loop:
   a change inside a left-out piece, or something outside the loop that moves beetles, is only found by the parity check.

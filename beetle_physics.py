@@ -27203,6 +27203,1066 @@ if _auto_join_pending:
 # Enable stars theme by default for better visuals
 simulation.toggle_theme(simulation.THEME_STARS)
 
+# ---- ONE STEP OF A FIGHT, in parts (2027-01-01): the game loop below and the training (ml/world.py) call the same ones.
+def fight_keys():
+    """What the keys do this step: walking, turning, horn, tail and abdomen of everybody (speeds, not places yet)."""
+    # Save previous state for interpolation
+    for _slot in range(active_player_count):
+        beetles[_slot].save_previous_state()
+    # Save spray / spider aim for interpolation — ALL slots (was 0/1 only:
+    # P3/P4's prev stayed 0, so the drawn abdomen/aim tilt blended between
+    # level and the real angle by alpha every frame = flicker + 'super fast'
+    # up/down on bots, 2026-12-19)
+    for _ais in range(4):
+        prev_spray_aim[_ais] = spray_aim[_ais]
+        prev_spider_aim[_ais] = spider_aim[_ais]
+    # === BEETLE CONTROLS (per player slot) - TANK STYLE ===
+    # Merged from the formerly duplicated BLUE (TFGH) / RED (IJKL) blocks.
+    # Comments reference blue's local-play keys (F/H rotate, T/G move,
+    # R/Y/V/B horn) - red's are J/L, I/K, U/O/N/M respectively.
+    _damp_cap = physics_params.get("HORN_DAMPING_CAP", 1.0)
+    # Per-type weight -> 3-axis inertia, refreshed every physics frame so
+    # type changes, respawns and live Weight/Inertia slider edits always
+    # land (12 plain attr writes — negligible)
+    apply_weight_to_beetles()
+    for _ob in beetles[:active_player_count]:
+        _ob._own_v0 = (_ob.vx, _ob.vz)   # speed before its own legs act this step (_legs_on_slope)
+    for slot in range(active_player_count):
+        beetle = beetles[slot]
+        p_inputs = frame_inputs[slot]
+        beetle._walks = None
+        beetle.turn_input_rate = 0.0   # turn from the controls this step, rad/s (new hit rule)
+        if beetle.active and beetle.is_falling and not hovering[slot]:
+            # Falling to its death it can still turn, like thrown in the air (it stopped dead at the no-return line, user 2026-12-29)
+            beetle.turn_input_rate = getattr(beetle, '_turn_rate', 0.0) * _windup(
+                beetle, 'turn', bool(p_inputs & INPUT_RIGHT) - bool(p_inputs & INPUT_LEFT), physics_params.get("TURN_WINDUP", 0.08), PHYSICS_TIMESTEP)
+            beetle.rotation += beetle.turn_input_rate * PHYSICS_TIMESTEP
+        if beetle.active and not beetle.is_falling and not hovering[slot]:
+            # Engagement/burial fade once contact ends (collision refreshes them)
+            beetle.horn_engagement = getattr(beetle, 'horn_engagement', 0.0) * 0.85
+            beetle.horn_burial = getattr(beetle, 'horn_burial', 0.0) * 0.85
+            # Rotation controls (F/H) - RESISTED (not hard-blocked) during
+            # horn collision. Engagement-aware: light contact turns near
+            # full speed, a deep horn lock turns at the tunable floor.
+            # HORN_LOCK_TURN_FACTOR = 0 restores the classic hard block.
+            # Turning while engaged transmits the sweep to the opponent
+            # via the contact-point momentum physics.
+            horn_lock_mult = 1.0
+            _turning = _windup(beetle, 'turn', bool(p_inputs & INPUT_RIGHT) - bool(p_inputs & INPUT_LEFT),
+                               physics_params.get("TURN_WINDUP", 0.08), PHYSICS_TIMESTEP)
+            if beetle.in_horn_collision:
+                _lock_floor = physics_params.get("HORN_LOCK_TURN_FACTOR", 0.35)
+                if _lock_floor <= 0.001:
+                    horn_lock_mult = 0.0  # Classic hard block
+                else:
+                    _eng = min(1.0, getattr(beetle, 'horn_engagement', 1.0))
+                    horn_lock_mult = _lock_floor + (1.0 - _lock_floor) * (1.0 - _eng)
+                    # DEPTH-AWARE WALL: if our horn is actually burying
+                    # into a body, ramp back to the hard block (burial
+                    # 1.5 voxels = free, 5.5+ = full stop). Surface
+                    # grinding keeps the fast feel; scraping the base
+                    # through a flank does not.
+                    _burial = getattr(beetle, 'horn_burial', 0.0)
+                    if _burial > 1.5:
+                        horn_lock_mult *= max(0.0, 1.0 - (_burial - 1.5) / 4.0)
+            if horn_lock_mult > 0.001:
+                # Check if rotating without moving (skill-based faster turning)
+                is_moving = (p_inputs & INPUT_FORWARD) or (p_inputs & INPUT_BACKWARD)
+                # Speed boost turn penalty: faster you go, harder to turn
+                # Normalize bonus so both forward and backward reach the full
+                # penalty at their own max — forward max is the PER-TYPE
+                # charge cap now (was hardcoded 1.50 for everyone), so a
+                # low-charge type isn't stuck with a phantom penalty scale
+                if beetle.forward_bonus >= beetle.backward_bonus:
+                    normalized_bonus = beetle.forward_bonus / max(0.01, BEETLE_TYPE_STATS[beetle.horn_type_id]["charge"])
+                else:
+                    normalized_bonus = beetle.backward_bonus / 0.80
+                # PER-TYPE TURN NERF (2026-12-10): how much turning fades
+                # as the speed ramp builds — 0.30 = the old global 30%
+                # loss at full ramp (floor derives from it: 1 - nerf).
+                # Timing self-syncs: normalized_bonus IS the ramp
+                # fraction, so the nerf arrives exactly as fast as the
+                # type's own speed does (fast ramp = fast nerf)
+                _tnf = BEETLE_TYPE_STATS[beetle.horn_type_id]["turn_nerf"]
+                turn_penalty = max(1.0 - _tnf, 1.0 - normalized_bonus * _tnf)
+                # TURN RAMP: pure grounded pivots build +TURN_RAMP_BONUS
+                # over TURN_RAMP_TIME (reads last substep's hold — 1-frame
+                # lag, same as every other input-derived state here)
+                _tramp = 1.0 + physics_params.get("TURN_RAMP_BONUS", 0.3) * min(
+                    getattr(beetle, 'turn_hold_time', 0.0)
+                    / max(0.1, physics_params.get("TURN_RAMP_TIME", 2.0)), 1.0)
+                rotation_multiplier = (1.0 if is_moving else _stand_turn(beetle, speed_mult[slot], PHYSICS_TIMESTEP)) * turn_penalty * horn_lock_mult * _tramp
+                # Per-type turn speed (BEETLE TUNING panel; spider ships 1.35)
+                rotation_multiplier *= BEETLE_TYPE_STATS[beetle.horn_type_id]["turn"]
+
+                beetle._turn_rate = ROTATION_SPEED * rotation_multiplier
+                beetle.turn_input_rate = beetle._turn_rate * _turning
+            beetle.rotation += beetle.turn_input_rate * PHYSICS_TIMESTEP
+
+            # Air traction: air_gap (lowest geometry point above floor, cached
+            # from the floor block; 999 = no floor below) is the real airborne
+            # signal — on_ground is sticky through launches. At/below the grace
+            # lift, hops feel identical to ground. Past it, traction is lost
+            # until the beetle touches down again.
+            _grace_lift = physics_params.get("AIR_GRACE_LIFT", 1.0)
+            _dead_lift = physics_params.get("AIR_DEAD_LIFT", 2.5)
+            on_board = not beetle.airborne_h  # hysteretic (was bare air_gap <= _grace_lift)
+
+            # Movement controls (T/G) - move in facing direction
+            # Silk slowdown: 1% slower per silk particle attached to body
+            # silk_counts fetched once per frame before physics loop (GPU sync optimization)
+            if silk_might_exist and silk_counts is not None:
+                # Body silk = ANOTHER spider's strands (own silk never sticks)
+                silk_slowdown[slot] = max(1.0 - SILK_MAX_EFFECT, 1.0 - SILK_SLOW_PER * BEETLE_TYPE_STATS[6]["weapon"] * silk_counts[slot * 2])
+                if silk_counts[slot * 2] > 0:
+                    weapon_diag['silk_slowed_s'][slot] += PHYSICS_TIMESTEP  # host-vs-guest comparison metric
+                # Floor silk only grips while on/near the board. Popped up =
+                # off the board: no floor slow for others AND no boost for spiders
+                floor_silk_count = silk_counts[slot * 2 + 1]
+                if beetle.horn_type_id == 6 and _on_a_back(beetle):     # it walks on the web stuck to the one under it (user 2026-12-30)
+                    floor_modifier[slot] = 1.0 + min(SILK_MAX_BOOST, SILK_SPIDER_BOOST_PER * web_under_feet[slot])
+                elif not on_board:
+                    floor_modifier[slot] = 1.0
+                elif beetle.horn_type_id == 6:  # Spider: ANY spider's floor silk boosts
+                    floor_modifier[slot] = 1.0 + min(SILK_MAX_BOOST, SILK_SPIDER_BOOST_PER * floor_silk_count)
+                else:
+                    floor_modifier[slot] = max(1.0 - SILK_MAX_EFFECT, 1.0 - SILK_SLOW_PER * BEETLE_TYPE_STATS[6]["weapon"] * floor_silk_count)
+                # Combined clamp: body slow x floor slow stack to at most -70%
+                speed_mult[slot] = max(1.0 - SILK_MAX_TOTAL_SLOW,
+                                       min(1.0 + SILK_MAX_BOOST, silk_slowdown[slot] * floor_modifier[slot]))
+            else:
+                speed_mult[slot] = 1.0  # No silk = no slowdown
+            silk_speed_net[slot] = speed_mult[slot]   # host -> guests (INPUTS_ALL, v11)
+            # GUEST: use the HOST's silk speed (silk isn't networked; the
+            # local strand count differs = rubber-banding when webbed)
+            if network_manager and network_manager.connected and not network_manager.is_host:
+                _hsm = network_manager.host_silk_mult[slot] if slot < 4 else None
+                if _hsm is not None:
+                    speed_mult[slot] = _hsm
+            if beetle.no_floor_below:
+                # over an edge: drive force + speed cap go with the feet that still hold (_edge_fall)
+                speed_mult[slot] *= edge_scramble_mult[slot]
+            beetle.silk_speed_mult = speed_mult[slot]  # Set on beetle for max speed cap
+
+            # Speed boost system - track hold time and calculate bonus
+            # Getting popped up WIPES the built-up boost — you land at base
+            # speed and only start rebuilding once actually on the ground
+            # (holding through the flight doesn't preserve or rebuild it)
+            # TURN RAMP (turn_ramp_plan.md): PURE PIVOTS ONLY — exactly
+            # one turn key, NO drive input, grounded. Direction flips,
+            # any forward/backward press, release, pop-up, or a knock
+            # (knockback-grace site) all hard-wipe it (feel compass)
+            _tr_l = bool(p_inputs & INPUT_LEFT)
+            _tr_r = bool(p_inputs & INPUT_RIGHT)
+            _tr_drive = bool(p_inputs & (INPUT_FORWARD | INPUT_BACKWARD))
+            _sm_keep, _sm_drive = _slope_momentum_step(beetle, bool(p_inputs & INPUT_FORWARD), on_board, PHYSICS_TIMESTEP)
+            # (a gap the ground made pauses all three, turning, forward and backward: _sm_keep)
+            if not (on_board or _sm_keep) or _tr_drive or (_tr_l == _tr_r):
+                beetle.turn_hold_time = 0.0
+                beetle.turn_dir_held = 0
+            else:
+                _tr_dir = -1 if _tr_l else 1
+                if getattr(beetle, 'turn_dir_held', 0) != _tr_dir:
+                    beetle.turn_hold_time = 0.0
+                    beetle.turn_dir_held = _tr_dir
+                if on_board:
+                    beetle.turn_hold_time = getattr(beetle, 'turn_hold_time', 0.0) + PHYSICS_TIMESTEP
+
+            if not on_board:
+                if not (_sm_keep and (p_inputs & INPUT_FORWARD or _coast_on())):
+                    beetle.forward_hold_time = 0.0
+                if not (_sm_keep and (p_inputs & INPUT_BACKWARD or _coast_on())):
+                    beetle.backward_hold_time = 0.0
+            else:
+                if p_inputs & INPUT_FORWARD:
+                    beetle.forward_hold_time = _charge_run(beetle, beetle.forward_hold_time, 1, speed_mult[slot], PHYSICS_TIMESTEP)
+                else:
+                    beetle.forward_hold_time = _charge_fades(beetle, beetle.forward_hold_time, 1, speed_mult[slot], PHYSICS_TIMESTEP)
+                if p_inputs & INPUT_BACKWARD:
+                    beetle.backward_hold_time = _charge_run(beetle, beetle.backward_hold_time, -1, speed_mult[slot], PHYSICS_TIMESTEP)
+                else:
+                    beetle.backward_hold_time = _charge_fades(beetle, beetle.backward_hold_time, -1, speed_mult[slot], PHYSICS_TIMESTEP)
+            beetle._ran = beetle.vx * math.cos(beetle.rotation) + beetle.vz * math.sin(beetle.rotation)    # (for the next step's _charge_fades)
+            # Hold-speed ramp: linear to the cap over SPEED_RAMP_TIME
+            # seconds (3.0->2.0 user tune 2026-07-16 — the ramp resets
+            # hard on release/pop-up, so 3s was rarely reachable in a
+            # real fight). PER-TYPE (2026-12-10): the forward cap is the
+            # type's CHARGE BONUS (1.5 = old global +150%; 0 = flat
+            # speed) and ramp seconds scale by its RAMP TIME x. Backward
+            # stays the global +80% (retreat isn't an identity axis)
+            _idst = BEETLE_TYPE_STATS[beetle.horn_type_id]
+            # ACCEL MASS LINK (2026-12-10): drive force runs F/m — the
+            # weight-OP guard. Heavy = slow wind-up, can't chase after a
+            # whiff; top-speed CAP untouched (they get there, later).
+            # Mass flows only through the weight stat (anti-entanglement:
+            # the weigh-in must never also derive accel from mass)
+            _aml = max(0.05, _idst["weight"]) ** physics_params.get("ACCEL_MASS_LINK", 1.0)
+            _ramp_t = max(0.1, physics_params.get("SPEED_RAMP_TIME", 2.0) * _idst["ramp_time"])
+            _chg_cap = _idst["charge"]
+            beetle.forward_bonus = min(_chg_cap, beetle.forward_hold_time / _ramp_t * _chg_cap)
+            beetle.backward_bonus = min(0.80, beetle.backward_hold_time / _ramp_t * 0.80)
+
+            # Height-graded drive: full for small hops, fading to the AIR_CONTROL
+            # floor once lifted past AIR_DEAD_LIFT voxels of daylight. Turning
+            # stays full — you can aim your landing, not fly to it
+            _air_floor = physics_params.get("AIR_CONTROL", 0.0)
+            if on_board:
+                drive_mult = 1.0
+            elif beetle.air_gap >= _dead_lift:
+                drive_mult = _air_floor
+            else:
+                t = (beetle.air_gap - _grace_lift) / max(1e-6, _dead_lift - _grace_lift)
+                drive_mult = 1.0 + (_air_floor - 1.0) * t
+            drive_mult *= _air_grip(beetle)   # knocked off the ground = no digging in
+            if _on_a_back(beetle):
+                drive_mult = 1.0              # its feet stand on the other one: it can walk off
+            # While popped up, the speed cap also drops to base (update_physics)
+            beetle.air_no_traction = not on_board and not _sm_keep
+
+            # TILT DRIVE NERF (2026-07-16): drive force fades once the
+            # body tilts past TILT_DRIVE_START (fraction of 90 deg,
+            # default 0.2 = ~18 deg) — legs off the ground plane can't
+            # push. INDEPENDENT of the air nerf and STACKS with it: a
+            # tilted airborne beetle gets both, a beetle tipped up on
+            # its side can't drive at full force even grounded.
+            # Turning stays full, same as the air design
+            _tilt_frac = _knock_tilt_frac(beetle)
+            _td_start = physics_params.get("TILT_DRIVE_START", 0.2)
+            if _tilt_frac > _td_start:
+                _td_floor = physics_params.get("TILT_DRIVE_FLOOR", 0.0)
+                _td_t = min((_tilt_frac - _td_start) / max(1e-6, 1.0 - _td_start), 1.0)
+                drive_mult *= 1.0 + (_td_floor - 1.0) * _td_t
+
+            _go = bool(p_inputs & INPUT_FORWARD) - bool(p_inputs & INPUT_BACKWARD)      # (which way its legs work: _weight_on_slope)
+            beetle._walks = (_go * math.cos(beetle.rotation), _go * math.sin(beetle.rotation)) if _go else None
+            if p_inputs & INPUT_FORWARD:
+                # Move forward in facing direction
+                move_x = math.cos(beetle.rotation)
+                move_z = math.sin(beetle.rotation)
+                # Force scales with speed bonus to reach higher cap.
+                # PER-TYPE ACCEL (2026-12-10): scales the drive FORCE
+                # only — the fwd/back keys own the cap. Low accel =
+                # lumbering wind-up to the same top; high = darts off
+                # the line (friction-limited approach, so it shapes
+                # time-to-speed, not the speed itself)
+                forward_force_mult = speed_mult[slot] * (1.0 + beetle.forward_bonus) * drive_mult * _sm_drive * _idst["accel"] / _aml
+                beetle.apply_force(move_x * MOVE_FORCE * forward_force_mult, move_z * MOVE_FORCE * forward_force_mult, PHYSICS_TIMESTEP)
+            if p_inputs & INPUT_BACKWARD:
+                # Move backward in facing direction
+                move_x = -math.cos(beetle.rotation)
+                move_z = -math.sin(beetle.rotation)
+                # Force scales with speed bonus to reach higher cap
+                backward_force_mult = speed_mult[slot] * (1.0 + beetle.backward_bonus) * drive_mult * _idst["accel"] / _aml
+                beetle.apply_force(move_x * BACKWARD_MOVE_FORCE * backward_force_mult, move_z * BACKWARD_MOVE_FORCE * backward_force_mult, PHYSICS_TIMESTEP)
+
+            # BOMBARDIER SPRAY CONTROLS (only for bombardier type)
+            if beetle.horn_type_id == 5:  # bombardier
+                forward_x = math.cos(beetle.rotation)
+                forward_z = math.sin(beetle.rotation)
+
+                _sp_ready = spray_cooldown[slot] <= 0 and spray_charges[slot] > 0
+                if p_inputs & INPUT_HORN_UP:
+                    _sp_fire = 1
+                elif p_inputs & INPUT_HORN_DOWN:
+                    _sp_fire = -1
+                else:
+                    _sp_fire = 0
+                # Only fire if cooldown ready AND have charges (no early-press buffer)
+                if _sp_ready and _sp_fire != 0:
+                    spray_ready_flash[slot] = 0.0
+                    spray_drain[slot] = WEAPON_FIRE_DRAIN
+                    if _sp_fire > 0:  # Forward spray
+                        spray_burst_remaining[slot] = SPRAY_BURST_PARTICLES
+                        spray_burst_dir[slot] = (forward_x, forward_z)
+                        spray_burst_back[slot] = False  # Live aim: burst tracks the turn
+                        spray_burst_angle[slot] = 0.0  # Straight ahead
+                        spray_cooldown[slot] = SPRAY_COOLDOWN
+                        butt_wiggle[slot] = BUTT_WIGGLE_DURATION  # Start pucker animation
+                        butt_wiggle_dir[slot] = 1.0  # Forward = contract
+                        spray_charges[slot] -= 1  # Consume charge
+                        # Forward spray: positive aim = spray goes UP (matches tilt direction)
+                        spray_aim_y[slot] = spray_aim[slot] * 14.0
+                    else:  # Backward spray
+                        spray_burst_remaining[slot] = SPRAY_BURST_PARTICLES
+                        spray_burst_dir[slot] = (-forward_x, -forward_z)
+                        spray_burst_back[slot] = True
+                        spray_burst_angle[slot] = 0.0  # Straight back
+                        spray_cooldown[slot] = SPRAY_COOLDOWN
+                        butt_wiggle[slot] = BUTT_WIGGLE_DURATION  # Start pucker animation
+                        butt_wiggle_dir[slot] = -1.0  # Backward = extend
+                        spray_charges[slot] -= 1  # Consume charge
+                        # Backward spray: positive aim = spray goes DOWN (inverted)
+                        spray_aim_y[slot] = -spray_aim[slot] * 14.0
+
+                # V/B aim controls - adjust spray angle (tilts beetle from butt pivot)
+                # Direct adjustment - holds position when keys released
+                aim_adjust_speed = 2.7 * _idst["tilt"] * PHYSICS_TIMESTEP  # (Pitch Speed x of its type) per physics step (was frame_dt: ran N x fast with N substeps/frame)
+                # BURIAL-DAMPED: grinding the head INTO a body slows the
+                # tilt like horn damping does (same horn_burial signal +
+                # constants as the depth-aware turn clamp: 1.5 voxels
+                # free, 5.5+ full stop) instead of clipping through
+                _aim_bury = getattr(beetle, 'horn_burial', 0.0)
+                if _aim_bury > 1.5:
+                    aim_adjust_speed *= max(0.0, 1.0 - (_aim_bury - 1.5) / 4.0)
+                aim_adjust_speed *= 1.0 - min(beetle.aim_damping, _damp_cap)
+                _aim_before = spray_aim[slot]
+                _aiming = _windup(beetle, 'aim', 1 if p_inputs & INPUT_HORN_LEFT else -1 if p_inputs & INPUT_HORN_RIGHT else 0,
+                                  physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
+                if _aiming:
+                    spray_aim[slot] = max(-1.0, min(1.0, spray_aim[slot] + aim_adjust_speed * _aiming))
+                    if spray_aim[slot] == _aim_before:
+                        beetle._wind['aim'] = 0.0     # at its end: it stands
+                # No else - holds current position when no keys pressed
+                # Track the aim tilt RATE (rad/s of body sweep) so ball
+                # contact can credit the rising head's motion as lift
+                beetle.spray_aim_vel = (spray_aim[slot] - _aim_before) * SPRAY_AIM_MAX / PHYSICS_TIMESTEP
+
+                # Skip horn controls for bombardier
+                pitch_pressed = False
+                yaw_pressed = False
+            elif beetle.horn_type_id == 6:  # spider
+                # Spider abdomen aim - V tilts butt UP, B returns to level
+                # Negative values = UP, clamp to -1 to 0 (only upward from spawn)
+                aim_adjust_speed = SPIDER_AIM_SPEED * _idst["tilt"] * PHYSICS_TIMESTEP  # (Pitch Speed x of its type) per physics step (was frame_dt)
+                aim_adjust_speed *= 1.0 - min(beetle.aim_damping, _damp_cap)
+                _sp_aim_before = spider_aim[slot]
+                _aiming = _windup(beetle, 'aim', -1 if p_inputs & INPUT_HORN_LEFT else 1 if p_inputs & INPUT_HORN_RIGHT else 0,
+                                  physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
+                if _aiming:
+                    spider_aim[slot] = max(-1.0, min(0.0, spider_aim[slot] + aim_adjust_speed * _aiming))
+                    if spider_aim[slot] == _sp_aim_before:
+                        beetle._wind['aim'] = 0.0
+                # Abdomen swing rate (rad/s) for the abdomen channel
+                beetle.spider_aim_vel = (spider_aim[slot] - _sp_aim_before) * SPIDER_AIM_MAX / PHYSICS_TIMESTEP
+
+                # Silk firing - R for slow lob, Y for fast shot
+                if p_inputs & INPUT_HORN_UP:  # R key
+                    silk_firing[slot] = True
+                    silk_speed[slot] = SILK_SPEED_SLOW
+                elif p_inputs & INPUT_HORN_DOWN:  # Y key
+                    silk_firing[slot] = True
+                    silk_speed[slot] = SILK_SPEED_FAST
+                else:
+                    silk_firing[slot] = False
+
+                # Skip normal horn controls for spider
+                pitch_pressed = False
+                yaw_pressed = False
+            else:
+                # Horn controls - OPTIMIZED for combined pitch+yaw movements
+                # Calculate proposed pitch and yaw changes
+                _pitching = _windup(beetle, 'pitch', 1 if p_inputs & INPUT_HORN_UP else -1 if p_inputs & INPUT_HORN_DOWN else 0,
+                                    physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
+                _yawing = 0.0 if beetle.horn_type_id == 3 else _windup(
+                    beetle, 'yaw', -1 if p_inputs & INPUT_HORN_LEFT else 1 if p_inputs & INPUT_HORN_RIGHT else 0,
+                    physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
+                pitch_pressed = _pitching != 0.0     # (it runs on for a moment after the key)
+                yaw_pressed = _yawing != 0.0
+
+            if beetle.horn_type_id in (5, 6):
+                _pitching = _yawing = 0.0
+            new_pitch = beetle.horn_pitch
+            new_yaw = beetle.horn_yaw
+            pitch_speed = 0.0
+            yaw_speed = 0.0
+
+            # Calculate new pitch if pitch keys pressed
+            # OPTIMIZATION: Use lookup table instead of string comparisons
+            max_pitch_limit, min_pitch_limit = HORN_PITCH_LIMITS[beetle.horn_type_id]
+
+            # Per-type pitch speed multiplier (BEETLE TUNING panel; scorpion
+            # slower, stag snappier, giraffe neck runs at yaw speed)
+            base_tilt_speed = HORN_TILT_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["tilt"]
+
+            if _pitching > 0.0:
+                effective_speed = base_tilt_speed * _pitching * (1.0 - min(beetle.horn_pitch_damping, _damp_cap))
+                new_pitch = beetle.horn_pitch + effective_speed * PHYSICS_TIMESTEP
+                new_pitch = min(max_pitch_limit, new_pitch)
+                # Only set velocity if horn actually moved (not clamped at max)
+                if abs(new_pitch - beetle.horn_pitch) > 0.001:
+                    pitch_speed = effective_speed
+            elif _pitching < 0.0:
+                effective_speed = base_tilt_speed * -_pitching * (1.0 - min(beetle.horn_pitch_damping, _damp_cap))
+                new_pitch = beetle.horn_pitch - effective_speed * PHYSICS_TIMESTEP
+                new_pitch = max(min_pitch_limit, new_pitch)
+                # Only set velocity if horn actually moved (not clamped at min)
+                if abs(new_pitch - beetle.horn_pitch) > 0.001:
+                    pitch_speed = -effective_speed
+            if _pitching and new_pitch == beetle.horn_pitch:
+                beetle._wind['pitch'] = 0.0      # at its end: it stands
+
+            # Calculate new yaw if yaw keys pressed
+            # For scorpion type, V/B control tail rotation angle instead of horn yaw
+            # OPTIMIZATION: Use horn_type_id == 3 instead of string comparison
+            if beetle.horn_type_id == 3:  # scorpion
+                # SCORPION: V pushes tail down, release returns to max up (B reserved for venom)
+                TAIL_ROTATION_SPEED = 50.0  # Degrees per second (push down)
+                TAIL_RETURN_SPEED = 35.0    # Degrees per second (passive return)
+                TAIL_MAX_UP = 20.0          # Resting position (max up)
+                TAIL_MAX_DOWN = -25.0       # Fully pushed down
+
+                _tail_before = beetle.tail_rotation_angle
+                # BURIAL-DAMPED (like horn damping / bombardier aim):
+                # every other weapon slows when buried in a body — the
+                # tail ground through opponents at full 50 deg/s. Same
+                # constants as the turn clamp (1.5 voxels free, 5.5 stop)
+                _tail_mult = 1.0
+                _tail_bury = getattr(beetle, 'horn_burial', 0.0)
+                if _tail_bury > 1.5:
+                    _tail_mult = max(0.0, 1.0 - (_tail_bury - 1.5) / 4.0)
+                _tail_mult *= 1.0 - min(beetle.aim_damping, _damp_cap)
+                _tailing = _windup(beetle, 'tail', -1 if p_inputs & INPUT_HORN_LEFT else 1 if _tail_before < TAIL_MAX_UP else 0,
+                                   physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
+                if _tailing < 0.0:
+                    # V = Push tail down (for striking)
+                    beetle.tail_rotation_angle += TAIL_ROTATION_SPEED * _tailing * _tail_mult * PHYSICS_TIMESTEP
+                    beetle.tail_rotation_angle = max(TAIL_MAX_DOWN, beetle.tail_rotation_angle)
+                else:
+                    # No key = passively return to max up position
+                    if beetle.tail_rotation_angle < TAIL_MAX_UP:
+                        beetle.tail_rotation_angle += TAIL_RETURN_SPEED * _tailing * _tail_mult * PHYSICS_TIMESTEP
+                        beetle.tail_rotation_angle = min(TAIL_MAX_UP, beetle.tail_rotation_angle)
+                if beetle.tail_rotation_angle == _tail_before and _tail_mult > 0.0:
+                    beetle._wind['tail'] = 0.0       # at its end: it stands
+                # Tail swing rate (rad/s) — credited as contact velocity
+                # on tail-segment hits so a strike actually smashes
+                beetle.tail_vel = math.radians(beetle.tail_rotation_angle - _tail_before) / PHYSICS_TIMESTEP
+
+                # B = Venom shot from tail tip
+                _vn_ready = venom_cooldown[slot] <= 0 and venom_charges[slot] > 0
+                if (p_inputs & INPUT_HORN_RIGHT) and _vn_ready:
+                    venom_ready_flash[slot] = 0.0
+                    venom_drain[slot] = WEAPON_FIRE_DRAIN
+                    # Get direction for venom shot
+                    dir_x, dir_z = get_scorpion_venom_direction(beetle)
+
+                    # Start venom burst (position calculated when spawning particles)
+                    venom_burst_remaining[slot] = VENOM_BURST_PARTICLES
+                    venom_burst_dir[slot] = (dir_x, dir_z)
+                    venom_cooldown[slot] = VENOM_COOLDOWN
+                    venom_charges[slot] -= 1
+
+                # Don't set yaw_pressed for scorpion (skip horn collision checks)
+                yaw_pressed = False
+            else:
+                # OTHER TYPES: V/B control horn yaw (claws)
+                # OPTIMIZATION: Use lookup table instead of string comparisons
+                max_yaw_limit, min_yaw_limit = HORN_YAW_LIMITS[beetle.horn_type_id]
+
+                if _yawing < 0.0:
+                    # V key DECREASES yaw = CLOSES pincers (toward min_yaw_limit)
+                    base_yaw_speed = HORN_YAW_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["yaw"]  # per-type yaw speed (BEETLE TUNING panel)
+                    effective_speed = base_yaw_speed * (1.0 - min(beetle.horn_yaw_damping, _damp_cap))
+
+                    effective_speed *= -_yawing
+                    new_yaw = beetle.horn_yaw - effective_speed * PHYSICS_TIMESTEP
+                    new_yaw = max(min_yaw_limit, new_yaw)
+                    # Only set velocity if horn actually moved (not clamped at min)
+                    if abs(new_yaw - beetle.horn_yaw) > 0.001:
+                        yaw_speed = -effective_speed
+
+                        # YAW LIFT: Apply lift to EVERY beetle in contact
+                        # when yawing (was the fixed slot pairing - bots
+                        # never felt this). Contact from last step's
+                        # batched pair check (one step stale)
+                elif _yawing > 0.0:
+                    # B key INCREASES yaw = OPENS pincers (toward max_yaw_limit)
+                    base_yaw_speed = HORN_YAW_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["yaw"]  # per-type yaw speed (BEETLE TUNING panel)
+                    effective_speed = base_yaw_speed * (1.0 - min(beetle.horn_yaw_damping, _damp_cap))
+
+                    effective_speed *= _yawing
+                    new_yaw = beetle.horn_yaw + effective_speed * PHYSICS_TIMESTEP
+                    new_yaw = min(max_yaw_limit, new_yaw)
+                    # Only set velocity if horn actually moved (not clamped at max)
+                    if abs(new_yaw - beetle.horn_yaw) > 0.001:
+                        yaw_speed = effective_speed
+
+                        # YAW LIFT: Apply lift to EVERY beetle in contact
+                        # when yawing (see INPUT_HORN_LEFT)
+
+                if _yawing and new_yaw == beetle.horn_yaw:
+                    beetle._wind['yaw'] = 0.0        # at its end: it stands
+
+            # PREDICTIVE TIP GATE REMOVED (2026-07-07, user call): the
+            # accidental ablation test proved it dead weight - the old
+            # pairing bug meant it NEVER ran against bots, a full day of
+            # bot combat felt right and produced the best clip metrics on
+            # record. The damping cap, predictive tip push, shaft
+            # penetration and shaft-vs-shaft responses own tip contact
+            # now (and the removed calculate_min_horn_distance call was
+            # most of the horn-input CPU cost).
+            if pitch_pressed or yaw_pressed:
+                beetle.horn_pitch = new_pitch
+                beetle.horn_yaw = new_yaw
+                beetle.horn_pitch_velocity = pitch_speed
+                beetle.horn_yaw_velocity = yaw_speed
+            else:
+                # Not pressing horn keys - no velocity
+                beetle.horn_pitch_velocity = 0.0
+                beetle.horn_yaw_velocity = 0.0
+            _neck_moves(beetle, PHYSICS_TIMESTEP)
+
+            # Always add physics-driven rotation from collisions
+            beetle.rotation += beetle.angular_velocity * PHYSICS_TIMESTEP
+            beetle.rotation = normalize_angle(beetle.rotation)
+
+
+def fight_move(on_ice):
+    """Speeds become movement: everybody flies, walks and turns on for one step."""
+    # Physics update (skip if hovering to spawn point)
+    for _slot in range(active_player_count):
+        if not hovering[_slot]:
+            beetles[_slot]._on_ice = on_ice[_slot]
+            beetles[_slot].update_physics(PHYSICS_TIMESTEP, on_ice=on_ice[_slot])
+            _spin_about_weight(beetles[_slot])
+
+
+def fight_falls():
+    """Over the edge and too low to come back: from here on it falls."""
+    # Fall death detection - two-stage system
+    POINT_OF_NO_RETURN = EDGE_NO_RETURN_Y
+    # Stage 1: Point of no return - disable controls but keep rendering
+    # (Both host and guest detect this for visual feedback)
+    # FALL SLIDE: past the point of no return there is no floor contact at
+    # all, so a horn still over the board sliced down through its edge.
+    # Any voxel inside the slab -> nudge the beetle away from it, off the board
+    for slot in range(active_player_count):
+        _fb = beetles[slot]
+        _fr = getattr(_fb, 'fall_ref', 0.0)
+        if _fb.active and _fb.is_falling and -20.0 + _fr < _fb.y < 3.0 + _fr:
+            _turn_about_weight(_fb, _edge_look(_fb), PHYSICS_TIMESTEP)
+            _edge_clear(_fb, _edge_look(_fb))
+    for slot in range(active_player_count):
+        if geyser_save_t[slot] > 0.0:
+            geyser_save_t[slot] -= PHYSICS_TIMESTEP
+            if beetles[slot].on_ground and beetles[slot].y > -0.5:
+                geyser_save_t[slot] = 0.0          # landed: grace over
+            elif beetles[slot].vy < 0.0 and beetles[slot].y < POINT_OF_NO_RETURN:
+                geyser_save_t[slot] = 0.0          # the save FAILED (falling again below the no-return line):
+                                                   # normal death fall at once (explosion/life/respawn intact)
+        if (beetles[slot].active and not beetles[slot].is_falling
+                and beetles[slot].y < POINT_OF_NO_RETURN + getattr(beetles[slot], 'fall_ref', 0.0)
+                and geyser_save_t[slot] <= 0.0
+                # TERRAIN: a death fall only starts with NO floor under you (dropping
+                # off a cliff onto board floor read as '5 below the ledge' = death)
+                and (not TERRAIN_ON or getattr(beetles[slot], 'no_floor_below', False))):
+            beetles[slot].is_falling = True
+            print(f"BEETLE {slot} IS FALLING!")
+
+
+def fight_floor():
+    """The ground under everybody: standing, leaning on a slope, landing, horn against the ground. Returns the floor height under each."""
+    # Floor collision per player slot - prevent penetration by pushing
+    # beetles upward. CPU OPTIMIZATION: cached floor heights skip kernel
+    # calls if the beetle hasn't moved much
+    floor_y_by_slot = [-1000.0] * 4
+    _lp_slots = []  # slots needing a lowest_point measurement this substep
+    for slot in range(active_player_count):
+        if beetles[slot].active and not beetles[slot].is_falling and not hovering[slot]:
+            _tb = beetles[slot]
+            if TERRAIN_ON:
+                # SLOPE: smooth height + the ground's tilt under the beetle
+                # (no cache: sampling is microseconds, the cache stepped on ramps)
+                _t0 = time.perf_counter()
+                _th = probe_floor_height(_tb.x, _tb.z)
+                _sup = terrain_support(_tb, PHYSICS_TIMESTEP) if _th > -100.0 else None
+                if _sup is not None:
+                    # FEET: corner plane tilt + rest height (bridges dips)
+                    _ch, _tgx, _tgz, _cy = _sup
+                    _tb.floor_h = _ch
+                    floor_y_by_slot[slot] = _cy
+                else:
+                    # no floor under the center: the edge owns it.
+                    # Tilt target = the ground under the feet that ARE on it (was
+                    # 0 = level: hanging over the funnel hole it snapped flat).
+                    # Feet can't tell (< 3 on the ground): KEEP the last target -
+                    # no information = no change (was: level)
+                    _tgx = getattr(_tb, 'slope_gx', 0.0)
+                    _tgz = getattr(_tb, 'slope_gz', 0.0)
+                    # (held: leans on; falling: _edge_fall turns it)
+                    _fti = _off_its_feet(_tb) or _edge_lean(_tb, PHYSICS_TIMESTEP)
+                    if _fti is not None:
+                        _tgx, _tgz = _fti
+                    _tb.floor_h = _th if _th > -100.0 else 0.0
+                    floor_y_by_slot[slot] = _th
+                _tb.slope_gx, _tb.slope_gz = _tgx, _tgz
+                _tb.slope_pitch = math.atan(_tgx)      # world-axis tilt: dy = x*pitch - z*roll
+                _tb.slope_roll = -math.atan(_tgz)
+                # on_ground (clears only on real launches/falls), not air_gap: rearing up
+                # lifts the beetle a hair, and the old 'gap <= 1' gate then switched the
+                # horn check + tilt-follow OFF -> tilt dropped -> horn back in (loop)
+                _grounded = _th > -100.0 and _tb.on_ground
+                _tb._tr_rear = ('', 0.0, 0)
+                # ...only while STANDING ON ITS FEET: tilted by a hit beyond the
+                # check's cap it can't help (it sat at its wall, blocking the
+                # tumble's movement) - the clearance collides the horn instead
+                _hsf = getattr(_tb, '_slope_follow_prev', None)
+                _hhit = math.hypot(_tb.pitch - _hsf[0], _tb.roll - _hsf[1]) if _hsf is not None else 0.0
+                if _grounded and _sup is not None and _hhit <= HORN_TERRAIN_MAX_TILT:
+                    # horn rests on mounds, never through them (measured from the REST
+                    # height: feet contact + surface + this pose's origin-above-lowest)
+                    horn_terrain_contact(_tb, _cy + 0.5 + getattr(_tb, '_y_above_low', 0.9))
+                elif _sup is None and _tb.on_ground and _hhit <= HORN_TERRAIN_MAX_TILT \
+                        and _tb.y >= EDGE_RESUPPORT_MIN_Y + min(getattr(_tb, 'fall_ref', 0.0), terrain_past_edge(_tb.x, _tb.z)):   # (sunk below the rim: it falls)
+                    horn_terrain_contact(_tb, _tb.y, past_edge=True)
+                else:
+                    # tipped past the check: the rear-up it was holding becomes plain tilt.
+                    # Dropped from the target, it was turned back out of the body in one step
+                    _ro = getattr(_tb, '_rear_off', (0.0, 0.0))
+                    if _hsf is not None and (_ro[0] or _ro[1]):
+                        _tb._slope_follow_prev = (_hsf[0] - _ro[0], _hsf[1] - _ro[1])
+                    _tb._rear_off = _tb._nose_v = (0.0, 0.0)
+                # TILT FOLLOWS THE GROUND: the slope target's change this step is
+                # added straight to the tilt (no spring lag -> no legs/horn in the
+                # slope while moving/turning); the spring only handles hit tilt
+                # ...only while the target comes from the SAME source as last step:
+                # switching (feet support <-> edge-owned at the funnel hole) is not
+                # the ground turning - followed, it turned the body -40 -> 0 deg in
+                # ONE step (clip_trace 2026-12-24); the settle spring takes it instead
+                _sfp = getattr(_tb, '_slope_follow_prev', None)
+                _ssrc = 1 if _sup is not None else 2
+                # ...and not in the air: a popped beetle copied the tilt of the hills passing below
+                if (_grounded and _sfp is not None and getattr(_tb, '_slope_follow_src', 0) == _ssrc
+                        and not _flying(_tb)
+                        # ...nor tumbling: tipped past its feet it lies ON the ground, rolling over
+                        # a rim added the rim's turn to its own (10-25 deg snaps, crater 112038)
+                        and _hhit <= HORN_TERRAIN_MAX_TILT):
+                    _tb.pitch += _tb.slope_pitch - _sfp[0]
+                    _tb.roll += _tb.slope_roll - _sfp[1]
+                _legs_on_slope(_tb, PHYSICS_TIMESTEP)
+                _bend_legs(_tb)
+                _tb._stood_gx, _tb._stood_gz = _tgx, _tgz
+                _tb._slope_follow_src = _ssrc
+                _tb._slope_follow_prev = (_tb.slope_pitch, _tb.slope_roll) if _grounded else None
+                terrain_diag['samples'] += 1
+                terrain_diag['ms'] += (time.perf_counter() - _t0) * 1000.0
+            else:
+                _lean_on_flat(_tb, PHYSICS_TIMESTEP)
+                if getattr(_tb, '_ts_ok', False):
+                    _tb._ts_ok = False                  # flat arena: rest clamp back on
+                # Check if we can reuse cached floor height
+                cache_x, cache_z, cache_y = floor_cache[slot]
+                if cache_x is not None:
+                    dx = beetles[slot].x - cache_x
+                    dz = beetles[slot].z - cache_z
+                    if dx*dx + dz*dz < FLOOR_CACHE_THRESHOLD * FLOOR_CACHE_THRESHOLD:
+                        floor_y_by_slot[slot] = cache_y  # Reuse cached value
+                    else:
+                        floor_y_by_slot[slot] = probe_floor_height(beetles[slot].x, beetles[slot].z)
+                        floor_cache[slot] = (beetles[slot].x, beetles[slot].z, floor_y_by_slot[slot])
+                else:
+                    floor_y_by_slot[slot] = probe_floor_height(beetles[slot].x, beetles[slot].z)
+                    floor_cache[slot] = (beetles[slot].x, beetles[slot].z, floor_y_by_slot[slot])
+            # near any edge: what the body rests on decides (_edge_floor below, last step)
+            if cog_floor_y[slot] is not None:
+                if not (TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False) and cog_floor_y[slot] > -100.0):
+                    floor_y_by_slot[slot] = cog_floor_y[slot]
+            # Board break override: drop floor when beetle center is over a broken cell
+            if (board_break_active and not beetle_ball.active and spawn_immunity[slot] <= 0
+                    and floor_y_by_slot[slot] > -100.0
+                    and cog_floor_y[slot] is None):
+                bb_gi = int(beetles[slot].x + 64.0)
+                bb_gk = int(beetles[slot].z + 64.0)
+                if 0 <= bb_gi < 128 and 0 <= bb_gk < 128:
+                    if renderer.board_break_mask[bb_gi, bb_gk] == 1:
+                        floor_y_by_slot[slot] = -1000.0
+            # Shrinking edge: removed floor = NORMAL physics (no spawn
+            # immunity, unlike board break — user decision). numpy lookup,
+            # no Taichi field read.
+            # (only the one step before a beetle's first look at the edge:
+            # _edge_floor counts removed cells as void)
+            if (shrink_radius is not None and floor_y_by_slot[slot] > -100.0
+                    and cog_floor_y[slot] is None):
+                _sgi = int(beetles[slot].x + 64.0)
+                _sgk = int(beetles[slot].z + 64.0)
+                if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
+                    floor_y_by_slot[slot] = -1000.0
+            if floor_y_by_slot[slot] > -100.0 and _down_a_goal(beetles[slot]):
+                floor_y_by_slot[slot] = -1000.0
+            if floor_y_by_slot[slot] > -100.0:  # Floor detected under beetle (world space, floor is at Y=0)
+                _lp_slots.append(slot)
+
+    # perf_plan.md #3 (2026-07-24): batch the per-slot lowest_point
+    # launches — ONE launch + ONE readback when 2+ beetles need it (at
+    # exactly 1, the old single scalar-return call is 1 sync and wins).
+    # Nothing between the lookup loop above and the apply loop below
+    # mutates beetle state, so results are identical to the inline calls.
+    _lp_vals = {}
+    _lp_clear = {}
+    if len(_lp_slots) >= 2 or (TERRAIN_ON and _lp_slots):
+        _lp_mask = 0
+        for _s in _lp_slots:
+            _lp_mask |= 1 << _s
+        _lp_args = []
+        _lp_xz = []
+        _lp_ht = []
+        for _s in range(4):
+            if _s < len(beetles):
+                _lp_args += [float(beetles[_s].y), float(beetles[_s].rotation),
+                             float(beetles[_s].pitch), float(beetles[_s].roll)]
+                _lp_xz += [float(beetles[_s].x), float(beetles[_s].z)]
+                _lp_ht.append(int(getattr(beetles[_s], 'horn_type_id', 0)))
+            else:
+                _lp_args += [0.0, 0.0, 0.0, 0.0]
+                _lp_xz += [0.0, 0.0]
+                _lp_ht.append(0)
+        # slots whose horn counts in the clearance: NOT STANDING ON ITS FEET -
+        # in the air, or tilted by a hit beyond what the horn rear-up check can
+        # correct (its cap). horn_trace (saddle, 375 rows): on_ground stays set
+        # through hit tumbles; 79% of horn-in-ground steps had a hit tilt beyond
+        # the cap (sideways / flipped, horn 5-15 into the ground, check pinned
+        # at its wall). Tilt-gated, not air_gap: the gap changes when the horn
+        # itself touches down (that would toggle every step)
+        _lp_air = 0
+        for _s in _lp_slots:
+            _ab = beetles[_s]
+            _asf = getattr(_ab, '_slope_follow_prev', None)
+            _ahit = math.hypot(_ab.pitch - _asf[0], _ab.roll - _asf[1]) if _asf is not None else 0.0
+            if not _ab.on_ground or _ahit > HORN_TERRAIN_MAX_TILT:
+                _lp_air |= 1 << _s
+        if TERRAIN_ON:
+            sync_shot_holes()       # (what is missing of the board, for the ground under each part)
+        _lp_rows = lowest_point_batch(_lp_mask, _lp_args, _lp_xz, _lp_ht, 1 if TERRAIN_ON else 0, 0,
+                                      sum(1 << _s for _s in range(4) if spawn_immunity[_s] > 0))
+        for _s in _lp_slots:
+            _lp_vals[_s] = _lp_rows[_s][0]
+            if TERRAIN_ON and (_lp_air >> _s) & 1:               # (it lies on its horn where that really is: measured at its resting angle)
+                _ab = beetles[_s]
+                _ahorn = _horn_in_ground(_ab, _ab.pitch, _ab.roll, _ab.y, 1e3)
+                if _ahorn and 0.5 - _ahorn[0][0] < _lp_rows[_s][1]:
+                    _lp_rows[_s] = [_lp_rows[_s][0], 0.5 - _ahorn[0][0], 0.0, _lp_rows[_s][3], _ab.x + _ahorn[0][1], _ab.z + _ahorn[0][3]]
+            if TERRAIN_ON and _lp_rows[_s][2] >= 0.0:
+                _lp_clear[_s] = (_lp_rows[_s][1], int(_lp_rows[_s][2]))
+                if _on_ball_bowl() and _lp_rows[_s][1] < 0.5 - EDGE_THICK:
+                    _bw_clear = _clear_of_goal(beetles[_s], (_lp_air >> _s) & 1)
+                    if _bw_clear is not None:
+                        _lp_clear[_s] = (_bw_clear, int(_lp_rows[_s][2]))
+    elif _lp_slots:
+        _s = _lp_slots[0]
+        # float() wraps: a numpy scalar here (e.g. state-synced values
+        # on a guest) makes Taichi RECOMPILE this kernel on first use —
+        # the first-death ~144-316ms spike on the 2-PC test
+        _lp_vals[_s] = lowest_point_kernels[_s](
+            float(beetles[_s].y), float(beetles[_s].rotation), float(beetles[_s].pitch),
+            float(beetles[_s].roll), float(beetles[_s].horn_pitch)
+        )
+
+    for slot in range(active_player_count):
+        if beetles[slot].active and not beetles[slot].is_falling and not hovering[slot]:
+            if slot in _lp_vals:
+                lowest_point = _lp_vals[slot]
+                _pole_low = None
+                if TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False) and slot in _lp_clear \
+                        and floor_y_by_slot[slot] > -100.0:
+                    # PER-VOXEL GROUND CLEARANCE (2026-12-22): every body/leg/tip voxel
+                    # vs the ground directly under it (exact height, smooth ground);
+                    # the worst one decides. As a lowest point vs this floor_y, so the
+                    # push / gap / pole check / horn rest height all read it unchanged
+                    # NO-POGO is built in here: the clearance leaves the HORN out, so only
+                    # body/legs/tips hold the beetle up. The old pole rule (no support when
+                    # tilted past 80 deg over a low point) refused ALL support to a beetle
+                    # knocked onto its SIDE (horn pointing down) -> sank + fell through
+                    _pole_low = 'off'
+                    lowest_point = floor_y_by_slot[slot] + _lp_clear[slot][0]
+                    beetles[slot]._clr_part = _lp_clear[slot][1]
+                elif TERRAIN_ON and slot in _lp_clear and floor_y_by_slot[slot] > -100.0 \
+                        and not getattr(beetles[slot], '_ts_ok', False):
+                    # EDGE-OWNED (center over the void, the edge supplies
+                    # ONE floor height - the rim's) - KEEP THE GROUND CHECK TOO: where
+                    # the ground rises behind the lip (funnel hole wall) the legs on it
+                    # sank 5-9 in, then climbed out 1.2/step once the center was back
+                    # over floor (clip_trace 2026-12-24). Parts over the void are not
+                    # counted; the edge support/tipping logic is unchanged
+                    lowest_point = floor_y_by_slot[slot] + _lp_clear[slot][0]
+                    _pole_low = 'off'
+                    beetles[slot]._clr_part = _lp_clear[slot][1]
+                elif TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False):
+                    # EXACT lowest point on terrain: the kernel starts from int(y), so
+                    # the measured lowest point only moved in WHOLE voxels -> a resting
+                    # beetle free-fell unseen until it crossed a row, then got pushed up
+                    # (the old flat sawtooth the rest clamp only masked; on slopes the
+                    # downhill hang-then-drop). Add back the fraction int() dropped
+                    # (y is unchanged since the measurement). Flat arenas: unchanged
+                    _ly = float(beetles[slot].y)
+                    lowest_point += _ly - int(_ly)
+                elif not TERRAIN_ON and getattr(beetles[slot], '_leans', False):
+                    _pole_low = 'off'                 # (leaning over the edge of a flat board: exact too)
+                    lowest_point = _lean_low(beetles[slot])
+                    if lowest_point is None:
+                        lowest_point = floor_y_by_slot[slot] + 1.0
+                        floor_y_by_slot[slot] = -1000.0
+                beetles[slot]._y_above_low = beetles[slot].y - lowest_point   # pose-only (no bob)
+
+                # Check if beetle penetrates floor (lowest point goes into or below floor)
+                floor_surface = floor_y_by_slot[slot] + 0.5  # Top of floor voxel surface
+                _low_pose = lowest_point
+                if lowest_point < floor_surface and _pole_low != 'off' and _edge_near(beetles[slot].x, beetles[slot].z):
+                    _hang = _hangs_below(beetles[slot], spawn_immunity[slot] > 0)
+                    if _hang is not None:   # (terrain's own check leaves parts over the void out already)
+                        lowest_point += _hang
+                    else:                   # nothing of it is above the board: no floor, it tips on
+                        lowest_point = floor_surface + 0.5
+                        floor_y_by_slot[slot] = -1000.0
+                # Cache lift for the air-traction nerf (input block reads it next step)
+                beetles[slot].air_gap = max(0.0, lowest_point - floor_surface)
+                beetles[slot].ground_vy = _ground_rise(beetles[slot]) if beetles[slot].air_gap <= 1.0 else 0.0
+                _update_feet_off(beetles[slot], _pole_low == 'off' or (TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False)))
+                if TERRAIN_ON and beetles[slot].air_gap <= 0.5:
+                    # DOWNHILL PULL (slider SLOPE_GRAVITY, 0 = old feel)
+                    _weight_on_slope(beetles[slot], PHYSICS_TIMESTEP)
+                # How far the body reaches down into the floor in this pose (flat: whole-row
+                # based like the measurement, so no bob): what TURNING added since last step
+                _rb = beetles[slot]
+                _exact = _pole_low == 'off'   # terrain, measured per voxel
+                _reach = (float(_rb.y) if TERRAIN_ON or _exact else float(int(_rb.y))) - _low_pose
+                _rlast = getattr(_rb, '_floor_reach', None)   # (reach, how measured, pitch, roll)
+                _turned_in = 0.0
+                if _rlast is not None and _rlast[1] == _exact and (_exact or not TERRAIN_ON):
+                    _turned_in = max(0.0, _reach - _rlast[0])
+                    if TERRAIN_ON or _exact:
+                        # WALKING into rising ground deepens it too, and so does board that comes back under a hanging
+                        # leg (moving hole, board break: 6 voxels up in one step). That part keeps the
+                        # limit: turning can add at most angle x body length (16 voxels)
+                        _turned_in = min(_turned_in, 16.0 * (abs(_rb.pitch - _rlast[2]) + abs(_rb.roll - _rlast[3])))
+                _rb._floor_reach = (_reach, _exact, _rb.pitch, _rb.roll)
+                if CLIP_TRACE and _pole_low == 'off':
+                    _clip_trace_step(slot, _lp_clear[slot], _lp_rows[slot][3],
+                                     max(0.0, min(floor_surface - lowest_point, 1.2 + _turned_in)),
+                                     (_lp_air >> slot) & 1)
+                if (lowest_point < floor_surface and _pole_low != 'off'
+                        # ...only near an edge / hole, what it was made for: in the middle of the
+                        # board it switched the floor off under any beetle tipped past 80 deg
+                        and (TERRAIN_ON or cog_floor_y[slot] is not None)
+                        and _is_pole_support(beetles[slot], lowest_point if _pole_low is None else _pole_low)):
+                    pass   # NO POGO: a horn/neck/tail pole can't hold the beetle up
+                elif lowest_point < floor_surface:
+                    # Penetration detected - use small instant correction to prevent sinking
+                    penetration_depth = floor_surface - lowest_point
+                    if (TERRAIN_ON and _pole_low == 'off'
+                            and not (_lp_air >> slot) & 1):         # (on its feet, not tumbling)
+                        penetration_depth = _wall_push(_rb, _lp_rows[slot][4], _lp_rows[slot][5], penetration_depth, PHYSICS_TIMESTEP)
+
+                    _vy_in, _met = beetles[slot].vy, None
+                    if TERRAIN_ON and _pole_low == 'off':
+                        _met = _meets_ground(_rb, _lp_rows[slot][4], _lp_rows[slot][5], min(penetration_depth, 1.2 + _turned_in))
+                        if _met is not None:
+                            penetration_depth = _met
+
+                    # Clamp correction to prevent jumps from pitch changes
+                    MAX_FLOOR_CORRECTION = 1.2  # Raised from 0.5 — smoothed rotation reduces jump risk
+                    # A turning body lifts itself off a solid floor: that part is never held
+                    # back (venom turns 15 deg per step = 3-6 voxels of leg into the board,
+                    # the 1.2 limit left it 7-16 deep; plans/combat_audit_tools/venom_sink.py)
+                    beetles[slot].y += min(penetration_depth, MAX_FLOOR_CORRECTION + _turned_in)
+
+                    # Stop downward motion but don't add upward velocity (prevents bouncing)
+                    # (on a slope: it moves with the ground, see _ground_rise)
+                    _grise = _ground_rise(beetles[slot]) if _met is None else beetles[slot].vy
+                    if _vy_in < _grise:
+                        _fell = _grise - _vy_in
+                        beetles[slot].vy = _grise
+                        if getattr(beetles[slot], 'slammed', None):
+                            _slam_bounce(beetles[slot], _fell, physics_params)
+
+                    beetles[slot].on_ground = True
+                elif lowest_point < floor_surface + 0.5:  # Close to ground
+                    beetles[slot].on_ground = True
+            else:
+                # No floor below (over edge / hole / broken board): keep the
+                # last real measurement. The air nerf is about being POPPED UP
+                # over the board — hanging over the rim or sliding off the
+                # ledge is not "in the air" and must not trigger the slow
+                beetles[slot].ground_vy = 0.0
+                beetles[slot]._floor_reach = None   # not measured now: later this would count as turned in ONE step
+            # FALL REFERENCE (terrain plan step 5): the ground last stood on, so the
+            # death-fall thresholds measure from the edge you went off (a +6 edge
+            # ramp locked controls 11 below it, not 5). 0 on flat arenas = as before
+            if beetles[slot].on_ground and floor_y_by_slot[slot] > -100.0:
+                beetles[slot].fall_ref = floor_y_by_slot[slot] if TERRAIN_ON else 0.0
+            beetles[slot]._vy_left = beetles[slot].vy - getattr(beetles[slot], '_slam_up', 0.0)
+            beetles[slot]._slam_up = 0.0                   # (what is above this next step did not come from the ground)
+            # AIRBORNE HYSTERESIS (2026-07-20 smoothness audit): six
+            # combat/feel gates used bare air_gap ~ 1.0 cutoffs that all
+            # flipped together every substep for a beetle skimming at
+            # hover height (friction band, air nudge, air match, air
+            # turn, ball recoil, board traction). One latched flag with
+            # a band replaces them: leave the ground above
+            # AIR_GRACE_LIFT*(1+AIR_HYST), land below *(1-AIR_HYST).
+            # AIR_HYST 0 = the old knife-edge at AIR_GRACE_LIFT exactly
+            _agl_h = physics_params.get("AIR_GRACE_LIFT", 1.0)
+            _ahy = physics_params.get("AIR_HYST", 0.2)
+            if beetles[slot].airborne_h:
+                if beetles[slot].air_gap <= _agl_h * (1.0 - _ahy):
+                    beetles[slot].airborne_h = False
+            elif beetles[slot].air_gap > _agl_h * (1.0 + _ahy):
+                beetles[slot].airborne_h = True
+    return floor_y_by_slot
+
+
+def fight_edges(floor_y_by_slot):
+    """At an edge: who has no floor under it starts to tip, and what of its body still rests on the board."""
+    # Tick spawn immunity timers
+    for _slot in range(active_player_count):
+        if spawn_immunity[_slot] > 0:
+            spawn_immunity[_slot] -= PHYSICS_TIMESTEP
+    for slot in range(active_player_count):
+        b = beetles[slot]
+        if b.active and not b.is_falling:
+            # Tell the floor-rest clamp whether real floor exists below
+            # (the clamp trusted stale on_ground/air_gap and levitated
+            # beetles TIPPING over the goal pits - tipping moves too
+            # little horizontally to trigger the amortized floor recheck)
+            b.no_floor_below = floor_y_by_slot[slot] <= -100.0
+            if floor_y_by_slot[slot] <= -100.0 and not b._carried_by_air():  # No floor support (use cached value)
+                edge_scramble_mult[slot] = _edge_fall(b, PHYSICS_TIMESTEP)
+            else:
+                edge_scramble_mult[slot] = 1.0
+    # NEAR AN EDGE (rim, pits, shrink ring, moving hole, board break): what rests on the board, for the floor of the next step
+    for slot in range(active_player_count):
+        b = beetles[slot]
+        if not b.active or b.is_falling or hovering[slot] or not _edge_near(b.x, b.z):
+            cog_floor_y[slot] = None
+            continue
+        cog_floor_y[slot] = _edge_floor(b)
+        if _edge_look(b).get('net') is not None and not getattr(b, 'no_floor_below', False):
+            _net_clear(b, _edge_look(b), False)
+
+
+def fight_touch():
+    """Beetle against beetle: who touches whom, and what the hits do."""
+    # Beetle collision (voxel-perfect) - only if both beetles are active, not falling, and not hovering
+    # Skip first 30 frames to let geometry fully initialize (prevents startup skipping)
+    _glide_before = [None] * 4
+    for _hb in beetles[:active_player_count]:   # turn lock: set again by this step's hits
+        _hb.in_horn_collision = False
+    # Pairwise beetle-beetle collision (n*(n-1)/2 pairs; 1 pair for 2P)
+    if physics_frame > 30:
+        # Gather active pairs, then run ALL voxel-overlap checks in ONE
+        # kernel launch (per-pair launches cost ~0.8ms each in launch/sync
+        # overhead — with 6 pairs in 4P that was the top physics cost)
+        _active_pairs = []
+        for i in range(active_player_count):
+            for j in range(i + 1, active_player_count):
+                pair_collision_last[(i, j)] = 0
+                if (beetles[i].active and beetles[j].active and
+                    not beetles[i].is_falling and not beetles[j].is_falling and
+                    not hovering[i] and not hovering[j]):
+                    # Distance cull: beyond PAIR_REACH no contact is possible
+                    # (two max-length horns tip-to-tip, perf_plan.md #9). The
+                    # kernel's own too_far=76 stays as the in-kernel guard.
+                    _pair_dx = beetles[i].x - beetles[j].x
+                    _pair_dz = beetles[i].z - beetles[j].z
+                    if _pair_dx * _pair_dx + _pair_dz * _pair_dz > PAIR_REACH ** 2:
+                        collision_stats['pairs_culled'] += 1
+                        continue
+                    _active_pairs.append((i, j))
+        if _active_pairs:
+            _t_batch_start = time.perf_counter()
+            # P1 fill fix: numpy staging + one upload (see field defs)
+            for _pi, (_bi, _bj) in enumerate(_active_pairs):
+                _pair_np_data[_pi, 0] = beetles[_bi].x
+                _pair_np_data[_pi, 1] = beetles[_bi].z
+                _pair_np_data[_pi, 2] = beetles[_bi].y
+                _pair_np_data[_pi, 3] = beetles[_bj].x
+                _pair_np_data[_pi, 4] = beetles[_bj].z
+                _pair_np_data[_pi, 5] = beetles[_bj].y
+                _pw = _pair_window_beetles(_bi, _bj,
+                                           beetles[_bi].x, beetles[_bi].z,
+                                           beetles[_bj].x, beetles[_bj].z)
+                _pair_np_data[_pi, 6] = _pw[0]
+                _pair_np_data[_pi, 7] = _pw[1]
+                _pair_np_data[_pi, 8] = _pw[2]
+                _pair_np_data[_pi, 9] = _pw[3]
+                _pair_np_colors[_pi, 0] = beetles[_bi].color
+                _pair_np_colors[_pi, 1] = beetles[_bj].color
+            _pair_results = beetle_pairs_touch(len(_active_pairs))
+            _t_batch_ms = (time.perf_counter() - _t_batch_start) * 1000
+            collision_stats['batch_check_ms'].append(_t_batch_ms)
+            _physics_timing['bc_batch'] += _t_batch_ms
+            _t_resp_start = time.perf_counter()
+            # Lever 4: pre-launch the cluster pipeline for ALL colliding
+            # pairs (async, ordered on one stream) + ONE readback — the
+            # legacy path paid a launch + full sync per colliding pair
+            _cluster_np = None
+            _surface_np = None
+            _surface_on = _beetle_bounds_cache is not None
+            if CLUSTER_BATCH or _surface_on:
+                if any(_pair_results[_pi] for _pi in range(len(_active_pairs))):
+                    _pack_np = np.zeros((len(_active_pairs), CONTACT_COLS), dtype=np.float32)
+                    for _pi, (_bi, _bj) in enumerate(_active_pairs):
+                        if _pair_results[_pi]:
+                            _b1, _b2 = beetles[_bi], beetles[_bj]
+                            _cbox = (0,) * 6
+                            if _surface_on:
+                                _ba, _bb2 = _beetle_bounds_cache[_bi], _beetle_bounds_cache[_bj]
+                                _cbox = (int(max(_ba[0], _bb2[0])) - 2, int(min(_ba[3], _bb2[3])) + 3,
+                                         int(max(_ba[1], _bb2[1])) - 2, int(min(_ba[4], _bb2[4])) + 3,
+                                         int(max(_ba[2], _bb2[2])) - 2, int(min(_ba[5], _bb2[5])) + 3)
+                            _pack_np[_pi, CONTACT_IN:] = (_b1.x, _b1.z, _b1.color, _b2.x, _b2.z, _b2.color,
+                                                          _bi, _bj) + _cbox
+                    contact_pairs_kernel(len(_active_pairs), int(_surface_on), _pack_np)
+                    if CLUSTER_BATCH:
+                        _cluster_np = _pack_np
+                    if _surface_on:
+                        _surface_np = _pack_np[:, CONTACT_SURFACE_COL:CONTACT_IN]
+            for _gs in range(active_player_count):
+                _glide_before[_gs] = _hit_glide_snapshot(beetles[_gs])
+            for _pi, (_bi, _bj) in enumerate(_active_pairs):
+                pair_collision_last[(_bi, _bj)] = int(_pair_results[_pi])
+                if _pair_results[_pi]:
+                    note_touch(_bi, _bj)
+                    note_touch(_bj, _bi)
+                _t_pair_start = time.perf_counter()
+                # ANCHORED DESCENT: snapshot a dropping beetle so the
+                # collision can't move/spin it; its displacement and
+                # velocity change are handed to the OTHER beetle instead
+                # (infinite-mass response, same step = no snap jitter)
+                _anc_i = drop_anchor[_bi] is not None
+                _anc_j = drop_anchor[_bj] is not None
+                _snap = None
+                if _anc_i or _anc_j:
+                    _snaps = []
+                    for _ab in ((beetles[_bi],) if _anc_i else ()) + ((beetles[_bj],) if _anc_j else ()):
+                        _snaps.append((_ab, _ab.x, _ab.z, _ab.vx, _ab.vz, _ab.rotation,
+                                       _ab.angular_velocity, _ab.pitch, _ab.roll,
+                                       _ab.pitch_velocity, _ab.roll_velocity))
+                    _snap = _snaps
+                _hit_now = bool(_pair_results[_pi])
+                beetle_hit(beetles[_bi], beetles[_bj], physics_params,
+                           _cluster_np[_pi] if _cluster_np is not None and _hit_now else None,
+                           _surface_np[_pi] if _surface_np is not None and _hit_now else None)
+                if _snap is not None:
+                    _other = beetles[_bj] if (_anc_i and not _anc_j) else (
+                        beetles[_bi] if (_anc_j and not _anc_i) else None)
+                    for (_ab, _sx, _sz, _svx, _svz, _srot, _sav, _sp, _sr, _spv, _srv) in _snap:
+                        if _other is not None:
+                            _other.x -= _ab.x - _sx
+                            _other.z -= _ab.z - _sz
+                            _other.vx -= _ab.vx - _svx
+                            _other.vz -= _ab.vz - _svz
+                        _ab.x, _ab.z, _ab.vx, _ab.vz = _sx, _sz, _svx, _svz
+                        _ab.rotation, _ab.angular_velocity = _srot, _sav
+                        _ab.pitch, _ab.roll = _sp, _sr
+                        _ab.pitch_velocity, _ab.roll_velocity = _spv, _srv
+                _pair_hist = collision_stats['pair_time_ms'].setdefault((_bi, _bj), deque(maxlen=120))
+                _pair_hist.append((time.perf_counter() - _t_pair_start) * 1000)
+            _physics_timing['bc_response'] += (time.perf_counter() - _t_resp_start) * 1000
+    for _gs in range(active_player_count):
+        _hit_glide_step(beetles[_gs], _gs, _glide_before[_gs])
+
+
+def fight_step():
+    """One step of a plain fight (flat or sloped board, no hazards, ball or weapons): what the training runs. The game calls the same parts with
+    everything else in between. Whatever moves a beetle in a plain fight belongs INTO one of these parts (plans/fight_step_plan.md)."""
+    global physics_frame
+    fight_keys()
+    fight_move([False] * 4)
+    fight_falls()
+    fight_edges(fight_floor())
+    fight_touch()
+    physics_frame += 1
+
+
 # --biome <name>: boot straight into a biome (dev flag for perf canaries /
 # atmosphere tuning — same path as clicking the GUI button)
 if '--biome' in sys.argv:
@@ -27249,6 +28309,8 @@ try:
 
     # Add frame time to accumulator
     accumulator += frame_dt
+    if PARITY:
+        accumulator = PHYSICS_TIMESTEP      # (one step per picture: touches are measured on the last drawn picture, so the test repeats itself exactly)
     if game_state != GAME_STATE_ONLINE_PLAY:
         net_catchup_debt = 0  # Debt only means anything inside an online match
 
@@ -28522,515 +29584,17 @@ try:
             blue_inputs, red_inputs = frame_inputs[0], frame_inputs[1]
             g['last_blue_inputs'] = blue_inputs
             g['last_red_inputs'] = red_inputs
-        # Save previous state for interpolation
-        for _slot in range(active_player_count):
-            beetles[_slot].save_previous_state()
         for _mb_ball in balls + [bomb_ball]:  # MB1: per-ball prev-state save (+ bomb)
             if not _mb_ball.active:
                 continue
             _mb_ball.save_previous_state()
-        # Save spray / spider aim for interpolation — ALL slots (was 0/1 only:
-        # P3/P4's prev stayed 0, so the drawn abdomen/aim tilt blended between
-        # level and the real angle by alpha every frame = flicker + 'super fast'
-        # up/down on bots, 2026-12-19)
-        for _ais in range(4):
-            prev_spray_aim[_ais] = spray_aim[_ais]
-            prev_spider_aim[_ais] = spider_aim[_ais]
 
         # === INPUT/CONTROLS TIMING START ===
         _t_input_start = time.perf_counter()
 
         # NOTE: silk_counts fetched ONCE per frame before physics loop (GPU sync optimization)
 
-        # === BEETLE CONTROLS (per player slot) - TANK STYLE ===
-        # Merged from the formerly duplicated BLUE (TFGH) / RED (IJKL) blocks.
-        # Comments reference blue's local-play keys (F/H rotate, T/G move,
-        # R/Y/V/B horn) - red's are J/L, I/K, U/O/N/M respectively.
-        _damp_cap = physics_params.get("HORN_DAMPING_CAP", 1.0)
-        # Per-type weight -> 3-axis inertia, refreshed every physics frame so
-        # type changes, respawns and live Weight/Inertia slider edits always
-        # land (12 plain attr writes — negligible)
-        apply_weight_to_beetles()
-        for _ob in beetles[:active_player_count]:
-            _ob._own_v0 = (_ob.vx, _ob.vz)   # speed before its own legs act this step (_legs_on_slope)
-        for slot in range(active_player_count):
-            beetle = beetles[slot]
-            p_inputs = frame_inputs[slot]
-            beetle._walks = None
-            beetle.turn_input_rate = 0.0   # turn from the controls this step, rad/s (new hit rule)
-            if beetle.active and beetle.is_falling and not hovering[slot]:
-                # Falling to its death it can still turn, like thrown in the air (it stopped dead at the no-return line, user 2026-12-29)
-                beetle.turn_input_rate = getattr(beetle, '_turn_rate', 0.0) * _windup(
-                    beetle, 'turn', bool(p_inputs & INPUT_RIGHT) - bool(p_inputs & INPUT_LEFT), physics_params.get("TURN_WINDUP", 0.08), PHYSICS_TIMESTEP)
-                beetle.rotation += beetle.turn_input_rate * PHYSICS_TIMESTEP
-            if beetle.active and not beetle.is_falling and not hovering[slot]:
-                # Engagement/burial fade once contact ends (collision refreshes them)
-                beetle.horn_engagement = getattr(beetle, 'horn_engagement', 0.0) * 0.85
-                beetle.horn_burial = getattr(beetle, 'horn_burial', 0.0) * 0.85
-                # Rotation controls (F/H) - RESISTED (not hard-blocked) during
-                # horn collision. Engagement-aware: light contact turns near
-                # full speed, a deep horn lock turns at the tunable floor.
-                # HORN_LOCK_TURN_FACTOR = 0 restores the classic hard block.
-                # Turning while engaged transmits the sweep to the opponent
-                # via the contact-point momentum physics.
-                horn_lock_mult = 1.0
-                _turning = _windup(beetle, 'turn', bool(p_inputs & INPUT_RIGHT) - bool(p_inputs & INPUT_LEFT),
-                                   physics_params.get("TURN_WINDUP", 0.08), PHYSICS_TIMESTEP)
-                if beetle.in_horn_collision:
-                    _lock_floor = physics_params.get("HORN_LOCK_TURN_FACTOR", 0.35)
-                    if _lock_floor <= 0.001:
-                        horn_lock_mult = 0.0  # Classic hard block
-                    else:
-                        _eng = min(1.0, getattr(beetle, 'horn_engagement', 1.0))
-                        horn_lock_mult = _lock_floor + (1.0 - _lock_floor) * (1.0 - _eng)
-                        # DEPTH-AWARE WALL: if our horn is actually burying
-                        # into a body, ramp back to the hard block (burial
-                        # 1.5 voxels = free, 5.5+ = full stop). Surface
-                        # grinding keeps the fast feel; scraping the base
-                        # through a flank does not.
-                        _burial = getattr(beetle, 'horn_burial', 0.0)
-                        if _burial > 1.5:
-                            horn_lock_mult *= max(0.0, 1.0 - (_burial - 1.5) / 4.0)
-                if horn_lock_mult > 0.001:
-                    # Check if rotating without moving (skill-based faster turning)
-                    is_moving = (p_inputs & INPUT_FORWARD) or (p_inputs & INPUT_BACKWARD)
-                    # Speed boost turn penalty: faster you go, harder to turn
-                    # Normalize bonus so both forward and backward reach the full
-                    # penalty at their own max — forward max is the PER-TYPE
-                    # charge cap now (was hardcoded 1.50 for everyone), so a
-                    # low-charge type isn't stuck with a phantom penalty scale
-                    if beetle.forward_bonus >= beetle.backward_bonus:
-                        normalized_bonus = beetle.forward_bonus / max(0.01, BEETLE_TYPE_STATS[beetle.horn_type_id]["charge"])
-                    else:
-                        normalized_bonus = beetle.backward_bonus / 0.80
-                    # PER-TYPE TURN NERF (2026-12-10): how much turning fades
-                    # as the speed ramp builds — 0.30 = the old global 30%
-                    # loss at full ramp (floor derives from it: 1 - nerf).
-                    # Timing self-syncs: normalized_bonus IS the ramp
-                    # fraction, so the nerf arrives exactly as fast as the
-                    # type's own speed does (fast ramp = fast nerf)
-                    _tnf = BEETLE_TYPE_STATS[beetle.horn_type_id]["turn_nerf"]
-                    turn_penalty = max(1.0 - _tnf, 1.0 - normalized_bonus * _tnf)
-                    # TURN RAMP: pure grounded pivots build +TURN_RAMP_BONUS
-                    # over TURN_RAMP_TIME (reads last substep's hold — 1-frame
-                    # lag, same as every other input-derived state here)
-                    _tramp = 1.0 + physics_params.get("TURN_RAMP_BONUS", 0.3) * min(
-                        getattr(beetle, 'turn_hold_time', 0.0)
-                        / max(0.1, physics_params.get("TURN_RAMP_TIME", 2.0)), 1.0)
-                    rotation_multiplier = (1.0 if is_moving else _stand_turn(beetle, speed_mult[slot], PHYSICS_TIMESTEP)) * turn_penalty * horn_lock_mult * _tramp
-                    # Per-type turn speed (BEETLE TUNING panel; spider ships 1.35)
-                    rotation_multiplier *= BEETLE_TYPE_STATS[beetle.horn_type_id]["turn"]
-
-                    beetle._turn_rate = ROTATION_SPEED * rotation_multiplier
-                    beetle.turn_input_rate = beetle._turn_rate * _turning
-                beetle.rotation += beetle.turn_input_rate * PHYSICS_TIMESTEP
-
-                # Air traction: air_gap (lowest geometry point above floor, cached
-                # from the floor block; 999 = no floor below) is the real airborne
-                # signal — on_ground is sticky through launches. At/below the grace
-                # lift, hops feel identical to ground. Past it, traction is lost
-                # until the beetle touches down again.
-                _grace_lift = physics_params.get("AIR_GRACE_LIFT", 1.0)
-                _dead_lift = physics_params.get("AIR_DEAD_LIFT", 2.5)
-                on_board = not beetle.airborne_h  # hysteretic (was bare air_gap <= _grace_lift)
-
-                # Movement controls (T/G) - move in facing direction
-                # Silk slowdown: 1% slower per silk particle attached to body
-                # silk_counts fetched once per frame before physics loop (GPU sync optimization)
-                if silk_might_exist and silk_counts is not None:
-                    # Body silk = ANOTHER spider's strands (own silk never sticks)
-                    silk_slowdown[slot] = max(1.0 - SILK_MAX_EFFECT, 1.0 - SILK_SLOW_PER * BEETLE_TYPE_STATS[6]["weapon"] * silk_counts[slot * 2])
-                    if silk_counts[slot * 2] > 0:
-                        weapon_diag['silk_slowed_s'][slot] += PHYSICS_TIMESTEP  # host-vs-guest comparison metric
-                    # Floor silk only grips while on/near the board. Popped up =
-                    # off the board: no floor slow for others AND no boost for spiders
-                    floor_silk_count = silk_counts[slot * 2 + 1]
-                    if beetle.horn_type_id == 6 and _on_a_back(beetle):     # it walks on the web stuck to the one under it (user 2026-12-30)
-                        floor_modifier[slot] = 1.0 + min(SILK_MAX_BOOST, SILK_SPIDER_BOOST_PER * web_under_feet[slot])
-                    elif not on_board:
-                        floor_modifier[slot] = 1.0
-                    elif beetle.horn_type_id == 6:  # Spider: ANY spider's floor silk boosts
-                        floor_modifier[slot] = 1.0 + min(SILK_MAX_BOOST, SILK_SPIDER_BOOST_PER * floor_silk_count)
-                    else:
-                        floor_modifier[slot] = max(1.0 - SILK_MAX_EFFECT, 1.0 - SILK_SLOW_PER * BEETLE_TYPE_STATS[6]["weapon"] * floor_silk_count)
-                    # Combined clamp: body slow x floor slow stack to at most -70%
-                    speed_mult[slot] = max(1.0 - SILK_MAX_TOTAL_SLOW,
-                                           min(1.0 + SILK_MAX_BOOST, silk_slowdown[slot] * floor_modifier[slot]))
-                else:
-                    speed_mult[slot] = 1.0  # No silk = no slowdown
-                silk_speed_net[slot] = speed_mult[slot]   # host -> guests (INPUTS_ALL, v11)
-                # GUEST: use the HOST's silk speed (silk isn't networked; the
-                # local strand count differs = rubber-banding when webbed)
-                if network_manager and network_manager.connected and not network_manager.is_host:
-                    _hsm = network_manager.host_silk_mult[slot] if slot < 4 else None
-                    if _hsm is not None:
-                        speed_mult[slot] = _hsm
-                if beetle.no_floor_below:
-                    # over an edge: drive force + speed cap go with the feet that still hold (_edge_fall)
-                    speed_mult[slot] *= edge_scramble_mult[slot]
-                beetle.silk_speed_mult = speed_mult[slot]  # Set on beetle for max speed cap
-
-                # Speed boost system - track hold time and calculate bonus
-                # Getting popped up WIPES the built-up boost — you land at base
-                # speed and only start rebuilding once actually on the ground
-                # (holding through the flight doesn't preserve or rebuild it)
-                # TURN RAMP (turn_ramp_plan.md): PURE PIVOTS ONLY — exactly
-                # one turn key, NO drive input, grounded. Direction flips,
-                # any forward/backward press, release, pop-up, or a knock
-                # (knockback-grace site) all hard-wipe it (feel compass)
-                _tr_l = bool(p_inputs & INPUT_LEFT)
-                _tr_r = bool(p_inputs & INPUT_RIGHT)
-                _tr_drive = bool(p_inputs & (INPUT_FORWARD | INPUT_BACKWARD))
-                _sm_keep, _sm_drive = _slope_momentum_step(beetle, bool(p_inputs & INPUT_FORWARD), on_board, PHYSICS_TIMESTEP)
-                # (a gap the ground made pauses all three, turning, forward and backward: _sm_keep)
-                if not (on_board or _sm_keep) or _tr_drive or (_tr_l == _tr_r):
-                    beetle.turn_hold_time = 0.0
-                    beetle.turn_dir_held = 0
-                else:
-                    _tr_dir = -1 if _tr_l else 1
-                    if getattr(beetle, 'turn_dir_held', 0) != _tr_dir:
-                        beetle.turn_hold_time = 0.0
-                        beetle.turn_dir_held = _tr_dir
-                    if on_board:
-                        beetle.turn_hold_time = getattr(beetle, 'turn_hold_time', 0.0) + PHYSICS_TIMESTEP
-
-                if not on_board:
-                    if not (_sm_keep and (p_inputs & INPUT_FORWARD or _coast_on())):
-                        beetle.forward_hold_time = 0.0
-                    if not (_sm_keep and (p_inputs & INPUT_BACKWARD or _coast_on())):
-                        beetle.backward_hold_time = 0.0
-                else:
-                    if p_inputs & INPUT_FORWARD:
-                        beetle.forward_hold_time = _charge_run(beetle, beetle.forward_hold_time, 1, speed_mult[slot], PHYSICS_TIMESTEP)
-                    else:
-                        beetle.forward_hold_time = _charge_fades(beetle, beetle.forward_hold_time, 1, speed_mult[slot], PHYSICS_TIMESTEP)
-                    if p_inputs & INPUT_BACKWARD:
-                        beetle.backward_hold_time = _charge_run(beetle, beetle.backward_hold_time, -1, speed_mult[slot], PHYSICS_TIMESTEP)
-                    else:
-                        beetle.backward_hold_time = _charge_fades(beetle, beetle.backward_hold_time, -1, speed_mult[slot], PHYSICS_TIMESTEP)
-                beetle._ran = beetle.vx * math.cos(beetle.rotation) + beetle.vz * math.sin(beetle.rotation)    # (for the next step's _charge_fades)
-                # Hold-speed ramp: linear to the cap over SPEED_RAMP_TIME
-                # seconds (3.0->2.0 user tune 2026-07-16 — the ramp resets
-                # hard on release/pop-up, so 3s was rarely reachable in a
-                # real fight). PER-TYPE (2026-12-10): the forward cap is the
-                # type's CHARGE BONUS (1.5 = old global +150%; 0 = flat
-                # speed) and ramp seconds scale by its RAMP TIME x. Backward
-                # stays the global +80% (retreat isn't an identity axis)
-                _idst = BEETLE_TYPE_STATS[beetle.horn_type_id]
-                # ACCEL MASS LINK (2026-12-10): drive force runs F/m — the
-                # weight-OP guard. Heavy = slow wind-up, can't chase after a
-                # whiff; top-speed CAP untouched (they get there, later).
-                # Mass flows only through the weight stat (anti-entanglement:
-                # the weigh-in must never also derive accel from mass)
-                _aml = max(0.05, _idst["weight"]) ** physics_params.get("ACCEL_MASS_LINK", 1.0)
-                _ramp_t = max(0.1, physics_params.get("SPEED_RAMP_TIME", 2.0) * _idst["ramp_time"])
-                _chg_cap = _idst["charge"]
-                beetle.forward_bonus = min(_chg_cap, beetle.forward_hold_time / _ramp_t * _chg_cap)
-                beetle.backward_bonus = min(0.80, beetle.backward_hold_time / _ramp_t * 0.80)
-
-                # Height-graded drive: full for small hops, fading to the AIR_CONTROL
-                # floor once lifted past AIR_DEAD_LIFT voxels of daylight. Turning
-                # stays full — you can aim your landing, not fly to it
-                _air_floor = physics_params.get("AIR_CONTROL", 0.0)
-                if on_board:
-                    drive_mult = 1.0
-                elif beetle.air_gap >= _dead_lift:
-                    drive_mult = _air_floor
-                else:
-                    t = (beetle.air_gap - _grace_lift) / max(1e-6, _dead_lift - _grace_lift)
-                    drive_mult = 1.0 + (_air_floor - 1.0) * t
-                drive_mult *= _air_grip(beetle)   # knocked off the ground = no digging in
-                if _on_a_back(beetle):
-                    drive_mult = 1.0              # its feet stand on the other one: it can walk off
-                # While popped up, the speed cap also drops to base (update_physics)
-                beetle.air_no_traction = not on_board and not _sm_keep
-
-                # TILT DRIVE NERF (2026-07-16): drive force fades once the
-                # body tilts past TILT_DRIVE_START (fraction of 90 deg,
-                # default 0.2 = ~18 deg) — legs off the ground plane can't
-                # push. INDEPENDENT of the air nerf and STACKS with it: a
-                # tilted airborne beetle gets both, a beetle tipped up on
-                # its side can't drive at full force even grounded.
-                # Turning stays full, same as the air design
-                _tilt_frac = _knock_tilt_frac(beetle)
-                _td_start = physics_params.get("TILT_DRIVE_START", 0.2)
-                if _tilt_frac > _td_start:
-                    _td_floor = physics_params.get("TILT_DRIVE_FLOOR", 0.0)
-                    _td_t = min((_tilt_frac - _td_start) / max(1e-6, 1.0 - _td_start), 1.0)
-                    drive_mult *= 1.0 + (_td_floor - 1.0) * _td_t
-
-                _go = bool(p_inputs & INPUT_FORWARD) - bool(p_inputs & INPUT_BACKWARD)      # (which way its legs work: _weight_on_slope)
-                beetle._walks = (_go * math.cos(beetle.rotation), _go * math.sin(beetle.rotation)) if _go else None
-                if p_inputs & INPUT_FORWARD:
-                    # Move forward in facing direction
-                    move_x = math.cos(beetle.rotation)
-                    move_z = math.sin(beetle.rotation)
-                    # Force scales with speed bonus to reach higher cap.
-                    # PER-TYPE ACCEL (2026-12-10): scales the drive FORCE
-                    # only — the fwd/back keys own the cap. Low accel =
-                    # lumbering wind-up to the same top; high = darts off
-                    # the line (friction-limited approach, so it shapes
-                    # time-to-speed, not the speed itself)
-                    forward_force_mult = speed_mult[slot] * (1.0 + beetle.forward_bonus) * drive_mult * _sm_drive * _idst["accel"] / _aml
-                    beetle.apply_force(move_x * MOVE_FORCE * forward_force_mult, move_z * MOVE_FORCE * forward_force_mult, PHYSICS_TIMESTEP)
-                if p_inputs & INPUT_BACKWARD:
-                    # Move backward in facing direction
-                    move_x = -math.cos(beetle.rotation)
-                    move_z = -math.sin(beetle.rotation)
-                    # Force scales with speed bonus to reach higher cap
-                    backward_force_mult = speed_mult[slot] * (1.0 + beetle.backward_bonus) * drive_mult * _idst["accel"] / _aml
-                    beetle.apply_force(move_x * BACKWARD_MOVE_FORCE * backward_force_mult, move_z * BACKWARD_MOVE_FORCE * backward_force_mult, PHYSICS_TIMESTEP)
-
-                # BOMBARDIER SPRAY CONTROLS (only for bombardier type)
-                if beetle.horn_type_id == 5:  # bombardier
-                    forward_x = math.cos(beetle.rotation)
-                    forward_z = math.sin(beetle.rotation)
-
-                    _sp_ready = spray_cooldown[slot] <= 0 and spray_charges[slot] > 0
-                    if p_inputs & INPUT_HORN_UP:
-                        _sp_fire = 1
-                    elif p_inputs & INPUT_HORN_DOWN:
-                        _sp_fire = -1
-                    else:
-                        _sp_fire = 0
-                    # Only fire if cooldown ready AND have charges (no early-press buffer)
-                    if _sp_ready and _sp_fire != 0:
-                        spray_ready_flash[slot] = 0.0
-                        spray_drain[slot] = WEAPON_FIRE_DRAIN
-                        if _sp_fire > 0:  # Forward spray
-                            spray_burst_remaining[slot] = SPRAY_BURST_PARTICLES
-                            spray_burst_dir[slot] = (forward_x, forward_z)
-                            spray_burst_back[slot] = False  # Live aim: burst tracks the turn
-                            spray_burst_angle[slot] = 0.0  # Straight ahead
-                            spray_cooldown[slot] = SPRAY_COOLDOWN
-                            butt_wiggle[slot] = BUTT_WIGGLE_DURATION  # Start pucker animation
-                            butt_wiggle_dir[slot] = 1.0  # Forward = contract
-                            spray_charges[slot] -= 1  # Consume charge
-                            # Forward spray: positive aim = spray goes UP (matches tilt direction)
-                            spray_aim_y[slot] = spray_aim[slot] * 14.0
-                        else:  # Backward spray
-                            spray_burst_remaining[slot] = SPRAY_BURST_PARTICLES
-                            spray_burst_dir[slot] = (-forward_x, -forward_z)
-                            spray_burst_back[slot] = True
-                            spray_burst_angle[slot] = 0.0  # Straight back
-                            spray_cooldown[slot] = SPRAY_COOLDOWN
-                            butt_wiggle[slot] = BUTT_WIGGLE_DURATION  # Start pucker animation
-                            butt_wiggle_dir[slot] = -1.0  # Backward = extend
-                            spray_charges[slot] -= 1  # Consume charge
-                            # Backward spray: positive aim = spray goes DOWN (inverted)
-                            spray_aim_y[slot] = -spray_aim[slot] * 14.0
-
-                    # V/B aim controls - adjust spray angle (tilts beetle from butt pivot)
-                    # Direct adjustment - holds position when keys released
-                    aim_adjust_speed = 2.7 * _idst["tilt"] * PHYSICS_TIMESTEP  # (Pitch Speed x of its type) per physics step (was frame_dt: ran N x fast with N substeps/frame)
-                    # BURIAL-DAMPED: grinding the head INTO a body slows the
-                    # tilt like horn damping does (same horn_burial signal +
-                    # constants as the depth-aware turn clamp: 1.5 voxels
-                    # free, 5.5+ full stop) instead of clipping through
-                    _aim_bury = getattr(beetle, 'horn_burial', 0.0)
-                    if _aim_bury > 1.5:
-                        aim_adjust_speed *= max(0.0, 1.0 - (_aim_bury - 1.5) / 4.0)
-                    aim_adjust_speed *= 1.0 - min(beetle.aim_damping, _damp_cap)
-                    _aim_before = spray_aim[slot]
-                    _aiming = _windup(beetle, 'aim', 1 if p_inputs & INPUT_HORN_LEFT else -1 if p_inputs & INPUT_HORN_RIGHT else 0,
-                                      physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
-                    if _aiming:
-                        spray_aim[slot] = max(-1.0, min(1.0, spray_aim[slot] + aim_adjust_speed * _aiming))
-                        if spray_aim[slot] == _aim_before:
-                            beetle._wind['aim'] = 0.0     # at its end: it stands
-                    # No else - holds current position when no keys pressed
-                    # Track the aim tilt RATE (rad/s of body sweep) so ball
-                    # contact can credit the rising head's motion as lift
-                    beetle.spray_aim_vel = (spray_aim[slot] - _aim_before) * SPRAY_AIM_MAX / PHYSICS_TIMESTEP
-
-                    # Skip horn controls for bombardier
-                    pitch_pressed = False
-                    yaw_pressed = False
-                elif beetle.horn_type_id == 6:  # spider
-                    # Spider abdomen aim - V tilts butt UP, B returns to level
-                    # Negative values = UP, clamp to -1 to 0 (only upward from spawn)
-                    aim_adjust_speed = SPIDER_AIM_SPEED * _idst["tilt"] * PHYSICS_TIMESTEP  # (Pitch Speed x of its type) per physics step (was frame_dt)
-                    aim_adjust_speed *= 1.0 - min(beetle.aim_damping, _damp_cap)
-                    _sp_aim_before = spider_aim[slot]
-                    _aiming = _windup(beetle, 'aim', -1 if p_inputs & INPUT_HORN_LEFT else 1 if p_inputs & INPUT_HORN_RIGHT else 0,
-                                      physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
-                    if _aiming:
-                        spider_aim[slot] = max(-1.0, min(0.0, spider_aim[slot] + aim_adjust_speed * _aiming))
-                        if spider_aim[slot] == _sp_aim_before:
-                            beetle._wind['aim'] = 0.0
-                    # Abdomen swing rate (rad/s) for the abdomen channel
-                    beetle.spider_aim_vel = (spider_aim[slot] - _sp_aim_before) * SPIDER_AIM_MAX / PHYSICS_TIMESTEP
-
-                    # Silk firing - R for slow lob, Y for fast shot
-                    if p_inputs & INPUT_HORN_UP:  # R key
-                        silk_firing[slot] = True
-                        silk_speed[slot] = SILK_SPEED_SLOW
-                    elif p_inputs & INPUT_HORN_DOWN:  # Y key
-                        silk_firing[slot] = True
-                        silk_speed[slot] = SILK_SPEED_FAST
-                    else:
-                        silk_firing[slot] = False
-
-                    # Skip normal horn controls for spider
-                    pitch_pressed = False
-                    yaw_pressed = False
-                else:
-                    # Horn controls - OPTIMIZED for combined pitch+yaw movements
-                    # Calculate proposed pitch and yaw changes
-                    _pitching = _windup(beetle, 'pitch', 1 if p_inputs & INPUT_HORN_UP else -1 if p_inputs & INPUT_HORN_DOWN else 0,
-                                        physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
-                    _yawing = 0.0 if beetle.horn_type_id == 3 else _windup(
-                        beetle, 'yaw', -1 if p_inputs & INPUT_HORN_LEFT else 1 if p_inputs & INPUT_HORN_RIGHT else 0,
-                        physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
-                    pitch_pressed = _pitching != 0.0     # (it runs on for a moment after the key)
-                    yaw_pressed = _yawing != 0.0
-
-                if beetle.horn_type_id in (5, 6):
-                    _pitching = _yawing = 0.0
-                new_pitch = beetle.horn_pitch
-                new_yaw = beetle.horn_yaw
-                pitch_speed = 0.0
-                yaw_speed = 0.0
-
-                # Calculate new pitch if pitch keys pressed
-                # OPTIMIZATION: Use lookup table instead of string comparisons
-                max_pitch_limit, min_pitch_limit = HORN_PITCH_LIMITS[beetle.horn_type_id]
-
-                # Per-type pitch speed multiplier (BEETLE TUNING panel; scorpion
-                # slower, stag snappier, giraffe neck runs at yaw speed)
-                base_tilt_speed = HORN_TILT_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["tilt"]
-
-                if _pitching > 0.0:
-                    effective_speed = base_tilt_speed * _pitching * (1.0 - min(beetle.horn_pitch_damping, _damp_cap))
-                    new_pitch = beetle.horn_pitch + effective_speed * PHYSICS_TIMESTEP
-                    new_pitch = min(max_pitch_limit, new_pitch)
-                    # Only set velocity if horn actually moved (not clamped at max)
-                    if abs(new_pitch - beetle.horn_pitch) > 0.001:
-                        pitch_speed = effective_speed
-                elif _pitching < 0.0:
-                    effective_speed = base_tilt_speed * -_pitching * (1.0 - min(beetle.horn_pitch_damping, _damp_cap))
-                    new_pitch = beetle.horn_pitch - effective_speed * PHYSICS_TIMESTEP
-                    new_pitch = max(min_pitch_limit, new_pitch)
-                    # Only set velocity if horn actually moved (not clamped at min)
-                    if abs(new_pitch - beetle.horn_pitch) > 0.001:
-                        pitch_speed = -effective_speed
-                if _pitching and new_pitch == beetle.horn_pitch:
-                    beetle._wind['pitch'] = 0.0      # at its end: it stands
-
-                # Calculate new yaw if yaw keys pressed
-                # For scorpion type, V/B control tail rotation angle instead of horn yaw
-                # OPTIMIZATION: Use horn_type_id == 3 instead of string comparison
-                if beetle.horn_type_id == 3:  # scorpion
-                    # SCORPION: V pushes tail down, release returns to max up (B reserved for venom)
-                    TAIL_ROTATION_SPEED = 50.0  # Degrees per second (push down)
-                    TAIL_RETURN_SPEED = 35.0    # Degrees per second (passive return)
-                    TAIL_MAX_UP = 20.0          # Resting position (max up)
-                    TAIL_MAX_DOWN = -25.0       # Fully pushed down
-
-                    _tail_before = beetle.tail_rotation_angle
-                    # BURIAL-DAMPED (like horn damping / bombardier aim):
-                    # every other weapon slows when buried in a body — the
-                    # tail ground through opponents at full 50 deg/s. Same
-                    # constants as the turn clamp (1.5 voxels free, 5.5 stop)
-                    _tail_mult = 1.0
-                    _tail_bury = getattr(beetle, 'horn_burial', 0.0)
-                    if _tail_bury > 1.5:
-                        _tail_mult = max(0.0, 1.0 - (_tail_bury - 1.5) / 4.0)
-                    _tail_mult *= 1.0 - min(beetle.aim_damping, _damp_cap)
-                    _tailing = _windup(beetle, 'tail', -1 if p_inputs & INPUT_HORN_LEFT else 1 if _tail_before < TAIL_MAX_UP else 0,
-                                       physics_params.get("HORN_WINDUP", 0.12), PHYSICS_TIMESTEP)
-                    if _tailing < 0.0:
-                        # V = Push tail down (for striking)
-                        beetle.tail_rotation_angle += TAIL_ROTATION_SPEED * _tailing * _tail_mult * PHYSICS_TIMESTEP
-                        beetle.tail_rotation_angle = max(TAIL_MAX_DOWN, beetle.tail_rotation_angle)
-                    else:
-                        # No key = passively return to max up position
-                        if beetle.tail_rotation_angle < TAIL_MAX_UP:
-                            beetle.tail_rotation_angle += TAIL_RETURN_SPEED * _tailing * _tail_mult * PHYSICS_TIMESTEP
-                            beetle.tail_rotation_angle = min(TAIL_MAX_UP, beetle.tail_rotation_angle)
-                    if beetle.tail_rotation_angle == _tail_before and _tail_mult > 0.0:
-                        beetle._wind['tail'] = 0.0       # at its end: it stands
-                    # Tail swing rate (rad/s) — credited as contact velocity
-                    # on tail-segment hits so a strike actually smashes
-                    beetle.tail_vel = math.radians(beetle.tail_rotation_angle - _tail_before) / PHYSICS_TIMESTEP
-
-                    # B = Venom shot from tail tip
-                    _vn_ready = venom_cooldown[slot] <= 0 and venom_charges[slot] > 0
-                    if (p_inputs & INPUT_HORN_RIGHT) and _vn_ready:
-                        venom_ready_flash[slot] = 0.0
-                        venom_drain[slot] = WEAPON_FIRE_DRAIN
-                        # Get direction for venom shot
-                        dir_x, dir_z = get_scorpion_venom_direction(beetle)
-
-                        # Start venom burst (position calculated when spawning particles)
-                        venom_burst_remaining[slot] = VENOM_BURST_PARTICLES
-                        venom_burst_dir[slot] = (dir_x, dir_z)
-                        venom_cooldown[slot] = VENOM_COOLDOWN
-                        venom_charges[slot] -= 1
-
-                    # Don't set yaw_pressed for scorpion (skip horn collision checks)
-                    yaw_pressed = False
-                else:
-                    # OTHER TYPES: V/B control horn yaw (claws)
-                    # OPTIMIZATION: Use lookup table instead of string comparisons
-                    max_yaw_limit, min_yaw_limit = HORN_YAW_LIMITS[beetle.horn_type_id]
-
-                    if _yawing < 0.0:
-                        # V key DECREASES yaw = CLOSES pincers (toward min_yaw_limit)
-                        base_yaw_speed = HORN_YAW_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["yaw"]  # per-type yaw speed (BEETLE TUNING panel)
-                        effective_speed = base_yaw_speed * (1.0 - min(beetle.horn_yaw_damping, _damp_cap))
-
-                        effective_speed *= -_yawing
-                        new_yaw = beetle.horn_yaw - effective_speed * PHYSICS_TIMESTEP
-                        new_yaw = max(min_yaw_limit, new_yaw)
-                        # Only set velocity if horn actually moved (not clamped at min)
-                        if abs(new_yaw - beetle.horn_yaw) > 0.001:
-                            yaw_speed = -effective_speed
-
-                            # YAW LIFT: Apply lift to EVERY beetle in contact
-                            # when yawing (was the fixed slot pairing - bots
-                            # never felt this). Contact from last step's
-                            # batched pair check (one step stale)
-                    elif _yawing > 0.0:
-                        # B key INCREASES yaw = OPENS pincers (toward max_yaw_limit)
-                        base_yaw_speed = HORN_YAW_SPEED * BEETLE_TYPE_STATS[beetle.horn_type_id]["yaw"]  # per-type yaw speed (BEETLE TUNING panel)
-                        effective_speed = base_yaw_speed * (1.0 - min(beetle.horn_yaw_damping, _damp_cap))
-
-                        effective_speed *= _yawing
-                        new_yaw = beetle.horn_yaw + effective_speed * PHYSICS_TIMESTEP
-                        new_yaw = min(max_yaw_limit, new_yaw)
-                        # Only set velocity if horn actually moved (not clamped at max)
-                        if abs(new_yaw - beetle.horn_yaw) > 0.001:
-                            yaw_speed = effective_speed
-
-                            # YAW LIFT: Apply lift to EVERY beetle in contact
-                            # when yawing (see INPUT_HORN_LEFT)
-
-                    if _yawing and new_yaw == beetle.horn_yaw:
-                        beetle._wind['yaw'] = 0.0        # at its end: it stands
-
-                # PREDICTIVE TIP GATE REMOVED (2026-07-07, user call): the
-                # accidental ablation test proved it dead weight - the old
-                # pairing bug meant it NEVER ran against bots, a full day of
-                # bot combat felt right and produced the best clip metrics on
-                # record. The damping cap, predictive tip push, shaft
-                # penetration and shaft-vs-shaft responses own tip contact
-                # now (and the removed calculate_min_horn_distance call was
-                # most of the horn-input CPU cost).
-                if pitch_pressed or yaw_pressed:
-                    beetle.horn_pitch = new_pitch
-                    beetle.horn_yaw = new_yaw
-                    beetle.horn_pitch_velocity = pitch_speed
-                    beetle.horn_yaw_velocity = yaw_speed
-                else:
-                    # Not pressing horn keys - no velocity
-                    beetle.horn_pitch_velocity = 0.0
-                    beetle.horn_yaw_velocity = 0.0
-                _neck_moves(beetle, PHYSICS_TIMESTEP)
-
-                # Always add physics-driven rotation from collisions
-                beetle.rotation += beetle.angular_velocity * PHYSICS_TIMESTEP
-                beetle.rotation = normalize_angle(beetle.rotation)
+        fight_keys()
 
 
         # === INPUT/CONTROLS TIMING END, BEETLE PHYSICS START ===
@@ -29064,12 +29628,7 @@ try:
                     if d1 < r2 or d2 < r2:
                         balls_on_ice.add(id(_ib))
 
-        # Physics update (skip if hovering to spawn point)
-        for _slot in range(active_player_count):
-            if not hovering[_slot]:
-                beetles[_slot]._on_ice = on_ice[_slot]
-                beetles[_slot].update_physics(PHYSICS_TIMESTEP, on_ice=on_ice[_slot])
-                _spin_about_weight(beetles[_slot])
+        fight_move(on_ice)
 
         # BALL BOWL: its rim holds everybody, its goals' nets too
         if _on_ball_bowl():
@@ -29540,37 +30099,9 @@ try:
         _t_particles_end = time.perf_counter()
         _physics_timing['all_particles_total'] = _physics_timing.get('all_particles_total', 0) + (_t_particles_end - _t_ball_end) * 1000
 
-        # Fall death detection - two-stage system
-        POINT_OF_NO_RETURN = EDGE_NO_RETURN_Y
         FALL_DEATH_Y = -25.0  # Fully removed at this point (25 voxels below floor)
 
-        # Stage 1: Point of no return - disable controls but keep rendering
-        # (Both host and guest detect this for visual feedback)
-        # FALL SLIDE: past the point of no return there is no floor contact at
-        # all, so a horn still over the board sliced down through its edge.
-        # Any voxel inside the slab -> nudge the beetle away from it, off the board
-        for slot in range(active_player_count):
-            _fb = beetles[slot]
-            _fr = getattr(_fb, 'fall_ref', 0.0)
-            if _fb.active and _fb.is_falling and -20.0 + _fr < _fb.y < 3.0 + _fr:
-                _turn_about_weight(_fb, _edge_look(_fb), PHYSICS_TIMESTEP)
-                _edge_clear(_fb, _edge_look(_fb))
-        for slot in range(active_player_count):
-            if geyser_save_t[slot] > 0.0:
-                geyser_save_t[slot] -= PHYSICS_TIMESTEP
-                if beetles[slot].on_ground and beetles[slot].y > -0.5:
-                    geyser_save_t[slot] = 0.0          # landed: grace over
-                elif beetles[slot].vy < 0.0 and beetles[slot].y < POINT_OF_NO_RETURN:
-                    geyser_save_t[slot] = 0.0          # the save FAILED (falling again below the no-return line):
-                                                       # normal death fall at once (explosion/life/respawn intact)
-            if (beetles[slot].active and not beetles[slot].is_falling
-                    and beetles[slot].y < POINT_OF_NO_RETURN + getattr(beetles[slot], 'fall_ref', 0.0)
-                    and geyser_save_t[slot] <= 0.0
-                    # TERRAIN: a death fall only starts with NO floor under you (dropping
-                    # off a cliff onto board floor read as '5 below the ledge' = death)
-                    and (not TERRAIN_ON or getattr(beetles[slot], 'no_floor_below', False))):
-                beetles[slot].is_falling = True
-                print(f"BEETLE {slot} IS FALLING!")
+        fight_falls()
 
         # Stage 1.5: Death explosion - gradual particle burst over 0.7 seconds
         EXPLOSION_TRIGGER_Y = -16.0  # Trigger explosion after falling 16 voxels
@@ -31871,350 +32402,7 @@ try:
         _physics_timing['hz_board'] += (_t_hazards_end - _t_hz_mark) * 1000
         _physics_timing['hazards'] = _physics_timing.get('hazards', 0) + (_t_hazards_end - _t_respawn_end) * 1000
 
-        # Floor collision per player slot - prevent penetration by pushing
-        # beetles upward. CPU OPTIMIZATION: cached floor heights skip kernel
-        # calls if the beetle hasn't moved much
-        floor_y_by_slot = [-1000.0] * 4
-        _lp_slots = []  # slots needing a lowest_point measurement this substep
-        for slot in range(active_player_count):
-            if beetles[slot].active and not beetles[slot].is_falling and not hovering[slot]:
-                _tb = beetles[slot]
-                if TERRAIN_ON:
-                    # SLOPE: smooth height + the ground's tilt under the beetle
-                    # (no cache: sampling is microseconds, the cache stepped on ramps)
-                    _t0 = time.perf_counter()
-                    _th = probe_floor_height(_tb.x, _tb.z)
-                    _sup = terrain_support(_tb, PHYSICS_TIMESTEP) if _th > -100.0 else None
-                    if _sup is not None:
-                        # FEET: corner plane tilt + rest height (bridges dips)
-                        _ch, _tgx, _tgz, _cy = _sup
-                        _tb.floor_h = _ch
-                        floor_y_by_slot[slot] = _cy
-                    else:
-                        # no floor under the center: the edge owns it.
-                        # Tilt target = the ground under the feet that ARE on it (was
-                        # 0 = level: hanging over the funnel hole it snapped flat).
-                        # Feet can't tell (< 3 on the ground): KEEP the last target -
-                        # no information = no change (was: level)
-                        _tgx = getattr(_tb, 'slope_gx', 0.0)
-                        _tgz = getattr(_tb, 'slope_gz', 0.0)
-                        # (held: leans on; falling: _edge_fall turns it)
-                        _fti = _off_its_feet(_tb) or _edge_lean(_tb, PHYSICS_TIMESTEP)
-                        if _fti is not None:
-                            _tgx, _tgz = _fti
-                        _tb.floor_h = _th if _th > -100.0 else 0.0
-                        floor_y_by_slot[slot] = _th
-                    _tb.slope_gx, _tb.slope_gz = _tgx, _tgz
-                    _tb.slope_pitch = math.atan(_tgx)      # world-axis tilt: dy = x*pitch - z*roll
-                    _tb.slope_roll = -math.atan(_tgz)
-                    # on_ground (clears only on real launches/falls), not air_gap: rearing up
-                    # lifts the beetle a hair, and the old 'gap <= 1' gate then switched the
-                    # horn check + tilt-follow OFF -> tilt dropped -> horn back in (loop)
-                    _grounded = _th > -100.0 and _tb.on_ground
-                    _tb._tr_rear = ('', 0.0, 0)
-                    # ...only while STANDING ON ITS FEET: tilted by a hit beyond the
-                    # check's cap it can't help (it sat at its wall, blocking the
-                    # tumble's movement) - the clearance collides the horn instead
-                    _hsf = getattr(_tb, '_slope_follow_prev', None)
-                    _hhit = math.hypot(_tb.pitch - _hsf[0], _tb.roll - _hsf[1]) if _hsf is not None else 0.0
-                    if _grounded and _sup is not None and _hhit <= HORN_TERRAIN_MAX_TILT:
-                        # horn rests on mounds, never through them (measured from the REST
-                        # height: feet contact + surface + this pose's origin-above-lowest)
-                        horn_terrain_contact(_tb, _cy + 0.5 + getattr(_tb, '_y_above_low', 0.9))
-                    elif _sup is None and _tb.on_ground and _hhit <= HORN_TERRAIN_MAX_TILT \
-                            and _tb.y >= EDGE_RESUPPORT_MIN_Y + min(getattr(_tb, 'fall_ref', 0.0), terrain_past_edge(_tb.x, _tb.z)):   # (sunk below the rim: it falls)
-                        horn_terrain_contact(_tb, _tb.y, past_edge=True)
-                    else:
-                        # tipped past the check: the rear-up it was holding becomes plain tilt.
-                        # Dropped from the target, it was turned back out of the body in one step
-                        _ro = getattr(_tb, '_rear_off', (0.0, 0.0))
-                        if _hsf is not None and (_ro[0] or _ro[1]):
-                            _tb._slope_follow_prev = (_hsf[0] - _ro[0], _hsf[1] - _ro[1])
-                        _tb._rear_off = _tb._nose_v = (0.0, 0.0)
-                    # TILT FOLLOWS THE GROUND: the slope target's change this step is
-                    # added straight to the tilt (no spring lag -> no legs/horn in the
-                    # slope while moving/turning); the spring only handles hit tilt
-                    # ...only while the target comes from the SAME source as last step:
-                    # switching (feet support <-> edge-owned at the funnel hole) is not
-                    # the ground turning - followed, it turned the body -40 -> 0 deg in
-                    # ONE step (clip_trace 2026-12-24); the settle spring takes it instead
-                    _sfp = getattr(_tb, '_slope_follow_prev', None)
-                    _ssrc = 1 if _sup is not None else 2
-                    # ...and not in the air: a popped beetle copied the tilt of the hills passing below
-                    if (_grounded and _sfp is not None and getattr(_tb, '_slope_follow_src', 0) == _ssrc
-                            and not _flying(_tb)
-                            # ...nor tumbling: tipped past its feet it lies ON the ground, rolling over
-                            # a rim added the rim's turn to its own (10-25 deg snaps, crater 112038)
-                            and _hhit <= HORN_TERRAIN_MAX_TILT):
-                        _tb.pitch += _tb.slope_pitch - _sfp[0]
-                        _tb.roll += _tb.slope_roll - _sfp[1]
-                    _legs_on_slope(_tb, PHYSICS_TIMESTEP)
-                    _bend_legs(_tb)
-                    _tb._stood_gx, _tb._stood_gz = _tgx, _tgz
-                    _tb._slope_follow_src = _ssrc
-                    _tb._slope_follow_prev = (_tb.slope_pitch, _tb.slope_roll) if _grounded else None
-                    terrain_diag['samples'] += 1
-                    terrain_diag['ms'] += (time.perf_counter() - _t0) * 1000.0
-                else:
-                    _lean_on_flat(_tb, PHYSICS_TIMESTEP)
-                    if getattr(_tb, '_ts_ok', False):
-                        _tb._ts_ok = False                  # flat arena: rest clamp back on
-                    # Check if we can reuse cached floor height
-                    cache_x, cache_z, cache_y = floor_cache[slot]
-                    if cache_x is not None:
-                        dx = beetles[slot].x - cache_x
-                        dz = beetles[slot].z - cache_z
-                        if dx*dx + dz*dz < FLOOR_CACHE_THRESHOLD * FLOOR_CACHE_THRESHOLD:
-                            floor_y_by_slot[slot] = cache_y  # Reuse cached value
-                        else:
-                            floor_y_by_slot[slot] = probe_floor_height(beetles[slot].x, beetles[slot].z)
-                            floor_cache[slot] = (beetles[slot].x, beetles[slot].z, floor_y_by_slot[slot])
-                    else:
-                        floor_y_by_slot[slot] = probe_floor_height(beetles[slot].x, beetles[slot].z)
-                        floor_cache[slot] = (beetles[slot].x, beetles[slot].z, floor_y_by_slot[slot])
-                # near any edge: what the body rests on decides (_edge_floor below, last step)
-                if cog_floor_y[slot] is not None:
-                    if not (TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False) and cog_floor_y[slot] > -100.0):
-                        floor_y_by_slot[slot] = cog_floor_y[slot]
-                # Board break override: drop floor when beetle center is over a broken cell
-                if (board_break_active and not beetle_ball.active and spawn_immunity[slot] <= 0
-                        and floor_y_by_slot[slot] > -100.0
-                        and cog_floor_y[slot] is None):
-                    bb_gi = int(beetles[slot].x + 64.0)
-                    bb_gk = int(beetles[slot].z + 64.0)
-                    if 0 <= bb_gi < 128 and 0 <= bb_gk < 128:
-                        if renderer.board_break_mask[bb_gi, bb_gk] == 1:
-                            floor_y_by_slot[slot] = -1000.0
-                # Shrinking edge: removed floor = NORMAL physics (no spawn
-                # immunity, unlike board break — user decision). numpy lookup,
-                # no Taichi field read.
-                # (only the one step before a beetle's first look at the edge:
-                # _edge_floor counts removed cells as void)
-                if (shrink_radius is not None and floor_y_by_slot[slot] > -100.0
-                        and cog_floor_y[slot] is None):
-                    _sgi = int(beetles[slot].x + 64.0)
-                    _sgk = int(beetles[slot].z + 64.0)
-                    if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
-                        floor_y_by_slot[slot] = -1000.0
-                if floor_y_by_slot[slot] > -100.0 and _down_a_goal(beetles[slot]):
-                    floor_y_by_slot[slot] = -1000.0
-                if floor_y_by_slot[slot] > -100.0:  # Floor detected under beetle (world space, floor is at Y=0)
-                    _lp_slots.append(slot)
-
-        # perf_plan.md #3 (2026-07-24): batch the per-slot lowest_point
-        # launches — ONE launch + ONE readback when 2+ beetles need it (at
-        # exactly 1, the old single scalar-return call is 1 sync and wins).
-        # Nothing between the lookup loop above and the apply loop below
-        # mutates beetle state, so results are identical to the inline calls.
-        _lp_vals = {}
-        _lp_clear = {}
-        if len(_lp_slots) >= 2 or (TERRAIN_ON and _lp_slots):
-            _lp_mask = 0
-            for _s in _lp_slots:
-                _lp_mask |= 1 << _s
-            _lp_args = []
-            _lp_xz = []
-            _lp_ht = []
-            for _s in range(4):
-                if _s < len(beetles):
-                    _lp_args += [float(beetles[_s].y), float(beetles[_s].rotation),
-                                 float(beetles[_s].pitch), float(beetles[_s].roll)]
-                    _lp_xz += [float(beetles[_s].x), float(beetles[_s].z)]
-                    _lp_ht.append(int(getattr(beetles[_s], 'horn_type_id', 0)))
-                else:
-                    _lp_args += [0.0, 0.0, 0.0, 0.0]
-                    _lp_xz += [0.0, 0.0]
-                    _lp_ht.append(0)
-            # slots whose horn counts in the clearance: NOT STANDING ON ITS FEET -
-            # in the air, or tilted by a hit beyond what the horn rear-up check can
-            # correct (its cap). horn_trace (saddle, 375 rows): on_ground stays set
-            # through hit tumbles; 79% of horn-in-ground steps had a hit tilt beyond
-            # the cap (sideways / flipped, horn 5-15 into the ground, check pinned
-            # at its wall). Tilt-gated, not air_gap: the gap changes when the horn
-            # itself touches down (that would toggle every step)
-            _lp_air = 0
-            for _s in _lp_slots:
-                _ab = beetles[_s]
-                _asf = getattr(_ab, '_slope_follow_prev', None)
-                _ahit = math.hypot(_ab.pitch - _asf[0], _ab.roll - _asf[1]) if _asf is not None else 0.0
-                if not _ab.on_ground or _ahit > HORN_TERRAIN_MAX_TILT:
-                    _lp_air |= 1 << _s
-            if TERRAIN_ON:
-                sync_shot_holes()       # (what is missing of the board, for the ground under each part)
-            _lp_rows = lowest_point_batch(_lp_mask, _lp_args, _lp_xz, _lp_ht, 1 if TERRAIN_ON else 0, 0,
-                                          sum(1 << _s for _s in range(4) if spawn_immunity[_s] > 0))
-            for _s in _lp_slots:
-                _lp_vals[_s] = _lp_rows[_s][0]
-                if TERRAIN_ON and (_lp_air >> _s) & 1:               # (it lies on its horn where that really is: measured at its resting angle)
-                    _ab = beetles[_s]
-                    _ahorn = _horn_in_ground(_ab, _ab.pitch, _ab.roll, _ab.y, 1e3)
-                    if _ahorn and 0.5 - _ahorn[0][0] < _lp_rows[_s][1]:
-                        _lp_rows[_s] = [_lp_rows[_s][0], 0.5 - _ahorn[0][0], 0.0, _lp_rows[_s][3], _ab.x + _ahorn[0][1], _ab.z + _ahorn[0][3]]
-                if TERRAIN_ON and _lp_rows[_s][2] >= 0.0:
-                    _lp_clear[_s] = (_lp_rows[_s][1], int(_lp_rows[_s][2]))
-                    if _on_ball_bowl() and _lp_rows[_s][1] < 0.5 - EDGE_THICK:
-                        _bw_clear = _clear_of_goal(beetles[_s], (_lp_air >> _s) & 1)
-                        if _bw_clear is not None:
-                            _lp_clear[_s] = (_bw_clear, int(_lp_rows[_s][2]))
-        elif _lp_slots:
-            _s = _lp_slots[0]
-            # float() wraps: a numpy scalar here (e.g. state-synced values
-            # on a guest) makes Taichi RECOMPILE this kernel on first use —
-            # the first-death ~144-316ms spike on the 2-PC test
-            _lp_vals[_s] = lowest_point_kernels[_s](
-                float(beetles[_s].y), float(beetles[_s].rotation), float(beetles[_s].pitch),
-                float(beetles[_s].roll), float(beetles[_s].horn_pitch)
-            )
-
-        for slot in range(active_player_count):
-            if beetles[slot].active and not beetles[slot].is_falling and not hovering[slot]:
-                if slot in _lp_vals:
-                    lowest_point = _lp_vals[slot]
-                    _pole_low = None
-                    if TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False) and slot in _lp_clear \
-                            and floor_y_by_slot[slot] > -100.0:
-                        # PER-VOXEL GROUND CLEARANCE (2026-12-22): every body/leg/tip voxel
-                        # vs the ground directly under it (exact height, smooth ground);
-                        # the worst one decides. As a lowest point vs this floor_y, so the
-                        # push / gap / pole check / horn rest height all read it unchanged
-                        # NO-POGO is built in here: the clearance leaves the HORN out, so only
-                        # body/legs/tips hold the beetle up. The old pole rule (no support when
-                        # tilted past 80 deg over a low point) refused ALL support to a beetle
-                        # knocked onto its SIDE (horn pointing down) -> sank + fell through
-                        _pole_low = 'off'
-                        lowest_point = floor_y_by_slot[slot] + _lp_clear[slot][0]
-                        beetles[slot]._clr_part = _lp_clear[slot][1]
-                    elif TERRAIN_ON and slot in _lp_clear and floor_y_by_slot[slot] > -100.0 \
-                            and not getattr(beetles[slot], '_ts_ok', False):
-                        # EDGE-OWNED (center over the void, the edge supplies
-                        # ONE floor height - the rim's) - KEEP THE GROUND CHECK TOO: where
-                        # the ground rises behind the lip (funnel hole wall) the legs on it
-                        # sank 5-9 in, then climbed out 1.2/step once the center was back
-                        # over floor (clip_trace 2026-12-24). Parts over the void are not
-                        # counted; the edge support/tipping logic is unchanged
-                        lowest_point = floor_y_by_slot[slot] + _lp_clear[slot][0]
-                        _pole_low = 'off'
-                        beetles[slot]._clr_part = _lp_clear[slot][1]
-                    elif TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False):
-                        # EXACT lowest point on terrain: the kernel starts from int(y), so
-                        # the measured lowest point only moved in WHOLE voxels -> a resting
-                        # beetle free-fell unseen until it crossed a row, then got pushed up
-                        # (the old flat sawtooth the rest clamp only masked; on slopes the
-                        # downhill hang-then-drop). Add back the fraction int() dropped
-                        # (y is unchanged since the measurement). Flat arenas: unchanged
-                        _ly = float(beetles[slot].y)
-                        lowest_point += _ly - int(_ly)
-                    elif not TERRAIN_ON and getattr(beetles[slot], '_leans', False):
-                        _pole_low = 'off'                 # (leaning over the edge of a flat board: exact too)
-                        lowest_point = _lean_low(beetles[slot])
-                        if lowest_point is None:
-                            lowest_point = floor_y_by_slot[slot] + 1.0
-                            floor_y_by_slot[slot] = -1000.0
-                    beetles[slot]._y_above_low = beetles[slot].y - lowest_point   # pose-only (no bob)
-
-                    # Check if beetle penetrates floor (lowest point goes into or below floor)
-                    floor_surface = floor_y_by_slot[slot] + 0.5  # Top of floor voxel surface
-                    _low_pose = lowest_point
-                    if lowest_point < floor_surface and _pole_low != 'off' and _edge_near(beetles[slot].x, beetles[slot].z):
-                        _hang = _hangs_below(beetles[slot], spawn_immunity[slot] > 0)
-                        if _hang is not None:   # (terrain's own check leaves parts over the void out already)
-                            lowest_point += _hang
-                        else:                   # nothing of it is above the board: no floor, it tips on
-                            lowest_point = floor_surface + 0.5
-                            floor_y_by_slot[slot] = -1000.0
-                    # Cache lift for the air-traction nerf (input block reads it next step)
-                    beetles[slot].air_gap = max(0.0, lowest_point - floor_surface)
-                    beetles[slot].ground_vy = _ground_rise(beetles[slot]) if beetles[slot].air_gap <= 1.0 else 0.0
-                    _update_feet_off(beetles[slot], _pole_low == 'off' or (TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False)))
-                    if TERRAIN_ON and beetles[slot].air_gap <= 0.5:
-                        # DOWNHILL PULL (slider SLOPE_GRAVITY, 0 = old feel)
-                        _weight_on_slope(beetles[slot], PHYSICS_TIMESTEP)
-                    # How far the body reaches down into the floor in this pose (flat: whole-row
-                    # based like the measurement, so no bob): what TURNING added since last step
-                    _rb = beetles[slot]
-                    _exact = _pole_low == 'off'   # terrain, measured per voxel
-                    _reach = (float(_rb.y) if TERRAIN_ON or _exact else float(int(_rb.y))) - _low_pose
-                    _rlast = getattr(_rb, '_floor_reach', None)   # (reach, how measured, pitch, roll)
-                    _turned_in = 0.0
-                    if _rlast is not None and _rlast[1] == _exact and (_exact or not TERRAIN_ON):
-                        _turned_in = max(0.0, _reach - _rlast[0])
-                        if TERRAIN_ON or _exact:
-                            # WALKING into rising ground deepens it too, and so does board that comes back under a hanging
-                            # leg (moving hole, board break: 6 voxels up in one step). That part keeps the
-                            # limit: turning can add at most angle x body length (16 voxels)
-                            _turned_in = min(_turned_in, 16.0 * (abs(_rb.pitch - _rlast[2]) + abs(_rb.roll - _rlast[3])))
-                    _rb._floor_reach = (_reach, _exact, _rb.pitch, _rb.roll)
-                    if CLIP_TRACE and _pole_low == 'off':
-                        _clip_trace_step(slot, _lp_clear[slot], _lp_rows[slot][3],
-                                         max(0.0, min(floor_surface - lowest_point, 1.2 + _turned_in)),
-                                         (_lp_air >> slot) & 1)
-                    if (lowest_point < floor_surface and _pole_low != 'off'
-                            # ...only near an edge / hole, what it was made for: in the middle of the
-                            # board it switched the floor off under any beetle tipped past 80 deg
-                            and (TERRAIN_ON or cog_floor_y[slot] is not None)
-                            and _is_pole_support(beetles[slot], lowest_point if _pole_low is None else _pole_low)):
-                        pass   # NO POGO: a horn/neck/tail pole can't hold the beetle up
-                    elif lowest_point < floor_surface:
-                        # Penetration detected - use small instant correction to prevent sinking
-                        penetration_depth = floor_surface - lowest_point
-                        if (TERRAIN_ON and _pole_low == 'off'
-                                and not (_lp_air >> slot) & 1):         # (on its feet, not tumbling)
-                            penetration_depth = _wall_push(_rb, _lp_rows[slot][4], _lp_rows[slot][5], penetration_depth, PHYSICS_TIMESTEP)
-
-                        _vy_in, _met = beetles[slot].vy, None
-                        if TERRAIN_ON and _pole_low == 'off':
-                            _met = _meets_ground(_rb, _lp_rows[slot][4], _lp_rows[slot][5], min(penetration_depth, 1.2 + _turned_in))
-                            if _met is not None:
-                                penetration_depth = _met
-
-                        # Clamp correction to prevent jumps from pitch changes
-                        MAX_FLOOR_CORRECTION = 1.2  # Raised from 0.5 — smoothed rotation reduces jump risk
-                        # A turning body lifts itself off a solid floor: that part is never held
-                        # back (venom turns 15 deg per step = 3-6 voxels of leg into the board,
-                        # the 1.2 limit left it 7-16 deep; plans/combat_audit_tools/venom_sink.py)
-                        beetles[slot].y += min(penetration_depth, MAX_FLOOR_CORRECTION + _turned_in)
-
-                        # Stop downward motion but don't add upward velocity (prevents bouncing)
-                        # (on a slope: it moves with the ground, see _ground_rise)
-                        _grise = _ground_rise(beetles[slot]) if _met is None else beetles[slot].vy
-                        if _vy_in < _grise:
-                            _fell = _grise - _vy_in
-                            beetles[slot].vy = _grise
-                            if getattr(beetles[slot], 'slammed', None):
-                                _slam_bounce(beetles[slot], _fell, physics_params)
-
-                        beetles[slot].on_ground = True
-                    elif lowest_point < floor_surface + 0.5:  # Close to ground
-                        beetles[slot].on_ground = True
-                else:
-                    # No floor below (over edge / hole / broken board): keep the
-                    # last real measurement. The air nerf is about being POPPED UP
-                    # over the board — hanging over the rim or sliding off the
-                    # ledge is not "in the air" and must not trigger the slow
-                    beetles[slot].ground_vy = 0.0
-                    beetles[slot]._floor_reach = None   # not measured now: later this would count as turned in ONE step
-                # FALL REFERENCE (terrain plan step 5): the ground last stood on, so the
-                # death-fall thresholds measure from the edge you went off (a +6 edge
-                # ramp locked controls 11 below it, not 5). 0 on flat arenas = as before
-                if beetles[slot].on_ground and floor_y_by_slot[slot] > -100.0:
-                    beetles[slot].fall_ref = floor_y_by_slot[slot] if TERRAIN_ON else 0.0
-                beetles[slot]._vy_left = beetles[slot].vy - getattr(beetles[slot], '_slam_up', 0.0)
-                beetles[slot]._slam_up = 0.0                   # (what is above this next step did not come from the ground)
-                # AIRBORNE HYSTERESIS (2026-07-20 smoothness audit): six
-                # combat/feel gates used bare air_gap ~ 1.0 cutoffs that all
-                # flipped together every substep for a beetle skimming at
-                # hover height (friction band, air nudge, air match, air
-                # turn, ball recoil, board traction). One latched flag with
-                # a band replaces them: leave the ground above
-                # AIR_GRACE_LIFT*(1+AIR_HYST), land below *(1-AIR_HYST).
-                # AIR_HYST 0 = the old knife-edge at AIR_GRACE_LIFT exactly
-                _agl_h = physics_params.get("AIR_GRACE_LIFT", 1.0)
-                _ahy = physics_params.get("AIR_HYST", 0.2)
-                if beetles[slot].airborne_h:
-                    if beetles[slot].air_gap <= _agl_h * (1.0 - _ahy):
-                        beetles[slot].airborne_h = False
-                elif beetles[slot].air_gap > _agl_h * (1.0 + _ahy):
-                    beetles[slot].airborne_h = True
+        floor_y_by_slot = fight_floor()
         _t_fl = time.perf_counter()
         _physics_timing['fl_beetles'] += (_t_fl - _t_hazards_end) * 1000
 
@@ -32363,158 +32551,16 @@ try:
         _t_fl2 = time.perf_counter()
         _physics_timing['fl_balls'] += (_t_fl2 - _t_fl) * 1000
 
-        # Tick spawn immunity timers
-        for _slot in range(active_player_count):
-            if spawn_immunity[_slot] > 0:
-                spawn_immunity[_slot] -= PHYSICS_TIMESTEP
 
-        for slot in range(active_player_count):
-            b = beetles[slot]
-            if b.active and not b.is_falling:
-                # Tell the floor-rest clamp whether real floor exists below
-                # (the clamp trusted stale on_ground/air_gap and levitated
-                # beetles TIPPING over the goal pits - tipping moves too
-                # little horizontally to trigger the amortized floor recheck)
-                b.no_floor_below = floor_y_by_slot[slot] <= -100.0
-                if floor_y_by_slot[slot] <= -100.0 and not b._carried_by_air():  # No floor support (use cached value)
-                    edge_scramble_mult[slot] = _edge_fall(b, PHYSICS_TIMESTEP)
-                else:
-                    edge_scramble_mult[slot] = 1.0
 
-        # NEAR AN EDGE (rim, pits, shrink ring, moving hole, board break): what rests on the board, for the floor of the next step
-        for slot in range(active_player_count):
-            b = beetles[slot]
-            if not b.active or b.is_falling or hovering[slot] or not _edge_near(b.x, b.z):
-                cog_floor_y[slot] = None
-                continue
-            cog_floor_y[slot] = _edge_floor(b)
-            if _edge_look(b).get('net') is not None and not getattr(b, 'no_floor_below', False):
-                _net_clear(b, _edge_look(b), False)
+        fight_edges(floor_y_by_slot)
         # === FLOOR COLLISION TIMING END ===
         _t_floor_end = time.perf_counter()
         _physics_timing['fl_tipping'] += (_t_floor_end - _t_fl2) * 1000
         _physics_timing['floor_collision'] += (_t_floor_end - _t_hazards_end) * 1000
 
-        # Beetle collision (voxel-perfect) - only if both beetles are active, not falling, and not hovering
-        # Skip first 30 frames to let geometry fully initialize (prevents startup skipping)
-        _glide_before = [None] * 4
-        for _hb in beetles[:active_player_count]:   # turn lock: set again by this step's hits
-            _hb.in_horn_collision = False
-        # Pairwise beetle-beetle collision (n*(n-1)/2 pairs; 1 pair for 2P)
-        if physics_frame > 30:
-            # Gather active pairs, then run ALL voxel-overlap checks in ONE
-            # kernel launch (per-pair launches cost ~0.8ms each in launch/sync
-            # overhead — with 6 pairs in 4P that was the top physics cost)
-            _active_pairs = []
-            for i in range(active_player_count):
-                for j in range(i + 1, active_player_count):
-                    pair_collision_last[(i, j)] = 0
-                    if (beetles[i].active and beetles[j].active and
-                        not beetles[i].is_falling and not beetles[j].is_falling and
-                        not hovering[i] and not hovering[j]):
-                        # Distance cull: beyond PAIR_REACH no contact is possible
-                        # (two max-length horns tip-to-tip, perf_plan.md #9). The
-                        # kernel's own too_far=76 stays as the in-kernel guard.
-                        _pair_dx = beetles[i].x - beetles[j].x
-                        _pair_dz = beetles[i].z - beetles[j].z
-                        if _pair_dx * _pair_dx + _pair_dz * _pair_dz > PAIR_REACH ** 2:
-                            collision_stats['pairs_culled'] += 1
-                            continue
-                        _active_pairs.append((i, j))
-            if _active_pairs:
-                _t_batch_start = time.perf_counter()
-                # P1 fill fix: numpy staging + one upload (see field defs)
-                for _pi, (_bi, _bj) in enumerate(_active_pairs):
-                    _pair_np_data[_pi, 0] = beetles[_bi].x
-                    _pair_np_data[_pi, 1] = beetles[_bi].z
-                    _pair_np_data[_pi, 2] = beetles[_bi].y
-                    _pair_np_data[_pi, 3] = beetles[_bj].x
-                    _pair_np_data[_pi, 4] = beetles[_bj].z
-                    _pair_np_data[_pi, 5] = beetles[_bj].y
-                    _pw = _pair_window_beetles(_bi, _bj,
-                                               beetles[_bi].x, beetles[_bi].z,
-                                               beetles[_bj].x, beetles[_bj].z)
-                    _pair_np_data[_pi, 6] = _pw[0]
-                    _pair_np_data[_pi, 7] = _pw[1]
-                    _pair_np_data[_pi, 8] = _pw[2]
-                    _pair_np_data[_pi, 9] = _pw[3]
-                    _pair_np_colors[_pi, 0] = beetles[_bi].color
-                    _pair_np_colors[_pi, 1] = beetles[_bj].color
-                _pair_results = beetle_pairs_touch(len(_active_pairs))
-                _t_batch_ms = (time.perf_counter() - _t_batch_start) * 1000
-                collision_stats['batch_check_ms'].append(_t_batch_ms)
-                _physics_timing['bc_batch'] += _t_batch_ms
-                _t_resp_start = time.perf_counter()
-                # Lever 4: pre-launch the cluster pipeline for ALL colliding
-                # pairs (async, ordered on one stream) + ONE readback — the
-                # legacy path paid a launch + full sync per colliding pair
-                _cluster_np = None
-                _surface_np = None
-                _surface_on = _beetle_bounds_cache is not None
-                if CLUSTER_BATCH or _surface_on:
-                    if any(_pair_results[_pi] for _pi in range(len(_active_pairs))):
-                        _pack_np = np.zeros((len(_active_pairs), CONTACT_COLS), dtype=np.float32)
-                        for _pi, (_bi, _bj) in enumerate(_active_pairs):
-                            if _pair_results[_pi]:
-                                _b1, _b2 = beetles[_bi], beetles[_bj]
-                                _cbox = (0,) * 6
-                                if _surface_on:
-                                    _ba, _bb2 = _beetle_bounds_cache[_bi], _beetle_bounds_cache[_bj]
-                                    _cbox = (int(max(_ba[0], _bb2[0])) - 2, int(min(_ba[3], _bb2[3])) + 3,
-                                             int(max(_ba[1], _bb2[1])) - 2, int(min(_ba[4], _bb2[4])) + 3,
-                                             int(max(_ba[2], _bb2[2])) - 2, int(min(_ba[5], _bb2[5])) + 3)
-                                _pack_np[_pi, CONTACT_IN:] = (_b1.x, _b1.z, _b1.color, _b2.x, _b2.z, _b2.color,
-                                                              _bi, _bj) + _cbox
-                        contact_pairs_kernel(len(_active_pairs), int(_surface_on), _pack_np)
-                        if CLUSTER_BATCH:
-                            _cluster_np = _pack_np
-                        if _surface_on:
-                            _surface_np = _pack_np[:, CONTACT_SURFACE_COL:CONTACT_IN]
-                for _gs in range(active_player_count):
-                    _glide_before[_gs] = _hit_glide_snapshot(beetles[_gs])
-                for _pi, (_bi, _bj) in enumerate(_active_pairs):
-                    pair_collision_last[(_bi, _bj)] = int(_pair_results[_pi])
-                    if _pair_results[_pi]:
-                        note_touch(_bi, _bj)
-                        note_touch(_bj, _bi)
-                    _t_pair_start = time.perf_counter()
-                    # ANCHORED DESCENT: snapshot a dropping beetle so the
-                    # collision can't move/spin it; its displacement and
-                    # velocity change are handed to the OTHER beetle instead
-                    # (infinite-mass response, same step = no snap jitter)
-                    _anc_i = drop_anchor[_bi] is not None
-                    _anc_j = drop_anchor[_bj] is not None
-                    _snap = None
-                    if _anc_i or _anc_j:
-                        _snaps = []
-                        for _ab in ((beetles[_bi],) if _anc_i else ()) + ((beetles[_bj],) if _anc_j else ()):
-                            _snaps.append((_ab, _ab.x, _ab.z, _ab.vx, _ab.vz, _ab.rotation,
-                                           _ab.angular_velocity, _ab.pitch, _ab.roll,
-                                           _ab.pitch_velocity, _ab.roll_velocity))
-                        _snap = _snaps
-                    _hit_now = bool(_pair_results[_pi])
-                    beetle_hit(beetles[_bi], beetles[_bj], physics_params,
-                               _cluster_np[_pi] if _cluster_np is not None and _hit_now else None,
-                               _surface_np[_pi] if _surface_np is not None and _hit_now else None)
-                    if _snap is not None:
-                        _other = beetles[_bj] if (_anc_i and not _anc_j) else (
-                            beetles[_bi] if (_anc_j and not _anc_i) else None)
-                        for (_ab, _sx, _sz, _svx, _svz, _srot, _sav, _sp, _sr, _spv, _srv) in _snap:
-                            if _other is not None:
-                                _other.x -= _ab.x - _sx
-                                _other.z -= _ab.z - _sz
-                                _other.vx -= _ab.vx - _svx
-                                _other.vz -= _ab.vz - _svz
-                            _ab.x, _ab.z, _ab.vx, _ab.vz = _sx, _sz, _svx, _svz
-                            _ab.rotation, _ab.angular_velocity = _srot, _sav
-                            _ab.pitch, _ab.roll = _sp, _sr
-                            _ab.pitch_velocity, _ab.roll_velocity = _spv, _srv
-                    _pair_hist = collision_stats['pair_time_ms'].setdefault((_bi, _bj), deque(maxlen=120))
-                    _pair_hist.append((time.perf_counter() - _t_pair_start) * 1000)
-                _physics_timing['bc_response'] += (time.perf_counter() - _t_resp_start) * 1000
 
-        for _gs in range(active_player_count):
-            _hit_glide_step(beetles[_gs], _gs, _glide_before[_gs])
+        fight_touch()
 
         # === BEETLE COLLISION TIMING END ===
         _t_collision_end = time.perf_counter()

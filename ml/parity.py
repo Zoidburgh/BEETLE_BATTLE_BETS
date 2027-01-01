@@ -35,15 +35,16 @@ class Player:
     """step(g): called before each step with the game's (or the world's) names; writes down where both are, gives the keys. None = all played."""
     def __init__(self):
         self.case, self.s, self.rows, self.done = 0, -1, [[] for _ in CASES], False
+        self.placed = 0
 
     def step(self, g):
         if self.done or any(g['hovering'][:2]) or g['physics_frame'] < 60:
             return (0, 0)
         name, at, keys, steps = CASES[self.case]
-        if self.s >= 0:
+        if self.s >= 0 and not self.placed:
             self.rows[self.case].append([[round(float(v), 4) for v in (b.x, b.y, b.z, b.rotation, b.pitch, b.roll, b.vx, b.vz, b.forward_bonus, b.horn_pitch, b.horn_yaw)]
                                          + [int(b.is_falling)] for b in g['beetles'][:2]])
-        self.s += 1
+        self.s = 0 if self.placed else self.s + 1
         if self.s >= steps or (self.s and any(b.is_falling for b in g['beetles'][:2])):   # a fall ends it, as in training (else the game's respawn gets into the next one)
             self.case, self.s = self.case + 1, 0
             if self.case == len(CASES):
@@ -60,6 +61,9 @@ class Player:
                 b.save_previous_state()
                 for k in ('spawn_immunity', 'geyser_save_t'):
                     g[k][i] = 0.0
+            self.placed = (self.placed + 1) % 3
+            if self.placed:                      # two pictures of the new places first: touches are measured on the last DRAWN picture, that was still the case before
+                return (0, 0)
         return keys(self.s)
 
     def save(self):

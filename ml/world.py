@@ -1,41 +1,12 @@
 """THE FIGHT WORLD for training (plans/ml_fighter_plan.md): the game's OWN physics without window and graphics card.
-Not a copy of the main loop: the blocks that make a fight are cut out of the game's `while accumulator >= PHYSICS_TIMESTEP` loop and run as they are, so a change in
-the game is a change here. If a block cannot be found any more, loading stops with an error: then look at BLOCKS. Only what the graphics card measures is done here again
-(Kernels below): the lowest point of a beetle, and 'do they touch' (always answered no: then the game itself compares the drawn shapes, _drawn_touch).
+Not a copy: every step is the game's own fight_step() (beetle_physics.py), made of the same parts the game's loop calls. Starting beetle_physics.py would start the game, so its plain
+functions and numbers are read out of the file instead. Only what the graphics card measures is done here again: the lowest point of a beetle (_lowest), and 'do they touch'
+(always answered no: then the game itself compares the drawn shapes, _drawn_touch).
 World(root) = root holds beetle_physics.py, simulation.py, beetle_tuning.json (the repo or a frozen copy)."""
 import ast, collections, copy, json, math, os, random, struct, sys, time
 import numpy as np
 
 DT = 1.0 / 60.0
-# (how the statement starts, a text only that block has), in the order the loop runs them
-BLOCKS = [
-    ('for _slot in range(active_player_count):', 'save_previous_state()'), ('for _ais in range(4):', 'spray_aim'),
-    ('_damp_cap =', ''), ('apply_weight_to_beetles()', ''), ('for _ob in beetles', '_own_v0'),
-    ('for slot in range(active_player_count):', 'beetle._walks = None'), ('on_ice =', ''), ('balls_on_ice =', ''),
-    ('for _slot in range(active_player_count):', '_spin_about_weight('), ('POINT_OF_NO_RETURN =', ''), ('for slot in range(active_player_count):', '_turn_about_weight('),
-    ('for slot in range(active_player_count):', 'geyser_save_t[slot] <= 0.0'), ('floor_y_by_slot =', ''), ('_lp_slots =', ''),
-    ('for slot in range(active_player_count):', 'terrain_support('), ('_lp_vals =', ''), ('_lp_clear =', ''), ('if len(_lp_slots) >= 2', 'lowest_point_batch('),
-    ('for slot in range(active_player_count):', 'MAX_FLOOR_CORRECTION'), ('for _slot in range(active_player_count):', 'spawn_immunity[_slot] -='),
-    ('for slot in range(active_player_count):', 'b.no_floor_below = floor_y_by_slot'), ('for slot in range(active_player_count):', 'cog_floor_y[slot] = _edge_floor('), ('_glide_before =', ''), ('for _hb in beetles', 'in_horn_collision'),
-    ('if physics_frame > 30:', 'beetle_pairs_touch('), ('for _gs in range(active_player_count):', '_hit_glide_step('), ('physics_frame +=', '')]
-# ALARM: everything else in the loop, looked through by hand (2027-01-01): none of it moves a beetle in a fight without hazards, ball and weapons. A piece that is in neither list stops the
-# loading: decide whether it matters for a fight, then put it into BLOCKS (the training runs it) or in here (it does not).
-LEFT_OUT = [
-    # clock, counters, online
-    ('_t_', ''), ('_hz_now =', ''), ('_physics_timing[', ''), ('_bp0_s', ''), ('accumulator -=', ''), ('physics_iterations_this_frame +=', ''), ('input_buffer.advance_frame()', ''),
-    ('if physics_iterations_this_frame >=', ''), ('if game_state == GAME_STATE_ONLINE_PLAY', ''), ('is_host_or_local =', ''), ('if is_host_or_local:', ''), ('g = globals()', ''),
-    # ball and bomb
-    ('for _mb_ball in balls', ''), ('for _pb in balls', ''), ('for _rb in balls', ''), ('_bb_list =', ''), ('if len(_bb_list)', ''), ('_ball_close =', ''), ('if _on_ball_bowl():', ''),
-    ('if ball_dust_cooldown', ''), ('if any(_b.active and not _b.has_exploded', ''), ("if g['goal_scored_by']", ''), ('if BALL_TRACE', ''), ('if bomb_mode:', ''), ('tick_blast_waves(', ''),
-    # hazards and arenas
-    ('if ice_mode:', ''), ('if hole_mode:', ''), ('if tornado_mode:', ''), ('if sandstorm_mode:', ''), ('if ufo_mode', ''), ('if comet_mode:', ''), ('if comet_shove_effects:', ''),
-    ('if mine_mode', ''), ('if (geyser_mode', ''), ('if board_break_mode', ''), ('if (shrink_mode', ''), ('if arena_transition_active:', ''), ('update_pending_arena_switch(', ''),
-    # weapons
-    ('for _ws in range(active_player_count):', 'spray_cooldown[_ws]'), ('if spray_might_exist:', ''), ('if silk_might_exist:', ''),
-    # death, coming back, crumbs (a training fight ends at the fall)
-    ('if simulation.num_debris', ''), ('FALL_DEATH_Y =', ''), ('EXPLOSION_', ''), ('TOTAL_PARTICLES =', ''), ('PARTICLES_PER_FRAME =', ''),
-    ('for slot in range(active_player_count):', 'b.explosion_delay = EXPLOSION_DELAY'), ('for slot in range(active_player_count):', 'hover_spin_dir ='), ('def _downwash_push_others(', ''),
-    ('for slot in range(active_player_count):', '_anc = drop_anchor[slot]'), ('for slot in range(active_player_count):', '_spawn_air_step(')]
 SAFE = {'float', 'int', 'max', 'min', 'dict', 'set', 'list', 'range', 'deque', 'frozenset', 'abs', 'tuple', 'sorted', 'len', 'round', 'sum', 'bool', 'zip', 'enumerate'}
 
 
@@ -66,8 +37,7 @@ def _safe(n):
 class World:
     def __init__(self, root='.', args=()):
         path = os.path.join(root, 'beetle_physics.py')
-        self.source = open(path, encoding='utf-8').read()
-        tree = ast.parse(self.source)
+        tree = ast.parse(open(path, encoding='utf-8').read())
         g = self.g = dict(math=math, time=time, random=random, _random=random, deque=collections.deque, collections=collections, sys=type('S', (), {'argv': ['x', *args]}),
                           os=os, json=json, np=np, copy=copy, struct=struct, __file__=path, ti=_Ti, print=lambda *a, **k: None, renderer=_Nothing())
         self.skipped = []
@@ -102,30 +72,10 @@ class World:
             raise RuntimeError('game_tuning.json could not be loaded: ' + g['GAME_TUNING_FILE'])
         g['rebuild_horn_limit_tables']()
         self.P, self.stats, self.names = g['physics_params'], g['BEETLE_TYPE_STATS'], [s['name'] for s in g['BEETLE_TYPE_STATS']]
-        self._loop(tree, path)
+        assert 'fight_step' in g, 'no fight_step() in ' + path + ' (an older version: load it with its own ml/world.py)'
         self._cells = {}
         g['physics_frame'] = 1000
         self.arena('circle')
-
-    def _loop(self, tree, path):
-        lines = self.source.splitlines()
-        loops = [n for n in ast.walk(tree) if isinstance(n, ast.While) and 'accumulator >= PHYSICS_TIMESTEP' in ast.unparse(n.test)]
-        assert len(loops) == 1, 'the game loop was not found'
-        body, at, take = loops[0].body, 0, []
-        for start, has in BLOCKS:
-            hit = [i for i in range(at, len(body)) if lines[body[i].lineno - 1].strip().startswith(start)
-                   and has in '\n'.join(lines[body[i].lineno - 1:body[i].end_lineno])]
-            assert hit, f'the game loop changed: no block "{start} ... {has}" any more, look at BLOCKS in ml/world.py'
-            at = hit[0] + 1
-            take.append(body[hit[0]])
-        new = []
-        for n in body:
-            text = '\n'.join(lines[n.lineno - 1:n.end_lineno])
-            if not any(n is t for t in take) and not any(text.strip().startswith(start) and has in text for start, has in LEFT_OUT):
-                new.append(f'  line {n.lineno}: {lines[n.lineno - 1].strip()[:110]}')
-        if new:
-            raise RuntimeError('ALARM: the game step has pieces the training does not know. Does it matter for a fight? Yes: into BLOCKS, no: into LEFT_OUT (ml/world.py)\n' + '\n'.join(new))
-        self.step_code = compile(ast.Module(take, []), path, 'exec')
 
     def _simulation(self, root):
         s = dict(math=math, np=np, sys=sys, os=os)
@@ -215,4 +165,4 @@ class World:
 
     def step(self, keys):
         self.g['frame_inputs'] = list(keys) + [0] * (4 - len(keys))
-        exec(self.step_code, self.g)
+        self.g['fight_step']()
