@@ -3070,6 +3070,23 @@ def _learned_keys(slot):
     return p.keys(b, o, (BEETLE_TYPE_STATS[b.horn_type_id], BEETLE_TYPE_STATS[o.horn_type_id]), floor_height_np)
 
 
+# GHOST RECORDER (plans/train_your_beetle_plan.md): writes down how beetle 1 is played by a person, one file per fight, in Documents\BeetleBattle Logs\my_fights
+play_recording = [False]
+_play_recorder = [None]
+
+
+def _record_play(keys):
+    """Before each physics step of a local fight of two: what beetle 1 could see and what is pressed for it. Only reads."""
+    if _play_recorder[0] is None:
+        from ml.recorder import Recorder
+        _play_recorder[0] = Recorder(log_path('my_fights'))
+    b, o = beetles[0], beetles[1]
+    row = _learned_row(1) if _learned_plays(1) else None
+    _play_recorder[0].step(b, o, keys, (BEETLE_TYPE_STATS[b.horn_type_id], BEETLE_TYPE_STATS[o.horn_type_id]), floor_height_np,
+                           active_player_count == 2 and not hovering[0] and not hovering[1] and not _learned_plays(0),
+                           me=b.horn_type, other=o.horn_type, other_brain=os.path.basename(row[0]) if row else 'person', arena=simulation.CURRENT_ARENA)
+
+
 def get_bot_inputs(slot):
     if _learned_plays(slot):
         return _learned_keys(slot)
@@ -31261,6 +31278,8 @@ try:
             frame_inputs = input_buffer.get_frame_inputs(input_buffer.current_frame, active_player_count)
             if PARITY:
                 frame_inputs = list(PARITY.step(globals())) + frame_inputs[2:]
+            if play_recording[0]:
+                _record_play(frame_inputs[0])
             blue_inputs, red_inputs = frame_inputs[0], frame_inputs[1]
             g['last_blue_inputs'] = blue_inputs
             g['last_red_inputs'] = red_inputs
@@ -40363,7 +40382,7 @@ try:
     # === LEARNED FIGHTER (offline, or a bot match without real guests) ===
     if not gui_skip_content and _learned_levels() and (game_state == GAME_STATE_LOCAL_PLAY or (
             game_state == GAME_STATE_ONLINE_PLAY and network_manager and not network_manager.has_real_guests())):
-        window.GUI.begin("LEARNED FIGHTER", 0.37, 0.64, 0.26, 0.13)      # (under BEETLE TUNING)
+        window.GUI.begin("LEARNED FIGHTER", 0.37, 0.64, 0.26, 0.17)      # (under BEETLE TUNING)
         for _ls, _lname in ((0, "Beetle 1 (0 = you)"), (1, "Beetle 2 (0 off)")) if game_state == GAME_STATE_LOCAL_PLAY else ((1, "Bots (0 off)"),):
             learned_level[_ls] = window.GUI.slider_int(_lname, learned_level[_ls], 0, len(_learned_levels()))
             _lrow = _learned_row(_ls)
@@ -40373,6 +40392,14 @@ try:
                     window.GUI.text("does nothing: it only plays " + " / ".join(_lrow[2]))
         if any(learned_level) and simulation.CURRENT_ARENA != 'circle':
             window.GUI.text("they only practised on the plain round board")
+        if game_state == GAME_STATE_LOCAL_PLAY:
+            play_recording[0] = window.GUI.checkbox("Record how I play (beetle 1)", play_recording[0])
+            if play_recording[0] and _learned_plays(0):
+                window.GUI.text("off: a brain plays beetle 1, put its level on 0")
+            elif play_recording[0] and active_player_count != 2:
+                window.GUI.text("off: only with two beetles")
+            elif play_recording[0] and _play_recorder[0]:
+                window.GUI.text(f"{_play_recorder[0].seconds / 60:.1f} min in {_play_recorder[0].fights} fights")
         window.GUI.end()
 
     # === FFA-LIVES HUD (standalone, fixed size — moved out of the
