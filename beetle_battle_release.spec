@@ -34,6 +34,7 @@ a = Analysis(
         ('beetle_physics.py', '.'),
         ('network.py', '.'),
         ('renderer.py', '.'),
+        ('camera_rules.py', '.'),
         ('simulation.py', '.'),
     ] + taichi_datas + steam_datas,
     hiddenimports=hiddenimports,

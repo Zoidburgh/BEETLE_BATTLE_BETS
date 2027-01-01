@@ -26241,7 +26241,7 @@ def _third_person_view(x, z, rot, y, dt):
     return x + way_x * back, full + up, z + way_z * back, pitch
 
 
-_fixed_fit = (None, 0.0)
+_fixed_fit = (None, 0.0, None)       # (settings, how far back, the board it was worked out for)
 
 
 def _fixed_view(zoom):
@@ -26250,15 +26250,15 @@ def _fixed_view(zoom):
     global _fixed_fit
     high, back, pitch = physics_params["CAMERA_BASE_HEIGHT"], physics_params["CAMERA_DISTANCE"], physics_params["CAMERA_PITCH"]
     wide = window.get_window_shape()
-    key = (id(floor_height_np), high, back, pitch, *wide)
-    if _fixed_fit[0] != key:
+    key = (high, back, pitch, *wide)
+    if _fixed_fit[2] is not floor_height_np or _fixed_fit[0] != key:
         i, k = np.nonzero(floor_height_np > -500.0)
         more = 0.0
         if len(i) and -89.0 < pitch < 0.0:
             p = np.column_stack((i - 63.5, floor_height_np[i, k], k - 63.5))
             p = np.vstack((p, p + (0.0, camera_rules.HEADROOM, 0.0)))
             more = camera_rules.back_to_fit(p, high * 1.2 ** 0.4 - RENDER_Y_OFFSET, back * 1.2, math.radians(-pitch), wide[0] / max(1, wide[1]))
-        _fixed_fit = (key, more / 1.2)                           # (1.2 = the zoom of the normal distance, 5)
+        _fixed_fit = (key, more / 1.2, floor_height_np)          # (1.2 = the zoom of the normal distance, 5)
     more = _fixed_fit[1] * zoom
     return high * zoom ** 0.4 - more * math.sin(math.radians(pitch)), back * zoom + more * math.cos(math.radians(pitch)), pitch
 
