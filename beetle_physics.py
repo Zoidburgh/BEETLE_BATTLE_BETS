@@ -8042,6 +8042,9 @@ EDGE_NEAR_WINDOW = 15          # this many cells from any void: look what rests 
 cog_floor_y = [None] * 4       # per slot: the floor that holds it (-1000 = none); None = not near an edge
 
 
+_void_near = [None, {}]        # (the board it is for, cell: is there any void near it)
+
+
 def _edge_near(x, z):
     """Any void (arena rim, pit, shrink ring) within EDGE_NEAR_WINDOW of the pivot."""
     if _on_ball_bowl():                    # (the goal holes; nobody falls over its rim)
@@ -8053,7 +8056,12 @@ def _edge_near(x, z):
     k0, k1 = max(0, cz - EDGE_NEAR_WINDOW), min(128, cz + EDGE_NEAR_WINDOW + 1)
     if i1 - i0 < 2 * EDGE_NEAR_WINDOW + 1 or k1 - k0 < 2 * EDGE_NEAR_WINDOW + 1:
         return True  # window clipped by the grid border
-    if (floor_height_np[i0:i1, k0:k1] <= -100.0).any():
+    if _void_near[0] is not floor_height_np:
+        _void_near[0], _void_near[1] = floor_height_np, {}
+    near = _void_near[1].get((cx, cz))       # (the board itself only changes with the arena: looked at once per cell)
+    if near is None:
+        near = _void_near[1][(cx, cz)] = bool((floor_height_np[i0:i1, k0:k1] <= -100.0).any())
+    if near:
         return True
     if hole_mode and not beetle_ball.active and \
             (x - hole_x) ** 2 + (z - hole_z) ** 2 < (HOLE_RADIUS + EDGE_NEAR_WINDOW) ** 2:
@@ -22226,17 +22234,27 @@ def _surface_speed(b, x, y, z, calm=False):
     name, best, pu, pv, pw = 'body', 1e9, 0.0, 0.0, 0.0
     parts = _drawn_parts(b)
     if len(parts) > 1:
+        pose, at = _posed_voxels(b), (x, y, z, b.x, b.y, b.z)
+        near = getattr(b, '_nearest', None)  # (only the speeds change while a hit is worked out: looked for once)
+        known = near is not None and near[0] is pose and near[1] == at
         for nm, vox in parts:                # the part with a drawn voxel nearest to the point, each part put back to rest
+            if known and nm != near[2]:
+                continue
             px, py, joints, dip = _part_joints(b, nm)
             drop = dip * joints[0][1] if dip else 0.0
             ju, jv, jw, rx, ry, rz = _joint_speed(joints, lx - px, ly - py - drop, lz)
-            d = float((((vox - (rx + px, ry + py, rz)) ** 2).sum(1)).min())
+            if known:
+                d = 0.0
+            else:
+                v0, v1, v2 = vox[:, 0] - (rx + px), vox[:, 1] - (ry + py), vox[:, 2] - rz
+                d = float((v0 * v0 + v1 * v1 + v2 * v2).min())
             if d < best:
                 best, name, pu, pv, pw = d, nm, ju, jv + (dip * joints[0][2] if dip else 0.0), jw
                 shoved = getattr(b, 'neck_rate', (0.0, 0.0)) if nm in NECK_PARTS else (0.0, 0.0)
                 nu = nv = nw = 0.0
                 if shoved[0] or shoved[1]:   # (what a hit gave the neck is no swing of its own: Lift Tip would multiply it)
                     nu, nv, nw = _joint_speed(tuple((axis, a, r) for (axis, a, _r), r in zip(joints, shoved)), lx - px, ly - py, lz)[:3]
+        b._nearest = (pose, at, name)
         for axis, angle, _r in body:
             pu, pv, pw = _turn_about(axis, angle, pu, pv, pw)
             nu, nv, nw = _turn_about(axis, angle, nu, nv, nw)
@@ -22333,10 +22351,11 @@ def _feet(b):
 def _floor_there(x, z, immune=False):
     """Is there board under each of these spots (arrays, world)? The same edges as _cog_floor_height: rim, pits, shrink
     ring, moving hole, board break. No weight allowance: this is about one foot."""
-    i, k = np.floor(x + 64.0).astype(int), np.floor(z + 64.0).astype(int)
-    ok = (i >= 0) & (i < 128) & (k >= 0) & (k < 128)
-    i, k = np.clip(i, 0, 127), np.clip(k, 0, 127)
-    ok &= floor_height_np[i, k] > -100.0
+    i, k = np.floor(x + 64.0).astype(np.int64), np.floor(z + 64.0).astype(np.int64)
+    ok = (i | k).view(np.uint64) < 128                               # (both from 0 to 127)
+    ok &= floor_height_np.ravel().take(i * 128 + k, mode='clip') > -100.0
+    if shrink_radius is not None or board_break_active:
+        i, k = np.clip(i, 0, 127), np.clip(k, 0, 127)
     if _on_ball_bowl():                                              # (its rim holds everybody, the ground goes on there: only the goal holes are edges)
         ok |= np.hypot(x, z) > _bowl_top()
     if shrink_radius is not None:
@@ -22563,6 +22582,7 @@ def _edge_fall(b, dt):
 
 
 _FOOT_CELLS = np.array([0.5, 1.5, 2.5])
+_FOOT_STEPS = np.array([0, 1, 2, 128, 129, 130, 256, 257, 258])      # (the same 3 x 3 cells, counted through the whole board)
 
 
 def _turn_about_weight(b, o, dt):
@@ -22601,13 +22621,25 @@ def _board_share(x, z, immune=False):
     """How much of a foot (2 x 2 voxels) at each of these spots has board under it, 0 to 1. Yes or no made a beetle walking along
     a round rim shake: its edge is a staircase of voxels."""
     i, k = np.floor(x - 1.0), np.floor(z - 1.0)
+    if not (shrink_radius is not None or hole_mode or board_break_active or _on_ball_bowl()):      # (only the board itself: a quick look)
+        c, e = (i + 64.0).astype(np.int64), (k + 64.0).astype(np.int64)
+        if ((c | e | (c + 2) | (e + 2)).view(np.uint64) < 128).all():
+            on = floor_height_np.ravel().take(np.add.outer(_FOOT_STEPS, c * 128 + e)) > -100.0
+            if on.all():
+                return np.ones(len(x))
+            return _share_of(on.reshape(3, 3, -1), x - 1.0 - i, z - 1.0 - k)
     f, g = x - 1.0 - i, z - 1.0 - k
     # (the 3 x 3 cells it covers, all asked at once)
     on = _floor_there((i + _FOOT_CELLS[:, None, None]).repeat(3, axis=1).ravel(), (k + _FOOT_CELLS[None, :, None]).repeat(3, axis=0).ravel(),
                       immune).reshape(3, 3, -1)
     if on.all():
         return np.ones(len(x))
-    one = np.ones(len(x))
+    return _share_of(on, f, g)
+
+
+def _share_of(on, f, g):
+    """Of the 3 x 3 cells under each foot these have board (on), it covers them from (f, g) on: its share on the board."""
+    one = np.ones(len(f))
     out = 0.25 * (np.stack((1.0 - f, one, f))[:, None] * np.stack((1.0 - g, one, g))[None] * on).sum(axis=(0, 1))
     return np.where(out > 0.999, 1.0, np.where(out < 0.001, 0.0, out))
 
@@ -22952,17 +22984,26 @@ def _hit_answer(q, dx, dy, dz, spin, tip, others=()):
     up = dy / m
     if feet:                             # a foot that would be pressed into the floor: the floor pushes back there, so a
         push = [0.0] * len(feet)         # beetle lifted at one end swings up around its feet at the other end
+        rows = [(i, ff, fk, ff - fwd, 1.0 / m + tip * ff * (ff - fwd) / nose + tip * fk * fk / side) for i, (ff, fk) in enumerate(feet)]
+        small = 1e-9 * (abs(dx) + abs(dy) + abs(dz))
         for _ in range(200):             # until it settles (stopping early leaves a false sideways lean)
             most = 0.0
-            for i, (ff, fk) in enumerate(feet):
-                down = up + ff * n - fk * r
-                more = max(-push[i], -down / (1.0 / m + tip * ff * (ff - fwd) / nose + tip * fk * fk / side))
-                push[i] += more
-                most = max(most, abs(more))
+            for i, ff, fk, arm, give in rows:
+                more, had = -(up + ff * n - fk * r) / give, push[i]
+                if more <= -had:
+                    if had == 0.0:       # (in the air and stays there)
+                        continue
+                    more = -had
+                push[i] = had + more
+                if more > most:
+                    most = more
+                elif -more > most:
+                    most = -more
                 up += more / m
-                n += tip * more * (ff - fwd) / nose
-                r -= tip * more * fk / side
-            if most <= 1e-9 * (abs(dx) + abs(dy) + abs(dz)):
+                more *= tip
+                n += more * arm / nose
+                r -= more * fk / side
+            if most <= small:
                 break
     pf, pk = jf / m - k * w - h * n, jk / m + f * w + h * r
     return (k_ * dx / m, k_ * up, k_ * dz / m, k_ * w, k_ * n, k_ * r,
@@ -23657,44 +23698,63 @@ def _shell_parts(b):
 
 def _placed_voxels(b, exact=False):
     """The drawn outer voxels of beetle b where they are now (world): turned, put on whole voxels like the drawing does,
-    then moved to the beetle's exact place. Same joints as _surface_speed. exact: not put on whole voxels."""
-    return _posed_voxels(b)[0 if exact else 1] + (b.x, b.y, b.z)   # (exact height too: that is where it is drawn)
+    then moved to the beetle's exact place. Same joints as _surface_speed. exact: not put on whole voxels. Read only."""
+    q, at = _posed_voxels(b), (b.x, b.y, b.z)        # (exact height too: that is where it is drawn)
+    have = getattr(b, '_placed', None)
+    if have is None or have[0] is not q or have[1] != at:
+        have = b._placed = (q, at, [None, None])
+    v = have[2][exact]
+    if v is None:
+        v = have[2][exact] = q[0 if exact else 1] + at
+        v.flags.writeable = False
+    return v
 
 
 def _posed_voxels(b):
-    """(exact, on whole voxels, lowest corner, highest corner of those) around the beetle's center. Asked for several times
-    per step in the same pose: worked out once, until a turn or a joint changes."""
-    shell = _shell_parts(b)
-    parts = [(vox, _part_joints(b, name)) for name, vox in shell]
-    drops = _leg_table(b)
-    key = (_drawn_shape_key(b), b.rotation, b.pitch, b.roll, None if drops is None else drops.tobytes(),
-           tuple((px, py, dip, tuple((axis, angle) for axis, angle, _r in joints)) for _v, (px, py, joints, dip) in parts))
+    """(exact, on whole voxels, lowest corner, highest corner of those, the whole ones in three rows x, y, z) around the beetle's center. Asked for
+    several times per step in the same pose: worked out once, until a turn or a joint changes."""
+    k, slot, drops = _drawn_shape_key(b), _slot_of(b), _leg_table(b)
+    key = (k, b.rotation, b.pitch, b.roll, b.horn_pitch, b.horn_yaw, b.tail_rotation_angle, spray_aim[slot], spider_aim[slot],
+           None if drops is None else drops.tobytes(), _giraffe_pivot_local(b) if b.horn_type == "giraffe" else None)
     have = getattr(b, '_posed', None)
     if have is not None and have[0] == key:
         return have[1]
     m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
     out = []
-    for (name, _v), (vox, (px, py, joints, dip)) in zip(shell, parts):
-        if drops is not None and name == 'body':
-            vox = _bent(b, vox, _leg_of(b, vox))
+    for name, vox in _shell_parts(b):
+        if name == 'body':                   # (moves with the body only)
+            out.append((vox if drops is None else _bent(b, vox, _leg_of(b, vox))) @ m.T)
+            continue
+        px, py, joints, dip = _part_joints(b, name)
         rest = (px, py, 0.0)
-        lift = (0.0, dip * joints[0][1], 0.0) if dip else (0.0, 0.0, 0.0)
         g = m @ _turns(*((axis, angle) for axis, angle, _r in joints))
-        out.append((vox - rest) @ g.T + m @ np.add(rest, lift))
-    v = np.vstack(out)
-    whole = np.rint(v)
-    b._posed = (key, (v, whole, whole.min(0), whole.max(0)))
+        out.append((vox - rest) @ g.T + m @ ((px, py + dip * joints[0][1], 0.0) if dip else rest))
+    v = np.concatenate(out)
+    rows = np.rint(v.T)
+    whole = rows.T.copy()
+    b._posed = (key, (v, whole, rows.min(1), rows.max(1), rows))
     return b._posed[1]
 
 
+_turns_cache = {}
+
+
 def _turns(*joints):
-    """One matrix for a chain of turns given inside out (same turns as _turn_about)."""
-    g = np.eye(3)
-    for axis, angle in joints:
-        c, s = math.cos(angle), math.sin(angle)
-        g = np.array(((c, 0, -s), (0, 1, 0), (s, 0, c)) if axis == 'y' else
-                     ((c, -s, 0), (s, c, 0), (0, 0, 1)) if axis == 'z' else
-                     ((1, 0, 0), (0, c, -s), (0, s, c)), dtype=float) @ g
+    """One matrix for a chain of turns given inside out (same turns as _turn_about). Read only: the same turns are asked for many times a step."""
+    g = _turns_cache.get(joints)
+    if g is None:
+        for axis, angle in joints:
+            c, s = math.cos(angle), math.sin(angle)
+            one = np.array(((c, 0.0, -s), (0.0, 1.0, 0.0), (s, 0.0, c)) if axis == 'y' else
+                           ((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0)) if axis == 'z' else
+                           ((1.0, 0.0, 0.0), (0.0, c, -s), (0.0, s, c)))
+            g = one if g is None else one @ g
+        if g is None:
+            g = np.eye(3)
+        g.flags.writeable = False
+        if len(_turns_cache) > 500:
+            _turns_cache.clear()
+        _turns_cache[joints] = g
     return g
 
 
@@ -23722,7 +23782,20 @@ def _is_leg(b, v):
     if len(legs) == 0:
         return np.zeros(len(v), dtype=bool)
     own = (v - (b.x, b.y, b.z)) @ _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
-    return (((own[:, None, :] - legs[None, :, :]) ** 2).sum(2)).min(1) < 0.8
+    x, y, z = _pair_gaps(own, legs)
+    return (x * x + y * y + z * z).min(1) < 0.8
+
+
+def _in_box(rows, lo, hi):
+    """The numbers of those voxels (three rows x, y, z) that are in this box."""
+    q = rows >= lo[:, None]
+    q &= rows <= hi[:, None]
+    return (q[0] & q[1] & q[2]).nonzero()[0]
+
+
+def _pair_gaps(a, b):
+    """How far apart each voxel of a and each of b are along x, y and z: three tables."""
+    return [np.subtract.outer(a[:, q], b[:, q]) for q in (0, 1, 2)]
 
 
 def _drawn_touch(b1, b2):
@@ -23730,52 +23803,56 @@ def _drawn_touch(b1, b2):
     apart by)? (surface row as from _contact_surface, legs only) or None.
     The grid asks for voxel MIDDLES within 0.9, but the push-apart keeps the cubes a full 1.0 apart, so someone walking square
     into a butt or side was slid along by position with no hit at all: no push, no lift."""
-    (_e, a, lo1, hi1), (_e, b, lo2, hi2) = _posed_voxels(b1), _posed_voxels(b2)
+    (_e, a, lo1, hi1, r1), (_e, b, lo2, hi2, r2) = _posed_voxels(b1), _posed_voxels(b2)
     p1, p2 = np.array((b1.x, b1.y, b1.z)), np.array((b2.x, b2.y, b2.z))
     lo, hi = np.maximum(lo1 + p1, lo2 + p2) - 1.2, np.minimum(hi1 + p1, hi2 + p2) + 1.2
     if (hi - lo <= 1.4).any():               # (their boxes do not even share space)
         return None
-    a, b = a[((a >= lo - p1) & (a <= hi - p1)).all(1)], b[((b >= lo - p2) & (b <= hi - p2)).all(1)]
-    if len(a) == 0 or len(b) == 0:
+    lo2 = lo - p2
+    ia, ib = _in_box(r1, lo - p1, hi - p1), _in_box(r2, lo2, hi - p2)
+    if len(ia) == 0 or len(ib) == 0:
         return None
     # Voxels sit on whole places around their beetle: one of b1 shares space only with the (up to 8) cells of b2 around it,
     # so look those up. Comparing all pairs is only for a real touch
-    ka, kb = np.rint(a).astype(np.int64), np.rint(b).astype(np.int64)
     off = p1 - p2
     low = np.floor(off + 1e-6)
-    ka += low.astype(np.int64)
-    base = np.minimum(ka.min(0), kb.min(0))
-    size = np.maximum(ka.max(0), kb.max(0)) - base + 2
-    step = np.array((size[1] * size[2], size[2], 1))
-    there = np.zeros(int(size[0] * size[1] * size[2]), dtype=bool)
-    there[(kb - base) @ step] = True
-    at = (ka - base) @ step
-    two = off - low > 1e-6                   # (exactly on a whole place along an axis: only that one cell)
-    if not any(there[at + i * step[0] + j * step[1] + k].any()
-               for i in range(1 + int(two[0])) for j in range(1 + int(two[1])) for k in range(1 + int(two[2]))):
+    base = np.floor(lo2) - 3.0               # (room for 2 cells around all of them)
+    nx, ny, nz = (np.ceil(hi - p2) - base + 5.0).astype(np.int64).tolist()
+    sx, sy = ny * nz, nz
+    ka, kb = r1.take(ia, 1), r2.take(ib, 1)
+    bx, by, bz = base.tolist()
+    lx, ly, lz = (low - base).tolist()
+    at_a = ((ka[0] + lx) * sx + (ka[1] + ly) * sy + (ka[2] + lz)).astype(np.int64)
+    at_b = ((kb[0] - bx) * sx + (kb[1] - by) * sy + (kb[2] - bz)).astype(np.int64)
+    there = np.zeros(nx * sx, dtype=bool)
+    there[at_b] = True
+    two = (off - low > 1e-6).tolist()        # (exactly on a whole place along an axis: only that one cell)
+    if not any(there.take(at_a + (i * sx + j * sy + k)).any()
+               for i in range(1 + two[0]) for j in range(1 + two[1]) for k in range(1 + two[2])):
         return None
-    a, b = a + p1, b + p2
-    ca, cb = np.rint(a).astype(np.int64), np.rint(b).astype(np.int64)
-    base = np.minimum(ca.min(0), cb.min(0)) - 2
-    size = tuple(np.maximum(ca.max(0), cb.max(0)) - base + 3)
+    a, b = a.take(ia, 0) + p1, b.take(ib, 0) + p2
     keep = []
-    for own, other in ((ca, cb), (cb, ca)):  # only bits with the other one within 2 cells: the pairs below reach 1.2
-        full = np.zeros(size, dtype=bool)
-        full[tuple((other - base).T)] = True
-        for ax in range(3):
-            f = np.moveaxis(full, ax, 0)
-            g = f.copy()
-            for s in (1, 2):
-                f[s:] |= g[:-s]
-                f[:-s] |= g[s:]
-        keep.append(full[tuple((own - base).T)])
-    all_a, all_b, a, b = a, b, a[keep[0]], b[keep[1]]
-    d = a[:, None, :] - b[None, :, :]
-    far = abs(d).max(2)
+    for own, other in ((at_a, at_b), (at_b, at_a)):      # only bits with the other one within 2 cells: the pairs below reach 1.2
+        full = np.zeros(nx * sx, dtype=bool)
+        full[other] = True
+        for step in (1, sy, sx):
+            g = full.copy()
+            for n in ((-2, -1, 1) if own is at_a else (-1, 1, 2)):       # (b1's cells were counted from the lower corner)
+                if n > 0:
+                    full[n * step:] |= g[:-n * step]
+                else:
+                    full[:n * step] |= g[-n * step:]
+        keep.append(full.take(own).nonzero()[0])
+    all_a, all_b, a, b = a, b, a.take(keep[0], 0), b.take(keep[1], 0)
+    dx, dy, dz = _pair_gaps(a, b)
+    i, k = np.nonzero((abs(dx) <= 1.2) & (abs(dy) <= 1.2) & (abs(dz) <= 1.2))
+    dx, dy, dz = dx[i, k], dy[i, k], dz[i, k]
+    far = np.maximum(np.maximum(abs(dx), abs(dy)), abs(dz))
     shared = far < 1.0 - 1e-6
     if not shared.any():
         return None
-    i, k = np.nonzero(shared | ((d * d).sum(2) <= 1.44))      # (touching pairs: the same ones the grid averages)
+    some = (shared | (dx * dx + dy * dy + dz * dz <= 1.44)).nonzero()[0]      # (touching pairs: the same ones the grid averages)
+    i, k = i[some], k[some]
     c = 0.5 * (a[i] + b[k]).mean(0)
     n = [v[((v - c) ** 2).sum(1) < CONTACT_SURFACE_RADIUS ** 2] for v in (all_a, all_b)]
     n = n[0].mean(0) - n[1].mean(0) if len(n[0]) and len(n[1]) else np.zeros(3)
@@ -23790,23 +23867,32 @@ def _touch_direction(b1, b2):
     and so did the push. Middle of b1's shell around the touch minus middle of b2's: steady even when they are a bit
     inside each other. The nearer the more it counts, fading out smoothly so no voxel pops in or out."""
     a, b = _placed_voxels(b1, True), _placed_voxels(b2, True)
-    lo, hi = np.maximum(a.min(0), b.min(0)) - 5.0, np.minimum(a.max(0), b.max(0)) + 5.0
-    a, b = a[((a >= lo) & (a <= hi)).all(1)], b[((b >= lo) & (b <= hi)).all(1)]
+    ra, rb = a.T.copy(), b.T.copy()
+    lo, hi = np.maximum(ra.min(1), rb.min(1)) - 5.0, np.minimum(ra.max(1), rb.max(1)) + 5.0
+    a, b = a.take(_in_box(ra, lo, hi), 0), b.take(_in_box(rb, lo, hi), 0)
     if len(a) == 0 or len(b) == 0:
         return None
     near = []
-    ca, cb = ((v - lo) // 3.0 for v in (a, b))    # only bits with the other one within a block of 3: lying on it is a big area
-    n = ((hi - lo) // 3.0).astype(int) + 3
+    ca, cb = (np.floor((v - lo) / 3.0).astype(np.int64) + 1 for v in (a, b))    # only bits with the other one within a block of 3: lying on it is a big area
+    n = [int(q) + 3 for q in (hi - lo) // 3.0]
+    step = np.array((n[1] * n[2], n[2], 1))
+    ca, cb = ca @ step, cb @ step
     for v, own, other in ((a, ca, cb), (b, cb, ca)):
-        full = np.zeros(n, dtype=bool)
-        full[tuple(other.astype(int).T + 1)] = True
-        for ax in range(3):
-            f = np.moveaxis(full, ax, 0)
-            f[1:-1] |= f[:-2].copy() | f[2:].copy()
-        near.append(v[full[tuple(own.astype(int).T + 1)]])
+        flat = np.zeros(n[0] * n[1] * n[2], dtype=bool)
+        flat[other] = True
+        f = flat.reshape(n)
+        f[1:-1] |= f[:-2] | f[2:]
+        f[:, 1:-1] |= f[:, :-2] | f[:, 2:]
+        f[:, :, 1:-1] |= f[:, :, :-2] | f[:, :, 2:]
+        near.append(v.take(flat.take(own).nonzero()[0], 0))
     na, nb = near
-    q = (na * na).sum(1)[:, None] + (nb * nb).sum(1)[None, :] - 2.0 * (na @ nb.T)
-    w = np.maximum(0.0, 9.0 - q) ** 3
+    q = na @ nb.T
+    q *= 2.0
+    np.subtract(np.add.outer((na * na).sum(1), (nb * nb).sum(1)), q, out=q)
+    np.subtract(9.0, q, out=q)
+    w, some = np.zeros(q.size), (q.ravel() > 0.0).nonzero()[0]
+    w[some] = q.ravel().take(some) ** 3      # (most pairs are too far apart to count)
+    w = w.reshape(q.shape)
     total = float(w.sum())
     if not total > 0.0:
         return None
@@ -23855,59 +23941,80 @@ def _on_a_back(b):
     return physics_frame - getattr(b, 'on_back_frame', -100000) <= 6
 
 
+_offsets_cache = {}
+
+
+def _offsets_near(far, level):
+    """The offsets _way_out looks at, up to far voxels away. level: near the flat ways and near straight up / down only."""
+    k = _offsets_cache.get((far, level))
+    if k is None:
+        n = np.arange(-far, far + 1)
+        k = np.stack([q.ravel() for q in np.meshgrid(n, (-1, 0, 1) if level else n, n)], 1)
+        if level:
+            k = np.concatenate((k, np.array([(x, y, z) for x in (-1, 0, 1) for z in (-1, 0, 1) for y in n if abs(y) > 1])))
+        _offsets_cache[(far, level)] = k
+    return k
+
+
 def _way_out(b1, b2, ang, on=0, m=None):
     """The shortest way to move two beetles apart until no drawn voxels share space: (direction for b1, distance) or
     None. m = ground frame: 'flat' is along the slope there. Voxels are full cubes: 1 apart along some axis. (All beetles are drawn into one grid. With round ones, 0.9 apart, two
     voxels often fell into the same cell and one beetle wiped bits off the other.) ang = where to start looking (flat angle of the touched surface). Flat ways, and up / down at double cost: a
     horn really under or on top of them must not be shoved out through the whole beetle. One that lies ON the other goes
     up first: legs sit in the bumps of a shell, and sideways out of a bump is back to where it came from."""
-    pa, pb = _placed_voxels(b1), _placed_voxels(b2)
-    lo, hi = np.maximum(pa.min(0), pb.min(0)), np.minimum(pa.max(0), pb.max(0))
+    (_e, _w, lo1, hi1, r1), (_e, _w, lo2, hi2, r2) = _posed_voxels(b1), _posed_voxels(b2)
+    p1, p2 = np.array((b1.x, b1.y, b1.z)), np.array((b2.x, b2.y, b2.z))
+    lo, hi = np.maximum(lo1 + p1, lo2 + p2), np.minimum(hi1 + p1, hi2 + p2)
     if (lo > hi + 1.0).any():
         return None
     t16 = ang + np.arange(16) * (math.pi / 8.0)
-    ways = np.vstack((np.stack((np.cos(t16), np.zeros(16), np.sin(t16)), 1), ((0.0, 1.0, 0.0), (0.0, -1.0, 0.0))))
+    ways = np.zeros((18, 3))
+    ways[:16, 0], ways[:16, 2], ways[16, 1], ways[17, 1] = np.cos(t16), np.sin(t16), 1.0, -1.0
     if m is not None:
         ways = ways @ np.array(m[:3])
+    along = ways.T[:, None, :]
+    level = abs(along) < 1e-9
     # Drawn voxels sit on whole places, so all that counts is WHICH offsets between a voxel of b1 and one of b2 exist: look
     # those up. (Going through all voxel pairs took 20 - 30 ms when they were deep in each other: the frame drops)
     off = np.array((b1.x - b2.x, b1.y - b2.y, b1.z - b2.z))
-    ka = np.rint(pa - (b1.x, b1.y, b1.z)).astype(np.int64)
-    kb = np.rint(pb - (b2.x, b2.y, b2.z)).astype(np.int64)
-    low = ka.min(0) - 10
-    size = ka.max(0) + 11 - low
-    there = np.zeros(int(size[0] * size[1] * size[2]), dtype=bool)
-    step = np.array((size[1] * size[2], size[2], 1))
-    there[(ka - low) @ step] = True
+    low = lo1.astype(np.int64) - 10
+    size = hi1.astype(np.int64) + 11 - low
+    sx, sy, sz = size.tolist()
+    step = np.array((sy * sz, sz, 1))
+    there = np.zeros(sx * sy * sz, dtype=bool)
+    there[((r1[0] - low[0]) * (sy * sz) + (r1[1] - low[1]) * sz + (r1[2] - low[2])).astype(np.int64)] = True
     c = np.rint(-off).astype(np.int64)       # about this offset puts them on the same spot
-    kb += c - low
-    kb_in = ((kb >= 9) & (kb < size - 9)).all(1)   # (the edge of the table is empty: 10 wide, looked up at most 8 away)
+    kb = r2 + (c - low)[:, None]
+    pb = r2 + p2[:, None]
+    some = _in_box(kb, np.full(3, 9.0), size - 10.0)   # (the edge of the table is empty: 10 wide, looked up at most 8 away)
+    kb = kb.take(some, 1)
+    pb, kb = pb.take(some, 1), (kb[0] * (sy * sz) + kb[1] * sz + kb[2]).astype(np.int64)
     for reach in (1.0, 2.0, 7.0):            # a way this long is only blocked by voxels this near: most are short, look further only then
-        b = kb[kb_in & ((pb >= lo - reach - 1.0) & (pb <= hi + reach + 1.0)).all(1)]
+        b = kb[_in_box(pb, lo - reach - 1.0, hi + reach + 1.0)]
         far = int(reach + 1.9)
-        n = np.arange(-far, far + 1)
+        k = _offsets_near(far, m is None)
         if m is None:
-            kx, ky, kz = (q.ravel() for q in np.meshgrid(n, (-1, 0, 1), n))
-            k = np.concatenate((np.stack((kx, ky, kz), 1),                          # flat ways: voxels at about the same height
-                                np.array([(x, y, z) for x in (-1, 0, 1) for z in (-1, 0, 1) for y in n if abs(y) > 1])))
             d = k + (c + off)
-            near = (abs(d) < (reach + 1.0, 1.0, reach + 1.0)).all(1) | (abs(d) < (1.0, reach + 1.0, 1.0)).all(1)
+            x, y, z = abs(d.T)
+            near = ((x < reach + 1.0) & (y < 1.0) & (z < reach + 1.0)) | ((x < 1.0) & (y < reach + 1.0) & (z < 1.0))
         else:                                # the same on a slope: offsets near its plane, or near the way straight off it
-            k = np.stack([q.ravel() for q in np.meshgrid(n, n, n)], 1)
             d = k + (c + off)
             up = d @ np.array(m[1])
             near = (abs(d) < reach + 1.0).all(1) & ((abs(up) < sum(abs(q) for q in m[1])) | ((d * d).sum(1) - up * up < 3.0))
         k, d = k[near], d[near]
-        d = d[there[(b @ step)[:, None] + (k @ step)[None, :]].any(0)]
+        d = d[there.take(np.add.outer(k @ step, b)).any(1)]
         if not (abs(d) < 1.0 - 1e-6).all(1).any():
             return None
         # each offset blocks a stretch of a way: where it is less than 1 along all three axes at once
+        d = d.T[:, :, None]                  # (x, y, z; offset; way)
         with np.errstate(divide='ignore', invalid='ignore'):
-            e1, e2 = (-1.0 - d[:, None, :]) / ways[None], (1.0 - d[:, None, :]) / ways[None]
-        flat = abs(ways)[None] < 1e-9
-        free = abs(d)[:, None, :] < 1.0 - 1e-6
-        start = np.where(flat, np.where(free, -1e9, 1e9), np.minimum(e1, e2)).max(2)
-        end = np.where(flat, np.where(free, 1e9, -1e9), np.maximum(e1, e2)).min(2)
+            e1, e2 = (-1.0 - d) / along, (1.0 - d) / along
+        first, last = np.minimum(e1, e2), np.maximum(e1, e2)
+        for q in range(3):
+            if level[q].any():               # (a way that does not go along this axis at all)
+                free = abs(d[q]) < 1.0 - 1e-6
+                first[q], last[q] = np.where(level[q], np.where(free, -1e9, 1e9), first[q]), np.where(level[q], np.where(free, 1e9, -1e9), last[q])
+        start, end = np.maximum(np.maximum(first[0], first[1]), first[2]), np.minimum(np.minimum(last[0], last[1]), last[2])
         start = np.where(end > start, start, 1e9)
         t = np.zeros(18)
         for _ in range(24):                  # jump from end to end, all ways at once
@@ -23984,15 +24091,20 @@ LEG_EASE = 0.25           # share of that it straightens again per step
 
 def _only_legs_touch(b1, b2):
     """Is a leg part of every spot where drawn voxels of these two share space?"""
-    (_e, a, lo1, hi1), (_e, b, lo2, hi2) = _posed_voxels(b1), _posed_voxels(b2)
+    (_e, a, lo1, hi1, r1), (_e, b, lo2, hi2, r2) = _posed_voxels(b1), _posed_voxels(b2)
     p1, p2 = np.array((b1.x, b1.y, b1.z)), np.array((b2.x, b2.y, b2.z))
     lo, hi = np.maximum(lo1 + p1, lo2 + p2) - 1.0, np.minimum(hi1 + p1, hi2 + p2) + 1.0
-    a, b = a + p1, b + p2
-    a, b = a[((a >= lo) & (a <= hi)).all(1)], b[((b >= lo) & (b <= hi)).all(1)]
+    a, b = _placed_voxels(b1), _placed_voxels(b2)
+    a, b = a.take(_in_box(a.T, lo, hi), 0), b.take(_in_box(b.T, lo, hi), 0)
     if len(a) == 0 or len(b) == 0:
         return False
-    i, k = np.nonzero((abs(a[:, None, :] - b[None, :, :]) < 1.0 - 1e-6).all(2))
-    return len(i) > 0 and bool((_is_leg(b1, a[i]) | _is_leg(b2, b[k])).all())
+    dx, dy, dz = _pair_gaps(a, b)
+    near = (abs(dx) < 1.0 - 1e-6) & (abs(dy) < 1.0 - 1e-6) & (abs(dz) < 1.0 - 1e-6)
+    rows, cols = near.any(1), near.any(0)
+    if not rows.any():
+        return False
+    # (a pair without any leg in it = a bit of b1 that is none, touching a bit of b2 that is none)
+    return not near[rows][np.ix_(~_is_leg(b1, a[rows]), cols)][:, ~_is_leg(b2, b[cols])].any()
 
 
 def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0, m=None, moved=None):
