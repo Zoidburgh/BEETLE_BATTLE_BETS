@@ -5,6 +5,7 @@ functions and numbers are read out of the file instead. Only what the graphics c
 World(root) = root holds beetle_physics.py, simulation.py, beetle_tuning.json (the repo or a frozen copy)."""
 import ast, collections, copy, json, math, os, random, struct, sys, time
 import numpy as np
+from grid import *
 
 DT = 1.0 / 60.0
 SAFE = {'float', 'int', 'max', 'min', 'dict', 'set', 'list', 'range', 'deque', 'frozenset', 'abs', 'tuple', 'sorted', 'len', 'round', 'sum', 'bool', 'zip', 'enumerate'}
@@ -43,7 +44,7 @@ class World:
         self.skipped = []
         for n in tree.body:
             ok = (isinstance(n, ast.FunctionDef) and not n.decorator_list) or (isinstance(n, ast.ClassDef) and n.name == 'Beetle') \
-                or (isinstance(n, ast.Assign) and _safe(n))
+                or (isinstance(n, ast.Assign) and _safe(n)) or (isinstance(n, ast.ImportFrom) and n.module == 'grid')
             if ok:
                 try:
                     exec(compile(ast.Module([n], []), path, 'exec'), g)
@@ -58,9 +59,9 @@ class World:
                  balls=[], bomb_ball=type('B', (), {'active': False})(), _beetle_bounds_cache=None, sync_shot_holes=lambda: None,
                  beetle_pairs_touch=lambda n: [0] * 6, lowest_point_batch=self._lowest, lowest_point_kernels=[lambda *a, s=s: self._low(s, *a) for s in range(4)], _gather_cross_voxels=self._near, _pair_window_beetles=lambda *a: (0, 0, 0, 0), BOT_AI_MODE='seek')
         for k in ('floor_height_np', 'floor_height_ext_np'):
-            g[k] = np.zeros((128, 128), np.float32)
+            g[k] = np.zeros((GRID_W, GRID_W), np.float32)
         for k in ('shrink_mask_np', 'bb_mask_np'):
-            g[k] = np.zeros((128, 128), np.uint8)
+            g[k] = np.zeros((GRID_W, GRID_W), np.uint8)
         g['_physics_timing'] = collections.defaultdict(float)
         _v, px, py = g['generate_giraffe_weevil_neck'](12, 5)      # (the joint of its neck, from the shape itself: a made-up one bent it in the wrong place)
         g.setdefault('beetle_geo', [dict(giraffe_pivot_x={None: float(px)}, giraffe_pivot_y={None: float(py)})] * 4)
@@ -80,7 +81,7 @@ class World:
     def _simulation(self, root):
         s = dict(math=math, np=np, sys=sys, os=os)
         for n in ast.parse(open(os.path.join(root, 'simulation.py'), encoding='utf-8').read()).body:
-            if (isinstance(n, ast.FunctionDef) and not n.decorator_list) or (isinstance(n, ast.Assign) and _safe(n)):
+            if (isinstance(n, ast.FunctionDef) and not n.decorator_list) or (isinstance(n, ast.Assign) and _safe(n)) or (isinstance(n, ast.ImportFrom) and n.module == 'grid'):
                 try:
                     exec(compile(ast.Module([n], []), 'simulation.py', 'exec'), s)
                 except Exception:
@@ -96,10 +97,10 @@ class World:
         """circle, donut: flat round boards. Others only once their floor is checked against the game."""
         a = self.sim.ARENAS[name]
         assert name in ('circle', 'donut'), name
-        i, k = np.meshgrid(np.arange(128), np.arange(128), indexing='ij')
-        d = np.hypot(i - 64, k - 64)
+        i, k = np.meshgrid(np.arange(GRID_W), np.arange(GRID_W), indexing='ij')
+        d = np.hypot(i - GRID_MID, k - GRID_MID)
         self.g['floor_height_np'] = np.where((d <= a['r']) & (d >= a.get('inner', -1)), 0.0, -1000.0).astype(np.float32)
-        self.g['floor_height_ext_np'] = np.zeros((128, 128), np.float32)
+        self.g['floor_height_ext_np'] = np.zeros((GRID_W, GRID_W), np.float32)
         self.sim.CURRENT_ARENA = name
 
     def _voxels(self, b):

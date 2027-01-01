@@ -53,6 +53,7 @@ def _handle_abort(signum, frame):
 signal.signal(signal.SIGABRT, _handle_abort)
 
 import taichi as ti
+from grid import *
 import subprocess
 import threading
 
@@ -290,8 +291,8 @@ def print_gpu_info():
 threading.Thread(target=print_gpu_info, daemon=True).start()
 
 # 128x128x128 grid - optimal power-of-2 size for beetle battle (GPU cache friendly)
-n_grid = 128
-voxel_type = ti.field(dtype=ti.i32, shape=(n_grid, n_grid, n_grid))
+n_grid = GRID_W
+voxel_type = ti.field(dtype=ti.i32, shape=(n_grid, GRID_H, n_grid))
 
 # Debris particle system (flying particles from destroyed voxels)
 MAX_DEBRIS = 20000  # Pre-allocated pool for performance
@@ -308,7 +309,7 @@ debris_radius = ti.field(dtype=ti.f32, shape=MAX_DEBRIS)  # Per-particle radius 
 debris_glow = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1 = keep full color to death (weapon hit explosions skip the dust grey-fade)
 debris_vortex = ti.field(dtype=ti.i32, shape=MAX_DEBRIS)  # 1 = orbit the tornado axis (centripetal pull, no gravity) instead of ballistic flight
 bomb_pulse = ti.field(dtype=ti.f32, shape=())  # 0-1 red danger pulse on the bomb hazard shell (CPU-driven from fuse fraction)
-chain_mine_mask = ti.field(dtype=ti.i32, shape=(128, 128))  # 1 = a CHAIN mine's edge cells (amber housing)
+chain_mine_mask = ti.field(dtype=ti.i32, shape=(GRID_W, GRID_W))  # 1 = a CHAIN mine's edge cells (amber housing)
 mine_pulse = ti.field(dtype=ti.f32, shape=())  # 0-1 red blink on landmine voxels (shared by all mines, CPU-driven)
 
 # Spray particle system (bombardier beetle acid spray)
@@ -354,7 +355,7 @@ silk_stuck_offset = ti.Vector.field(3, dtype=ti.f32, shape=MAX_SILK)  # small ra
 
 # Silk spatial grid for O(1) neighbor queries (replaces O(n²) anti-stacking check)
 # Arena is 64m diameter, cell_size = 1.0m, grid covers -32 to +32 in x/z
-SILK_GRID_SIZE = 128  # 128x128 cells = the WHOLE voxel grid (was 64 = -32..+32 only:
+SILK_GRID_SIZE = GRID_W  # 128x128 cells = the WHOLE voxel grid (was 64 = -32..+32 only:
                       # arenas now reach ~50, so outer silk piled into the clamped border
                       # cells, they overflowed and anti-stacking stopped working there)
 SILK_CELL_SIZE = 1.0  # 1 meter per cell (2x MIN_FLOOR_SPACING of 0.5m)
@@ -836,12 +837,12 @@ def get_material_weight(voxel_type: ti.i32) -> ti.f32:
 def init_test_building():
     """Create an AWE-INSPIRING GOTHIC CATHEDRAL - Notre-Dame scale magnificence"""
     # Clear everything first
-    for i, j, k in ti.ndrange(n_grid, n_grid, n_grid):
+    for i, j, k in ti.ndrange(n_grid, GRID_H, n_grid):
         voxel_type[i, j, k] = EMPTY
 
     # Cathedral center
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
 
     # === MAIN NAVE (central hall) ===
     nave_length = 50
@@ -1248,13 +1249,13 @@ def _edge_dist(name):
     import numpy as _np
     if name in _EDGE_DIST:
         return _EDGE_DIST[name]
-    g = _np.arange(-64.0, 64.01, 1.0) + 0.3
+    g = _np.arange(GRID_W + 1) - MID + 0.3
     X, Z = _np.meshgrid(g, g, indexing='ij')
     d = _outline_np(name, X, Z)
     # the outline as short pieces: in each one-voxel triangle it crosses, from side to side
     P = _np.stack([X, Z], -1)
     segs = []
-    c = lambda a, i, k: a[i:i + 128, k:k + 128].reshape(-1, *a.shape[2:])
+    c = lambda a, i, k: a[i:i + GRID_W, k:k + GRID_W].reshape(-1, *a.shape[2:])
     for tri in (((0, 0), (1, 0), (1, 1)), ((0, 0), (1, 1), (0, 1))):
         v = [c(d, *t) for t in tri]
         p = [c(P, *t) for t in tri]
@@ -1266,14 +1267,14 @@ def _edge_dist(name):
     segs = _np.concatenate(segs)
     A, D = segs[:, 0], segs[:, 1] - segs[:, 0]
     L = _np.maximum((D * D).sum(1), 1e-12)
-    c1 = _np.arange(128) - 64.0
+    c1 = _np.arange(GRID_W) - MID
     X1, Z1 = _np.meshgrid(c1, c1, indexing='ij')
     rough = _outline_np(name, X1, Z1)
     out = _np.where(rough <= 0.0, 99.0, -99.0)
     near = _np.argwhere(_np.abs(rough) < ARENAS[name]['lip'] + 5.0)
     for i in range(0, len(near), 256):
         n = near[i:i + 256]
-        wx, wz = n[:, :1] - 64.0 - A[:, 0], n[:, 1:] - 64.0 - A[:, 1]
+        wx, wz = n[:, :1] - MID - A[:, 0], n[:, 1:] - MID - A[:, 1]
         t = _np.clip((wx * D[:, 0] + wz * D[:, 1]) / L, 0.0, 1.0)
         out[n[:, 0], n[:, 1]] = _np.sqrt(((wx - t * D[:, 0]) ** 2 + (wz - t * D[:, 1]) ** 2).min(1))
     out = _np.where(rough <= 0.0, out, -_np.abs(out))
@@ -1302,9 +1303,9 @@ def terrain_height_grid(name=None, extended=False):
     # the drawing) place cell i at i - 64; evaluated at the physics center i - 63.5
     # every terrain shape sat half a voxel diagonally off its own outline (funnel:
     # the hole off-center in the cone = its rim swung +-1.6 around the ring)
-    c = _np.arange(128, dtype=_np.float32) - 64.0
+    c = _np.arange(GRID_W, dtype=_np.float32) - MID
     X, Z = _np.meshgrid(c, c, indexing='ij')
-    h = _np.zeros((128, 128), dtype=_np.float32)
+    h = _np.zeros((GRID_W, GRID_W), dtype=_np.float32)
     if a['terrain'] == 'slope_test':
         # (hexagon r 50: flat sides at z = +-43.3; spawns (+-10, 0) in a flat middle)
         # NORTH RAMP (band along x): gentle 0.12 rise, steep 0.35 rise, +6
@@ -1450,7 +1451,7 @@ TERRAIN_FOOT_MASK = {}   # name -> the BUILT floor's footprint (exact match with
 def _apply_terrain_voxels(hgrid: ti.types.ndarray(dtype=ti.i32, ndim=2), dry: ti.i32):
     """Lift/lower each floor column's voxel to its terrain height (top voxel
     only: one floor quad per cell, same count as a flat arena)."""
-    for i, k in ti.ndrange(128, 128):
+    for i, k in ti.ndrange(GRID_W, GRID_W):
         h = hgrid[i, k]
         if dry == 0 and h != 0 and voxel_type[i, 33, k] == CONCRETE:
             voxel_type[i, 33, k] = EMPTY
@@ -1657,9 +1658,9 @@ def _build_circle_arena(arena_radius: ti.i32):
         voxel_type[i, j, k] = EMPTY
 
     # Arena center (updated for 128 grid)
-    center_x = 64
+    center_x = GRID_MID
     center_y = -2  # Lower floor so beetle legs touch properly
-    center_z = 64
+    center_z = GRID_MID
 
     # Arena dimensions: arena_radius from the ARENAS table
     floor_thickness = 2
@@ -1700,8 +1701,8 @@ def _build_donut_arena(arena_radius: ti.i32, inner_radius: ti.i32):
         voxel_type[i, j, k] = EMPTY
 
     # Arena center (updated for 128 grid)
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
 
     floor_y_offset = 33  # Offset to match RENDER_Y_OFFSET in beetle_physics.py
 
@@ -1738,8 +1739,8 @@ def _build_x_stage_arena(arena_radius: ti.i32, arm_half_width: ti.i32):
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
     floor_y_offset = 33
 
     # Build plus-shaped floor
@@ -1782,9 +1783,9 @@ def _build_barbell_arena(center_off: ti.i32, circle_radius: ti.i32, bridge_half_
     # Left circle: center (42, 64), radius 20
     # Right circle: center (86, 64), radius 20
     # Bridge: rectangle connecting them
-    left_center_x = 64 - center_off
-    right_center_x = 64 + center_off
-    center_z = 64
+    left_center_x = GRID_MID - center_off
+    right_center_x = GRID_MID + center_off
+    center_z = GRID_MID
     floor_y_offset = 33
 
     # Loop bounds derived from the shape (+2 margin), clamped to the grid
@@ -1831,8 +1832,8 @@ def _build_figure8_arena(center_off: ti.i32, circle_r: ti.f32, half_width: ti.f3
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
     floor_y_offset = 33
     ca = ti.cos(angle_deg * 3.14159265 / 180.0)
     sa = ti.sin(angle_deg * 3.14159265 / 180.0)
@@ -1881,8 +1882,8 @@ def _build_yinyang_arena(outer_radius: ti.i32, inner_radius: ti.i32, bridge_half
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
     floor_y_offset = 33
 
     # The S-curve is made of two arcs:
@@ -1964,8 +1965,8 @@ def _build_hourglass_arena(arena_length: ti.i32, waist_width: ti.i32, tip_width:
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
     floor_y_offset = 33
 
     # Hourglass shape: width increases linearly from center to tips
@@ -2012,8 +2013,8 @@ def _build_square_bridge_arena(outer_half_x: ti.i32, outer_half_z: ti.i32, inner
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
     # Outer rectangle / inner hole / bridge half-sizes: from the ARENAS table
     floor_y_offset = 33
 
@@ -2056,8 +2057,8 @@ def _build_square_arena(half_size: ti.i32):
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
     floor_y_offset = 33
 
     for i in range(center_x - half_size, center_x + half_size + 1):
@@ -2084,8 +2085,8 @@ def _build_cut_square_arena(half_size: ti.i32, inner_half: ti.i32, bridge_half_w
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
     floor_y_offset = 33
 
     for i in range(center_x - half_size, center_x + half_size + 1):
@@ -2123,8 +2124,8 @@ def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32, num_point
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
-    center_x = 64.0
-    center_z = 64.0
+    center_x = MID
+    center_z = MID
     floor_y_offset = 33
 
     # Star geometry (outer_r = tip radius, inner_r = valley radius, bevel =
@@ -2134,8 +2135,8 @@ def _build_star_arena(outer_r: ti.f32, inner_r: ti.f32, bevel: ti.f32, num_point
     # Precompute sin of sector angle for straight-edge formula
     sin_sa = ti.sin(sector_angle)
 
-    for i in range(4, 124):
-        for k in range(4, 124):
+    for i in range(4, GRID_W - 4):
+        for k in range(4, GRID_W - 4):
             dx = ti.cast(i, ti.f32) - center_x
             dz = ti.cast(k, ti.f32) - center_z
             dist = ti.sqrt(dx * dx + dz * dz)
@@ -2310,9 +2311,9 @@ def _build_shape_arena(kind: ti.i32, a0: ti.f32, a1: ti.f32, a2: ti.f32, a3: ti.
     if dry == 0:
         for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
             voxel_type[i, j, k] = EMPTY
-    for i, k in ti.ndrange((4, 124), (4, 124)):
-        dx = ti.cast(i, ti.f32) - 64.0
-        dz = ti.cast(k, ti.f32) - 64.0
+    for i, k in ti.ndrange((4, GRID_W - 4), (4, GRID_W - 4)):
+        dx = ti.cast(i, ti.f32) - MID
+        dz = ti.cast(k, ti.f32) - MID
         if shape_arena_sdf(dx, dz, kind, a0, a1, a2, a3, a4, a5, a6) <= 0.0 and dry == 0:
             voxel_type[i, 33, k] = CONCRETE
             voxel_type[i, 34, k] = EMPTY
@@ -2344,7 +2345,7 @@ def warm_shape_arena():
     _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), float(_a5),
                        float(_a6), 1)
     import numpy as _np
-    _apply_terrain_voxels(_np.zeros((128, 128), dtype=_np.int32), 1)   # compile the terrain writer too
+    _apply_terrain_voxels(_np.zeros((GRID_W, GRID_W), dtype=_np.int32), 1)   # compile the terrain writer too
     clear_terrain_high_rows()                                          # and the tall-column cleanup
 
 
@@ -2369,8 +2370,8 @@ def _build_squiggle_arena(half_width: ti.f32, spacing: ti.f32, seg_half_len: ti.
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
     floor_y_offset = 33
 
     # 5 vertical segment centers at x = -2s, -s, 0, +s, +2s (s = spacing;
@@ -2444,10 +2445,10 @@ def _build_tripad_arena(pad_r: ti.f32, pad_dist: ti.f32, bridge_half: ti.f32, ro
     c2z = pad_dist * ti.sin(5.7595865 + rot)
     reach = ti.cast(pad_dist + pad_r, ti.i32) + 2
 
-    for i in range(ti.max(0, 64 - reach), ti.min(n_grid, 64 + reach)):
-        for k in range(ti.max(0, 64 - reach), ti.min(n_grid, 64 + reach)):
-            x = float(i - 64)
-            z = float(k - 64)
+    for i in range(ti.max(0, GRID_MID - reach), ti.min(n_grid, GRID_MID + reach)):
+        for k in range(ti.max(0, GRID_MID - reach), ti.min(n_grid, GRID_MID + reach)):
+            x = float(i - GRID_MID)
+            z = float(k - GRID_MID)
             if _tripad_inside(x, z, c0x, c0z, c1x, c1z, c2x, c2z, pad_r, bridge_half) == 1:
                 voxel_type[i, floor_y_offset, k] = CONCRETE
                 voxel_type[i, floor_y_offset + 1, k] = EMPTY
@@ -8915,7 +8916,7 @@ def update_ice_patches(c1x: ti.f32, c1z: ti.f32, c2x: ti.f32, c2z: ti.f32, radiu
     Uses bounded iteration around each circle instead of full grid scan.
     Margin of 2 covers any movement between frames (circles move <0.1/tick).
     """
-    center = 64
+    center = GRID_MID
     r2 = radius * radius
     margin = ti.cast(radius, ti.i32) + 2
 
@@ -8977,13 +8978,13 @@ def init_mega_fortress():
     - Segmented body (head, thorax, abdomen)
     """
     # Clear everything first
-    for i, j, k in ti.ndrange(n_grid, n_grid, n_grid):
+    for i, j, k in ti.ndrange(n_grid, GRID_H, n_grid):
         voxel_type[i, j, k] = EMPTY
 
     # Beetle positioned in center, facing +X direction
-    center_x = 64
+    center_x = GRID_MID
     center_y = 20  # Elevated off ground
-    center_z = 64
+    center_z = GRID_MID
 
     # ============================================================
     # SECTION 1: ABDOMEN (Rear body - segmented oval)
@@ -9013,7 +9014,7 @@ def init_mega_fortress():
                             x = seg_x + dx
                             y = center_y + dy
                             z = center_z + dz
-                            if 0 <= x < n_grid and 0 <= y < n_grid and 0 <= z < n_grid:
+                            if 0 <= x < n_grid and 0 <= y < GRID_H and 0 <= z < n_grid:
                                 voxel_type[x, y, z] = CONCRETE
 
     # ============================================================
@@ -9036,7 +9037,7 @@ def init_mega_fortress():
                     x = thorax_x + dx
                     y = center_y + dy
                     z = center_z + dz
-                    if 0 <= x < n_grid and 0 <= y < n_grid and 0 <= z < n_grid:
+                    if 0 <= x < n_grid and 0 <= y < GRID_H and 0 <= z < n_grid:
                         voxel_type[x, y, z] = STEEL
 
     # WING COVERS (Elytra) - Hard shell covering wings on back
@@ -9053,7 +9054,7 @@ def init_mega_fortress():
                     x = center_x + wing_x
                     y = center_y + wing_y + 6
                     z = center_z + z_offset + dz
-                    if 0 <= x < n_grid and 0 <= y < n_grid and 0 <= z < n_grid:
+                    if 0 <= x < n_grid and 0 <= y < GRID_H and 0 <= z < n_grid:
                         voxel_type[x, y, z] = STEEL
 
     # ============================================================
@@ -9075,7 +9076,7 @@ def init_mega_fortress():
                     x = head_x + dx
                     y = center_y + dy
                     z = center_z + dz
-                    if 0 <= x < n_grid and 0 <= y < n_grid and 0 <= z < n_grid:
+                    if 0 <= x < n_grid and 0 <= y < GRID_H and 0 <= z < n_grid:
                         voxel_type[x, y, z] = STEEL
 
     # COMPOUND EYES (two bulbous eyes on sides of head)
@@ -9093,7 +9094,7 @@ def init_mega_fortress():
                         x = head_x + 2 + dx
                         y = center_y + 2 + dy
                         z = center_z + eye_z + dz
-                        if 0 <= x < n_grid and 0 <= y < n_grid and 0 <= z < n_grid:
+                        if 0 <= x < n_grid and 0 <= y < GRID_H and 0 <= z < n_grid:
                             voxel_type[x, y, z] = CONCRETE  # Different color for eyes
 
     # MANDIBLES (pincers on front of head)
@@ -9108,7 +9109,7 @@ def init_mega_fortress():
             for dx in range(-1, 2):
                 for dy in range(-1, 2):
                     for dz in range(-1, 2):
-                        if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z + dz < n_grid:
+                        if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z + dz < n_grid:
                             voxel_type[x + dx, y + dy, z + dz] = STEEL
 
     # ============================================================
@@ -9134,7 +9135,7 @@ def init_mega_fortress():
         for dx in range(-thickness, thickness + 1):
             for dy in range(-thickness, thickness + 1):
                 for dz in range(-thickness, thickness + 1):
-                    if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z + dz < n_grid:
+                    if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z + dz < n_grid:
                         voxel_type[x + dx, y + dy, z + dz] = STEEL
 
     # THORAX HORN - Forward-pointing horn from top of thorax
@@ -9154,7 +9155,7 @@ def init_mega_fortress():
         for dx in range(-thickness, thickness + 1):
             for dy in range(-thickness, thickness + 1):
                 for dz in range(-thickness, thickness + 1):
-                    if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z + dz < n_grid:
+                    if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z + dz < n_grid:
                         voxel_type[x + dx, y + dy, z + dz] = STEEL
 
     # ============================================================
@@ -9181,7 +9182,7 @@ def init_mega_fortress():
         for dx in range(-1, 2):
             for dy in range(-1, 2):
                 for dz in range(-1, 2):
-                    if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z + dz < n_grid:
+                    if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z + dz < n_grid:
                         voxel_type[x + dx, y + dy, z + dz] = STEEL
 
     # Femur + Tibia + Claw for leg 1
@@ -9193,7 +9194,7 @@ def init_mega_fortress():
         for dx in range(-1, 2):
             for dy in range(-1, 2):
                 for dz in range(-1, 2):
-                    if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z + dz < n_grid:
+                    if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z + dz < n_grid:
                         voxel_type[x + dx, y + dy, z + dz] = STEEL
 
     for seg in range(10):
@@ -9203,7 +9204,7 @@ def init_mega_fortress():
         z = base_z + 8
         for dx in range(-1, 2):
             for dy in range(-1, 2):
-                if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z < n_grid:
+                if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z < n_grid:
                     voxel_type[x + dx, y + dy, z] = STEEL
 
     # LEG 2: Front Right (mirror of leg 1)
@@ -9219,7 +9220,7 @@ def init_mega_fortress():
         for dx in range(-1, 2):
             for dy in range(-1, 2):
                 for dz in range(-1, 2):
-                    if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z + dz < n_grid:
+                    if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z + dz < n_grid:
                         voxel_type[x + dx, y + dy, z + dz] = STEEL
 
     for seg in range(8):
@@ -9230,7 +9231,7 @@ def init_mega_fortress():
         for dx in range(-1, 2):
             for dy in range(-1, 2):
                 for dz in range(-1, 2):
-                    if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z + dz < n_grid:
+                    if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z + dz < n_grid:
                         voxel_type[x + dx, y + dy, z + dz] = STEEL
 
     for seg in range(10):
@@ -9240,7 +9241,7 @@ def init_mega_fortress():
         z = base_z - 8
         for dx in range(-1, 2):
             for dy in range(-1, 2):
-                if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z < n_grid:
+                if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z < n_grid:
                     voxel_type[x + dx, y + dy, z] = STEEL
 
     # LEGS 3-6: Middle and Rear (simplified for brevity - same pattern)
@@ -9256,7 +9257,7 @@ def init_mega_fortress():
         z = base_z
         for dx in range(-1, 2):
             for dy in range(-1, 2):
-                if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z < n_grid:
+                if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z < n_grid:
                     voxel_type[x + dx, y + dy, z] = STEEL
 
     # Middle Right
@@ -9269,7 +9270,7 @@ def init_mega_fortress():
         z = base_z
         for dx in range(-1, 2):
             for dy in range(-1, 2):
-                if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z < n_grid:
+                if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z < n_grid:
                     voxel_type[x + dx, y + dy, z] = STEEL
 
     # Rear Left
@@ -9284,7 +9285,7 @@ def init_mega_fortress():
         z = base_z
         for dx in range(-1, 2):
             for dy in range(-1, 2):
-                if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z < n_grid:
+                if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z < n_grid:
                     voxel_type[x + dx, y + dy, z] = STEEL
 
     # Rear Right
@@ -9297,7 +9298,7 @@ def init_mega_fortress():
         z = base_z
         for dx in range(-1, 2):
             for dy in range(-1, 2):
-                if 0 <= x + dx < n_grid and 0 <= y + dy < n_grid and 0 <= z < n_grid:
+                if 0 <= x + dx < n_grid and 0 <= y + dy < GRID_H and 0 <= z < n_grid:
                     voxel_type[x + dx, y + dy, z] = STEEL
 
     print("RHINO BEETLE VOXEL SCULPTURE constructed!")
@@ -9313,12 +9314,12 @@ def init_mega_fortress():
 def init_colosseum():
     """Create the Roman Colosseum"""
     # Clear everything first
-    for i, j, k in ti.ndrange(n_grid, n_grid, n_grid):
+    for i, j, k in ti.ndrange(n_grid, GRID_H, n_grid):
         voxel_type[i, j, k] = EMPTY
 
     # Colosseum parameters (centered in grid)
-    center_x = 64
-    center_z = 64
+    center_x = GRID_MID
+    center_z = GRID_MID
 
     # Elliptical dimensions (scaled to fit grid)
     outer_radius_x = 40  # Semi-major axis
@@ -9397,13 +9398,13 @@ def init_colosseum():
 def init_golden_gate():
     """Create the Golden Gate Bridge"""
     # Clear everything first
-    for i, j, k in ti.ndrange(n_grid, n_grid, n_grid):
+    for i, j, k in ti.ndrange(n_grid, GRID_H, n_grid):
         voxel_type[i, j, k] = EMPTY
 
     # Bridge parameters
     tower1_x = 30
     tower2_x = 98
-    bridge_z = 64
+    bridge_z = GRID_MID
     deck_y = 10
     tower_height = 50
 
@@ -9525,6 +9526,6 @@ def init_golden_gate():
                     voxel_type[x, y, z] = STEEL
 
 # Initialize voxel sphere on module load
-print(f"Initializing voxel grid: {n_grid}x{n_grid}x{n_grid}")
+print(f"Initializing voxel grid: {GRID_W}x{GRID_H}x{GRID_W}")
 init_beetle_arena()  # Changed to beetle arena
 print("Beetle Battle Arena ready!")

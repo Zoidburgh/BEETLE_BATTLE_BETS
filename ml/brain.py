@@ -1,6 +1,7 @@
 """A learned fighter's head: what it sees, its keys, its brain. Plain numpy, used by the training (ml/fight.py) AND the game (Player), so both see exactly the same."""
 import glob, json, math, os
 import numpy as np
+from grid import GRID_LAST, MID
 
 SEE_VERSION = 1        # the list in Fight.see(): it only grows at the END, then this goes up
 SEES = {1: 71}         # how many inputs each version has
@@ -57,8 +58,8 @@ def look(b):
 
 def floor_ways(floor, x, z, ways):
     """How far the board goes from (x, z), each way."""
-    i = np.clip((x + 64.0 + np.outer(np.cos(ways), RAY)).astype(int), 0, 127)
-    k = np.clip((z + 64.0 + np.outer(np.sin(ways), RAY)).astype(int), 0, 127)
+    i = np.clip((x + MID + np.outer(np.cos(ways), RAY)).astype(int), 0, GRID_LAST)
+    k = np.clip((z + MID + np.outer(np.sin(ways), RAY)).astype(int), 0, GRID_LAST)
     gone = floor[i, k] < -500.0
     return np.where(gone.any(1), RAY[gone.argmax(1)], RAY[-1])
 

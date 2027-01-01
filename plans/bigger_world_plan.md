@@ -1,7 +1,7 @@
 # Bigger world: wider, taller, and cameras that fit (plan, 2027-01-01)
 
 User: "lets get bigger world plan. if we can increase vertical space that is good too, we also need to adapt camera to bigger/smaller
-boards, and 3rd person needs to scale with height". Status: steps 1 and 2 DONE 2027-01-01 (`camera_rules.py`), step 3 dropped, next = step 4.
+boards, and 3rd person needs to scale with height". Status: steps 1 and 2 DONE 2027-01-01 (`camera_rules.py`), (user: "everything seems fine"), step 3 dropped, step 4 DONE, next = step 5 (one long rebuild: warn the user first).
 
 ## What it is today (looked up in the code)
 
@@ -55,7 +55,11 @@ all others exactly as before. `_fixed_view`.
 ### Step 3: moving camera: OUT (user 2027-01-01: "we can cut the moving camera for now we dont need it")
 Code, button and menu entry removed; the C key switches 3rd person / fixed. Last version with it: `da92e20`. For a new one: frame ALL living players, as close as it can.
 
-### Step 4: names instead of numbers, world still 128 (nothing to see)
+### Step 4: names instead of numbers, world still 128 (DONE 2027-01-01, nothing to see)
+The size is in `grid.py` only. Proof: old and new program compared with the values put back (~3500 pieces the same, 6 lines read by hand + the training loader);
+flat 19, slopes 14, 40 training fights, bot fights all exactly the same.
+- Left for later on purpose: row 33 (the floor stays there), rows 30..41 / 41..61 / 1..100 and the digits' height (step 6), background rings 65..110 (step 7).
+- Old check scripts in `plans/combat_audit_tools` that load the game's code by themselves need `from grid import *` before they run again.
 - `GRID_W` (sideways), `GRID_H` (up), the middle and the edges worked out from them, in ONE place. About 500 lines name 128, 127, 126, 64, 63.5,
   33 or `n_grid`; each one is looked at (some 64s are something else: a key bit, a buffer size).
 - Also: `i * 128 + k` look-ups, the edge map (257 = 2 x 128 + 1), floor glitter, the bots' 32 x 32 map (4 x 4 voxel fields), the training world.

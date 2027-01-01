@@ -275,6 +275,7 @@ boot_mark("simulation imported (ti.init + fields)")
 _boot_cache_at_start = _boot_cache_stats()
 _boot_prev_exit = _exit_marker_read_and_arm()
 import renderer
+from grid import *
 import camera_rules
 
 boot_mark("renderer imported")
@@ -1346,9 +1347,9 @@ def _build_extract_boxes():
         # a live ball without a window, so it only showed inside other things' windows
         if _bx.active and (not _bx.has_exploded or getattr(_bx, 'visible', True)):
             _br = int(_bx.radius) + 4
-            _bi = int(_bx.x) + 64
+            _bi = int(_bx.x) + GRID_MID
             _bj = int(_bx.y + RENDER_Y_OFFSET)
-            _bk = int(_bx.z) + 64
+            _bk = int(_bx.z) + GRID_MID
             boxes.append((_bi - _br, _bj - _br, _bk - _br,
                           _bi + _br + 1, _bj + _br + 1, _bk + _br + 1))
     for _q in _digit_boxes.tolist() + [_beam_box.tolist()]:      # score digits, the referee's beam (out of their drawing, as the beetles)
@@ -1362,8 +1363,8 @@ def _build_extract_boxes():
     # UFO saucer + beam: one tall box, floor to above saucer (beam is
     # vertical under the render position; clears don't need coverage)
     if ufo_mode:
-        _ui = int(ufo_render_x) + 64
-        _uk = int(ufo_render_z) + 64
+        _ui = int(ufo_render_x) + GRID_MID
+        _uk = int(ufo_render_z) + GRID_MID
         _uj = int(_ufo_y(ufo_render_x, ufo_render_z) + RENDER_Y_OFFSET)
         boxes.append((_ui - 17, 30, _uk - 17, _ui + 18, _uj + 9, _uk + 18))
     # Ladybugs (referee, test, cheerleaders): what each really covers, out of the stamping itself
@@ -2271,11 +2272,11 @@ _BOT_BESIDE = (np.arange(16) + 15) % 16, (np.arange(16) + 1) % 16            # (
 
 def _bot_floor_solid(xs, zs):
     """Vectorized: is there standable floor at world (xs, zs)?"""
-    i, k = np.floor(xs + 64.0).astype(np.int64), np.floor(zs + 64.0).astype(np.int64)
-    solid = (i | k).view(np.uint64) < 128                            # (both from 0 to 127)
-    solid &= floor_height_np.ravel().take(i * 128 + k, mode='clip') > -100.0
+    i, k = np.floor(xs + MID).astype(np.int64), np.floor(zs + MID).astype(np.int64)
+    solid = (i | k).view(np.uint64) < GRID_W                            # (both from 0 to 127)
+    solid &= floor_height_np.ravel().take(i * GRID_W + k, mode='clip') > -100.0
     if shrink_radius is not None or board_break_active:
-        i, k = np.clip(i, 0, 127), np.clip(k, 0, 127)
+        i, k = np.clip(i, 0, GRID_LAST), np.clip(k, 0, GRID_LAST)
     if shrink_radius is not None:
         solid &= shrink_mask_np[i, k] == 0
     if board_break_active:
@@ -2314,7 +2315,8 @@ def _bot_way_out(st, free, b, near):
 # THE WAY THERE when a hole is in between: walking distance to the target over the real floor (hills count as floor: every beetle walks up all of
 # them, most of them at full speed). Cells of 4 x 4 voxels, the ones next to a drop cost more. Rays alone do not show where a ring leads, so two bots
 # with the hole between them stood there turning (funnel: 38 s of every minute, user 2026-12-30: slopes).
-_BOT_CELL = (np.arange(32) + 0.5) * 4.0 - 64.0
+_BOT_W = GRID_W // 4
+_BOT_CELL = (np.arange(_BOT_W) + 0.5) * 4.0 - MID
 _BOT_CELLS = tuple(q.ravel() for q in np.meshgrid(_BOT_CELL, _BOT_CELL, indexing='ij'))
 _BOT_NEXT = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.42), (1, -1, 1.42), (-1, 1, 1.42), (-1, -1, 1.42))
 _BOT_PATH_Q = np.linspace(0.2, 1.0, 8)[:, None]
@@ -2328,32 +2330,32 @@ def _bot_far(x, z):
     m = _bot_floor_map
     if not 0 <= physics_frame - m['step'] < 15:
         m['step'] = physics_frame
-        ok = np.zeros((34, 34), dtype=bool)
-        ok[1:33, 1:33] = _bot_floor_solid(*_BOT_CELLS).reshape(32, 32)
+        ok = np.zeros((_BOT_W + 2, _BOT_W + 2), dtype=bool)
+        ok[1:_BOT_W + 1, 1:_BOT_W + 1] = _bot_floor_solid(*_BOT_CELLS).reshape(_BOT_W, _BOT_W)
         if m['cost'] is None or not np.array_equal(ok, m['ok']):
             inner = ok[:-2] & ok[1:-1] & ok[2:]                      # (floor in all eight cells around it)
             inner = inner[:, :-2] & inner[:, 1:-1] & inner[:, 2:]
             m['ok'], m['far'] = ok, {}
             m['cost'] = np.where(ok, 2.5, 1e6)
-            m['cost'][1:33, 1:33][inner] = 1.0
+            m['cost'][1:_BOT_W + 1, 1:_BOT_W + 1][inner] = 1.0
     cost = m['cost']
-    i, k = min(32, max(1, int((x + 64.0) / 4.0) + 1)), min(32, max(1, int((z + 64.0) / 4.0) + 1))
+    i, k = min(_BOT_W, max(1, int((x + MID) / 4.0) + 1)), min(_BOT_W, max(1, int((z + MID) / 4.0) + 1))
     if cost[i, k] >= 1e6:                                            # (it hangs over the drop: the floor nearest to it)
         si, sk = np.nonzero(cost < 1e6)
         if not len(si):
-            return np.full((34, 34), 1e6).tolist()
+            return np.full((_BOT_W + 2, _BOT_W + 2), 1e6).tolist()
         n = int(((si - i) ** 2 + (sk - k) ** 2).argmin())
         i, k = int(si[n]), int(sk[n])
     far = m['far'].get((i, k))
     if far is None:
-        far = np.full((34, 34), 1e6)
+        far = np.full((_BOT_W + 2, _BOT_W + 2), 1e6)
         far[i, k] = 0.0
-        new, straight, slant = far.copy(), cost[1:33, 1:33], 1.42 * cost[1:33, 1:33]
+        new, straight, slant = far.copy(), cost[1:_BOT_W + 1, 1:_BOT_W + 1], 1.42 * cost[1:_BOT_W + 1, 1:_BOT_W + 1]
         while True:                                                  # (one step further every time: the best of the eight cells around, _BOT_NEXT)
             pair = np.minimum(far[:, :-2], far[:, 2:])
             a = np.minimum(np.minimum(far[:-2, 1:-1], far[2:, 1:-1]), pair[1:-1]) + straight
             c = np.minimum(pair[:-2], pair[2:]) + slant
-            new[1:33, 1:33] = np.minimum(np.minimum(a, c), far[1:33, 1:33])
+            new[1:_BOT_W + 1, 1:_BOT_W + 1] = np.minimum(np.minimum(a, c), far[1:_BOT_W + 1, 1:_BOT_W + 1])
             if (new >= far - 1e-3).all():
                 break
             far, new = new, far
@@ -2364,13 +2366,13 @@ def _bot_far(x, z):
 def _bot_path(b, t):
     """Heading (rad) of the walk to t: at the farthest spot of the way it can walk to straight. None = there is no way."""
     far = _bot_far(t.x, t.z)
-    i, k = min(32, max(1, int((b.x + 64.0) / 4.0) + 1)), min(32, max(1, int((b.z + 64.0) / 4.0) + 1))
+    i, k = min(_BOT_W, max(1, int((b.x + MID) / 4.0) + 1)), min(_BOT_W, max(1, int((b.z + MID) / 4.0) + 1))
     if far[i][k] >= 1e5:
         near = [far[i + n // 3 - 1][k + n % 3 - 1] for n in range(9)]        # (at the very edge: from the cell beside it)
         if min(near) >= 1e5:
             return None
         n = near.index(min(near))
-        i, k = min(32, max(1, i - 1 + n // 3)), min(32, max(1, k - 1 + n % 3))
+        i, k = min(_BOT_W, max(1, i - 1 + n // 3)), min(_BOT_W, max(1, k - 1 + n % 3))
     spots = []
     for _ in range(7):
         n = min(_BOT_NEXT, key=lambda q: far[i + q[0]][k + q[1]])
@@ -2409,7 +2411,7 @@ def _bot_way_round(st, free, want, dist, caution, b=None):
     return st['round']
 
 
-_bot_silk = dict(step=-100, web=np.zeros((32, 32), dtype=np.float32))
+_bot_silk = dict(step=-100, web=np.zeros((_BOT_W, _BOT_W), dtype=np.float32))
 
 
 def _bot_web():
@@ -2419,20 +2421,20 @@ def _bot_web():
         m['web'][:] = 0.0
     elif not 0 <= physics_frame - m['step'] < 15:
         m['step'] = physics_frame
-        raw = np.zeros((32, 32), dtype=np.float32)
+        raw = np.zeros((_BOT_W, _BOT_W), dtype=np.float32)
         floor_silk_map_kernel(raw)
-        wide = np.zeros((36, 36), dtype=np.float32)
+        wide = np.zeros((_BOT_W + 4, _BOT_W + 4), dtype=np.float32)
         for i in range(-2, 3):
             for k in range(-2, 3):
                 if i * i + k * k <= 4:
-                    wide[2 + i:34 + i, 2 + k:34 + k] += raw
-        m['web'] = wide[2:34, 2:34]
+                    wide[2 + i:_BOT_W + 2 + i, 2 + k:_BOT_W + 2 + k] += raw
+        m['web'] = wide[2:_BOT_W + 2, 2:_BOT_W + 2]
     return m['web']
 
 
 def _bot_web_at(x, z):
-    i = np.clip(np.floor((np.asarray(x) + 64.0) / 4.0).astype(int), 0, 31)
-    k = np.clip(np.floor((np.asarray(z) + 64.0) / 4.0).astype(int), 0, 31)
+    i = np.clip(np.floor((np.asarray(x) + MID) / 4.0).astype(int), 0, _BOT_W - 1)
+    k = np.clip(np.floor((np.asarray(z) + MID) / 4.0).astype(int), 0, _BOT_W - 1)
     return _bot_web()[i, k]
 
 
@@ -2908,7 +2910,7 @@ def _bot_shot(b, t, tv, way, start, high, up, speed, life, fan, spread, wait):
     err = _wrap_pi(head - b.rotation - (0.0 if way > 0 else math.pi))
     if fly > life:
         return err, np.zeros(len(high)), 0.0, False
-    ground = lambda px, pz: floor_height_np[min(127, max(0, int(px + 64.0))), min(127, max(0, int(pz + 64.0)))]
+    ground = lambda px, pz: floor_height_np[min(GRID_LAST, max(0, int(px + MID))), min(GRID_LAST, max(0, int(pz + MID)))]
     then, now = ground(b.x + x, b.z + z), ground(t.x, t.z)
     y = t.y + (then - now if then > -100.0 and now > -100.0 else 0.0)        # (uphill or downhill by then)
     if t.airborne_h:
@@ -2922,8 +2924,8 @@ def _bot_shot(b, t, tv, way, start, high, up, speed, life, fan, spread, wait):
     good = part(high + up * fly - 7.5 * fly * fly - (y + 3.0), 0.7 + spread * fly, 4.0) * part(0.0, wide, big)
     if TERRAIN_ON:                                                           # a hill in between?
         q = np.linspace(0.15, 0.85, 8)
-        gi = np.clip((b.x + x * q + 64.0).astype(int), 0, 127)
-        gk = np.clip((b.z + z * q + 64.0).astype(int), 0, 127)
+        gi = np.clip((b.x + x * q + MID).astype(int), 0, GRID_LAST)
+        gk = np.clip((b.z + z * q + MID).astype(int), 0, GRID_LAST)
         s = q * fly
         good = good * (high[:, None] + up[:, None] * s - 7.5 * s * s > floor_height_np[gi, gk] + 0.5).all(1)
     ca, sa = math.cos(head), math.sin(head)
@@ -3112,8 +3114,8 @@ def _bot_web_shot(b, t, nozzle_y):
     if TERRAIN_ON:                                                   # a hill in between?
         q = np.linspace(0.15, 0.85, 8)
         s = q * fly
-        gi = np.clip((b.x + x * q + 64.0).astype(int), 0, 127)
-        gk = np.clip((b.z + z * q + 64.0).astype(int), 0, 127)
+        gi = np.clip((b.x + x * q + MID).astype(int), 0, GRID_LAST)
+        gk = np.clip((b.z + z * q + MID).astype(int), 0, GRID_LAST)
         clear = bool((nozzle_y + (5.0 - 15.0 * aim) * s - 0.5 * SILK_GRAVITY * s * s > floor_height_np[gi, gk] + 0.5).all())
     miss = abs(math.sin(err)) * dist if abs(err) < 1.2 else 99.0
     return err, miss, aim, clear
@@ -3124,7 +3126,7 @@ def _bot_lobs(b, nozzle_y):
     t = _BOT_LOB_T
     far = 9.0 + SILK_SPEED_SLOW * t
     x, z = b.x - math.cos(b.rotation) * far, b.z - math.sin(b.rotation) * far
-    ground = floor_height_np[np.clip(np.floor(x + 64.0).astype(int), 0, 127), np.clip(np.floor(z + 64.0).astype(int), 0, 127)]
+    ground = floor_height_np[np.clip(np.floor(x + MID).astype(int), 0, GRID_LAST), np.clip(np.floor(z + MID).astype(int), 0, GRID_LAST)]
     high = nozzle_y + (5.0 - 15.0 * _BOT_LOB_AIMS[:, None]) * t - 0.5 * SILK_GRAVITY * t * t
     down = high < ground
     n = down.argmax(1)
@@ -5588,9 +5590,9 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         # until a 5x5 patch of solid floor is under the spawn point
         _d = dist
         while _d < 60.0:
-            _gi = int(math.cos(angle) * _d + 64.0)
-            _gk = int(math.sin(angle) * _d + 64.0)
-            if 2 <= _gi < 126 and 2 <= _gk < 126 and (floor_height_np[_gi - 2:_gi + 3, _gk - 2:_gk + 3] > -100.0).all():
+            _gi = int(math.cos(angle) * _d + MID)
+            _gk = int(math.sin(angle) * _d + MID)
+            if 2 <= _gi < GRID_W - 2 and 2 <= _gk < GRID_W - 2 and (floor_height_np[_gi - 2:_gi + 3, _gk - 2:_gk + 3] > -100.0).all():
                 break
             _d += 1.0
         if _d < 60.0:
@@ -6857,7 +6859,7 @@ _mine_next_chain = 1     # chain ids (0 = a single mine)
 def _touches_mine(t, m):
     """True = a drawn voxel of t (horn, legs, tail, body; ball and bomb: their round surface) touches a voxel of mine m. Half a voxel
     of room: so far the drawing can be off when it puts them on whole voxels."""
-    x, y, z = m['gx'] - 64.0, m['gy'] - RENDER_Y_OFFSET, m['gz'] - 64.0
+    x, y, z = m['gx'] - MID, m['gy'] - RENDER_Y_OFFSET, m['gz'] - MID
     if abs(t.x - x) > 30.0 or abs(t.y - y) > 30.0 or abs(t.z - z) > 30.0:
         return False
     cells = _mine_cells + (x, y, z)
@@ -7019,13 +7021,13 @@ def spawn_mine():
                     break
         if not _ok:
             continue
-        _gx = int(_sx + 64.0)
-        _gz = int(_sz + 64.0)
+        _gx = int(_sx + MID)
+        _gz = int(_sz + MID)
         _fl = float(floor_height_np[_gx, _gz])
         if _fl < -500.0:
             continue
         _gy = int(_fl + RENDER_Y_OFFSET) + 1  # One voxel above the floor top
-        if 0 <= _gy < 127 and simulation.voxel_type[_gx, _gy, _gz] == 0:
+        if 0 <= _gy < GRID_H - 1 and simulation.voxel_type[_gx, _gy, _gz] == 0:
             _mid = _mine_next_id
             _mine_next_id = (_mine_next_id + 1) % 65536
             _place_mine(_mid, float(_sx), float(_sz), _gx, _gy, _gz)
@@ -7058,12 +7060,12 @@ def spawn_mine_chain(n):
 
     def _cell(ix):
         _sx, _sz = float(P[ix, 0]), float(P[ix, 1])
-        _gx, _gz = int(_sx + 64.0), int(_sz + 64.0)
+        _gx, _gz = int(_sx + MID), int(_sz + MID)
         _fl = float(floor_height_np[_gx, _gz])
         if _fl < -500.0:
             return None
         _gy = int(_fl + RENDER_Y_OFFSET) + 1
-        if not (0 <= _gy < 127) or simulation.voxel_type[_gx, _gy, _gz] != 0:
+        if not (0 <= _gy < GRID_H - 1) or simulation.voxel_type[_gx, _gy, _gz] != 0:
             return None
         return (_sx, _sz, _gx, _gy, _gz)
 
@@ -7203,8 +7205,8 @@ def net_guest_mine_detonate(payload):
     mid, sx, sy, sz = struct.unpack('>Hfff', payload[:14])
     _m = _mine_by_id(mid)
     if _m is None:
-        _m = {'id': mid, 'x': sx, 'z': sz, 'gx': int(sx + 64.0), 'gy': int(sy),
-              'gz': int(sz + 64.0), 'age': MINE_ARM_DELAY, 'chain': None}
+        _m = {'id': mid, 'x': sx, 'z': sz, 'gx': int(sx + MID), 'gy': int(sy),
+              'gz': int(sz + MID), 'age': MINE_ARM_DELAY, 'chain': None}
     detonate_mine(_m)
     mines = [m for m in mines if m is not _m]
 
@@ -7249,7 +7251,7 @@ def geyser_place():
     # save/launch aim: landable (thick) floor, world xz
     _solid = _bb_erode(fl, 4)
     floor_pts = np.argwhere(_solid if _solid.any() else fl).astype(np.float32)
-    _geyser_solid_pts = floor_pts - 64.0 + 0.5
+    _geyser_solid_pts = floor_pts - MID + 0.5
 
     def _inward(cx, cz):     # grid cell -> unit dir to the nearest landable floor
         d = ((floor_pts - (cx, cz)) ** 2).sum(axis=1)
@@ -7260,7 +7262,7 @@ def geyser_place():
 
     out = []
     for _fg in simulation.arena_fixed_geysers():
-        _fix, _fiz = _inward(_fg['x'] + 64.0 - 0.5, _fg['z'] + 64.0 - 0.5)
+        _fix, _fiz = _inward(_fg['x'] + MID - 0.5, _fg['z'] + MID - 0.5)
         out.append((float(_fg['x']), float(_fg['z']), _fix, _fiz, True, _fg['targets'], _fg['phase']))
     if not geyser_mode:
         geyser_spots = out
@@ -7276,7 +7278,7 @@ def geyser_place():
     pts = np.argwhere(cand)
     if len(out) and len(pts):
         # keep clear of the stage geysers
-        _fc = np.array([(o[0] + 64.0 - 0.5, o[1] + 64.0 - 0.5) for o in out], dtype=np.float32)
+        _fc = np.array([(o[0] + MID - 0.5, o[1] + MID - 0.5) for o in out], dtype=np.float32)
         _fd = np.sqrt(((pts[:, None, :] - _fc[None, :, :]) ** 2).sum(axis=2)).min(axis=1)
         pts = pts[_fd >= 2.0 * GEYSER_RADIUS + 4.0]
     if len(pts) == 0:
@@ -7296,7 +7298,7 @@ def geyser_place():
         chosen = [pts[rng.randrange(len(pts))]]
     dmin = np.sqrt(((pts - chosen[0]) ** 2).sum(axis=1))
     for o in out:   # spread away from the stage geysers too
-        dmin = np.minimum(dmin, np.sqrt(((pts - (o[0] + 64.0 - 0.5, o[1] + 64.0 - 0.5)) ** 2).sum(axis=1)))
+        dmin = np.minimum(dmin, np.sqrt(((pts - (o[0] + MID - 0.5, o[1] + MID - 0.5)) ** 2).sum(axis=1)))
     _want = geyser_target_count()
     if out:
         _want = max(GEYSER_HAZARD_MIN_EXTRA, _want - len(out))   # the tier counts BOTH sources
@@ -7310,7 +7312,7 @@ def geyser_place():
     # thin tip it would overshoot (star / tri-star / hourglass points)
     for c in chosen:
         ix, iz = _inward(float(c[0]), float(c[1]))
-        out.append((float(c[0]) - 64.0 + 0.5, float(c[1]) - 64.0 + 0.5, ix, iz, False, None, 0.0))
+        out.append((float(c[0]) - MID + 0.5, float(c[1]) - MID + 0.5, ix, iz, False, None, 0.0))
     geyser_spots = out
     _geyser_feet()
 
@@ -7321,7 +7323,7 @@ def _geyser_feet():
         foot = 0.0
         if TERRAIN_ON:
             c, k = np.nonzero(floor_height_np > -500.0)
-            d = np.hypot(c - 63.5 - s[0], k - 63.5 - s[1])
+            d = np.hypot(c - CELL_MID - s[0], k - CELL_MID - s[1])
             foot = float(floor_height_np[c, k][d < d.min() + 3.0].mean())
         geyser_spots[i] = s[:7] + (foot,)
 
@@ -7553,13 +7555,13 @@ def _build_bomb_landing_spots():
     # window 38..90, identical to the old hard-coded slices). Clamped so the
     # +-4 footprint probes stay inside the 128 grid.
     _R = int(round(26 * simulation.arena_hazard_scale()))
-    _lo = max(4, 64 - _R)
-    _hi = min(124, 64 + _R + 1)
+    _lo = max(4, GRID_MID - _R)
+    _hi = min(GRID_W - 4, GRID_MID + _R + 1)
     _ok = (_has[_lo:_hi, _lo:_hi]
            & _has[_lo - 4:_hi - 4, _lo:_hi] & _has[_lo + 4:_hi + 4, _lo:_hi]
            & _has[_lo:_hi, _lo - 4:_hi - 4] & _has[_lo:_hi, _lo + 4:_hi + 4])
-    _gx_grid, _gz_grid = np.meshgrid(np.arange(_lo, _hi) - 64,
-                                     np.arange(_lo, _hi) - 64, indexing='ij')
+    _gx_grid, _gz_grid = np.meshgrid(np.arange(_lo, _hi) - GRID_MID,
+                                     np.arange(_lo, _hi) - GRID_MID, indexing='ij')
     _ok &= (_gx_grid * _gx_grid + _gz_grid * _gz_grid) <= _R * _R
     _ii, _kk = np.nonzero(_ok)
     return [(float(_gx_grid[_i, _k]), float(_gz_grid[_i, _k]))
@@ -7571,7 +7573,7 @@ def _mine_spots(spots):
     if not TERRAIN_ON or not spots:
         return spots
     p = np.asarray(spots, dtype=np.float32)
-    i, k = (p[:, 0] + 64.0).astype(int), (p[:, 1] + 64.0).astype(int)
+    i, k = (p[:, 0] + MID).astype(int), (p[:, 1] + MID).astype(int)
     around = np.stack([floor_height_np[i + a, k + b] for a in (-1, 0, 1) for b in (-1, 0, 1)])
     flat = around.max(axis=0) - around.min(axis=0) <= 2.0      # (across the 3 cells it covers)
     return [s for s, f in zip(spots, flat) if f] or spots
@@ -7592,7 +7594,7 @@ def _spots_on_remaining_floor(spots):
     if board_break_mode and board_break_pattern_spots and board_break_time < _bb_end and bb_mask_np.any():
         _bad = _bb_dilate(bb_mask_np > 0, 4)
         out = [(x, z) for x, z in out
-               if not _bad[min(127, max(0, int(x + 64.0))), min(127, max(0, int(z + 64.0)))]]
+               if not _bad[min(GRID_LAST, max(0, int(x + MID))), min(GRID_LAST, max(0, int(z + MID)))]]
     # Moving hole: keep mines/bomb off it (4 margin)
     if hole_mode and not beetle_ball.active:
         _hl = (HOLE_RADIUS + 4.0) ** 2
@@ -8041,10 +8043,10 @@ def _edge_near(x, z):
     if _on_ball_bowl():                    # (the goal holes; nobody falls over its rim)
         a = simulation.ARENAS['ballbowl']
         return a['goal_x0'] - EDGE_NEAR_WINDOW < abs(x) < a['goal_x1'] + EDGE_NEAR_WINDOW and abs(z) < a['goal_z'] + EDGE_NEAR_WINDOW
-    cx = int(x + 64.0)
-    cz = int(z + 64.0)
-    i0, i1 = max(0, cx - EDGE_NEAR_WINDOW), min(128, cx + EDGE_NEAR_WINDOW + 1)
-    k0, k1 = max(0, cz - EDGE_NEAR_WINDOW), min(128, cz + EDGE_NEAR_WINDOW + 1)
+    cx = int(x + MID)
+    cz = int(z + MID)
+    i0, i1 = max(0, cx - EDGE_NEAR_WINDOW), min(GRID_W, cx + EDGE_NEAR_WINDOW + 1)
+    k0, k1 = max(0, cz - EDGE_NEAR_WINDOW), min(GRID_W, cz + EDGE_NEAR_WINDOW + 1)
     if i1 - i0 < 2 * EDGE_NEAR_WINDOW + 1 or k1 - k0 < 2 * EDGE_NEAR_WINDOW + 1:
         return True  # window clipped by the grid border
     if _void_near[0] is not floor_height_np:
@@ -8166,13 +8168,13 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
         _d, _in = math.hypot(cog_x, cog_z), simulation.ARENAS['ballbowl']['r'] - 1.0
         if _d > _in:
             cog_x, cog_z = cog_x / _d * _in, cog_z / _d * _in
-    gi = int(cog_x + 64.0)
-    gk = int(cog_z + 64.0)
-    if not (0 <= gi < 128 and 0 <= gk < 128):
+    gi = int(cog_x + MID)
+    gk = int(cog_z + MID)
+    if not (0 <= gi < GRID_W and 0 <= gk < GRID_W):
         return -1000.0
     _ar = EDGE_COG_ALLOW
     a = int(math.ceil(_ar))
-    i0, i1, k0, k1 = max(0, gi - a), min(128, gi + a + 1), max(0, gk - a), min(128, gk + a + 1)
+    i0, i1, k0, k1 = max(0, gi - a), min(GRID_W, gi + a + 1), max(0, gk - a), min(GRID_W, gk + a + 1)
     h = floor_height_np[i0:i1, k0:k1]
     _di = np.arange(i0, i1, dtype=np.float32)[:, None] - gi
     _dk = np.arange(k0, k1, dtype=np.float32)[None, :] - gk
@@ -8181,8 +8183,8 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
     if shrink_radius is not None:
         h = np.where(shrink_mask_np[i0:i1, k0:k1] > 0, -1000.0, h)
     if hole_mode and not beetle_ball.active:
-        _hx = np.arange(i0, i1, dtype=np.float32)[:, None] - 64.0 - hole_x
-        _hz = np.arange(k0, k1, dtype=np.float32)[None, :] - 64.0 - hole_z
+        _hx = np.arange(i0, i1, dtype=np.float32)[:, None] - MID - hole_x
+        _hz = np.arange(k0, k1, dtype=np.float32)[None, :] - MID - hole_z
         h = np.where(_hx * _hx + _hz * _hz < HOLE_RADIUS * HOLE_RADIUS, -1000.0, h)
     # Board break gap = NORMAL edge (weight/COG + allowance, like the shrink and
     # the moving hole). Spawn-immune beetles still stand on it (design)
@@ -8194,7 +8196,7 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
         # wall's own slope, 2 voxels in from the lip (the ground continued past the
         # edge goes flat on some arenas). Only climbing OUT over a lip; can only
         # take support away, never add it
-        _ux, _uz = cog_x + 64.0 - gi, cog_z + 64.0 - gk            # exact spot inside its cell
+        _ux, _uz = cog_x + MID - gi, cog_z + MID - gk            # exact spot inside its cell
         _ex = _di - _ux + np.clip(_ux - _di, 0.0, 1.0)             # to each cell's nearest point
         _ez = _dk - _uz + np.clip(_uz - _dk, 0.0, 1.0)
         _d2 = np.where(h > -500.0, _ex * _ex + _ez * _ez, 1e9)
@@ -8204,7 +8206,7 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
         if d > 1e-3:
             vx, vz = float(_di[ni, 0]) + 0.5 - _ux, float(_dk[0, nk]) + 0.5 - _uz   # toward the board
             vl = math.hypot(vx, vz)
-            lx, lz = i0 + ni - 63.5, k0 + nk - 63.5
+            lx, lz = i0 + ni - CELL_MID, k0 + nk - CELL_MID
             inner = terrain_sample(lx + 2.0 * vx / vl, lz + 2.0 * vz / vl)
             climb = (terrain_sample(lx, lz) - inner) / 2.0 if inner > -500.0 else 0.0
             if climb > 0.0 and d * math.sqrt(1.0 + climb * climb) > _ar:
@@ -8212,10 +8214,10 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
     return top
 shrink_r0 = 0.0                # measured outer reach of the current arena
 shrink_min_r_eff = 10.0        # floor-aware stop radius (shrink_measure_min_r)
-shrink_mask_np = np.zeros((128, 128), dtype=np.uint8)   # 1 = removed by the shrink
-bb_mask_np = np.zeros((128, 128), dtype=np.uint8)       # board break: cells CURRENTLY open (physics + render)
-bb_pattern_np = np.zeros((128, 128), dtype=np.uint8)    # this cycle's full cut
-bb_layer_np = np.zeros((128, 128), dtype=np.int32)      # rebuild order: 1 = touches floor, grows inward
+shrink_mask_np = np.zeros((GRID_W, GRID_W), dtype=np.uint8)   # 1 = removed by the shrink
+bb_mask_np = np.zeros((GRID_W, GRID_W), dtype=np.uint8)       # board break: cells CURRENTLY open (physics + render)
+bb_pattern_np = np.zeros((GRID_W, GRID_W), dtype=np.uint8)    # this cycle's full cut
+bb_layer_np = np.zeros((GRID_W, GRID_W), dtype=np.int32)      # rebuild order: 1 = touches floor, grows inward
 bb_layer_max = 0
 bb_rebuild_t = -1.0                                     # >= 0 while the gap is closing
 bb_rebuild_layer = 0                                    # layers restored so far (physics + visual)
@@ -8233,14 +8235,14 @@ def _bb_lockin_splash():
     if _es:
         for _ei in np.random.choice(len(_es), min(28, len(_es)), replace=False):
             _gi, _gk = _es[_ei]
-            spawn_board_break_debris(float(_gi) - 64.0, float(_gk) - 64.0, 1.0)
+            spawn_board_break_debris(float(_gi) - MID, float(_gk) - MID, 1.0)
 
 
 def _bb_rebuild_finish():
     """Gap fully closed: floor solid + drawn (+ the lock-in splash if not played yet)."""
     global board_break_active, bb_mask_np, bb_rebuild_t, bb_rebuild_layer
     board_break_active = False
-    bb_mask_np = np.zeros((128, 128), dtype=np.uint8)
+    bb_mask_np = np.zeros((GRID_W, GRID_W), dtype=np.uint8)
     bb_rebuild_t = -1.0
     bb_rebuild_layer = 0
     renderer.board_break_mask_active[None] = 0
@@ -8275,13 +8277,13 @@ shrink_regrow_dur = 0.525      # this regrow's sweep time (shared rebuild rate)
 shrink_regrow_pending = False  # a death happened; waiting for every death-fall to finish
 shrink_regrow_tiles_r = 0.0    # regrow: tiles already launched up to this radius
 shrink_regrow_color = (0.5, 0.5, 0.5)  # floor color for the rising tiles
-shrink_visual_np = np.zeros((128, 128), dtype=np.uint8)  # 1 = solid again but not drawn yet (regrow)
+shrink_visual_np = np.zeros((GRID_W, GRID_W), dtype=np.uint8)  # 1 = solid again but not drawn yet (regrow)
 shrink_prev_dead = [False, False, False, False]
 shrink_warn_timer = 0.0
 shrink_ring_cells = []         # (gi, gk) of the next ring to go (warning targets)
 _shrink_floor_ref = None       # floor_height_np identity the mask was built on
-_gi_grid, _gk_grid = np.meshgrid(np.arange(128), np.arange(128), indexing='ij')
-SHRINK_DIST = np.sqrt((_gi_grid - 64.0) ** 2 + (_gk_grid - 64.0) ** 2).astype(np.float32)  # cell center -> arena center
+_gi_grid, _gk_grid = np.meshgrid(np.arange(GRID_W), np.arange(GRID_W), indexing='ij')
+SHRINK_DIST = np.sqrt((_gi_grid - MID) ** 2 + (_gk_grid - MID) ** 2).astype(np.float32)  # cell center -> arena center
 SHRINK_CEIL_DIST = np.ceil(SHRINK_DIST)  # radius at which a regrowing cell re-appears (whole-voxel re-bakes)
 
 
@@ -8326,7 +8328,7 @@ def shrink_set_radius(r):
     global shrink_radius, shrink_mask_np, _shrink_floor_ref
     shrink_radius = r
     if r is None:
-        shrink_mask_np = np.zeros((128, 128), dtype=np.uint8)
+        shrink_mask_np = np.zeros((GRID_W, GRID_W), dtype=np.uint8)
     else:
         shrink_mask_np = ((SHRINK_DIST > r) & (floor_height_np > -500.0)).astype(np.uint8)
     _shrink_floor_ref = floor_height_np
@@ -8341,7 +8343,7 @@ def shrink_full_reset():
     shrink_regrow_t = -1.0
     shrink_regrow_pending = False
     if shrink_visual_np.any():
-        shrink_visual_np = np.zeros((128, 128), dtype=np.uint8)
+        shrink_visual_np = np.zeros((GRID_W, GRID_W), dtype=np.uint8)
         upload_removed_floor_mask()
     shrink_warn_timer = 0.0
     shrink_ring_cells = []
@@ -8529,8 +8531,8 @@ def _draw_score_digit(digit, base_x, base_y, base_z, voxel_type, scale_x, scale_
     reveal_rows: number of rows to show from top (0-7), used for top-down reveal animation
     """
     # Convert digit grid position to world coords (grid center is 64)
-    digit_world_x = base_x - 64.0
-    digit_world_z = base_z - 64.0
+    digit_world_x = base_x - MID
+    digit_world_z = base_z - MID
 
     # Calculate direction from digit to camera
     dx = cam_x - digit_world_x
@@ -8587,7 +8589,7 @@ def _draw_score_digit(digit, base_x, base_y, base_z, voxel_type, scale_x, scale_
                     vz = ti.cast(base_z + offset_z, ti.i32)
 
                     # Bounds check
-                    if 0 <= vx < 128 and 0 <= vy < 128 and 0 <= vz < 128:
+                    if 0 <= vx < GRID_W and 0 <= vy < GRID_H and 0 <= vz < GRID_W:
                         simulation.voxel_type[vx, vy, vz] = voxel_type
                         box[p, 0] = ti.min(box[p, 0], vx)
                         box[p, 1] = ti.min(box[p, 1], vy)
@@ -8667,7 +8669,7 @@ def render_title_letter(letter_idx: ti.i32, base_x: ti.f32, base_y: ti.f32, base
                             vy = ti.cast(base_y + local_y + sy, ti.i32)
                             vz = ti.cast(base_z + d, ti.i32)
 
-                            if 0 <= vx < 128 and 0 <= vy < 128 and 0 <= vz < 128:
+                            if 0 <= vx < GRID_W and 0 <= vy < GRID_H and 0 <= vz < GRID_W:
                                 simulation.voxel_type[vx, vy, vz] = voxel_type
 
 
@@ -8710,7 +8712,7 @@ boot_mark("module code: bomb/hazards")
 # ============== LOADING SCREEN ==============
 # Loading screen constants
 LOADING_TEXT_Y = 58  # Same height as title text
-LOADING_TEXT_Z = 100  # Same Z as title text
+LOADING_TEXT_Z = GRID_MID + 36  # Same Z as title text
 LOADING_BAR_Y = 46  # Below the text
 LOADING_BAR_WIDTH = 52  # Width in voxels (slightly wider)
 LOADING_BAR_HEIGHT = 4  # Height in voxels (taller)
@@ -8721,7 +8723,7 @@ LOADING_BG_COLOR = (0.04, 0.04, 0.06)  # Dark background
 def render_loading_screen():
     """Render 'LOADING' text centered on screen with decorative elements."""
     scale = 1.0
-    center_x = 64
+    center_x = GRID_MID
 
     # Main "LOADING" text in blue (matches "BEETLE" from title)
     text = "LOADING"
@@ -8737,11 +8739,11 @@ def render_loading_screen():
     for dy in range(2):
         for dz in range(2):
             # Left dot
-            if 0 <= dot_left_x < 128:
+            if 0 <= dot_left_x < GRID_W:
                 simulation.voxel_type[dot_left_x, dot_y + dy, LOADING_TEXT_Z + dz] = simulation.TITLE_GOLD
                 simulation.voxel_type[dot_left_x + 1, dot_y + dy, LOADING_TEXT_Z + dz] = simulation.TITLE_GOLD
             # Right dot
-            if 0 <= dot_right_x < 128:
+            if 0 <= dot_right_x < GRID_W:
                 simulation.voxel_type[dot_right_x, dot_y + dy, LOADING_TEXT_Z + dz] = simulation.TITLE_GOLD
                 simulation.voxel_type[dot_right_x + 1, dot_y + dy, LOADING_TEXT_Z + dz] = simulation.TITLE_GOLD
 
@@ -8752,7 +8754,7 @@ def render_loading_screen():
     # Top and bottom borders
     for x in range(bar_start_x, bar_end_x + 1):
         for z in range(LOADING_BAR_DEPTH):
-            if 0 <= x < 128:
+            if 0 <= x < GRID_W:
                 # Top border
                 simulation.voxel_type[x, LOADING_BAR_Y + LOADING_BAR_HEIGHT, LOADING_TEXT_Z + z] = LOADING_BORDER_COLOR
                 # Bottom border
@@ -8768,7 +8770,7 @@ def render_loading_screen():
 
 def render_progress_bar(progress: float):
     """Render a voxel progress bar. progress is 0.0 to 1.0."""
-    center_x = 64
+    center_x = GRID_MID
     bar_start_x = int(center_x - LOADING_BAR_WIDTH / 2)
     filled_width = int(LOADING_BAR_WIDTH * min(1.0, max(0.0, progress)))
 
@@ -8779,7 +8781,7 @@ def render_progress_bar(progress: float):
                 vx = bar_start_x + x
                 vy = LOADING_BAR_Y + y
                 vz = LOADING_TEXT_Z + z
-                if 0 <= vx < 128 and 0 <= vy < 128 and 0 <= vz < 128:
+                if 0 <= vx < GRID_W and 0 <= vy < GRID_H and 0 <= vz < GRID_W:
                     # Alternate colors for visual interest (blue/cyan stripes)
                     if (x % 4) < 2:
                         simulation.voxel_type[vx, vy, vz] = simulation.TITLE_BLUE
@@ -8793,17 +8795,17 @@ def render_progress_bar(progress: float):
                 vx = bar_start_x + x
                 vy = LOADING_BAR_Y + y
                 vz = LOADING_TEXT_Z + z
-                if 0 <= vx < 128 and 0 <= vy < 128 and 0 <= vz < 128:
+                if 0 <= vx < GRID_W and 0 <= vy < GRID_H and 0 <= vz < GRID_W:
                     simulation.voxel_type[vx, vy, vz] = simulation.CONCRETE
 
 def clear_loading_screen():
     """Clear the loading screen voxels."""
-    center_x = 64
+    center_x = GRID_MID
     # Clear loading text area (wider to catch all letters and decorations)
     for x in range(center_x - 35, center_x + 35):
         for y in range(LOADING_BAR_Y - 3, LOADING_TEXT_Y + 12):
             for z in range(LOADING_TEXT_Z - 1, LOADING_TEXT_Z + 4):
-                if 0 <= x < 128 and 0 <= y < 128 and 0 <= z < 128:
+                if 0 <= x < GRID_W and 0 <= y < GRID_H and 0 <= z < GRID_W:
                     vtype = simulation.voxel_type[x, y, z]
                     if vtype in (simulation.TITLE_WHITE, simulation.TITLE_BLUE, simulation.TITLE_CYAN,
                                  simulation.TITLE_GOLD, simulation.CONCRETE):
@@ -8814,12 +8816,12 @@ def clear_loading_screen():
 def explode_loading_screen():
     """Explode all loading screen voxels - each becomes a debris particle flying outward."""
     # Loading screen center in grid coords
-    center_x = 64.0
+    center_x = MID
     center_y = 52.0  # Between bar and text
-    center_z = 100.0
+    center_z = MID + 36.0
 
     # Loading area - text and progress bar
-    for i, j, k in ti.ndrange((29, 99), (LOADING_BAR_Y - 3, LOADING_TEXT_Y + 12), (LOADING_TEXT_Z - 1, LOADING_TEXT_Z + 4)):
+    for i, j, k in ti.ndrange((GRID_MID - 35, GRID_MID + 35), (LOADING_BAR_Y - 3, LOADING_TEXT_Y + 12), (LOADING_TEXT_Z - 1, LOADING_TEXT_Z + 4)):
         vt = simulation.voxel_type[i, j, k]
         if vt == simulation.TITLE_BLUE or vt == simulation.TITLE_WHITE or \
            vt == simulation.TITLE_GOLD or vt == simulation.TITLE_CYAN or \
@@ -8839,9 +8841,9 @@ def explode_loading_screen():
                 color_r, color_g, color_b = 0.4, 0.4, 0.4
 
             # Convert to world coords
-            world_x = float(i) - 64.0
+            world_x = float(i) - MID
             world_y = float(j)
-            world_z = float(k) - 64.0
+            world_z = float(k) - MID
 
             # Spawn 3 debris particles per voxel for bigger explosion
             for p in range(3):
@@ -8891,7 +8893,7 @@ def show_loading_frame(window, canvas, scene, camera, progress: float):
 
     # Render the frame
     renderer.render(
-        camera, canvas, scene, simulation.voxel_type, 128,
+        camera, canvas, scene, simulation.voxel_type, GRID_W,
         dynamic_lighting=False,
         spotlight_pos=None,
         spotlight_strength=0.0,
@@ -8914,13 +8916,13 @@ TITLE_CAM_YAW = 180.0
 
 # Title text positions (grid coordinates)
 TITLE_TEXT_Y = 58  # Height of title text
-TITLE_TEXT_Z = 100  # In front of arena (between camera and arena)
+TITLE_TEXT_Z = GRID_MID + 36  # In front of arena (between camera and arena)
 
 
 def setup_title_screen():
     """Render the title screen text into the voxel grid."""
     scale = 1.0  # Title text scale
-    center_x = 64  # Grid center
+    center_x = GRID_MID  # Grid center
 
     line_height = 8  # Fixed line height for all text
 
@@ -9008,15 +9010,15 @@ def clear_title_screen():
 def explode_title_screen():
     """Explode all title screen voxels - each becomes a debris particle flying outward."""
     # Title center in grid coords
-    center_x = 64.0
+    center_x = MID
     center_y = 45.0
-    center_z = 100.0
+    center_z = MID + 36.0
 
     # Title area - expanded to catch ALL text including widest line "SPACE OR A TO START"
     # X: 0-128 to catch all characters (longest line ~114 voxels centered at 64)
     # Y: 0-80 to catch title and info text below
     # Z: 98-105 for 2-layer depth title and 1-layer info text
-    for i, j, k in ti.ndrange((0, 128), (0, 80), (98, 105)):
+    for i, j, k in ti.ndrange((0, GRID_W), (0, 80), (TITLE_TEXT_Z - 2, TITLE_TEXT_Z + 5)):
         vt = simulation.voxel_type[i, j, k]
         if vt == simulation.TITLE_BLUE or vt == simulation.TITLE_RED or \
            vt == simulation.TITLE_GOLD or vt == simulation.TITLE_WHITE or \
@@ -9036,9 +9038,9 @@ def explode_title_screen():
                 color_r, color_g, color_b = 0.6, 0.9, 1.0
 
             # Convert to world coords
-            world_x = float(i) - 64.0
+            world_x = float(i) - MID
             world_y = float(j)
-            world_z = float(k) - 64.0
+            world_z = float(k) - MID
 
             # Spawn 3 debris particles per voxel for bigger explosion
             for p in range(3):
@@ -9144,7 +9146,7 @@ for _i in range(MAX_BALL_VOXELS):
 @ti.kernel
 def clear_assembly_voxels():
     """Clear all assembly animation voxels"""
-    for i, j, k in ti.ndrange(128, 128, 128):
+    for i, j, k in ti.ndrange(GRID_W, GRID_H, GRID_W):
         vtype = simulation.voxel_type[i, j, k]
         # All assembly ids: blue/red/ball block (25-32) + P3/P4 block (65-70)
         if (ASSEMBLY_VOXEL_BLUE <= vtype <= ASSEMBLY_VOXEL_RED_HORN_TIP
@@ -9166,17 +9168,17 @@ ball_last_grid_z = ti.field(ti.i32, shape=(4,))
 ball_last_rendered = ti.field(ti.i32, shape=(4,))  # 1 if that ball was rendered
 
 # Floor height cache for fast collision lookups (128x128 grid)
-floor_height_cache = ti.field(ti.f32, shape=(128, 128))
+floor_height_cache = ti.field(ti.f32, shape=(GRID_W, GRID_W))
 
 @ti.kernel
 def build_floor_height_cache_kernel():
     """Pre-compute floor heights for entire arena"""
-    for i, k in ti.ndrange(128, 128):
+    for i, k in ti.ndrange(GRID_W, GRID_W):
         highest_y = -1000.0
         floor_base_y = int(RENDER_Y_OFFSET)  # 33
         # Check Y range that includes the main floor
         for j in range(floor_base_y - 2, floor_base_y + 5):
-            if 0 <= j < 128:
+            if 0 <= j < GRID_H:
                 vtype = simulation.voxel_type[i, j, k]
                 if vtype == simulation.CONCRETE:
                     world_y = float(j) - RENDER_Y_OFFSET
@@ -9190,11 +9192,11 @@ def build_floor_height_cache_kernel():
 # only changes on arena rebuild (single writer path below), so a numpy mirror
 # makes every probe a ~2us window-max with zero launches. The kernel remains
 # defined as the instant revert.
-floor_height_np = np.full((128, 128), -1000.0, dtype=np.float32)
+floor_height_np = np.full((GRID_W, GRID_W), -1000.0, dtype=np.float32)
 # TERRAIN: the arena's ground continued past the floor's edge (unmasked); used
 # only where floor meets void (terrain_sample / _ground_bilinear / the drawing)
-floor_height_ext_np = np.zeros((128, 128), dtype=np.float32)
-floor_height_ext = ti.field(ti.f32, shape=(128, 128))
+floor_height_ext_np = np.zeros((GRID_W, GRID_W), dtype=np.float32)
+floor_height_ext = ti.field(ti.f32, shape=(GRID_W, GRID_W))
 rim_holds_r2 = ti.field(ti.f32, shape=())      # BALL BOWL: beyond this radius (squared) parts stand on the wall as if it went on; 0 = off
 
 # TERRAIN (slope fundamentals, 2026-12-22): on a terrain arena floor_height_np
@@ -9215,7 +9217,7 @@ def _floor_gone(x, z, immune=False):
     broken = board_break_active and not beetle_ball.active and not immune
     if shrink_radius is None and not broken:
         return False
-    i, k = min(127, max(0, int(x + 64.0))), min(127, max(0, int(z + 64.0)))
+    i, k = min(GRID_LAST, max(0, int(x + MID))), min(GRID_LAST, max(0, int(z + MID)))
     return bool((shrink_radius is not None and shrink_mask_np[i, k]) or (broken and bb_mask_np[i, k]))
 
 
@@ -9253,8 +9255,8 @@ def terrain_past_edge(x, z):
     """The arena's ground height as if the board had no edge and no holes."""
     if _ts_src is not floor_height_np or _ts_ext_src is not floor_height_ext_np:
         _terrain_lists()
-    fx, fz = min(127.0, max(0.0, x + 63.5)), min(127.0, max(0.0, z + 63.5))
-    i, k = min(126, int(fx)), min(126, int(fz))
+    fx, fz = min(float(GRID_LAST), max(0.0, x + CELL_MID)), min(float(GRID_LAST), max(0.0, z + CELL_MID))
+    i, k = min(GRID_W - 2, int(fx)), min(GRID_W - 2, int(fz))
     tx, tz = fx - i, fz - k
     r0, r1 = _ts_ext_rows[i], _ts_ext_rows[i + 1]
     return float((r0[k] * (1.0 - tx) + r1[k] * tx) * (1.0 - tz) + (r0[k + 1] * (1.0 - tx) + r1[k + 1] * tx) * tz)
@@ -9787,10 +9789,10 @@ def probe_floor_height(world_x, world_z):
     over the numpy mirror. Identical math — the kernel's index clamping only
     duplicated cells already inside the clipped window. TERRAIN arenas: the
     smooth height under the point (window max only near a void)."""
-    cx = int(world_x + 64.0)
-    cz = int(world_z + 64.0)
-    _win = floor_height_np[max(0, min(127, cx - 3)):max(1, min(128, cx + 4)),
-                           max(0, min(127, cz - 3)):max(1, min(128, cz + 4))]
+    cx = int(world_x + MID)
+    cz = int(world_z + MID)
+    _win = floor_height_np[max(0, min(GRID_LAST, cx - 3)):max(1, min(GRID_W, cx + 4)),
+                           max(0, min(GRID_LAST, cz - 3)):max(1, min(GRID_W, cz + 4))]
     if TERRAIN_ON and _win.min() > -500.0:
         return terrain_sample(world_x, world_z)
     return float(_win.max())
@@ -9819,8 +9821,8 @@ def _terrain_lists():
     _ts_rows, _ts_ext_rows = _ts_src.tolist(), _ts_ext_src.tolist()
     # ...and for whole arrays of spots: a missing cell with the ground continued past the edge, and which squares of 4 cells have no board at all
     _ts_joined = np.where(_ts_src < -500.0, _ts_ext_src, _ts_src).ravel()
-    none = np.ones((128, 128), dtype=bool)
-    none[:127, :127] = np.maximum.reduce([_ts_src[:127, :127], _ts_src[1:, :127], _ts_src[:127, 1:], _ts_src[1:, 1:]]) < -500.0
+    none = np.ones((GRID_W, GRID_W), dtype=bool)
+    none[:GRID_LAST, :GRID_LAST] = np.maximum.reduce([_ts_src[:GRID_LAST, :GRID_LAST], _ts_src[1:, :GRID_LAST], _ts_src[:GRID_LAST, 1:], _ts_src[1:, 1:]]) < -500.0
     _ts_none = none.ravel()
 
 
@@ -9828,12 +9830,12 @@ def terrain_sample(x, z):
     """Bilinear floor height at world (x, z) (cell centers at i - 63.5)."""
     if _ts_src is not floor_height_np or _ts_ext_src is not floor_height_ext_np:
         _terrain_lists()   # the arena changed (build_floor_height_cache makes new arrays)
-    fx = x + 63.5
-    fz = z + 63.5
+    fx = x + CELL_MID
+    fz = z + CELL_MID
     i0 = int(fx)           # (below 0 both roundings end at 0)
     k0 = int(fz)
-    i0 = 0 if i0 < 0 else 126 if i0 > 126 else i0
-    k0 = 0 if k0 < 0 else 126 if k0 > 126 else k0
+    i0 = 0 if i0 < 0 else GRID_W - 2 if i0 > GRID_W - 2 else i0
+    k0 = 0 if k0 < 0 else GRID_W - 2 if k0 > GRID_W - 2 else k0
     tx = fx - i0
     tz = fz - k0
     tx = 0.0 if tx < 0.0 else 1.0 if tx > 1.0 else tx
@@ -9912,7 +9914,7 @@ def _smooth_at(m, x, z):
     """One of those maps at a spot (0 on flat boards)."""
     if m is None:
         return 0.0
-    fx, fz = min(126.999, max(0.0, x + 63.5)), min(126.999, max(0.0, z + 63.5))
+    fx, fz = min(GRID_IN, max(0.0, x + CELL_MID)), min(GRID_IN, max(0.0, z + CELL_MID))
     i, k = int(fx), int(fz)
     tx, tz = fx - i, fz - k
     return float((m[i, k] * (1.0 - tx) + m[i + 1, k] * tx) * (1.0 - tz) + (m[i, k + 1] * (1.0 - tx) + m[i + 1, k + 1] * tx) * tz)
@@ -9920,7 +9922,7 @@ def _smooth_at(m, x, z):
 
 def _smooth_many(x, z):
     """air_ground_np at many spots (arrays)."""
-    fx, fz = np.clip(x + 63.5, 0.0, 126.999), np.clip(z + 63.5, 0.0, 126.999)
+    fx, fz = np.clip(x + CELL_MID, 0.0, GRID_IN), np.clip(z + CELL_MID, 0.0, GRID_IN)
     i, k = fx.astype(int), fz.astype(int)
     tx, tz = fx - i, fz - k
     m = air_ground_np
@@ -9946,7 +9948,7 @@ def _ground_top_near(x, z, r):
     """Highest ground within r of a spot (0 on flat boards and where there is none)."""
     if not TERRAIN_ON:
         return 0.0
-    i, k = int(x + 64.0), int(z + 64.0)
+    i, k = int(x + MID), int(z + MID)
     h = floor_height_np[max(0, i - r):max(0, i + r + 1), max(0, k - r):max(0, k + r + 1)]
     h = h[h > -500.0]
     return float(h.max()) if h.size else 0.0
@@ -10069,8 +10071,8 @@ def build_floor_height_cache():
             _rb = simulation.ARENAS['ballbowl']['r']
             _ext = floor_height_ext_np.copy()
             for _i, _k in zip(*np.nonzero(floor_height_np < -500.0)):
-                if math.hypot(_i - 63.5, _k - 63.5) > _rb - 1.5:
-                    _ext[_i, _k] = _foot_ground(_i - 63.5, _k - 63.5)
+                if math.hypot(_i - CELL_MID, _k - CELL_MID) > _rb - 1.5:
+                    _ext[_i, _k] = _foot_ground(_i - CELL_MID, _k - CELL_MID)
             floor_height_ext_np = _ext
             rim_holds_r2[None] = (_rb - 1.0) ** 2
         floor_height_ext.from_numpy(floor_height_ext_np)
@@ -10087,7 +10089,7 @@ def build_floor_height_cache():
     _hfl = floor_height_np > -500.0
     if _hfl.any():
         _hi, _hk = np.nonzero(_hfl)
-        _hd = np.sqrt((_hi - 64.0) ** 2 + (_hk - 64.0) ** 2)
+        _hd = np.sqrt((_hi - MID) ** 2 + (_hk - MID) ** 2)
         simulation.HAZARD_SCALE_LIVE = float(np.percentile(_hd, 90)) / simulation.HAZARD_BASE_R90
         simulation.HAZARD_REACH_LIVE = float(_hd.max())
         simulation.HAZARD_SCALE_ARENA = simulation.CURRENT_ARENA
@@ -10180,7 +10182,7 @@ def make_render_assembly_kernel(slot):
 
             # Bounds check; only place over empty space or other assembly/fx
             # voxels - never over real beetle voxels (any player)
-            if 0 <= current_x < 128 and 0 <= current_y < 128 and 0 <= current_z < 128:
+            if 0 <= current_x < GRID_W and 0 <= current_y < GRID_H and 0 <= current_z < GRID_W:
                 existing = simulation.voxel_type[current_x, current_y, current_z]
                 if existing == 0 or (existing >= ASSEMBLY_VOXEL_BLUE and simulation.is_beetle_voxel(existing) == 0):
                     voxel_type = _asm_body
@@ -10369,7 +10371,7 @@ def render_assembly_kernel_ball(center_x: ti.i32, center_y: ti.i32, center_z: ti
         current_z = ti.cast(ti.round(start_z + (target_z - start_z) * smooth_t), ti.i32)
 
         # Bounds check and place only in empty space
-        if 0 <= current_x < 128 and 0 <= current_y < 128 and 0 <= current_z < 128:
+        if 0 <= current_x < GRID_W and 0 <= current_y < GRID_H and 0 <= current_z < GRID_W:
             existing = simulation.voxel_type[current_x, current_y, current_z]
             if existing == 0 or existing == ASSEMBLY_VOXEL_BALL or existing == ASSEMBLY_VOXEL_BALL_STRIPE:
                 # Use stripe or main color based on cached stripe info
@@ -10425,7 +10427,7 @@ def render_ball_assembly_fast(spawn_x, spawn_y, spawn_z, progress):
 @ti.kernel
 def clear_beetles():
     """Remove all beetle body voxels (any player)"""
-    for i, j, k in ti.ndrange(simulation.n_grid, simulation.n_grid, simulation.n_grid):
+    for i, j, k in ti.ndrange(simulation.n_grid, GRID_H, simulation.n_grid):
         vt = simulation.voxel_type[i, j, k]
         if simulation.is_beetle_voxel(vt) == 1 and simulation.voxel_part[vt] == simulation.PART_BODY:
             simulation.voxel_type[i, j, k] = simulation.EMPTY
@@ -10446,7 +10448,7 @@ def _drawn_beetle_voxel(i: ti.i32, j: ti.i32, k: ti.i32, o: ti.i32) -> ti.math.v
     """Where the renderer draws beetle owner o's voxel in cell (i, j, k): the
     same transform as renderer._emit (residual yaw/pitch/roll about the stamp
     pivot, then the fractional offset). Beetles never squash."""
-    pos = ti.math.vec3(float(i) - 64.0, float(j), float(k) - 64.0)
+    pos = ti.math.vec3(float(i) - MID, float(j), float(k) - MID)
     rr = renderer.owner_rot_residual[o]
     if rr[0] != 0.0 or rr[1] != 0.0 or rr[2] != 0.0:
         pv = renderer.owner_rot_pivot[o]
@@ -10521,7 +10523,7 @@ def _drawn_pose(o):
 
 @ti.func
 def _drawn_voxel_at(i, j, k, m, shift):
-    return m @ ti.math.vec3(float(i) - 64.0, float(j), float(k) - 64.0) + shift
+    return m @ ti.math.vec3(float(i) - MID, float(j), float(k) - MID) + shift
 
 
 # HORN-CROSSING CONFIRM: drawn voxels of two beetles near a suspected crossing.
@@ -10539,12 +10541,12 @@ def gather_cross_voxels_kernel(o1: ti.i32, o2: ti.i32, cx: ti.f32, cy: ti.f32, c
     _cross_vox_n[1] = 0
     lim = simulation.n_grid - 1
     c = ti.math.vec3(cx, cy, cz)
-    x0 = int(cx + 64.0 - rad) - 1
+    x0 = int(cx + MID - rad) - 1
     y0 = int(cy - rad) - 1
-    z0 = int(cz + 64.0 - rad) - 1
+    z0 = int(cz + MID - rad) - 1
     side = int(2.0 * rad) + 4
     for i in range(ti.max(0, x0), ti.min(lim, x0 + side) + 1):
-        for j in range(ti.max(0, y0), ti.min(lim, y0 + side) + 1):
+        for j in range(ti.max(0, y0), ti.min(GRID_H - 1, y0 + side) + 1):
             for k in range(ti.max(0, z0), ti.min(lim, z0 + side) + 1):
                 o = simulation.beetle_owner(simulation.voxel_type[i, j, k])
                 if o >= 0 and (o == o1 or o == o2):
@@ -10583,7 +10585,7 @@ def _exact_drawn_touch(gx: ti.i32, gz: ti.i32, ylo: ti.i32, yhi: ti.i32, o1: ti.
     # plain (not ti.static) loops: unrolled, the 9 x 27 inlined transforms made
     # the compile balloon (13 GB in an offline compile test)
     ylo_c = ti.max(1, ylo - 1)
-    yhi_c = ti.min(simulation.n_grid - 1, yhi + 2)
+    yhi_c = ti.min(GRID_H - 1, yhi + 2)
     for ac in range(9):
         cx = gx + ac % 3 - 1
         cz = gz + ac // 3 - 1
@@ -10643,7 +10645,7 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
     # Take union of both beetles' adaptive ranges
     y_start = ti.max(0, ti.min(beetle1_grid_y - beetle1_max_down,
                                 beetle2_grid_y - beetle2_max_down))
-    y_end = ti.min(simulation.n_grid, ti.max(beetle1_grid_y + beetle1_max_up,
+    y_end = ti.min(GRID_H, ti.max(beetle1_grid_y + beetle1_max_up,
                                               beetle2_grid_y + beetle2_max_up))
 
     # (HOOK SYSTEM REMOVED 2026-07-26, user call: stag hook-interior voxels
@@ -10763,7 +10765,7 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
                 if 0 <= neighbor_gx < simulation.n_grid and 0 <= neighbor_gz < simulation.n_grid:
                     # Check for beetle2 voxels in neighbor column at exact Y (±0 tolerance)
                     for neighbor_gy in range(beetle1_y_min - exact_on, beetle1_y_max + 1 + exact_on):
-                        if 0 <= neighbor_gy < simulation.n_grid and contact == 0:
+                        if 0 <= neighbor_gy < GRID_H and contact == 0:
                             neighbor_voxel = simulation.voxel_type[neighbor_gx, neighbor_gy, neighbor_gz]
                             # Ownership-based (was hardcoded blue/red voxel id
                             # lists — the rescue was DEAD for slots 2/3, so
@@ -10784,7 +10786,7 @@ def _column_pair_contact(gx: ti.i32, gz: ti.i32, y1: ti.f32, y2: ti.f32, color1:
                 if 0 <= neighbor_gx < simulation.n_grid and 0 <= neighbor_gz < simulation.n_grid:
                     # Check for beetle1 voxels in neighbor column at exact Y (±0 tolerance)
                     for neighbor_gy in range(beetle2_y_min - exact_on, beetle2_y_max + 1 + exact_on):
-                        if 0 <= neighbor_gy < simulation.n_grid and contact == 0:
+                        if 0 <= neighbor_gy < GRID_H and contact == 0:
                             neighbor_voxel = simulation.voxel_type[neighbor_gx, neighbor_gy, neighbor_gz]
                             # Ownership-based (see the mirrored branch above)
                             neighbor_is_1 = 0
@@ -10846,10 +10848,10 @@ def _pair_window_beetles(slot_a, slot_b, cx1, cz1, cx2, cz2):
     REACH=38 window, byte-identical to the pre-2026-12-16 kernel. NOTE both
     windows are <=77 wide (PAIR_TILE) by construction: the old one via the
     dist<=76 rejection, the new one via max stamp extent (~45) + margins."""
-    _c1x = int(cx1 + 64.0)
-    _c1z = int(cz1 + 64.0)
-    _c2x = int(cx2 + 64.0)
-    _c2z = int(cz2 + 64.0)
+    _c1x = int(cx1 + MID)
+    _c1z = int(cz1 + MID)
+    _c2x = int(cx2 + MID)
+    _c2z = int(cz2 + MID)
     fx0 = float(max(_c1x, _c2x) - 38)
     fx1 = float(min(_c1x, _c2x) + 39)
     fz0 = float(max(_c1z, _c2z) - 38)
@@ -13405,8 +13407,8 @@ def generate_giraffe_weevil_neck(shaft_len, prong_len):
 def check_floor_collision(world_x: ti.f32, world_z: ti.f32) -> ti.f32:
     """Check floor height using pre-computed cache - FAST version
     Returns highest floor Y coordinate in WORLD space for the beetle's footprint"""
-    center_x = int(world_x + 64.0)  # Convert world to grid coords
-    center_z = int(world_z + 64.0)
+    center_x = int(world_x + MID)  # Convert world to grid coords
+    center_z = int(world_z + MID)
 
     # Check area around beetle (beetles are ~20 voxels wide)
     check_radius = 3
@@ -13415,8 +13417,8 @@ def check_floor_collision(world_x: ti.f32, world_z: ti.f32) -> ti.f32:
     for i in range(center_x - check_radius, center_x + check_radius + 1):
         for k in range(center_z - check_radius, center_z + check_radius + 1):
             # Clamp to valid grid bounds
-            gi = ti.max(0, ti.min(127, i))
-            gk = ti.max(0, ti.min(127, k))
+            gi = ti.max(0, ti.min(GRID_LAST, i))
+            gk = ti.max(0, ti.min(GRID_LAST, k))
             cached_y = floor_height_cache[gi, gk]
             if cached_y > highest_floor_y:
                 highest_floor_y = cached_y
@@ -13439,7 +13441,7 @@ def _bowl_ground(x, z):
     """(height of the ground's top, slope x, slope z), going on over the goal holes (_goal_edge handles those)."""
     if _ts_src is not floor_height_np or _ts_ext_src is not floor_height_ext_np:
         _terrain_lists()
-    fx, fz = min(126.999, max(0.0, x + 63.5)), min(126.999, max(0.0, z + 63.5))
+    fx, fz = min(GRID_IN, max(0.0, x + CELL_MID)), min(GRID_IN, max(0.0, z + CELL_MID))
     i, k = int(fx), int(fz)
     tx, tz = fx - i, fz - k
     a, b = _ts_ext_rows[i], _ts_ext_rows[i + 1]
@@ -13811,10 +13813,10 @@ def _ground_bilinear(x, z, beetle_part):
     drawn rim (2026-12-23). Was -1000 if ANY cell was void: clearance switched off
     one cell from the edge, legs sank into raised rim ground (dunes bumps at the
     edge: a leg 2.3 inside) and the edge lip rules launched the beetle out."""
-    fx = x + 63.5
-    fz = z + 63.5
-    i0 = ti.max(0, ti.min(126, ti.cast(ti.floor(fx), ti.i32)))
-    k0 = ti.max(0, ti.min(126, ti.cast(ti.floor(fz), ti.i32)))
+    fx = x + CELL_MID
+    fz = z + CELL_MID
+    i0 = ti.max(0, ti.min(GRID_W - 2, ti.cast(ti.floor(fx), ti.i32)))
+    k0 = ti.max(0, ti.min(GRID_W - 2, ti.cast(ti.floor(fz), ti.i32)))
     tx = ti.max(0.0, ti.min(1.0, fx - float(i0)))
     tz = ti.max(0.0, ti.min(1.0, fz - float(k0)))
     h00 = floor_height_cache[i0, k0]
@@ -13835,8 +13837,8 @@ def _ground_bilinear(x, z, beetle_part):
     out = -1000.0
     # only where the cell the point is IN has floor (a cell covers +-0.5 around
     # its center): the continuation must not extend the board past its edge
-    ci = ti.max(0, ti.min(127, ti.cast(ti.round(fx), ti.i32)))
-    ck = ti.max(0, ti.min(127, ti.cast(ti.round(fz), ti.i32)))
+    ci = ti.max(0, ti.min(GRID_LAST, ti.cast(ti.round(fx), ti.i32)))
+    ck = ti.max(0, ti.min(GRID_LAST, ti.cast(ti.round(fz), ti.i32)))
     over_rim = beetle_part == 1 and rim_holds_r2[None] > 0.0 and x * x + z * z > rim_holds_r2[None]
     if (any_floor and floor_height_cache[ci, ck] > -500.0) or over_rim:
         out = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
@@ -13845,8 +13847,8 @@ def _ground_bilinear(x, z, beetle_part):
 @ti.func
 def _ground_carried_on(x, z):
     """The ground at (x, z), over holes and past the edge as if it went on there."""
-    fx = ti.max(0.0, ti.min(126.999, x + 63.5))
-    fz = ti.max(0.0, ti.min(126.999, z + 63.5))
+    fx = ti.max(0.0, ti.min(GRID_IN, x + CELL_MID))
+    fz = ti.max(0.0, ti.min(GRID_IN, z + CELL_MID))
     i = ti.cast(fx, ti.i32)
     k = ti.cast(fz, ti.i32)
     tx = fx - ti.cast(i, ti.f32)
@@ -13858,8 +13860,8 @@ def _ground_carried_on(x, z):
 @ti.func
 def _open_now(x, z, immune):
     """1 = the board is missing at (x, z) right now (moving hole, shrunk edge, board break; immune = 1: the break does not count)."""
-    ci = ti.max(0, ti.min(127, ti.cast(ti.floor(x + 64.0), ti.i32)))
-    ck = ti.max(0, ti.min(127, ti.cast(ti.floor(z + 64.0), ti.i32)))
+    ci = ti.max(0, ti.min(GRID_LAST, ti.cast(ti.floor(x + MID), ti.i32)))
+    ck = ti.max(0, ti.min(GRID_LAST, ti.cast(ti.floor(z + MID), ti.i32)))
     gone = 0
     m = shot_open[ci, ck]
     if m > 1 or (m == 1 and immune == 0):
@@ -14440,7 +14442,7 @@ def _make_place_beetle(slot):
                     grid_x = grid_x + int(ti.round(cos_yaw * amt))
                     grid_z = grid_z + int(ti.round(sin_yaw * amt))
 
-            if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < simulation.n_grid:
+            if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < GRID_H:
                 # Don't overwrite floor (CONCRETE) or shadow voxels
                 existing_voxel = simulation.voxel_type[grid_x, grid_y, grid_z]
                 if existing_voxel != simulation.CONCRETE and existing_voxel != simulation.SHADOW and existing_voxel != simulation.MINE and existing_voxel != simulation.MINE_CORE:
@@ -14613,7 +14615,7 @@ def _make_place_beetle(slot):
                 grid_y = base_y + int(ti.round(final_y))
                 grid_z = center_z + int(ti.round(final_z))
 
-                if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < simulation.n_grid:
+                if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < GRID_H:
                     # Don't overwrite floor (CONCRETE) or shadow voxels
                     existing_leg = simulation.voxel_type[grid_x, grid_y, grid_z]
                     if existing_leg != simulation.CONCRETE and existing_leg != simulation.SHADOW and existing_leg != simulation.MINE and existing_leg != simulation.MINE_CORE:
@@ -14671,7 +14673,7 @@ def _make_place_beetle(slot):
                 grid_y = base_y + int(ti.round(final_y))
                 grid_z = center_z + int(ti.round(final_z))
 
-                if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < simulation.n_grid:
+                if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < GRID_H:
                     # Don't overwrite floor (CONCRETE) or shadow voxels
                     existing_tip = simulation.voxel_type[grid_x, grid_y, grid_z]
                     if existing_tip != simulation.CONCRETE and existing_tip != simulation.SHADOW and existing_tip != simulation.MINE and existing_tip != simulation.MINE_CORE:
@@ -14750,7 +14752,7 @@ def clear_beetles_bounded(x1: ti.f32, y1: ti.f32, z1: ti.f32, x2: ti.f32, y2: ti
 
     y_margin = 23  # Covers beetle height (~15 voxels) + safety
     min_y1 = ti.max(0, int(y1 + RENDER_Y_OFFSET) - y_margin)
-    max_y1 = ti.min(simulation.n_grid, int(y1 + RENDER_Y_OFFSET) + y_margin)
+    max_y1 = ti.min(GRID_H, int(y1 + RENDER_Y_OFFSET) + y_margin)
 
     # Clear beetle 1's area
     for i in range(min_x1, max_x1):
@@ -14771,7 +14773,7 @@ def clear_beetles_bounded(x1: ti.f32, y1: ti.f32, z1: ti.f32, x2: ti.f32, y2: ti
     max_z2 = ti.min(simulation.n_grid, center_z2 + margin)
 
     min_y2 = ti.max(0, int(y2 + RENDER_Y_OFFSET) - y_margin)
-    max_y2 = ti.min(simulation.n_grid, int(y2 + RENDER_Y_OFFSET) + y_margin)
+    max_y2 = ti.min(GRID_H, int(y2 + RENDER_Y_OFFSET) + y_margin)
 
     # Clear beetle 2's area
     for i in range(min_x2, max_x2):
@@ -14819,7 +14821,7 @@ def _collision_pack_out():
 def _collision_column(vx2, vz2, color1, color2):
     """One column both beetles stand in: add its voxels to the contact sums and flags."""
     y_scan_start = ti.max(0, int(RENDER_Y_OFFSET) - 5)
-    y_scan_end = ti.min(simulation.n_grid, int(RENDER_Y_OFFSET) + 35 + scan_extra_rows[None])
+    y_scan_end = ti.min(GRID_H, int(RENDER_Y_OFFSET) + 35 + scan_extra_rows[None])
     for vy_grid in range(y_scan_start, y_scan_end):
         vtype = simulation.voxel_type[vx2, vy_grid, vz2]
         if vtype != 0:  # Non-empty voxel
@@ -14881,7 +14883,7 @@ def _cluster_pair(x1, z1, c1, x2, z2, c2):
     ax, az = int(x1 + n / 2.0), int(z1 + n / 2.0)
     bx, bz = int(x2 + n / 2.0), int(z2 + n / 2.0)
     y0 = ti.max(0, int(RENDER_Y_OFFSET) - 5)
-    y1 = ti.min(n, int(RENDER_Y_OFFSET) + 30 + scan_extra_rows[None])
+    y1 = ti.min(GRID_H, int(RENDER_Y_OFFSET) + 30 + scan_extra_rows[None])
     own1, own2 = simulation.beetle_owner(c1), simulation.beetle_owner(c2)
     for i in range(ti.max(0, ti.max(ax, bx) - 20), ti.min(n, ti.min(ax, bx) + 20)):
         for k in range(ti.max(0, ti.max(az, bz) - 20), ti.min(n, ti.min(az, bz) + 20)):
@@ -14920,7 +14922,7 @@ def _contact_surface(o1, o2, x0, x1, y0, y1, z0, z1, rad):
     csum = ti.math.vec3(0.0, 0.0, 0.0)
     cnt = 0
     for i in range(ti.max(1, x0), ti.min(lim, x1)):
-        for j in range(ti.max(1, y0), ti.min(lim, y1)):
+        for j in range(ti.max(1, y0), ti.min(GRID_H - 1, y1)):
             for k in range(ti.max(1, z0), ti.min(lim, z1)):
                 if simulation.beetle_owner(simulation.voxel_type[i, j, k]) == o1:
                     p1 = _drawn_voxel_at(i, j, k, m1, t1)
@@ -14939,12 +14941,12 @@ def _contact_surface(o1, o2, x0, x1, y0, y1, z0, z1, rad):
     s2 = ti.math.vec3(0.0, 0.0, 0.0)
     n1 = 0
     n2 = 0
-    bx = int(cp[0] + 64.0 - rad) - 1
+    bx = int(cp[0] + MID - rad) - 1
     by = int(cp[1] - rad) - 1
-    bz = int(cp[2] + 64.0 - rad) - 1
+    bz = int(cp[2] + MID - rad) - 1
     side = int(2.0 * rad) + 4
     for i in range(ti.max(0, bx), ti.min(lim, bx + side) + 1):
-        for j in range(ti.max(0, by), ti.min(lim, by + side) + 1):
+        for j in range(ti.max(0, by), ti.min(GRID_H - 1, by + side) + 1):
             for k in range(ti.max(0, bz), ti.min(lim, bz + side) + 1):
                 o = simulation.beetle_owner(simulation.voxel_type[i, j, k])
                 if cnt > 0 and (o == o1 or o == o2):
@@ -15085,7 +15087,7 @@ def render_ball(ball_x: ti.f32, ball_y: ti.f32, ball_z: ti.f32, radius: ti.f32, 
                     vz = grid_z + dz
 
                     # Bounds check and only set if voxel is empty (don't overwrite floor/other objects)
-                    if 0 <= vx < simulation.n_grid and 0 <= vy < simulation.n_grid and 0 <= vz < simulation.n_grid:
+                    if 0 <= vx < simulation.n_grid and 0 <= vy < GRID_H and 0 <= vz < simulation.n_grid:
                         if simulation.voxel_type[vx, vy, vz] == 0:  # Only set if empty
                             # Full 3D rotation for stripe pattern (yaw, pitch, roll)
                             # Step 1: Yaw rotation (around Y axis)
@@ -15120,7 +15122,7 @@ def clear_ball_fast(last_gx: ti.i32, last_gy: ti.i32, last_gz: ti.i32, num_voxel
         vx = last_gx + ball_cache_x[i]
         vy = last_gy + ball_cache_y[i]
         vz = last_gz + ball_cache_z[i]
-        if 0 <= vx < 128 and 0 <= vy < 128 and 0 <= vz < 128:
+        if 0 <= vx < GRID_W and 0 <= vy < GRID_H and 0 <= vz < GRID_W:
             vtype = simulation.voxel_type[vx, vy, vz]
             if vtype == body_id or vtype == body_id + 1:
                 simulation.voxel_type[vx, vy, vz] = 0
@@ -15148,7 +15150,7 @@ def render_ball_fast(grid_x: ti.i32, grid_y: ti.i32, grid_z: ti.i32,
         vy = grid_y + dy
         vz = grid_z + dz
 
-        if 0 <= vx < 128 and 0 <= vy < 128 and 0 <= vz < 128:
+        if 0 <= vx < GRID_W and 0 <= vy < GRID_H and 0 <= vz < GRID_W:
             if simulation.voxel_type[vx, vy, vz] == 0:  # Only set if empty
                 # Full 3D rotation for stripe pattern
                 # Step 1: Yaw rotation (around Y axis)
@@ -15187,7 +15189,7 @@ def restamp_ball(a: ti.types.ndarray()):
     for i in range(n):
         if had == 1:
             v = last + ti.Vector([ball_cache_x[i], ball_cache_y[i], ball_cache_z[i]])
-            if 0 <= v[0] < 128 and 0 <= v[1] < 128 and 0 <= v[2] < 128:
+            if 0 <= v[0] < GRID_W and 0 <= v[1] < GRID_H and 0 <= v[2] < GRID_W:
                 vtype = simulation.voxel_type[v]
                 if vtype == body_id or vtype == body_id + 1:
                     simulation.voxel_type[v] = 0
@@ -15195,7 +15197,7 @@ def restamp_ball(a: ti.types.ndarray()):
     for i in range(n):
         dx, dy, dz = ball_cache_x[i], ball_cache_y[i], ball_cache_z[i]
         v = g + ti.Vector([dx, dy, dz])
-        if 0 <= v[0] < 128 and 0 <= v[1] < 128 and 0 <= v[2] < 128:
+        if 0 <= v[0] < GRID_W and 0 <= v[1] < GRID_H and 0 <= v[2] < GRID_W:
             if simulation.voxel_type[v] == 0:  # Only set if empty
                 temp_x = float(dx) * cos_yaw - float(dz) * sin_yaw
                 stripe_x = temp_x * cos_pitch - float(dy) * sin_pitch
@@ -15230,7 +15232,7 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
         # NEW BALL: always stamped lying the same way, the renderer turns the whole ball, voxels and all, as far as it has rolled.
         # Repainting the stripe on voxels that stand still made it hop from voxel to voxel (~11 deg each)
         renderer.owner_rot_residual_np[_slot] = pose
-        renderer.owner_rot_pivot_np[_slot] = (float(grid_x) - 64.0, float(grid_y), float(grid_z) - 64.0)
+        renderer.owner_rot_pivot_np[_slot] = (float(grid_x) - MID, float(grid_y), float(grid_z) - MID)
         restamp_ball(np.array([_bi, grid_x, grid_y, grid_z, ball.color, 0.0, 0.0, 0.0, 1.0], dtype=np.float32))
         return
 
@@ -15243,7 +15245,7 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
     # (minus: the stamp turns the pattern the other way round than the renderer turns the ball; with plus it shook while rolling.
     # Roll turns about the stripe's own axis: nothing to see)
     renderer.owner_rot_residual_np[_slot] = (_rq - rotation, _pq - pitch, 0.0)
-    renderer.owner_rot_pivot_np[_slot] = (float(grid_x) - 64.0, float(grid_y), float(grid_z) - 64.0)
+    renderer.owner_rot_pivot_np[_slot] = (float(grid_x) - MID, float(grid_y), float(grid_z) - MID)
     rotation, pitch, roll = _rq, _pq, _lq
 
     restamp_ball(np.array([_bi, grid_x, grid_y, grid_z, ball.color, rotation, pitch, roll, 0.0], dtype=np.float32))
@@ -17265,7 +17267,7 @@ def spawn_spray_burst(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
 # SHOTS vs GROUND: venom, bombardier spray and webs land on the real floor (slopes, any
 # board shape) and fall through holes, the moving hole, and broken / shrunk away floor.
 spray_landed = ti.field(ti.i32, shape=simulation.MAX_SPRAY)   # 1 = reached the floor this step (bursts in the hit pass)
-shot_open = ti.field(ti.i32, shape=(128, 128))   # floor cell currently missing: 1 = board break, 2 = shrink, 3 = both
+shot_open = ti.field(ti.i32, shape=(GRID_W, GRID_W))   # floor cell currently missing: 1 = board break, 2 = shrink, 3 = both
 _shot_open_key = b''
 
 
@@ -17280,14 +17282,14 @@ def sync_shot_holes():
     key = b'' if m is None else m.tobytes()
     if key != _shot_open_key:
         _shot_open_key = key
-        shot_open.from_numpy(np.zeros((128, 128), dtype=np.int32) if m is None else m.astype(np.int32))
+        shot_open.from_numpy(np.zeros((GRID_W, GRID_W), dtype=np.int32) if m is None else m.astype(np.int32))
 
 
 @ti.func
 def _shot_ground(x, z, terrain):
     """Floor height at world (x, z); -1000 = no floor there right now."""
-    ci = ti.max(0, ti.min(127, ti.cast(ti.floor(x + 64.0), ti.i32)))
-    ck = ti.max(0, ti.min(127, ti.cast(ti.floor(z + 64.0), ti.i32)))
+    ci = ti.max(0, ti.min(GRID_LAST, ti.cast(ti.floor(x + MID), ti.i32)))
+    ck = ti.max(0, ti.min(GRID_LAST, ti.cast(ti.floor(z + MID), ti.i32)))
     h = floor_height_cache[ci, ck]
     if h <= -100.0 or shot_open[ci, ck] != 0:
         h = -1000.0
@@ -17740,8 +17742,8 @@ def spawn_silk(origin_x: ti.f32, origin_y: ti.f32, origin_z: ti.f32,
 def silk_pos_to_grid(x: ti.f32, z: ti.f32) -> ti.math.ivec2:
     """Convert world position to grid cell (arena center is at 0,0)"""
     # Grid covers the whole voxel grid (-64..+64)
-    gx = int((x + 64.0) / simulation.SILK_CELL_SIZE)
-    gz = int((z + 64.0) / simulation.SILK_CELL_SIZE)
+    gx = int((x + MID) / simulation.SILK_CELL_SIZE)
+    gz = int((z + MID) / simulation.SILK_CELL_SIZE)
     # Clamp to grid bounds
     gx = ti.max(0, ti.min(simulation.SILK_GRID_SIZE - 1, gx))
     gz = ti.max(0, ti.min(simulation.SILK_GRID_SIZE - 1, gz))
@@ -17776,11 +17778,11 @@ def _strand_near_beetle(p, s):
     """1 = a voxel of beetle s is really close (looked up in the drawn grid; the reach covers
     the stick distance 1.5 + rounding + movement since it was drawn). Goes before the exact
     check, which transforms every body voxel: most strands within 18 only fly past."""
-    c = ti.cast(p + ti.math.vec3(64.0, 0.0, 64.0), ti.i32)
+    c = ti.cast(p + ti.math.vec3(MID, 0.0, MID), ti.i32)
     hit = 0
-    for i in range(ti.max(0, c.x - SILK_GRID_REACH), ti.min(128, c.x + SILK_GRID_REACH + 1)):
-        for j in range(ti.max(0, c.y - SILK_GRID_REACH), ti.min(128, c.y + SILK_GRID_REACH + 1)):
-            for k in range(ti.max(0, c.z - SILK_GRID_REACH), ti.min(128, c.z + SILK_GRID_REACH + 1)):
+    for i in range(ti.max(0, c.x - SILK_GRID_REACH), ti.min(GRID_W, c.x + SILK_GRID_REACH + 1)):
+        for j in range(ti.max(0, c.y - SILK_GRID_REACH), ti.min(GRID_H, c.y + SILK_GRID_REACH + 1)):
+            for k in range(ti.max(0, c.z - SILK_GRID_REACH), ti.min(GRID_W, c.z + SILK_GRID_REACH + 1)):
                 if hit == 0 and simulation.beetle_owner(simulation.voxel_type[i, j, k]) == s:
                     hit = 1
     return hit
@@ -18203,15 +18205,15 @@ def silk_under_feet_kernel(x: ti.f32, y: ti.f32, z: ti.f32, low: ti.i32) -> ti.i
 @ti.kernel
 def floor_silk_map_kernel(out: ti.types.ndarray(dtype=ti.f32, ndim=2)):
     """Strands lying on the floor per 4 x 4 voxels (the ones about to fade do not count), for the bots."""
-    for i in range(32):
-        for k in range(32):
+    for i in range(_BOT_W):
+        for k in range(_BOT_W):
             out[i, k] = 0.0
     ti.loop_config(serialize=True)
     for idx in range(ti.min(simulation.num_silk[None], simulation.MAX_SILK)):
         if simulation.silk_active[idx] == 1 and simulation.silk_stuck[idx] == 1 and simulation.silk_lifetime[idx] > 2.0:
-            i = ti.cast(ti.floor((simulation.silk_pos[idx].x + 64.0) / 4.0), ti.i32)
-            k = ti.cast(ti.floor((simulation.silk_pos[idx].z + 64.0) / 4.0), ti.i32)
-            if 0 <= i < 32 and 0 <= k < 32:
+            i = ti.cast(ti.floor((simulation.silk_pos[idx].x + MID) / 4.0), ti.i32)
+            k = ti.cast(ti.floor((simulation.silk_pos[idx].z + MID) / 4.0), ti.i32)
+            if 0 <= i < _BOT_W and 0 <= k < _BOT_W:
                 out[i, k] += 1.0
 
 
@@ -18568,7 +18570,7 @@ def clear_ufo_bounded(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32):
     min_x = ti.max(0, center_x - margin)
     max_x = ti.min(simulation.n_grid, center_x + margin)
     min_y = ti.max(0, center_y - margin)
-    max_y = ti.min(simulation.n_grid, center_y + margin)
+    max_y = ti.min(GRID_H, center_y + margin)
     min_z = ti.max(0, center_z - margin)
     max_z = ti.min(simulation.n_grid, center_z + margin)
     for i in range(min_x, max_x):
@@ -18589,7 +18591,7 @@ def place_ufo_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32, time_val
         grid_x = center_x + ufo_cache_x[i]
         grid_y = center_y + ufo_cache_y[i]
         grid_z = center_z + ufo_cache_z[i]
-        if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
+        if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < GRID_H and 0 <= grid_z < simulation.n_grid:
             existing = simulation.voxel_type[grid_x, grid_y, grid_z]
             if existing == simulation.EMPTY:
                 simulation.voxel_type[grid_x, grid_y, grid_z] = ufo_cache_type[i]
@@ -18601,7 +18603,7 @@ def clear_ufo_beam_bounded(target_x: ti.f32, target_z: ti.f32, ufo_y: ti.f32):
     cx = int(target_x + simulation.n_grid / 2.0)
     cz = int(target_z + simulation.n_grid / 2.0)
     min_y = ti.max(0, int(RENDER_Y_OFFSET) - 10)  # Extend below arena to catch voxels in gaps
-    max_y = ti.min(simulation.n_grid, int(ufo_y + RENDER_Y_OFFSET + 5))
+    max_y = ti.min(GRID_H, int(ufo_y + RENDER_Y_OFFSET + 5))
     for dx in range(-beam_radius, beam_radius + 1):
         for dy in range(min_y, max_y):
             for dz in range(-beam_radius, beam_radius + 1):
@@ -18648,7 +18650,7 @@ def render_ufo_beam(beam_x: ti.f32, ufo_y: ti.f32, beam_z: ti.f32, ground: ti.f3
                     gx = grid_x + dx
                     gy = grid_y + dy
                     gz = grid_z + dz
-                    if 0 <= gx < simulation.n_grid and 0 <= gy < simulation.n_grid and 0 <= gz < simulation.n_grid:
+                    if 0 <= gx < simulation.n_grid and 0 <= gy < GRID_H and 0 <= gz < simulation.n_grid:
                         existing = simulation.voxel_type[gx, gy, gz]
                         if existing == simulation.EMPTY:
                             simulation.voxel_type[gx, gy, gz] = simulation.UFO_BEAM
@@ -18677,7 +18679,7 @@ def check_comet_collision(comet_x: ti.f32, comet_z: ti.f32, comet_render_y: ti.f
                 gx = cx + dx
                 gy = cy + dy
                 gz = cz + dz
-                if 0 <= gx < simulation.n_grid and 0 <= gy < simulation.n_grid and 0 <= gz < simulation.n_grid:
+                if 0 <= gx < simulation.n_grid and 0 <= gy < GRID_H and 0 <= gz < simulation.n_grid:
                     vtype = simulation.voxel_type[gx, gy, gz]
                     # Any player's beetle part (all parts)
                     owner = simulation.beetle_owner(vtype)
@@ -18927,7 +18929,7 @@ def check_comet_collision_batch(n: ti.i32):
                     gx = cx + dx
                     gy = cy + dy
                     gz = cz + dz
-                    if 0 <= gx < simulation.n_grid and 0 <= gy < simulation.n_grid and 0 <= gz < simulation.n_grid:
+                    if 0 <= gx < simulation.n_grid and 0 <= gy < GRID_H and 0 <= gz < simulation.n_grid:
                         vtype = simulation.voxel_type[gx, gy, gz]
                         owner = simulation.beetle_owner(vtype)
                         if owner >= 0:
@@ -18963,18 +18965,18 @@ def geyser_column_scan(cx: ti.f32, cz: ti.f32, r: ti.f32, ybot: ti.i32, ytop: ti
     rows ybot..ytop): count + centroid per player slot."""
     for s, c in ti.ndrange(4, 4):
         geyser_scan_out[s, c] = 0.0
-    gx0 = ti.max(0, ti.cast(cx + 64.0 - r, ti.i32) - 1)
-    gx1 = ti.min(128, ti.cast(cx + 64.0 + r, ti.i32) + 2)
-    gz0 = ti.max(0, ti.cast(cz + 64.0 - r, ti.i32) - 1)
-    gz1 = ti.min(128, ti.cast(cz + 64.0 + r, ti.i32) + 2)
+    gx0 = ti.max(0, ti.cast(cx + MID - r, ti.i32) - 1)
+    gx1 = ti.min(GRID_W, ti.cast(cx + MID + r, ti.i32) + 2)
+    gz0 = ti.max(0, ti.cast(cz + MID - r, ti.i32) - 1)
+    gz1 = ti.min(GRID_W, ti.cast(cz + MID + r, ti.i32) + 2)
     y0 = ti.max(0, ybot)
-    y1 = ti.min(128, ytop)
+    y1 = ti.min(GRID_H, ytop)
     # FOOTPRINT (2026-12-21): count each x,z COLUMN once per slot (top-down
     # outline), not every voxel — thin legs / a body side count as fairly as
     # the dense head or butt over the same area
     for i, k in ti.ndrange((gx0, gx1), (gz0, gz1)):
-        wx = ti.cast(i, ti.f32) - 64.0 + 0.5
-        wz = ti.cast(k, ti.f32) - 64.0 + 0.5
+        wx = ti.cast(i, ti.f32) - MID + 0.5
+        wz = ti.cast(k, ti.f32) - MID + 0.5
         if (wx - cx) * (wx - cx) + (wz - cz) * (wz - cz) <= r * r:
             m = 0
             for j in range(y0, y1):
@@ -19390,8 +19392,8 @@ def _bb_open(m, r):
     return _bb_dilate(_bb_erode(m, r), r) & m
 
 
-_BB_IDX = np.arange(128 * 128, dtype=np.int64).reshape(128, 128)
-_BB_NONE = 128 * 128
+_BB_IDX = np.arange(GRID_W * GRID_W, dtype=np.int64).reshape(GRID_W, GRID_W)
+_BB_NONE = GRID_W * GRID_W
 
 
 def _bb_label(m):
@@ -19481,7 +19483,7 @@ def _bb_components_bfs(m):
             ci, ck = stack.pop()
             cells.append((ci, ck))
             for ni, nk in ((ci + 1, ck), (ci - 1, ck), (ci, ck + 1), (ci, ck - 1)):
-                if 0 <= ni < 128 and 0 <= nk < 128 and m[ni, nk] and not lab[ni, nk]:
+                if 0 <= ni < GRID_W and 0 <= nk < GRID_W and m[ni, nk] and not lab[ni, nk]:
                     lab[ni, nk] = nxt
                     stack.append((ni, nk))
         comps.append(cells)
@@ -19569,10 +19571,10 @@ def generate_board_break_pattern(rng=None):
     floor = floor_height_np > -500.0   # numpy mirror of the floor (was an 8 MB voxel download)
     if shrink_radius is not None:
         floor &= shrink_mask_np == 0          # don't target cells the shrink already took
-    GI, GK = np.meshgrid(np.arange(128), np.arange(128), indexing='ij')
+    GI, GK = np.meshgrid(np.arange(GRID_W), np.arange(GRID_W), indexing='ij')
     total = int(floor.sum())
     if total == 0:
-        return [], [], np.zeros((128, 128), dtype=np.int32)
+        return [], [], np.zeros((GRID_W, GRID_W), dtype=np.int32)
     ii, kk = np.nonzero(floor)
     cx, ck = float(ii.mean()), float(kk.mean())
     r0 = float(np.sqrt((ii - cx) ** 2 + (kk - ck) ** 2).max())
@@ -19867,7 +19869,7 @@ def spawn_board_break_saw_explode(spot_x: ti.f32, spot_z: ti.f32):
 @ti.kernel
 def clear_ladybug_voxels():
     """Clear all ladybug voxels from the grid (full scan - used for cleanup on disable)"""
-    for i, j, k in ti.ndrange(simulation.n_grid, simulation.n_grid, simulation.n_grid):
+    for i, j, k in ti.ndrange(simulation.n_grid, GRID_H, simulation.n_grid):
         vtype = simulation.voxel_type[i, j, k]
         if vtype == simulation.LADYBUG_SHELL or vtype == simulation.LADYBUG_SPOTS or \
            vtype == simulation.LADYBUG_HEAD or vtype == simulation.LADYBUG_LEGS or \
@@ -19888,7 +19890,7 @@ def clear_ladybug_bounded(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32):
     min_x = ti.max(0, center_x - margin)
     max_x = ti.min(simulation.n_grid, center_x + margin)
     min_y = ti.max(0, center_y - margin)
-    max_y = ti.min(simulation.n_grid, center_y + margin)
+    max_y = ti.min(GRID_H, center_y + margin)
     min_z = ti.max(0, center_z - margin)
     max_z = ti.min(simulation.n_grid, center_z + margin)
 
@@ -20040,7 +20042,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
         grid_y = base_y + int(ti.round(rolled_y))
         grid_z = center_z + int(ti.round(rotated_z))
 
-        if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
+        if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < GRID_H and 0 <= grid_z < simulation.n_grid:
             existing = simulation.voxel_type[grid_x, grid_y, grid_z]
             if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.MINE and existing != simulation.MINE_CORE:
                 simulation.voxel_type[grid_x, grid_y, grid_z] = vtype
@@ -20091,7 +20093,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
             grid_y = base_y + int(ti.round(rolled_y))
             grid_z = center_z + int(ti.round(rotated_z))
 
-            if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
+            if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < GRID_H and 0 <= grid_z < simulation.n_grid:
                 existing = simulation.voxel_type[grid_x, grid_y, grid_z]
                 if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.MINE and existing != simulation.MINE_CORE:
                     simulation.voxel_type[grid_x, grid_y, grid_z] = simulation.LADYBUG_WINGS
@@ -20165,7 +20167,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
             grid_y = base_y + int(ti.round(rolled_y))
             grid_z = center_z + int(ti.round(rotated_z))
 
-            if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
+            if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < GRID_H and 0 <= grid_z < simulation.n_grid:
                 existing = simulation.voxel_type[grid_x, grid_y, grid_z]
                 if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.MINE and existing != simulation.MINE_CORE:
                     simulation.voxel_type[grid_x, grid_y, grid_z] = simulation.LADYBUG_LEGS
@@ -20220,15 +20222,15 @@ def render_ladybug(ladybug, dt, bounds_slot=0):
     # Sub-voxel + rotation-residual smoothing (owner slot 5): the flying
     # referee glides instead of voxel-stepping — X/Z/Y fractions (Y includes
     # the wing bob) plus the yaw remainder past the quantized stamp
-    _lb_wx = ladybug.x + 64.0
+    _lb_wx = ladybug.x + MID
     _lb_wy = ladybug.y + bob_offset + RENDER_Y_OFFSET
-    _lb_wz = ladybug.z + 64.0
+    _lb_wz = ladybug.z + MID
     renderer.owner_frac_np[5] = (
         _lb_wx - int(_lb_wx), _lb_wy - int(_lb_wy), _lb_wz - int(_lb_wz))
     _lb_rot_q = round(ladybug.rotation / 0.05) * 0.05
     renderer.owner_rot_residual_np[5] = (ladybug.rotation - _lb_rot_q, 0.0, 0.0)
     renderer.owner_rot_pivot_np[5] = (
-        float(int(_lb_wx)) - 64.0, 0.0, float(int(_lb_wz)) - 64.0)
+        float(int(_lb_wx)) - MID, 0.0, float(int(_lb_wz)) - MID)
 
     # Place voxels
     _ladybug_boxes[bounds_slot] = _box = np.empty(6, dtype=np.int32)
@@ -20682,7 +20684,7 @@ def render_referee_beam(start_x: ti.f32, start_y: ti.f32, start_z: ti.f32,
                         head_progress: ti.f32, tail_progress: ti.f32,
                         spiral_phase: ti.f32, beam_type: ti.i32, box: ti.types.ndarray(dtype=ti.i32, ndim=1)):
     """Render a magical spiral beam from referee to score. box: gets what it covers"""
-    lo = ti.math.ivec3(simulation.n_grid)
+    lo = ti.math.ivec3(simulation.n_grid, GRID_H, simulation.n_grid)
     hi = ti.math.ivec3(0)
     # Beam travels from start to end based on progress (0-1)
     # Head leads, tail follows - creates a traveling beam effect
@@ -20720,7 +20722,7 @@ def render_referee_beam(start_x: ti.f32, start_y: ti.f32, start_z: ti.f32,
                     grid_x = center_x + dx
                     grid_y = center_y + dy
                     grid_z = center_z + dz
-                    if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
+                    if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < GRID_H and 0 <= grid_z < simulation.n_grid:
                         existing = simulation.voxel_type[grid_x, grid_y, grid_z]
                         if existing == simulation.EMPTY:
                             simulation.voxel_type[grid_x, grid_y, grid_z] = beam_type
@@ -20782,11 +20784,11 @@ def update_and_render_referee_beam(dt):
     # Blue score at x=96, Red score at x=32, both at y=53, z=64
     # Overshoot slightly so beam really reaches the digit
     if referee_beam_target == 'blue':
-        end_x = 96.0 - simulation.n_grid / 2.0  # Convert to world coords
-        end_z = 64.0 - simulation.n_grid / 2.0
+        end_x = MID + 32.0 - simulation.n_grid / 2.0  # Convert to world coords
+        end_z = MID - simulation.n_grid / 2.0
     else:
-        end_x = 32.0 - simulation.n_grid / 2.0
-        end_z = 64.0 - simulation.n_grid / 2.0
+        end_x = MID - 32.0 - simulation.n_grid / 2.0
+        end_z = MID - simulation.n_grid / 2.0
     # Target the center of the digit (y=53 in grid = 20 in world coords)
     # Overshoot significantly to ensure beam reaches the digit
     end_y = 53.0 - RENDER_Y_OFFSET + 6.0
@@ -21022,7 +21024,7 @@ def check_spray_voxel_collision_kernel(target_color: ti.i32, skip_owner: ti.i32)
                                 gy = grid_y + dy
                                 gz = grid_z + dz
                                 # Bounds check
-                                if 0 <= gx < n_grid and 0 <= gy < n_grid and 0 <= gz < n_grid:
+                                if 0 <= gx < n_grid and 0 <= gy < GRID_H and 0 <= gz < n_grid:
                                     vtype = simulation.voxel_type[gx, gy, gz]
                                     # Check if voxel belongs to the target
                                     # player slot (target_color = slot, any part)
@@ -21078,7 +21080,7 @@ def check_spray_hits_all(slot_mask: ti.i32, n_slots: ti.i32, spray_pack: ti.type
                 gx = grid_x + dx
                 gy = grid_y + dy
                 gz = grid_z + dz
-                if 0 <= gx < n_grid and 0 <= gy < n_grid and 0 <= gz < n_grid:
+                if 0 <= gx < n_grid and 0 <= gy < GRID_H and 0 <= gz < n_grid:
                     o = simulation.beetle_owner(simulation.voxel_type[gx, gy, gz])
                     if 0 <= o < n_slots and o != owner and ((slot_mask >> o) & 1) == 1:
                         mask = mask | (1 << o)
@@ -21955,8 +21957,8 @@ def _row_on_slope(slot, row, yaw, pitch, roll, bx, bz):
     v = _bent(b, *_leg_cells(b)) @ _turns(('y', yaw), ('z', pitch), ('x', roll)).T
     if not len(v):
         return row
-    i = np.clip(int(bx + 64.0) + np.rint(v[:, 0]).astype(int), 0, 127)
-    k = np.clip(int(bz + 64.0) + np.rint(v[:, 2]).astype(int), 0, 127)
+    i = np.clip(int(bx + MID) + np.rint(v[:, 0]).astype(int), 0, GRID_LAST)
+    k = np.clip(int(bz + MID) + np.rint(v[:, 2]).astype(int), 0, GRID_LAST)
     above = row + np.rint(v[:, 1]) - (RENDER_Y_OFFSET + np.rint(floor_height_np[i, k]))     # rows above the floor's own
     lost = [int((above == -up).sum()) for up in range(3)]
     return row + lost.index(min(lost))
@@ -22403,11 +22405,11 @@ def _feet(b):
 def _floor_there(x, z, immune=False):
     """Is there board under each of these spots (arrays, world)? The same edges as _cog_floor_height: rim, pits, shrink
     ring, moving hole, board break. No weight allowance: this is about one foot."""
-    i, k = np.floor(x + 64.0).astype(np.int64), np.floor(z + 64.0).astype(np.int64)
-    ok = (i | k).view(np.uint64) < 128                               # (both from 0 to 127)
-    ok &= floor_height_np.ravel().take(i * 128 + k, mode='clip') > -100.0
+    i, k = np.floor(x + MID).astype(np.int64), np.floor(z + MID).astype(np.int64)
+    ok = (i | k).view(np.uint64) < GRID_W                               # (both from 0 to 127)
+    ok &= floor_height_np.ravel().take(i * GRID_W + k, mode='clip') > -100.0
     if shrink_radius is not None or board_break_active:
-        i, k = np.clip(i, 0, 127), np.clip(k, 0, 127)
+        i, k = np.clip(i, 0, GRID_LAST), np.clip(k, 0, GRID_LAST)
     if _on_ball_bowl():                                              # (its rim holds everybody, the ground goes on there: only the goal holes are edges)
         ok |= np.hypot(x, z) > _bowl_top()
     if shrink_radius is not None:
@@ -22452,12 +22454,12 @@ def _heights_at(x, z):
     """(ground heights, which square of cells each spot is in)"""
     if _ts_src is not floor_height_np or _ts_ext_src is not floor_height_ext_np:
         _terrain_lists()
-    fx, fz = np.minimum(np.maximum(x + 63.5, 0.0), 126.999), np.minimum(np.maximum(z + 63.5, 0.0), 126.999)
+    fx, fz = np.minimum(np.maximum(x + CELL_MID, 0.0), GRID_IN), np.minimum(np.maximum(z + CELL_MID, 0.0), GRID_IN)
     i, k = fx.astype(np.int64), fz.astype(np.int64)
     fx -= i
     fz -= k
-    at, lx, lz, c = i * 128 + k, 1 - fx, 1 - fz, _ts_joined
-    return (c.take(at) * lz + c.take(at + 1) * fz) * lx + (c.take(at + 128) * lz + c.take(at + 129) * fz) * fx, at
+    at, lx, lz, c = i * GRID_W + k, 1 - fx, 1 - fz, _ts_joined
+    return (c.take(at) * lz + c.take(at + 1) * fz) * lx + (c.take(at + GRID_W) * lz + c.take(at + GRID_W + 1) * fz) * fx, at
 
 
 def _edge_look(b):
@@ -22641,7 +22643,7 @@ def _edge_fall(b, dt):
 
 
 _FOOT_CELLS = np.array([0.5, 1.5, 2.5])
-_FOOT_STEPS = np.array([0, 1, 2, 128, 129, 130, 256, 257, 258])      # (the same 3 x 3 cells, counted through the whole board)
+_FOOT_STEPS = np.array([0, 1, 2, GRID_W, GRID_W + 1, GRID_W + 2, 2 * GRID_W, 2 * GRID_W + 1, 2 * GRID_W + 2])      # (the same 3 x 3 cells, counted through the whole board)
 
 
 def _turn_about_weight(b, o, dt):
@@ -22681,9 +22683,9 @@ def _board_share(x, z, immune=False):
     a round rim shake: its edge is a staircase of voxels."""
     i, k = np.floor(x - 1.0), np.floor(z - 1.0)
     if not (shrink_radius is not None or hole_mode or board_break_active or _on_ball_bowl()):      # (only the board itself: a quick look)
-        c, e = (i + 64.0).astype(np.int64), (k + 64.0).astype(np.int64)
-        if ((c | e | (c + 2) | (e + 2)).view(np.uint64) < 128).all():
-            on = floor_height_np.ravel().take(np.add.outer(_FOOT_STEPS, c * 128 + e)) > -100.0
+        c, e = (i + MID).astype(np.int64), (k + MID).astype(np.int64)
+        if ((c | e | (c + 2) | (e + 2)).view(np.uint64) < GRID_W).all():
+            on = floor_height_np.ravel().take(np.add.outer(_FOOT_STEPS, c * GRID_W + e)) > -100.0
             if on.all():
                 return np.ones(len(x))
             return _share_of(on.reshape(3, 3, -1), x - 1.0 - i, z - 1.0 - k)
@@ -23536,10 +23538,10 @@ def _spawn_rise_step(slot, dt):
         ghost.rotation = (hover_target_rot[slot] if hovering[slot] else
                           assembly_spawn[slot][2] if assembly_spawn[slot] is not None else ghost.rotation)
         v = _placed_voxels(ghost, True)
-        low = spawn_under[slot] = np.full((128, 128), np.inf)
+        low = spawn_under[slot] = np.full((GRID_W, GRID_W), np.inf)
         for i in (0, 1):                                 # (a voxel reaches over two spots each way)
             for k in (0, 1):
-                np.minimum.at(low, (np.clip(np.floor(v[:, 0]).astype(int) + 64 + i, 0, 127), np.clip(np.floor(v[:, 2]).astype(int) + 64 + k, 0, 127)), v[:, 1])
+                np.minimum.at(low, (np.clip(np.floor(v[:, 0]).astype(int) + GRID_MID + i, 0, GRID_LAST), np.clip(np.floor(v[:, 2]).astype(int) + GRID_MID + k, 0, GRID_LAST)), v[:, 1])
     base = SPAWN_DROP_HEIGHT + _spawn_ground(x0, z0)
     need = 0.0
     for t in _air_targets():
@@ -23548,7 +23550,7 @@ def _spawn_rise_step(slot, dt):
         v = np.array(_ball_skin) * t.radius + (t.x, t.y, t.z) if t.horn_type == "ball" else _placed_voxels(t, True)
         for i in (0, 1):
             for k in (0, 1):
-                under = low[np.clip(np.floor(v[:, 0]).astype(int) + 64 + i, 0, 127), np.clip(np.floor(v[:, 2]).astype(int) + 64 + k, 0, 127)]
+                under = low[np.clip(np.floor(v[:, 0]).astype(int) + GRID_MID + i, 0, GRID_LAST), np.clip(np.floor(v[:, 2]).astype(int) + GRID_MID + k, 0, GRID_LAST)]
                 need = max(need, float((v[:, 1] + 1.0 - base - under).max()))
     spawn_rise[slot] += max(0.0, min(SPAWN_RISE_SPEED * dt, need - spawn_rise[slot]))
 
@@ -26255,7 +26257,7 @@ def _fixed_view(zoom):
         i, k = np.nonzero(floor_height_np > -500.0)
         more = 0.0
         if len(i) and -89.0 < pitch < 0.0:
-            p = np.column_stack((i - 63.5, floor_height_np[i, k], k - 63.5))
+            p = np.column_stack((i - CELL_MID, floor_height_np[i, k], k - CELL_MID))
             p = np.vstack((p, p + (0.0, camera_rules.HEADROOM, 0.0)))
             more = camera_rules.back_to_fit(p, high * 1.2 ** 0.4 - RENDER_Y_OFFSET, back * 1.2, math.radians(-pitch), wide[0] / max(1, wide[1]))
         _fixed_fit = (key, more / 1.2, floor_height_np)          # (1.2 = the zoom of the normal distance, 5)
@@ -26773,7 +26775,7 @@ show_imgui_loading("Compiling voxel engine...", 0.10)
 renderer.num_voxels[None] = 0
 _t0 = time.perf_counter()
 pump_messages()
-renderer.extract_voxels(simulation.voxel_type, 128, 1, 0, 1, 100, 0)
+renderer.extract_voxels(simulation.voxel_type, GRID_W, 1, 0, 1, 100, 0)
 print(f"[Timing] Phase 0c-1: extract_voxels compile: {time.perf_counter() - _t0:.2f}s")
 boot_mark("  P0c-1 extract_voxels")
 show_imgui_loading("Compiling render pipeline...", 0.15)
@@ -26787,7 +26789,7 @@ show_imgui_loading("First render pass...", 0.20)
 _t0 = time.perf_counter()
 pump_messages()
 renderer.render(
-    camera, canvas, scene, simulation.voxel_type, 128,
+    camera, canvas, scene, simulation.voxel_type, GRID_W,
     dynamic_lighting=False,
     spotlight_pos=None,
     spotlight_strength=0.0,
@@ -26821,7 +26823,7 @@ canvas.set_background_color(LOADING_BG_COLOR)
 # Render first voxel loading frame to verify it works
 _t0 = time.perf_counter()
 renderer.render(
-    camera, canvas, scene, simulation.voxel_type, 128,
+    camera, canvas, scene, simulation.voxel_type, GRID_W,
     dynamic_lighting=False,
     spotlight_pos=None,
     spotlight_strength=0.0,
@@ -26876,10 +26878,10 @@ spawn_ball_bounce_dust(0.0, -100.0, 0.0, 10.0, 4.0, 7.0)
 spawn_ball_roll_dust(0.0, -100.0, 0.0, 10.0, 0.0, 4.0)
 # Warm the ball stamp/clear kernels with ZERO voxels (combat mode never runs
 # them until the first bomb launch — they JIT-compiled mid-match = lag spike)
-render_ball_fast(64, 2, 64, 0.0, 0.0, 0.0, 0, simulation.BALL)
-clear_ball_fast(64, 2, 64, 0, simulation.BALL)
+render_ball_fast(GRID_MID, 2, GRID_MID, 0.0, 0.0, 0.0, 0, simulation.BALL)
+clear_ball_fast(GRID_MID, 2, GRID_MID, 0, simulation.BALL)
 _lr = ball_last_rendered[3]
-restamp_ball(np.array([3, 64, -500, 64, simulation.BALL, 0.0, 0.0, 0.0, 0.0], dtype=np.float32))   # off the grid
+restamp_ball(np.array([3, GRID_MID, -500, GRID_MID, simulation.BALL, 0.0, 0.0, 0.0, 0.0], dtype=np.float32))   # off the grid
 ball_last_rendered[3] = _lr
 boot_mark("  P2a death/ball explosions + ball stamp")
 # Round 2 (2026-12-16, spike log frame 673: physics +73.7ms / ball_render
@@ -27006,15 +27008,15 @@ spawn_ufo_telegraph(0.0, -100.0, 0.0)
 spawn_ufo_beam_impact(0.0, -100.0, 0.0)
 spawn_ufo_beam_sparks(0.0, -100.0, 0.0)
 boot_mark("  P2i dust/floor/lowest-point/UFO")
-renderer.merge_interior_floor(simulation.voxel_type, 128, int(RENDER_Y_OFFSET))  # Merge floor kernel warmup
-renderer.fill_terrain_corners(simulation.voxel_type, 128)  # its corner table warmup
-renderer.merge_terrain_smooth(simulation.voxel_type, 128)  # smooth-terrain merge warmup (no terrain at boot = no quads)
-renderer.emit_terrain_rim(simulation.voxel_type, 128)      # smooth-terrain rim warmup
+renderer.merge_interior_floor(simulation.voxel_type, GRID_W, int(RENDER_Y_OFFSET))  # Merge floor kernel warmup
+renderer.fill_terrain_corners(simulation.voxel_type, GRID_W)  # its corner table warmup
+renderer.merge_terrain_smooth(simulation.voxel_type, GRID_W)  # smooth-terrain merge warmup (no terrain at boot = no quads)
+renderer.emit_terrain_rim(simulation.voxel_type, GRID_W)      # smooth-terrain rim warmup
 _tc = renderer.terrain_col_top.to_numpy()
 renderer.mark_open_columns()                               # holes in sloped floors warmup
 renderer.terrain_col_top.from_numpy(_tc)
-renderer.merge_terrain_rects(simulation.voxel_type, 128)   # 2D merge warmup
-renderer.emit_terrain_underlay(simulation.voxel_type, 128)  # backing layer warmup
+renderer.merge_terrain_rects(simulation.voxel_type, GRID_W)   # 2D merge warmup
+renderer.emit_terrain_underlay(simulation.voxel_type, GRID_W)  # backing layer warmup
 renderer.emit_goal_net(*renderer.goal_net_cords(), 0)       # goal nets warmup
 simulation.update_ice_patches(0.0, 0.0, 0.0, 0.0, 16.0)  # Ice patches warmup
 simulation.clear_ice_patches()  # Ice patches cleanup warmup
@@ -27062,7 +27064,7 @@ boot_mark("warmup P2: death/explosion")
 # PHASE 3: Debris/particle kernels - render with debris to warm up renderer's debris code paths
 update_debris_particles(0.016, 0.0, 0.0, 0.0, 0.0)
 renderer.render(
-    camera, canvas, scene, simulation.voxel_type, 128,
+    camera, canvas, scene, simulation.voxel_type, GRID_W,
     dynamic_lighting=False,
     spotlight_pos=None,
     spotlight_strength=0.0,
@@ -27094,18 +27096,18 @@ renderer.num_shadow_discs[None] = 1
 renderer.shadow_disc_params[0] = [0.0, 0.0, 5.0]
 # Warm BOTH tier variants (template instantiation per field set) + the
 # small-tier copy kernel — floor_mesh_tier_plan.md
-renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 1,
+renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, GRID_W, 1,
                             renderer.floor_vertices, renderer.floor_normals,
                             renderer.floor_colors, renderer.SHADOW_VERT_BASE)
-renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 1,
+renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, GRID_W, 1,
                             renderer.floor_small_vertices, renderer.floor_small_normals,
                             renderer.floor_small_colors, renderer.SHADOW_VERT_BASE_SMALL)
 renderer.copy_floor_block_to_small(0)
-renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 1,
+renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, GRID_W, 1,
                             renderer.floor_med_vertices, renderer.floor_med_normals,
                             renderer.floor_med_colors, renderer.SHADOW_VERT_BASE_MED)
 renderer.copy_floor_block_to_med(0)
-renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, 128, 1,
+renderer.build_shadow_discs(float(RENDER_Y_OFFSET), simulation.voxel_type, GRID_W, 1,
                             renderer.floor_large_vertices, renderer.floor_large_normals,
                             renderer.floor_large_colors, renderer.SHADOW_VERT_BASE_LARGE)
 renderer.copy_floor_block_to_large(0)
@@ -27131,7 +27133,7 @@ _t6a = time.perf_counter()
 spawn_spray_burst(0.0, 0.0, -100.0, 1.0, 0.0, 0.0, 28.0, 0, 3, -28.0, 1.5, 1.0, 0.9, 0.1, 0.15, 0.15)
 print(f"[Timing]   6b spawn_spray_burst(2): {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
-shot_open.from_numpy(np.zeros((128, 128), dtype=np.int32))
+shot_open.from_numpy(np.zeros((GRID_W, GRID_W), dtype=np.int32))
 update_spray_particles(0.016, 0)
 print(f"[Timing]   6c update_spray_particles: {time.perf_counter() - _t6a:.2f}s")
 _t6a = time.perf_counter()
@@ -27157,7 +27159,7 @@ boot_mark("warmup P6: spray/venom")
 spawn_silk(0.0, -100.0, 0.0, 1.0, 0.0, 50.0, 0.0, 0, 0.0)
 update_silk_particles(0.016, 0, *[0.0] * 16)
 _warm_silk_state = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 8, 4, 0.0, 0.0, 0.0, 1)
-floor_silk_map_kernel(np.zeros((32, 32), dtype=np.float32))
+floor_silk_map_kernel(np.zeros((_BOT_W, _BOT_W), dtype=np.float32))
 # Warm ALL FOUR slots' silk kernels (was 2 - slots 2/3 would JIT-spike on
 # first silk contact with a bot now that silk targets every slot)
 check_silk_beetle_collisions([_warm_silk_state] * 4)
@@ -27294,7 +27296,7 @@ simulation.background_frame(np.array([                     # all animation branc
 # Quick render pass to compile renderer's split kernels (PHASE 6 path)
 renderer.num_voxels[None] = 0
 _t_ev = time.perf_counter()
-renderer.extract_voxels(simulation.voxel_type, 128, 1, 0, 1, 100, 0)
+renderer.extract_voxels(simulation.voxel_type, GRID_W, 1, 0, 1, 100, 0)
 print(f"[Timing]   extract_voxels compile: {time.perf_counter() - _t_ev:.2f}s")
 _t_ep = time.perf_counter()
 renderer.extract_particles()
@@ -28102,9 +28104,9 @@ def fight_floor():
             if (board_break_active and not beetle_ball.active and spawn_immunity[slot] <= 0
                     and floor_y_by_slot[slot] > -100.0
                     and cog_floor_y[slot] is None):
-                bb_gi = int(beetles[slot].x + 64.0)
-                bb_gk = int(beetles[slot].z + 64.0)
-                if 0 <= bb_gi < 128 and 0 <= bb_gk < 128:
+                bb_gi = int(beetles[slot].x + MID)
+                bb_gk = int(beetles[slot].z + MID)
+                if 0 <= bb_gi < GRID_W and 0 <= bb_gk < GRID_W:
                     if renderer.board_break_mask[bb_gi, bb_gk] == 1:
                         floor_y_by_slot[slot] = -1000.0
             # Shrinking edge: removed floor = NORMAL physics (no spawn
@@ -28114,9 +28116,9 @@ def fight_floor():
             # _edge_floor counts removed cells as void)
             if (shrink_radius is not None and floor_y_by_slot[slot] > -100.0
                     and cog_floor_y[slot] is None):
-                _sgi = int(beetles[slot].x + 64.0)
-                _sgk = int(beetles[slot].z + 64.0)
-                if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
+                _sgi = int(beetles[slot].x + MID)
+                _sgk = int(beetles[slot].z + MID)
+                if 0 <= _sgi < GRID_W and 0 <= _sgk < GRID_W and shrink_mask_np[_sgi, _sgk]:
                     floor_y_by_slot[slot] = -1000.0
             if floor_y_by_slot[slot] > -100.0 and _down_a_goal(beetles[slot]):
                 floor_y_by_slot[slot] = -1000.0
@@ -31239,7 +31241,7 @@ try:
                 grid_cx = int(tornado_x + simulation.n_grid / 2.0)
                 grid_cz = int(tornado_z + simulation.n_grid / 2.0)
                 ground_spawn_y = -1.0
-                if 0 <= grid_cx < 128 and 0 <= grid_cz < 128:
+                if 0 <= grid_cx < GRID_W and 0 <= grid_cz < GRID_W:
                     cached_floor = float(floor_height_np[grid_cx, grid_cz])
                     if cached_floor > -500.0:
                         ground_spawn_y = RENDER_Y_OFFSET + cached_floor + 0.5
@@ -31835,9 +31837,9 @@ try:
                                     over_hole = True
                             # Check arena shape holes (yin/yang, etc.) via floor cache
                             if not over_hole:
-                                gx = int(cx + 64.0)
-                                gz = int(cz + 64.0)
-                                if 0 <= gx < 128 and 0 <= gz < 128:
+                                gx = int(cx + MID)
+                                gz = int(cz + MID)
+                                if 0 <= gx < GRID_W and 0 <= gz < GRID_W:
                                     if floor_height_np[gx, gz] < -500.0:
                                         over_hole = True
                         if not over_hole and comet_dust_timer >= COMET_PARTICLE_INTERVAL:
@@ -31856,9 +31858,9 @@ try:
                                 in_hole = True
                         # Arena shape holes (yin/yang, etc.)
                         if not in_hole:
-                            gx = int(cx + 64.0)
-                            gz = int(cz + 64.0)
-                            if 0 <= gx < 128 and 0 <= gz < 128:
+                            gx = int(cx + MID)
+                            gz = int(cz + MID)
+                            if 0 <= gx < GRID_W and 0 <= gz < GRID_W:
                                 if floor_height_np[gx, gz] < -500.0:
                                     in_hole = True
                                 elif shrink_radius is not None and shrink_mask_np[gx, gz]:
@@ -31870,10 +31872,10 @@ try:
                                                  # and blast beetles near the edge on big arenas)
                         if in_hole and len(impact) < 8:   # TEMP comet diag: log once per comet
                             impact.append(True)
-                            _gx2, _gz2 = int(cx + 64.0), int(cz + 64.0)
+                            _gx2, _gz2 = int(cx + MID), int(cz + MID)
                             if hole_mode and not beetle_ball.active and (cx - hole_x) ** 2 + (cz - hole_z) ** 2 < HOLE_RADIUS * HOLE_RADIUS:
                                 _hk = 'moving_hole'
-                            elif not (0 <= _gx2 < 128 and 0 <= _gz2 < 128):
+                            elif not (0 <= _gx2 < GRID_W and 0 <= _gz2 < GRID_W):
                                 _hk = 'off_grid'
                             elif floor_height_np[_gx2, _gz2] < -500.0:
                                 _hk = 'arena_hole'
@@ -32195,8 +32197,8 @@ try:
                     for _ in range(n_vibrate):
                         vi = board_break_rng.randint(0, len(board_break_pattern_spots) - 1)
                         gi_v, gk_v = board_break_pattern_spots[vi]
-                        wx_v = float(gi_v) - 64.0
-                        wz_v = float(gk_v) - 64.0
+                        wx_v = float(gi_v) - MID
+                        wz_v = float(gk_v) - MID
                         spawn_board_break_vibrate(float(wx_v), float(wz_v), float(t_telegraph_end - cycle_bb))
 
                 # Spawn telegraph particles at edge spots — stride evenly around perimeter
@@ -32211,8 +32213,8 @@ try:
                     for s in (range(num_to_spawn) if _outline_on else ()):
                         ei = (board_break_edge_idx + s * stride) % n_edge
                         gi, gk = board_break_edge_spots[ei]
-                        wx = float(gi) - 64.0
-                        wz = float(gk) - 64.0
+                        wx = float(gi) - MID
+                        wz = float(gk) - MID
                         spawn_board_break_telegraph(float(wx), float(wz), float(board_break_time),
                                                     float(t_telegraph_end - cycle_bb))
                     board_break_edge_idx = (board_break_edge_idx + 1) % n_edge
@@ -32237,8 +32239,8 @@ try:
                                 continue
                             dx /= d_len
                             dz /= d_len
-                            wx_s = float(gi_s) - 64.0
-                            wz_s = float(gk_s) - 64.0
+                            wx_s = float(gi_s) - MID
+                            wz_s = float(gk_s) - MID
                             spawn_board_break_saw(float(wx_s), float(wz_s), float(dx), float(dz), float(board_break_time))
 
                 # Explode the saws on the LAST warning step = the instant the floor drops
@@ -32251,8 +32253,8 @@ try:
                     for si in range(n_saws):
                         saw_pos = int((board_break_time * saw_speed + si * n_edge / n_saws) % n_edge)
                         gi_s, gk_s = board_break_edge_spots[saw_pos]
-                        wx_s = float(gi_s) - 64.0
-                        wz_s = float(gk_s) - 64.0
+                        wx_s = float(gi_s) - MID
+                        wz_s = float(gk_s) - MID
                         spawn_board_break_saw_explode(float(wx_s), float(wz_s))
 
             elif cycle_bb < t_break_end:
@@ -32267,8 +32269,8 @@ try:
                     num_burst = min(40, len(board_break_edge_spots))
                     burst_spots = board_break_rng.sample(board_break_edge_spots, num_burst) if len(board_break_edge_spots) > num_burst else board_break_edge_spots
                     for gi, gk in burst_spots:
-                        wx = float(gi) - 64.0
-                        wz = float(gk) - 64.0
+                        wx = float(gi) - MID
+                        wz = float(gk) - MID
                         spawn_board_break_debris(float(wx), float(wz), -1.0)
 
             elif cycle_bb < t_gap_end:
@@ -32300,7 +32302,7 @@ try:
                     if len(_band):
                         _nc = min(SHRINK_TILES_MAX, int(len(_band) * SHRINK_TILE_FRACTION))
                         for _gi, _gk in (_band[np.random.choice(len(_band), _nc, replace=False)] if _nc > 0 else []):
-                            _fx_rows.append((float(_gi) - 64.0, float(_gk) - 64.0, 0.0))
+                            _fx_rows.append((float(_gi) - MID, float(_gk) - MID, 0.0))
                     bb_rebuild_tiles_layer = max(1.0, _l_launch)
                 _sw = bb_rebuild_t - _lead
                 _restored = int(_bb_sweep(_sw)) if _sw > 0.0 else 0
@@ -32309,7 +32311,7 @@ try:
                     _seam = np.argwhere((bb_layer_np == _restored + 1) & (bb_pattern_np > 0))
                     if len(_seam):
                         for _gi, _gk in _seam[np.random.choice(len(_seam), min(SHRINK_SEAM_PER_FRAME, len(_seam)), replace=False)]:
-                            _fx_rows.append((float(_gi) - 64.0, float(_gk) - 64.0, 1.0))
+                            _fx_rows.append((float(_gi) - MID, float(_gk) - MID, 1.0))
                 if _fx_rows:
                     spawn_rebuild_fx_batch(np.asarray(_fx_rows, dtype=np.float32), len(_fx_rows),
                                            float(_bc[0]), float(_bc[1]), float(_bc[2]), float(_lead))
@@ -32392,7 +32394,7 @@ try:
                     if len(_band):
                         _nc = min(SHRINK_TILES_MAX, int(len(_band) * SHRINK_TILE_FRACTION))
                         for _gi, _gk in (_band[np.random.choice(len(_band), _nc, replace=False)] if _nc > 0 else []):
-                            _fx_rows.append((float(_gi) - 64.0, float(_gk) - 64.0, 0.0))
+                            _fx_rows.append((float(_gi) - MID, float(_gk) - MID, 0.0))
                     shrink_regrow_tiles_r = _r_launch
                 # SEAM: a soft glow riding the visible growing edge
                 if shrink_regrow_t > SHRINK_TILE_LEAD:
@@ -32400,7 +32402,7 @@ try:
                     _seam = np.argwhere((np.abs(SHRINK_DIST - _edge_r) < 0.8) & (floor_height_np > -500.0))
                     if len(_seam):
                         for _gi, _gk in _seam[np.random.choice(len(_seam), min(SHRINK_SEAM_PER_FRAME, len(_seam)), replace=False)]:
-                            _fx_rows.append((float(_gi) - 64.0, float(_gk) - 64.0, 1.0))
+                            _fx_rows.append((float(_gi) - MID, float(_gk) - MID, 1.0))
                 if _fx_rows:
                     spawn_rebuild_fx_batch(np.asarray(_fx_rows, dtype=np.float32), len(_fx_rows),
                                            shrink_regrow_color[0], shrink_regrow_color[1], shrink_regrow_color[2],
@@ -32411,7 +32413,7 @@ try:
                     shrink_set_radius(None)
                     _rim = np.argwhere((np.abs(SHRINK_DIST - shrink_r0) < 1.0) & (floor_height_np > -500.0))
                     for _gi, _gk in _rim[np.random.choice(len(_rim), min(10, len(_rim)), replace=False)] if len(_rim) else []:
-                        spawn_board_break_debris(float(_gi) - 64.0, float(_gk) - 64.0, 1.0)
+                        spawn_board_break_debris(float(_gi) - MID, float(_gk) - MID, 1.0)
                     shrink_regrow_t = -1.0
                     shrink_time = 0.0
                 elif shrink_regrow_t > SHRINK_TILE_LEAD:
@@ -32434,7 +32436,7 @@ try:
                         shrink_set_radius(_target)
                         _gone = np.argwhere((SHRINK_DIST > _target) & (SHRINK_DIST <= _cur) & (floor_height_np > -500.0))
                         for _gi, _gk in _gone[np.random.choice(len(_gone), min(22, len(_gone)), replace=False)] if len(_gone) else []:  # 18 -> 22 (+20%, user)
-                            spawn_board_break_debris(float(_gi) - 64.0, float(_gk) - 64.0, -1.0)
+                            spawn_board_break_debris(float(_gi) - MID, float(_gk) - MID, -1.0)
                         # Mines on the dropped ring quietly defuse (plan default)
                         for _m in mines:
                             if not _m.get('dead') and _m['x'] * _m['x'] + _m['z'] * _m['z'] > _target * _target:
@@ -32454,7 +32456,7 @@ try:
                             shrink_warn_timer = 0.0
                             for _ci in np.random.choice(len(shrink_ring_cells), min(14, len(shrink_ring_cells)), replace=False):
                                 _gi, _gk = shrink_ring_cells[_ci]
-                                spawn_board_break_telegraph(float(_gi) - 64.0, float(_gk) - 64.0, float(shrink_time), 10.0)
+                                spawn_board_break_telegraph(float(_gi) - MID, float(_gk) - MID, float(shrink_time), 10.0)
         elif shrink_radius is not None or shrink_regrow_t >= 0.0 or shrink_regrow_pending or shrink_visual_np.any():
             shrink_full_reset()  # hazard off / ball mode / online: give the floor back
 
@@ -32507,16 +32509,16 @@ try:
                     if _hdx * _hdx + _hdz * _hdz < HOLE_FLOOR_DROP_RADIUS * HOLE_FLOOR_DROP_RADIUS:
                         floor_y_ball = -1000.0
                 if board_break_active and floor_y_ball > -100.0:
-                    _bgi = int(_mb_ball.x + 64.0)
-                    _bgk = int(_mb_ball.z + 64.0)
-                    if (0 <= _bgi < 128 and 0 <= _bgk < 128
+                    _bgi = int(_mb_ball.x + MID)
+                    _bgk = int(_mb_ball.z + MID)
+                    if (0 <= _bgi < GRID_W and 0 <= _bgk < GRID_W
                             and renderer.board_break_mask[_bgi, _bgk] == 1):
                         floor_y_ball = -1000.0
                 # Shrinking edge: balls (incl. the bomb) fall off removed floor too
                 if shrink_radius is not None and floor_y_ball > -100.0:
-                    _sgi = int(_mb_ball.x + 64.0)
-                    _sgk = int(_mb_ball.z + 64.0)
-                    if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
+                    _sgi = int(_mb_ball.x + MID)
+                    _sgk = int(_mb_ball.z + MID)
+                    if 0 <= _sgi < GRID_W and 0 <= _sgk < GRID_W and shrink_mask_np[_sgi, _sgk]:
                         floor_y_ball = -1000.0
             if floor_y_ball > -100.0:  # Floor detected under ball
                 # Ball's lowest point is center Y minus radius
@@ -32874,10 +32876,10 @@ try:
 
     def has_floor_at(x, z):
         """Check if there's floor at position using floor_height_cache (works for all arena modes)"""
-        grid_x = int(x + 64.0)
-        grid_z = int(z + 64.0)
-        grid_x = max(0, min(127, grid_x))
-        grid_z = max(0, min(127, grid_z))
+        grid_x = int(x + MID)
+        grid_z = int(z + MID)
+        grid_x = max(0, min(GRID_LAST, grid_x))
+        grid_z = max(0, min(GRID_LAST, grid_z))
         return float(floor_height_np[grid_x, grid_z]) > -100.0  # -1000 means no floor
 
     # Leg dust kick-up per player slot
@@ -33412,9 +33414,9 @@ try:
         _roll_q = round(render_roll[slot] / 0.05) * 0.05
         _row = _stamp_row(slot, render_y[slot], _rot_q, _pitch_q + b.body_pitch_offset, _roll_q, render_x[slot], render_z[slot])
         renderer.owner_frac_np[slot] = (
-            render_x[slot] + 64.0 - math.floor(render_x[slot] + 64.0),
+            render_x[slot] + MID - math.floor(render_x[slot] + MID),
             _by_f - _row,
-            render_z[slot] + 64.0 - math.floor(render_z[slot] + 64.0))
+            render_z[slot] + MID - math.floor(render_z[slot] + MID))
         # Rotation-residual smoothing: stamp at quantized angles (~2.9 deg
         # steps), glide the remainder in the extract — slow turns/tilts move
         # as a rigid body instead of per-voxel lattice-snapping every frame.
@@ -33427,9 +33429,9 @@ try:
             render_pitch[slot] - _pitch_q,
             render_roll[slot] - _roll_q)
         renderer.owner_rot_pivot_np[slot] = (
-            float(int(render_x[slot] + 64.0)) - 64.0,
+            float(int(render_x[slot] + MID)) - MID,
             float(_row),
-            float(int(render_z[slot] + 64.0)) - 64.0)
+            float(int(render_z[slot] + MID)) - MID)
         _stamped_at[slot] = (_rot_q, _pitch_q + b.body_pitch_offset, _roll_q)   # (silk on it goes along)
         renderer.owner_stamp_yaw_np[slot] = _rot_q  # body frame for the shell sheen
         _bend = _leg_table(b, render_spray_aim[slot] * SPRAY_AIM_MAX)
@@ -33944,13 +33946,13 @@ try:
     digit_y = 53  # Height above floor (floor is at y=33)
 
     # Blue score digit above red goal (east)
-    blue_digit_x = 96.0  # Center over red goal pit
+    blue_digit_x = MID + 32.0  # Center over red goal pit
     # Red score digit above blue goal (west)
-    red_digit_x = 32.0  # Center over blue goal pit
+    red_digit_x = MID - 32.0  # Center over blue goal pit
     render_score_digits(np.array([
-        [scores[0] % 10, blue_digit_x, digit_y, 64.0, simulation.SCORE_DIGIT_BLUE,
+        [scores[0] % 10, blue_digit_x, digit_y, MID, simulation.SCORE_DIGIT_BLUE,
          blue_scale_x, blue_scale_y, camera.pos_x, camera.pos_z, blue_reveal],
-        [scores[1] % 10, red_digit_x, digit_y, 64.0, simulation.SCORE_DIGIT_RED,
+        [scores[1] % 10, red_digit_x, digit_y, MID, simulation.SCORE_DIGIT_RED,
          red_scale_x, red_scale_y, camera.pos_x, camera.pos_z, red_reveal]], dtype=np.float32), _digit_boxes)
 
     # === SCENE RENDER TIMING ===
@@ -33968,7 +33970,7 @@ try:
         orbit_speed = 0.15  # Rotations per second (slow gentle movement)
         orbit_radius = 40.0
         orbit_height = TITLE_TEXT_Y + 20
-        title_center_z = TITLE_TEXT_Z - 64  # World coords
+        title_center_z = TITLE_TEXT_Z - GRID_MID  # World coords
 
         angle1 = current_time * orbit_speed * 2 * math.pi
         angle2 = angle1 + math.pi  # Opposite side

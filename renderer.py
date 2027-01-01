@@ -2,6 +2,7 @@ import math
 import taichi as ti
 import numpy as np
 import simulation
+from grid import *
 
 # ===== ARENA FLICKER ROOT CAUSE (2026-12-19): Taichi 1.7 GGUI dangling buffer =====
 # taichi/ui/scene.py builds every mesh/particles vertex buffer as a FRESH
@@ -460,7 +461,8 @@ arena_shape_mode = ti.field(ti.i32, shape=())
 # Precomputed SDF cache at half-voxel resolution (257x257 covers grid 0..128 corners)
 # Index (ci, ck) maps to world coords: wx = ci * 0.5 - 64.0, wz = ck * 0.5 - 64.0
 # Voxel (i, k) corner v0 maps to ci=2*i-1, ck=2*k-1 etc.
-sdf_cache = ti.field(dtype=ti.f32, shape=(257, 257))
+EDGE_MAP_W = 2 * GRID_W + 1
+sdf_cache = ti.field(dtype=ti.f32, shape=(EDGE_MAP_W, EDGE_MAP_W))
 
 # Arena SDF dimensions per snap mode (row = mode, 8 params), filled from
 # simulation.ARENAS (the single source of truth) before every precompute.
@@ -558,7 +560,7 @@ def goal_net_cords():
     n = int(round(far[-1] / GOAL_NET_GAP))
     ring = np.stack([np.interp(np.arange(n) * far[-1] / n, far, fine[:, q]) for q in range(4)], axis=1)
     ring[:, 2:] /= np.hypot(ring[:, 2], ring[:, 3])[:, None]
-    fx, fz = ring[:, 0] + 64.0, ring[:, 1] + 64.0                    # (the drawing's frame: cell i is at i - 64)
+    fx, fz = ring[:, 0] + MID, ring[:, 1] + MID                    # (the drawing's frame: cell i is at i - 64)
     i, k = fx.astype(int), fz.astype(int)
     fx, fz = fx - i, fz - k
     top = (H[i, k] * (1 - fx) + H[i + 1, k] * fx) * (1 - fz) + (H[i, k + 1] * (1 - fx) + H[i + 1, k + 1] * fx) * fz
@@ -649,7 +651,7 @@ hole_params = ti.Vector.field(3, dtype=ti.f32, shape=())
 # Removed-floor mask — 0 = solid, 1 = board-break cell, 2 = shrinking-edge cell
 # (renderer treats any non-zero as removed; physics gives shrink cells NO spawn
 # immunity — plans/shrink_edge_plan.md)
-board_break_mask = ti.field(ti.i32, shape=(128, 128))
+board_break_mask = ti.field(ti.i32, shape=(GRID_W, GRID_W))
 board_break_mask_active = ti.field(ti.i32, shape=())  # 1 during gap phase
 
 @ti.kernel
@@ -662,7 +664,7 @@ gradient_positions = ti.Vector.field(2, dtype=ti.f32, shape=6)
 gradient_colors = ti.Vector.field(3, dtype=ti.f32, shape=6)
 
 # OPTIMIZATION: Pre-computed metallic shimmer lookup table (256KB, ~8-12% render speedup)
-SHIMMER_TABLE_SIZE = 256
+SHIMMER_TABLE_SIZE = 2 * GRID_W
 shimmer_lut = ti.field(dtype=ti.f32, shape=(SHIMMER_TABLE_SIZE, SHIMMER_TABLE_SIZE))
 
 @ti.kernel
@@ -670,8 +672,8 @@ def init_shimmer_lut():
     """Pre-compute metallic shimmer values for all arena positions"""
     for i, j in ti.ndrange(SHIMMER_TABLE_SIZE, SHIMMER_TABLE_SIZE):
         # Map table indices to world coordinates (arena is 128×128, centered at origin)
-        world_x = (i / SHIMMER_TABLE_SIZE) * 128.0 - 64.0
-        world_z = (j / SHIMMER_TABLE_SIZE) * 128.0 - 64.0
+        world_x = (i / SHIMMER_TABLE_SIZE) * float(GRID_W) - MID
+        world_z = (j / SHIMMER_TABLE_SIZE) * float(GRID_W) - MID
         # Pre-compute shimmer value using same formula as original
         shimmer_lut[i, j] = 0.85 + 0.105 * ti.sin(world_x * 0.35 + world_z * 0.45)
 
@@ -679,8 +681,8 @@ def init_shimmer_lut():
 def get_shimmer_from_lut(world_x: ti.f32, world_z: ti.f32) -> ti.f32:
     """Fast shimmer lookup - replaces expensive sin() calculation"""
     # Map world coords to table indices with wrapping
-    i = int((world_x + 64.0) / 128.0 * SHIMMER_TABLE_SIZE) % SHIMMER_TABLE_SIZE
-    j = int((world_z + 64.0) / 128.0 * SHIMMER_TABLE_SIZE) % SHIMMER_TABLE_SIZE
+    i = int((world_x + MID) / float(GRID_W) * SHIMMER_TABLE_SIZE) % SHIMMER_TABLE_SIZE
+    j = int((world_z + MID) / float(GRID_W) * SHIMMER_TABLE_SIZE) % SHIMMER_TABLE_SIZE
     return shimmer_lut[i, j]
 
 @ti.func
@@ -780,9 +782,9 @@ def get_voxel_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.
     elif voxel_type == 77:  # MINE
         color = ti.math.vec3(0.26, 0.27, 0.31)
         # CHAIN mine: amber pad edge + prongs (simulation.chain_mine_mask)
-        _ci = ti.cast(world_x + 64.0, ti.i32)
-        _ck = ti.cast(world_z + 64.0, ti.i32)
-        if 0 <= _ci < 128 and 0 <= _ck < 128:
+        _ci = ti.cast(world_x + MID, ti.i32)
+        _ck = ti.cast(world_z + MID, ti.i32)
+        if 0 <= _ci < GRID_W and 0 <= _ck < GRID_W:
             if simulation.chain_mine_mask[_ci, _ck] == 1:
                 color = ti.math.vec3(0.95, 0.55, 0.10)
     # Landmine sensor eye: blinks to hot red (shared mine_pulse, CPU-driven;
@@ -1159,16 +1161,16 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
 @ti.kernel
 def precompute_sdf(mode: ti.i32):
     """Fill sdf_cache at half-voxel resolution. Called once when arena changes."""
-    for ci, ck in ti.ndrange(257, 257):
-        wx = ci * 0.5 - 64.0
-        wz = ck * 0.5 - 64.0
+    for ci, ck in ti.ndrange(EDGE_MAP_W, EDGE_MAP_W):
+        wx = ci * 0.5 - MID
+        wz = ck * 0.5 - MID
         sdf_cache[ci, ck] = arena_sdf(wx, wz, mode)
 
 @ti.func
 def sdf_snap_corner_cached(ci: ti.i32, ck: ti.i32) -> ti.math.vec2:
     """Project corner onto SDF=0 boundary using cached SDF + Newton step."""
-    wx = ci * 0.5 - 64.0
-    wz = ck * 0.5 - 64.0
+    wx = ci * 0.5 - MID
+    wz = ck * 0.5 - MID
     sdf_val = sdf_cache[ci, ck]
     # Gradient from cached finite differences (spacing = 0.5 world units)
     gx = (sdf_cache[ci + 1, ck] - sdf_cache[ci - 1, ck])  # / (2*0.5) = /1.0
@@ -1195,7 +1197,7 @@ def _shadow_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti.i32, t
     gi = ti.cast(ti.floor(x + n_grid / 2.0 + 0.5), ti.i32)      # (cell i is drawn from i - 64.5 to i - 63.5)
     gk = ti.cast(ti.floor(z + n_grid / 2.0 + 0.5), ti.i32)
     if terr == 1:
-        if 0 <= gi < 128 and 0 <= gk < 128:
+        if 0 <= gi < GRID_W and 0 <= gk < GRID_W:
             if terrain_h[gi, gk] > -500.0:
                 on = 1
     elif 0 <= gi < n_grid and 0 <= gk < n_grid:
@@ -1204,7 +1206,7 @@ def _shadow_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti.i32, t
             if vt == 2:                     # concrete
                 on = 1
     # Along the edge the drawn outline decides, not the square cells: they stick out past a rounded edge (user 2026-12-29)
-    if arena_shape_mode[None] > 0 and 1 <= gi < 127 and 1 <= gk < 127:
+    if arena_shape_mode[None] > 0 and 1 <= gi < GRID_LAST and 1 <= gk < GRID_LAST:
         fx = x + n_grid / 2.0 + 0.5 - float(gi)
         fz = z + n_grid / 2.0 + 0.5 - float(gk)
         a = 2 * gi - 1                      # (the outline's distance at the cell's 4 corners)
@@ -1217,7 +1219,7 @@ def _shadow_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti.i32, t
         if (x - hp[0]) * (x - hp[0]) + (z - hp[1]) * (z - hp[1]) < hp[2] * hp[2]:
             on = 0
     if board_break_mask_active[None] == 1:
-        if 0 <= gi < 128 and 0 <= gk < 128:
+        if 0 <= gi < GRID_W and 0 <= gk < GRID_W:
             if board_break_mask[gi, gk] != 0:
                 on = 0
     return on
@@ -1381,10 +1383,10 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
                     tnorms[base + v] = up
                 # AS DARK AS THE SLOPE IT LIES ON: a steep wall is drawn darker, in the plain floor color a shadow on it was LIGHTER
                 p = tverts[base + v]
-                fx = p[0] + 64.5
-                fz = p[2] + 64.5
-                i = ti.math.clamp(ti.cast(ti.floor(fx), ti.i32), 0, 127)
-                k = ti.math.clamp(ti.cast(ti.floor(fz), ti.i32), 0, 127)
+                fx = p[0] + (MID + 0.5)
+                fz = p[2] + (MID + 0.5)
+                i = ti.math.clamp(ti.cast(ti.floor(fx), ti.i32), 0, GRID_LAST)
+                k = ti.math.clamp(ti.cast(ti.floor(fz), ti.i32), 0, GRID_LAST)
                 fx = ti.math.clamp(fx - float(i), 0.0, 1.0)
                 fz = ti.math.clamp(fz - float(k), 0.0, 1.0)
                 tcols[base + v] *= ((_corner_at[i, k, 0][1] * (1.0 - fx) + _corner_at[i, k, 1][1] * fx) * (1.0 - fz)
@@ -1415,14 +1417,14 @@ TERRAIN_J_HI = 57       # (+24 max terrain height)
 # COLUMN-HEIGHT MAP (2026-12-23): top floor row per column, filled when terrain is
 # built (beetle_physics.build_floor_height_cache) - one read instead of scanning
 # every height row, so floor-mesh cost doesn't grow with terrain height
-terrain_col_top = ti.field(ti.i32, shape=(128, 128))
+terrain_col_top = ti.field(ti.i32, shape=(GRID_W, GRID_W))
 # SMOOTH TERRAIN DRAWING (2026-12-23): the physics ground is a smooth surface
 # through each column's center; drawing it as flat-topped stairs left step edges
 # up to ~1.25 (2.5 at corners) above it, and horns sank into them. Smooth mode
 # draws each cell's top as a quad whose corners sit ON that surface (corner =
 # mean of the cells sharing it: exact on straight slopes), shaded by slope.
-terrain_h = ti.field(ti.f32, shape=(128, 128))    # exact terrain height per column (-1000 = none)
-terrain_h_ext = ti.field(ti.f32, shape=(128, 128))  # the ground continued past the floor's edge (rims)
+terrain_h = ti.field(ti.f32, shape=(GRID_W, GRID_W))    # exact terrain height per column (-1000 = none)
+terrain_h_ext = ti.field(ti.f32, shape=(GRID_W, GRID_W))  # the ground continued past the floor's edge (rims)
 terrain_smooth = ti.field(ti.i32, shape=())       # 1 = smooth, 0 = stairs (old look)
 terrain_smooth_py = True                          # host copy (picks the merge kernel)
 _terrain_mode_py = False                          # host copy of terrain_floor_mode
@@ -1453,7 +1455,7 @@ def set_terrain_smooth(on):
 @ti.func
 def _th(i: ti.i32, k: ti.i32) -> ti.f32:
     h = -1000.0
-    if 0 <= i < 128 and 0 <= k < 128:
+    if 0 <= i < GRID_W and 0 <= k < GRID_W:
         h = terrain_h[i, k]
     return h
 
@@ -1531,10 +1533,10 @@ def _surface_y(wx: ti.f32, wz: ti.f32) -> ti.f32:
     """Draw y of the physics ground at DRAWN position (wx, wz) - the same rule as
     beetle_physics.terrain_sample (bilinear through cell centers; next to a missing
     cell, the highest of the 4) - for board-edge corners snapped off the grid."""
-    fx = wx + 64.0
-    fz = wz + 64.0
-    i0 = ti.max(0, ti.min(126, ti.cast(ti.floor(fx), ti.i32)))
-    k0 = ti.max(0, ti.min(126, ti.cast(ti.floor(fz), ti.i32)))
+    fx = wx + MID
+    fz = wz + MID
+    i0 = ti.max(0, ti.min(GRID_W - 2, ti.cast(ti.floor(fx), ti.i32)))
+    k0 = ti.max(0, ti.min(GRID_W - 2, ti.cast(ti.floor(fz), ti.i32)))
     tx = ti.math.clamp(fx - float(i0), 0.0, 1.0)
     tz = ti.math.clamp(fz - float(k0), 0.0, 1.0)
     h00 = terrain_h[i0, k0]
@@ -1563,8 +1565,8 @@ def _th_ext(i: ti.i32, k: ti.i32, h: ti.f32) -> ti.f32:
     """A cell's height, or (missing / off-grid) the ground continued past the edge."""
     out = h
     if h <= -500.0:
-        ci = ti.max(0, ti.min(127, i))
-        ck = ti.max(0, ti.min(127, k))
+        ci = ti.max(0, ti.min(GRID_LAST, i))
+        ck = ti.max(0, ti.min(GRID_LAST, k))
         out = terrain_h_ext[ci, ck]
     return out
 
@@ -1610,15 +1612,15 @@ def _smooth_corner(i: ti.i32, k: ti.i32, sx: ti.i32, sz: ti.i32) -> ti.math.vec2
 
 # The 4 corners of every cell (0 = -x-z, 1 = +x-z, 2 = +x+z, 3 = -x+z), worked out ONCE per floor rebuild: the kernels below only look
 # them up. (Each use pasted the whole calculation into the kernel: minutes of compiling, user 2026-12-29)
-_corner_at = ti.Vector.field(2, ti.f32, shape=(128, 128, 4))      # draw y, slope shade
-_corner_col = ti.Vector.field(3, ti.f32, shape=(128, 128, 4))     # its color: floor + stone texture, before the shade
+_corner_at = ti.Vector.field(2, ti.f32, shape=(GRID_W, GRID_W, 4))      # draw y, slope shade
+_corner_col = ti.Vector.field(3, ti.f32, shape=(GRID_W, GRID_W, 4))     # its color: floor + stone texture, before the shade
 
 
 @ti.kernel
 def fill_terrain_corners(voxel_field: ti.template(), n_grid: ti.i32):
     """After mark_open_columns, before everything that draws the smooth ground."""
     half_grid = float(n_grid) / 2.0
-    for i, k in ti.ndrange(128, 128):
+    for i, k in ti.ndrange(GRID_W, GRID_W):
         top = terrain_col_top[i, k]
         vt = 2
         if top >= 0:
@@ -1636,7 +1638,7 @@ def _col_top_j(voxel_field: ti.template(), i: ti.i32, k: ti.i32) -> ti.i32:
     """Top floor row of column (i, k) in the terrain band, -1 = no floor
     (the precomputed column-height map; voxel_field kept for the call sites)."""
     top = -1
-    if 0 <= i < 128 and 0 <= k < 128:
+    if 0 <= i < GRID_W and 0 <= k < GRID_W:
         top = terrain_col_top[i, k]
     return top
 
@@ -1692,12 +1694,12 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
         j_lo = TERRAIN_J_LO
         j_n = TERRAIN_J_HI - TERRAIN_J_LO + 1
         max_run = 7
-    for k in range(2, 126):
+    for k in range(2, GRID_W - 2):
         for j_off in range(j_n):
             j = j_lo + j_off
             top_y = float(j) + VOXEL_RADIUS
             run_start = -1
-            for i in range(2, 126):
+            for i in range(2, GRID_W - 2):
                 vtype = voxel_field[i, j, k]
                 is_interior = 0
                 if vtype == CONCRETE:
@@ -1765,7 +1767,7 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
 
             # End of row: flush any open run
             if run_start >= 0:
-                i_end = 125
+                i_end = GRID_W - 3
                 vt0 = voxel_field[run_start, j, k]
                 vt1 = voxel_field[i_end, j, k]
                 _emit_merged_quad(run_start, i_end, j, k, half_grid, top_y, up, vt0, vt1)
@@ -1884,17 +1886,17 @@ def _emit_cell_bend(voxel_field: ti.template(), i: ti.i32, k: ti.i32, half_grid:
 # rectangles (a planar ramp/bank/flat = a few big quads instead of many strips)
 TERRAIN_MAX_ROW_RUNS = 64
 TERRAIN_RECT_ROWS = 8          # rectangle height limit (same as the 8-cell run limit)
-_run_lo = ti.field(ti.i32, shape=(128, TERRAIN_MAX_ROW_RUNS))
-_run_hi = ti.field(ti.i32, shape=(128, TERRAIN_MAX_ROW_RUNS))
-_run_n = ti.field(ti.i32, shape=128)
-_open_k0 = ti.field(ti.i32, shape=128)     # open rectangle per START column: first row (-1 none)
-_open_last = ti.field(ti.i32, shape=128)   # last row it covers
-_open_hi = ti.field(ti.i32, shape=128)     # its end column
-_open_br = ti.field(ti.f32, shape=128)     # bottom-right height (first row)
-_open_bm = ti.field(ti.f32, shape=128)     # bottom height at the middle column
-_open_b0 = ti.field(ti.f32, shape=128)     # plane: bottom-left height,
-_open_dx = ti.field(ti.f32, shape=128)     # rise per cell along x,
-_open_dz = ti.field(ti.f32, shape=128)     # rise per row along z
+_run_lo = ti.field(ti.i32, shape=(GRID_W, TERRAIN_MAX_ROW_RUNS))
+_run_hi = ti.field(ti.i32, shape=(GRID_W, TERRAIN_MAX_ROW_RUNS))
+_run_n = ti.field(ti.i32, shape=GRID_W)
+_open_k0 = ti.field(ti.i32, shape=GRID_W)     # open rectangle per START column: first row (-1 none)
+_open_last = ti.field(ti.i32, shape=GRID_W)   # last row it covers
+_open_hi = ti.field(ti.i32, shape=GRID_W)     # its end column
+_open_br = ti.field(ti.f32, shape=GRID_W)     # bottom-right height (first row)
+_open_bm = ti.field(ti.f32, shape=GRID_W)     # bottom height at the middle column
+_open_b0 = ti.field(ti.f32, shape=GRID_W)     # plane: bottom-left height,
+_open_dx = ti.field(ti.f32, shape=GRID_W)     # rise per cell along x,
+_open_dz = ti.field(ti.f32, shape=GRID_W)     # rise per row along z
 
 
 @ti.func
@@ -1947,9 +1949,9 @@ def merge_terrain_rects(voxel_field: ti.template(), n_grid: ti.i32):
     half_grid = float(n_grid) / 2.0
     ti.loop_config(serialize=True)
     for _once in range(1):
-        for s0 in range(128):
+        for s0 in range(GRID_W):
             _open_k0[s0] = -1
-        for k in range(2, 126):
+        for k in range(2, GRID_W - 2):
             for r in range(_run_n[k]):
                 st = _run_lo[k, r]
                 en = _run_hi[k, r]
@@ -1996,11 +1998,11 @@ def merge_terrain_rects(voxel_field: ti.template(), n_grid: ti.i32):
                     _open_dx[st] = (_corner_at[en, k, 1][0] - b0) / float(en - st + 1)
                     _open_dz[st] = _corner_at[st, k, 3][0] - b0
             # close every rectangle this row did not continue
-            for s1 in range(128):
+            for s1 in range(GRID_W):
                 if _open_k0[s1] >= 0 and _open_last[s1] < k:
                     _emit_rect(voxel_field, s1, _open_hi[s1], _open_k0[s1], _open_last[s1], half_grid)
                     _open_k0[s1] = -1
-        for s2 in range(128):
+        for s2 in range(GRID_W):
             if _open_k0[s2] >= 0:
                 _emit_rect(voxel_field, s2, _open_hi[s2], _open_k0[s2], _open_last[s2], half_grid)
                 _open_k0[s2] = -1
@@ -2013,14 +2015,14 @@ def merge_terrain_smooth(voxel_field: ti.template(), n_grid: ti.i32):
     lie on ONE plane (flat floor and straight ramps collapse into long quads)."""
     CONCRETE = ti.static(2)
     half_grid = float(n_grid) / 2.0
-    for k in range(2, 126):
+    for k in range(2, GRID_W - 2):
         _run_n[k] = 0
         run_start = -1
         r_b0 = 0.0
         r_t0 = 0.0
         r_dyb = 0.0
         r_dz = 0.0
-        for i in range(2, 126):
+        for i in range(2, GRID_W - 2):
             top = _col_top_j(voxel_field, i, k)
             interior = 0
             if top >= 0:
@@ -2107,7 +2109,7 @@ def merge_terrain_smooth(voxel_field: ti.template(), n_grid: ti.i32):
                     _push_run(voxel_field, k, run_start, i - 1, half_grid)
                     run_start = -1
         if run_start >= 0:
-            _push_run(voxel_field, k, run_start, 125, half_grid)
+            _push_run(voxel_field, k, run_start, GRID_W - 3, half_grid)
 
 
 @ti.func
@@ -2133,7 +2135,7 @@ def emit_terrain_underlay(voxel_field: ti.template(), n_grid: ti.i32):
     (any missing cell in the block + border) are skipped: it never sticks out."""
     B = ti.static(TERRAIN_UNDERLAY_BLOCK)
     half_grid = float(n_grid) / 2.0
-    for bi, bk in ti.ndrange(128 // B, 128 // B):
+    for bi, bk in ti.ndrange(GRID_W // B, GRID_W // B):
         i0 = bi * B
         k0 = bk * B
         ok = 1
@@ -2207,8 +2209,8 @@ def mark_open_columns():
             if up > 0.5 or (up == 0.5 and (r & 1) == 1):        # (halves to the even one, as numpy does)
                 r += 1
             top = 33 + r
-            dx = float(i) - 64.0 - hp[0]
-            dz = float(k) - 64.0 - hp[1]
+            dx = float(i) - MID - hp[0]
+            dz = float(k) - MID - hp[1]
             if hp[2] > 0.0 and dx * dx + dz * dz < hp[2] * hp[2]:
                 top = -1
             if board_break_mask_active[None] == 1 and board_break_mask[i, k] != 0:
@@ -2223,8 +2225,8 @@ def _rim_sd(ci: ti.i32, ck: ti.i32) -> ti.f32:
     d = sdf_cache[ci, ck]
     hp = hole_params[None]
     if hp[2] > 0.0:
-        dx = ci * 0.5 - 64.0 - hp[0]
-        dz = ck * 0.5 - 64.0 - hp[1]
+        dx = ci * 0.5 - MID - hp[0]
+        dz = ck * 0.5 - MID - hp[1]
         d = ti.max(d, hp[2] - ti.sqrt(dx * dx + dz * dz))
     if board_break_mask_active[None] == 1:
         broken = 0
@@ -2254,7 +2256,7 @@ def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
     CONCRETE = ti.static(2)
     HALF = ti.static(0.5)
     half_grid = float(n_grid) / 2.0
-    for i, k in ti.ndrange((2, 126), (2, 126)):
+    for i, k in ti.ndrange((2, GRID_W - 2), (2, GRID_W - 2)):
         top = _col_top_j(voxel_field, i, k)
         is_floor = 0
         if top >= 0:
@@ -2520,9 +2522,9 @@ def set_dynamic_boxes(boxes):
     for b in range(n):
         x0, y0, z0, x1, y1, z1 = boxes[b]
         # Clamp to the same region the full scan covers: (2,126),(1,100),(2,126)
-        x0 = max(2, min(126, x0)); x1 = max(2, min(126, x1))
+        x0 = max(2, min(GRID_W - 2, x0)); x1 = max(2, min(GRID_W - 2, x1))
         y0 = max(1, min(100, y0)); y1 = max(1, min(100, y1))
-        z0 = max(2, min(126, z0)); z1 = max(2, min(126, z1))
+        z0 = max(2, min(GRID_W - 2, z0)); z1 = max(2, min(GRID_W - 2, z1))
         data[b] = (x0, y0, z0, x1, y1, z1, slices)
         slices += max(0, x1 - x0)
         total += max(0, x1 - x0) * max(0, y1 - y0) * max(0, z1 - z0)
@@ -2560,7 +2562,7 @@ def build_static_index(voxel_field: ti.template()) -> ti.i32:
     """Full scan collecting the CELLS of all static non-floor voxels.
     Runs only on invalidation (arena build) — not per frame."""
     num_static_index[None] = 0
-    for i, j, k in ti.ndrange((2, 126), (1, 100), (2, 126)):
+    for i, j, k in ti.ndrange((2, GRID_W - 2), (1, 100), (2, GRID_W - 2)):
         vtype = voxel_field[i, j, k]
         if vtype != 0 and vtype != 4:  # EMPTY / DEBRIS
             if _is_floor_vtype(vtype) == 0 and _is_dynamic_vtype(vtype) == 0:
@@ -2570,7 +2572,7 @@ def build_static_index(voxel_field: ti.template()) -> ti.i32:
     return num_static_index[None]
 
 # Audit coverage stamp: which cells the NEW path visited this frame
-audit_cover = ti.field(dtype=ti.i32, shape=(128, 128, 128))
+audit_cover = ti.field(dtype=ti.i32, shape=(GRID_W, GRID_H, GRID_W))
 MAX_AUDIT_REPORT = 16
 audit_report = ti.Vector.field(4, dtype=ti.i32, shape=MAX_AUDIT_REPORT)  # i,j,k,vtype
 num_audit_report = ti.field(dtype=ti.i32, shape=())
@@ -2654,7 +2656,7 @@ def audit_find_uncovered(voxel_field: ti.template(), audit_frame: ti.i32):
     VISITED this frame (cell outside every window + not in static index) —
     names the blind spot instead of just flagging it."""
     num_audit_report[None] = 0
-    for i, j, k in ti.ndrange((2, 126), (1, 100), (2, 126)):
+    for i, j, k in ti.ndrange((2, GRID_W - 2), (1, 100), (2, GRID_W - 2)):
         vtype = voxel_field[i, j, k]
         if vtype != 0 and vtype != 4 and _is_floor_vtype(vtype) == 0:
             if audit_cover[i, j, k] != audit_frame:
@@ -3203,9 +3205,9 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
     """Extract arena/beetle voxels into render buffer (split from megakernel for faster compilation).
     Rows j0 to j1 - 1 (1, 100 = all). floor_only: the board alone, the rest comes from the windows (a hazard changes the board every frame).
     Three plain loops, not one ndrange: with rows that are not fixed that one was 3 times slower."""
-    for i in range(2, 126):
+    for i in range(2, GRID_W - 2):
         for j in range(j0, j1):
-            for k in range(2, 126):
+            for k in range(2, GRID_W - 2):
                 vtype = voxel_field[i, j, k]
                 if vtype != 0 and vtype != 4 and (floor_only == 0 or vtype == 2):        # (empty, debris, the board)
                     _extract_cell(voxel_field, n_grid, use_mesh_floor, skip_floor, i, j, k, vtype)
@@ -3639,7 +3641,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
                     for r in range(n_rep):
                         i, j, k, vt = rep[r]
                         _lines.append(f"[ExtractAudit]   uncovered cell ({i},{j},{k}) vtype={vt} "
-                                      f"world=({i - 64},{j},{k - 64})")
+                                      f"world=({i - GRID_MID},{j},{k - GRID_MID})")
                     if n_rep == 0:
                         _lines.append("[ExtractAudit]   (no uncovered cells — mismatch is emit-side: "
                                       "double-emit or classification drift, not a window gap)")
