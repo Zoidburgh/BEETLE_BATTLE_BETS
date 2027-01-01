@@ -2263,20 +2263,23 @@ _BOT_PROBE_N = 16
 _BOT_PROBE_R = 24
 _BOT_PROBE_ANG = np.linspace(0.0, 2.0 * math.pi, _BOT_PROBE_N, endpoint=False)
 _BOT_PROBE_D = np.arange(1, _BOT_PROBE_R + 1, dtype=np.float32)
+_BOT_PROBE_X = np.cos(_BOT_PROBE_ANG)[:, None] * _BOT_PROBE_D[None, :]       # (the spots it looks at, from where it stands)
+_BOT_PROBE_Z = np.sin(_BOT_PROBE_ANG)[:, None] * _BOT_PROBE_D[None, :]
+_BOT_APART = np.cos(_BOT_PROBE_ANG[None, :] - _BOT_PROBE_ANG[:, None])       # ([q]: cos of every direction against direction q)
+_BOT_BESIDE = (np.arange(16) + 15) % 16, (np.arange(16) + 1) % 16            # (the direction on either side of each)
 
 
 def _bot_floor_solid(xs, zs):
     """Vectorized: is there standable floor at world (xs, zs)?"""
-    gi = np.floor(xs + 64.0).astype(np.int32)
-    gk = np.floor(zs + 64.0).astype(np.int32)
-    inside = (gi >= 0) & (gi < 128) & (gk >= 0) & (gk < 128)
-    gic = np.clip(gi, 0, 127)
-    gkc = np.clip(gk, 0, 127)
-    solid = inside & (floor_height_np[gic, gkc] > -100.0)
+    i, k = np.floor(xs + 64.0).astype(np.int64), np.floor(zs + 64.0).astype(np.int64)
+    solid = (i | k).view(np.uint64) < 128                            # (both from 0 to 127)
+    solid &= floor_height_np.ravel().take(i * 128 + k, mode='clip') > -100.0
+    if shrink_radius is not None or board_break_active:
+        i, k = np.clip(i, 0, 127), np.clip(k, 0, 127)
     if shrink_radius is not None:
-        solid &= shrink_mask_np[gic, gkc] == 0
+        solid &= shrink_mask_np[i, k] == 0
     if board_break_active:
-        solid &= bb_mask_np[gic, gkc] == 0
+        solid &= bb_mask_np[i, k] == 0
     if hole_mode and not beetle_ball.active:
         solid &= (xs - hole_x) ** 2 + (zs - hole_z) ** 2 >= HOLE_RADIUS * HOLE_RADIUS
     return solid
@@ -2285,31 +2288,27 @@ def _bot_floor_solid(xs, zs):
 def _bot_floor_probe(b):
     """-> (free distance per direction (16,), probe angles). free = distance to
     the first void along that direction (_BOT_PROBE_R + 1 = clear)."""
-    ca = np.cos(_BOT_PROBE_ANG)[:, None]
-    sa = np.sin(_BOT_PROBE_ANG)[:, None]
-    xs = float(b.x) + ca * _BOT_PROBE_D[None, :]
-    zs = float(b.z) + sa * _BOT_PROBE_D[None, :]
-    solid = _bot_floor_solid(xs.ravel(), zs.ravel()).reshape(xs.shape)
-    void = ~solid
-    first = np.where(void.any(axis=1), void.argmax(axis=1) + 1, _BOT_PROBE_R + 1)
-    return first.astype(np.float32), _BOT_PROBE_ANG
+    solid = np.zeros((_BOT_PROBE_N, _BOT_PROBE_R + 1), dtype=bool)   # (one column more, always void: nothing found before = clear)
+    solid[:, :-1] = _bot_floor_solid(float(b.x) + _BOT_PROBE_X, float(b.z) + _BOT_PROBE_Z)
+    return (solid.argmin(axis=1) + 1).astype(np.float32), _BOT_PROBE_ANG
+
+
+def _bot_room(free):
+    return np.minimum(free, 0.5 * (free[_BOT_BESIDE[0]] + free[_BOT_BESIDE[1]]) + 2.0)      # (a gap between two drops is no way out)
 
 
 def _bot_way_out(st, free, b, near):
     """Which way is safest (index into the probe directions): most floor ahead, and it sticks to the way it took. It was the average of all
     directions: on a bridge both ends cancel out, so it flipped between them every step (user 2026-12-30: jitter on narrow bridges)."""
-    room = np.minimum(free, 0.5 * (np.roll(free, 1) + np.roll(free, -1)) + 2.0)      # (a gap between two drops is no way out)
-    room = np.minimum(room, 12.0)                                                    # (12 voxels are enough: more floor along the edge is not safer)
+    room = np.minimum(_bot_room(free), 12.0)                                         # (12 voxels are enough: more floor along the edge is not safer)
     score = room + 2.0 * np.cos(_BOT_PROBE_ANG - b.rotation)                         # (all the same: rather straight on than turn round)
     # close to a drop: away from it comes first, not along it (fades out by 7 voxels, so the middle of a bridge has no side to flip to)
-    drop = _BOT_PROBE_ANG[near]
-    score = score - 16.0 * max(0.0, 1.0 - float(free[near]) / 7.0) * np.cos(_BOT_PROBE_ANG - drop)
-    last = st.get('way_out')
+    score = score - 16.0 * max(0.0, 1.0 - float(free[near]) / 7.0) * _BOT_APART[near]
+    last = st.get('way_out')                                                         # (one of the probe directions)
     if last is not None:
-        score = score + 6.0 * np.maximum(0.0, np.cos(_BOT_PROBE_ANG - last))
-    q = int(np.argmax(score))
-    st['way_out'] = float(_BOT_PROBE_ANG[q])
-    return st['way_out']
+        score = score + 6.0 * np.maximum(0.0, _BOT_APART[last])
+    st['way_out'] = q = int(score.argmax())
+    return float(_BOT_PROBE_ANG[q])
 
 
 # THE WAY THERE when a hole is in between: walking distance to the target over the real floor (hills count as floor: every beetle walks up all of
@@ -2318,40 +2317,47 @@ def _bot_way_out(st, free, b, near):
 _BOT_CELL = (np.arange(32) + 0.5) * 4.0 - 64.0
 _BOT_CELLS = tuple(q.ravel() for q in np.meshgrid(_BOT_CELL, _BOT_CELL, indexing='ij'))
 _BOT_NEXT = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.42), (1, -1, 1.42), (-1, 1, 1.42), (-1, -1, 1.42))
-_bot_floor_map = dict(step=-100, cost=None, far={})
+_BOT_PATH_Q = np.linspace(0.2, 1.0, 8)[:, None]
+_BOT_PATH_SIDE = np.array([0.0, -3.0, 3.0, -6.0, 6.0])[:, None, None]      # (room for its feet; better some more)
+_bot_floor_map = dict(step=-100, cost=None, far={}, ok=None)
 
 
 def _bot_far(x, z):
-    """Walking distance (cells) to world (x, z) from every cell, 34 x 34 with a border; 1e6 and more = no way. Worked out new four times a second at most."""
+    """Walking distance (cells) to world (x, z) from every cell, 34 x 34 with a border, as lists; 1e6 and more = no way. Looks at the floor four
+    times a second; the ways stay known until that has changed."""
     m = _bot_floor_map
     if not 0 <= physics_frame - m['step'] < 15:
+        m['step'] = physics_frame
         ok = np.zeros((34, 34), dtype=bool)
         ok[1:33, 1:33] = _bot_floor_solid(*_BOT_CELLS).reshape(32, 32)
-        inner = ok.copy()
-        for i, k, _d in _BOT_NEXT:
-            inner &= np.roll(ok, (i, k), (0, 1))
-        m['step'], m['far'] = physics_frame, {}
-        m['cost'] = np.where(inner, 1.0, np.where(ok, 2.5, 1e6))
+        if m['cost'] is None or not np.array_equal(ok, m['ok']):
+            inner = ok[:-2] & ok[1:-1] & ok[2:]                      # (floor in all eight cells around it)
+            inner = inner[:, :-2] & inner[:, 1:-1] & inner[:, 2:]
+            m['ok'], m['far'] = ok, {}
+            m['cost'] = np.where(ok, 2.5, 1e6)
+            m['cost'][1:33, 1:33][inner] = 1.0
     cost = m['cost']
     i, k = min(32, max(1, int((x + 64.0) / 4.0) + 1)), min(32, max(1, int((z + 64.0) / 4.0) + 1))
     if cost[i, k] >= 1e6:                                            # (it hangs over the drop: the floor nearest to it)
         si, sk = np.nonzero(cost < 1e6)
         if not len(si):
-            return np.full((34, 34), 1e6)
+            return np.full((34, 34), 1e6).tolist()
         n = int(((si - i) ** 2 + (sk - k) ** 2).argmin())
         i, k = int(si[n]), int(sk[n])
     far = m['far'].get((i, k))
     if far is None:
         far = np.full((34, 34), 1e6)
         far[i, k] = 0.0
-        while True:
-            new = far.copy()
-            for di, dk, d in _BOT_NEXT:
-                new[1:33, 1:33] = np.minimum(new[1:33, 1:33], far[1 + di:33 + di, 1 + dk:33 + dk] + d * cost[1:33, 1:33])
+        new, straight, slant = far.copy(), cost[1:33, 1:33], 1.42 * cost[1:33, 1:33]
+        while True:                                                  # (one step further every time: the best of the eight cells around, _BOT_NEXT)
+            pair = np.minimum(far[:, :-2], far[:, 2:])
+            a = np.minimum(np.minimum(far[:-2, 1:-1], far[2:, 1:-1]), pair[1:-1]) + straight
+            c = np.minimum(pair[:-2], pair[2:]) + slant
+            new[1:33, 1:33] = np.minimum(np.minimum(a, c), far[1:33, 1:33])
             if (new >= far - 1e-3).all():
                 break
-            far = new
-        m['far'][i, k] = far
+            far, new = new, far
+        m['far'][i, k] = far = far.tolist()
     return far
 
 
@@ -2359,16 +2365,16 @@ def _bot_path(b, t):
     """Heading (rad) of the walk to t: at the farthest spot of the way it can walk to straight. None = there is no way."""
     far = _bot_far(t.x, t.z)
     i, k = min(32, max(1, int((b.x + 64.0) / 4.0) + 1)), min(32, max(1, int((b.z + 64.0) / 4.0) + 1))
-    if far[i, k] >= 1e5:
-        near = far[i - 1:i + 2, k - 1:k + 2]                         # (at the very edge: from the cell beside it)
-        if near.min() >= 1e5:
+    if far[i][k] >= 1e5:
+        near = [far[i + n // 3 - 1][k + n % 3 - 1] for n in range(9)]        # (at the very edge: from the cell beside it)
+        if min(near) >= 1e5:
             return None
-        n = int(near.argmin())
+        n = near.index(min(near))
         i, k = min(32, max(1, i - 1 + n // 3)), min(32, max(1, k - 1 + n % 3))
     spots = []
     for _ in range(7):
-        n = min(_BOT_NEXT, key=lambda q: far[i + q[0], k + q[1]])
-        if far[i + n[0], k + n[1]] >= far[i, k]:
+        n = min(_BOT_NEXT, key=lambda q: far[i + q[0]][k + q[1]])
+        if far[i + n[0]][k + n[1]] >= far[i][k]:
             break
         i, k = i + n[0], k + n[1]
         spots.append((_BOT_CELL[i - 1], _BOT_CELL[k - 1]))
@@ -2377,14 +2383,8 @@ def _bot_path(b, t):
     s = np.array(spots)
     dx, dz = s[:, 0] - b.x, s[:, 1] - b.z
     size = np.maximum(0.1, np.hypot(dx, dz))
-    q = np.linspace(0.2, 1.0, 8)[:, None]
-    ok = np.ones(len(s), dtype=bool)
-    near = ok.copy()
-    for side in (0.0, -3.0, 3.0, -6.0, 6.0):                         # (room for its feet; better some more)
-        x, z = b.x + dx * q - dz / size * side, b.z + dz * q + dx / size * side
-        ok &= _bot_floor_solid(x.ravel(), z.ravel()).reshape(x.shape).all(0)
-        if side == 3.0:
-            near = ok.copy()
+    ok = _bot_floor_solid(b.x + dx * _BOT_PATH_Q - dz / size * _BOT_PATH_SIDE, b.z + dz * _BOT_PATH_Q + dx / size * _BOT_PATH_SIDE).all(1)
+    near, ok = ok[:3].all(0), ok.all(0)
     n = int(np.nonzero(ok)[0].max()) if ok.any() else int(np.nonzero(near)[0].max()) if near.any() else 0
     return math.atan2(dz[n], dx[n])
 
@@ -2392,7 +2392,6 @@ def _bot_path(b, t):
 def _bot_way_round(st, free, want, dist, caution, b=None):
     """Heading to walk for wanting to go `want` (rad) to somebody `dist` away: straight there, or with a drop in between round it, and it
     keeps the side it took. Straight at the drop, 'go there' and 'edge!' took turns (user 2026-12-30: jitter)."""
-    room = np.minimum(free, 0.5 * (np.roll(free, 1) + np.roll(free, -1)) + 2.0)
     q = int(round((want % (2.0 * math.pi)) / (2.0 * math.pi / _BOT_PROBE_N))) % _BOT_PROBE_N
     last = st.get('round')
     if free[q] >= min(dist - 14.0, caution * (2.0 if last is None else 2.6)):        # (14: the two bodies reach that far)
@@ -2403,7 +2402,7 @@ def _bot_way_round(st, free, want, dist, caution, b=None):
     if way is not None:
         st['round'] = way
         return way
-    score = 10.0 * np.cos(_BOT_PROBE_ANG - want) + 0.6 * np.minimum(room, 20.0)
+    score = 10.0 * np.cos(_BOT_PROBE_ANG - want) + 0.6 * np.minimum(_bot_room(free), 20.0)
     if last is not None:
         score = score + 6.0 * np.cos(_BOT_PROBE_ANG - last)
     st['round'] = float(_BOT_PROBE_ANG[int(np.argmax(score))])
@@ -2509,7 +2508,8 @@ def _bot_observe(slot):
     b = beetles[slot]
     dist_c = math.hypot(b.x, b.z)
     free, angs = _bot_floor_probe(b)
-    _nv = int(np.argmin(free))                      # nearest drop
+    far = free.tolist()
+    _nv = far.index(min(far))                       # nearest drop
     ux, uz = math.cos(angs[_nv]), math.sin(angs[_nv])
     safe_ang = _bot_way_out(_bot_state(slot), free, b, _nv)
     _step = 2.0 * math.pi / _BOT_PROBE_N
@@ -2528,16 +2528,16 @@ def _bot_observe(slot):
     return {
         'b': b,
         'dist_center': dist_c,
-        'margin': float(free.min()),            # distance to the nearest drop (real floor)
+        'margin': far[_nv],                     # distance to the nearest drop (real floor)
         'radial_out': b.vx * ux + b.vz * uz,    # >0 = drifting toward that drop
         'drop_ang': float(angs[_nv]),           # which way that drop is
         'to_center_ang': safe_ang,              # 'center' = the SAFE way (most floor), not (0,0)
         'free': free,                           # floor in every probe direction
-        'fwd_free': float(free[_fi]),           # floor straight ahead
-        'back_free': float(free[_bi]),          # floor straight behind
+        'fwd_free': far[_fi],                   # floor straight ahead
+        'back_free': far[_bi],                  # floor straight behind
         # width of the floor we're on, across the nearest drop (that side + the
         # opposite side) — narrow paths/bridges scale the bot's caution down
-        'width': float(free[_nv] + free[(_nv + _BOT_PROBE_N // 2) % _BOT_PROBE_N]),
+        'width': far[_nv] + far[(_nv + _BOT_PROBE_N // 2) % _BOT_PROBE_N],
         'target': best,
         'target_slot': best_slot,
         'target_d2': best_d2,
@@ -2581,6 +2581,9 @@ def _bot_horn(b):
     return have
 
 
+_BOT_ASIDE = np.array([-4.0, -8.0, -12.0, 4.0, 8.0, 12.0])
+
+
 def _bot_side(st, b, t, dist):
     """(which side of its horn to come from, point to walk at): beside its head, not into its horn. -1 / 1 = its left / right. The side it
     is on already, unless there is no floor to stand on; rather the one that shoves it at a drop."""
@@ -2590,18 +2593,21 @@ def _bot_side(st, b, t, dist):
     if ahead < 0.35 * dist or t.horn_type_id in (5, 6):      # not in front of a horn: straight at it
         st['side'] = 1 if beside > 0.0 else -1
         return st['side'], (t.x, t.z)
-    sides = np.array([-1.0, 1.0])
-    wide = np.array([[4.0], [8.0], [12.0]]) * sides          # as far to the side as the floor allows with 4 to spare, 8 at most
-    free = np.cumprod(_bot_floor_solid((t.x + 7.0 * fx - wide * fz).ravel(), (t.z + 7.0 * fz + wide * fx).ravel()).reshape(3, 2), axis=0).sum(0)
-    ok, wide = free >= 2, np.maximum(0.0, 4.0 * (free - 1.0)) * sides
-    px, pz = t.x + 7.0 * fx - wide * fz, t.z + 7.0 * fz + wide * fx
-    away = np.stack([t.x - px, t.z - pz])
-    away = away / np.maximum(0.1, np.hypot(*away)) * 20.0
-    off = ~_bot_floor_solid(t.x + away[0], t.z + away[1])
-    score = 0.12 * sides * beside + 2.0 * off - 6.0 * ~ok + 1.5 * (sides == st.get('side'))
-    n = int(np.argmax(score))
-    st['side'] = int(sides[n])
-    return st['side'], ((float(px[n]), float(pz[n])) if ok[n] else (t.x, t.z))
+    ax, az = t.x + 7.0 * fx, t.z + 7.0 * fz                  # as far to the side as the floor allows with 4 to spare, 8 at most
+    floor = _bot_floor_solid(ax - _BOT_ASIDE * fz, az + _BOT_ASIDE * fx).tolist()
+    spots, ways = [], []
+    for side, there in ((-1.0, floor[:3]), (1.0, floor[3:])):
+        free = (there + [False]).index(False)
+        wide = max(0.0, 4.0 * (free - 1.0)) * side
+        px, pz = ax - wide * fz, az + wide * fx
+        size = max(0.1, float(np.hypot(t.x - px, t.z - pz)))
+        ways.append(((t.x - px) / size * 20.0, (t.z - pz) / size * 20.0))
+        spots.append((side, free >= 2, px, pz))
+    off = ~_bot_floor_solid(t.x + np.array([ways[0][0], ways[1][0]]), t.z + np.array([ways[0][1], ways[1][1]]))
+    left, right = (0.12 * side * beside + 2.0 * bool(o) - 6.0 * (not ok) + 1.5 * (side == st.get('side')) for (side, ok, _x, _z), o in zip(spots, off))
+    side, ok, px, pz = spots[1 if right > left else 0]
+    st['side'] = int(side)
+    return st['side'], ((float(px), float(pz)) if ok else (t.x, t.z))
 
 
 def _bot_horn_keys(st, b, t, dist, touching):
