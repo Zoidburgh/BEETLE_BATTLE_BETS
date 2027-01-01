@@ -69,6 +69,13 @@ Every fight gets points while it runs, only the best are kept (all of them would
 - Yes if: A beats heavy at least 10 points more often than B does, B beats light 10 more than A, both pairs agree. Also look at: did A get WORSE against light than the start (forgetting)? Is C nearly as good at both (then specialists are pointless)?
 - Needs: the trainer with fixed opponent stats and a fixed opponent brain (small). About an hour of laptop time.
 
+## HOW STRONGLY A BEETLE REACTS TO ITS TRAINING (user's idea 2027-01-01: overfitting as a tuner; proposal, untested)
+- The player has to SEE that an evening of training did something. Our own bot should learn slow and steady; a player's beetle may learn strong and one-sided.
+- Knobs, most direct first: practice partners (`--mix`, `--kinds`: fewer different ones = more one-sided), step size (`LR` 3e-4), how often each batch of fights is gone over (`EPOCHS` 4), brain width (128; indirect: wider can also learn slower, so it is not a clean knob).
+- Too strong = good against the practice partner, helpless against anyone new, and it can unlearn the basics. Check every setting against an opponent it never met (level 6).
+- Could be a breeding trait later: quick and one-sided or slow and steady.
+- Only worth testing after TEST 1: if the specialists already differ clearly, nothing has to be turned up.
+
 ## HARD PARTS
 1. TIME: 5 minutes on this laptop = about 190 000 decisions. Is that enough to feel a change? Unknown. Runs while the player is in menus, or slower beside the game.
 2. SHIPPING THE TRAINER: PyTorch is big. The learning itself is small, plain numpy may do. The training world reads the game's source file: a release build has to carry that in some form.
