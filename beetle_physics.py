@@ -275,6 +275,7 @@ boot_mark("simulation imported (ti.init + fields)")
 _boot_cache_at_start = _boot_cache_stats()
 _boot_prev_exit = _exit_marker_read_and_arm()
 import renderer
+import camera_rules
 
 boot_mark("renderer imported")
 # Keep splash screen alive during Taichi window creation + Phase 0 warmup
@@ -13423,14 +13424,6 @@ def check_floor_collision(world_x: ti.f32, world_z: ti.f32) -> ti.f32:
     return highest_floor_y
 
 
-def _in_goal_lane(x, z):
-    """For the camera: is this spot in front of or over a goal of the BALL BOWL? Other arenas: the strip through the middle, left and
-    right of the classic ring, where the camera keeps following somebody who is off the ring."""
-    if _on_ball_bowl():
-        a = simulation.ARENAS['ballbowl']
-        return abs(z) < a['goal_z'] and abs(x) > a['goal_x0']
-    return abs(z) < 12.0 and (x <= -30.0 or x >= 30.0)
-
 # ---- BALL BOWL (2026-12-26): beetle ball in a real bowl. No slide, no conveyor, no goal rules: the
 # ball only meets the ground that is drawn (curved floor, edges of the goal holes, wall behind them).
 BOWL_LIP_BALL = 4.0      # last stop, straight up from the bowl's top edge: how far inside it the middle of a ball stays
@@ -25631,7 +25624,7 @@ def _overlay_rebuild_all(state):
         aq(OVL_X1 - lbw, OVL_CONTENT_Y0, OVL_X1, OVL_TAB_Y0, *CLR_BORDER)
 
         if left_active == 'display':
-            cam_mode = state.get('camera_mode', 'moving')
+            cam_mode = state.get('camera_mode', '3rd')
             lbtn_h = 0.035
             lgap = 0.008
             lbtn_x0 = OVL_X0 + 0.02
@@ -25655,7 +25648,7 @@ def _overlay_rebuild_all(state):
             at("CAMERA", lcx, cur_y, spx, *CLR_HEADING)
             cam_start_y = cur_y - 0.022
 
-            cam_modes = [('3RD PERSON', '3rd'), ('FIXED', 'fixed'), ('MOVING', 'moving')]
+            cam_modes = [('3RD PERSON', '3rd'), ('FIXED', 'fixed')]
             for ci, (clabel, cmode) in enumerate(cam_modes):
                 cy1 = cam_start_y - ci * (lbtn_h + lgap)
                 cy0 = cy1 - lbtn_h
@@ -25668,7 +25661,7 @@ def _overlay_rebuild_all(state):
                     at(clabel, (lbtn_x0+lbtn_x1)/2, (cy0+cy1)/2, px*0.7, *CLR_BTN_TXT)
 
             # Camera distance adjuster (< DISTANCE > style) - always shown
-            dist_y1 = cam_start_y - 3 * (lbtn_h + lgap) - 0.005
+            dist_y1 = cam_start_y - 2 * (lbtn_h + lgap) - 0.005
             dist_y0 = dist_y1 - lbtn_h
             dist_cy = (dist_y0 + dist_y1) / 2.0
             arrow_w = 0.04
@@ -25815,7 +25808,7 @@ def _overlay_get_state():
         'bg_states': frozenset(simulation.active_themes),
         # Left panel state
         'left_tab': overlay_left_active_tab,
-        'camera_mode': 'moving' if auto_follow_enabled else ('3rd' if third_person_camera else 'fixed'),
+        'camera_mode': '3rd' if third_person_camera else 'fixed',
         'game_state': game_state,
         'net_connected': network_manager.connected if network_manager else False,
         'net_is_host': network_manager.is_host if network_manager else False,
@@ -26189,11 +26182,8 @@ camera.pos_z = TITLE_CAM_Z
 camera.pitch = TITLE_CAM_PITCH
 camera.yaw = TITLE_CAM_YAW
 
-# Auto-follow camera toggle
-auto_follow_enabled = False  # Start with 3rd person camera (press C to toggle)
-
 # 3rd person follow camera settings
-third_person_camera = True  # Toggle for 3rd person follow cam
+third_person_camera = True  # 3rd person follow cam, else the fixed camera (C key switches)
 camera_distance_level = 5  # Unified distance 1-8, maps to both TP distance and fixed zoom
 _tp_distance_target = 35.0 + 5 * 5.0   # Target third-person distance
 _zoom_target = 0.7 + 5 * 0.1           # Target fixed camera zoom
@@ -26216,8 +26206,62 @@ def update_camera_distance_smooth(dt):
     fixed_camera_zoom += (_zoom_target - fixed_camera_zoom) * f
 
 apply_camera_distance(camera_distance_level)  # Set initial targets from default level
-# Camera always uses opposite side view (beetles in foreground, edge in background)
-camera_edge_angle = None  # Previous edge angle for smooth transitions (None = not yet initialized)
+
+_cam_ground = None     # 3rd person: height of the ground it goes by (smooth), and how much steeper it looks down to see over a hill
+_cam_steeper = 0.0
+
+
+def _third_person_view(x, z, rot, y, dt):
+    """Where the 3rd person camera wants to be behind (x, z, rot): (x, y, z, pitch). It stands over the GROUND under the beetle as it does on a
+    flat board (it stood over the board's zero: on a hill it looked at its beetle from the side). Not over the beetle itself: small hops
+    would shake the picture; thrown high (y) it rises only as far as needed. A hill between the two: it swings up over it."""
+    global _cam_ground, _cam_steeper
+    back = THIRD_PERSON_DISTANCE
+    full = physics_params["CAMERA_BASE_HEIGHT"] * ((back / 60.0) ** 0.4) + TP_CAMERA_RAISE
+    pitch, height = physics_params["CAMERA_PITCH"], full - RENDER_Y_OFFSET
+    angle = rot + math.pi / 2                                    # (0 = it looks along z)
+    way_x, way_z = -math.sin(angle), math.cos(angle)
+    ground = _smooth_at(air_ground_np, x, z)
+    steeper = 0.0
+    if TERRAIN_ON:
+        spots = [back * n / 12.0 for n in range(2, 13)]          # (from behind its body on)
+        behind = [(d, h - ground) for d in spots for h in (terrain_sample(x + way_x * d, z + way_z * d),) if h > -500.0]
+        steeper = camera_rules.over_hills(height, back, behind)
+    if _cam_ground is None:
+        _cam_ground, _cam_steeper = ground, steeper
+    follow = 1.0 - math.exp(-4.0 * dt)
+    _cam_ground += (ground - _cam_ground) * follow
+    _cam_steeper += (steeper - _cam_steeper) * follow
+    if steeper == 0.0 and _cam_steeper < 1e-3:
+        _cam_steeper = 0.0
+    up = max(_cam_ground, y - camera_rules.air_room(height, back, math.radians(-pitch)))
+    if _cam_steeper > 0.0:
+        far, a = math.hypot(back, height), math.atan2(height, back) + _cam_steeper
+        full, back, pitch = RENDER_Y_OFFSET + far * math.sin(a), far * math.cos(a), pitch - math.degrees(_cam_steeper)
+    return x + way_x * back, full + up, z + way_z * back, pitch
+
+
+_fixed_fit = (None, 0.0)
+
+
+def _fixed_view(zoom):
+    """The fixed camera: (y, z, pitch). As far back as the distance setting says, and if the board is too big for the screen from there,
+    straight back until all of it is on (the setting then zooms in and out from that)."""
+    global _fixed_fit
+    high, back, pitch = physics_params["CAMERA_BASE_HEIGHT"], physics_params["CAMERA_DISTANCE"], physics_params["CAMERA_PITCH"]
+    wide = window.get_window_shape()
+    key = (id(floor_height_np), high, back, pitch, *wide)
+    if _fixed_fit[0] != key:
+        i, k = np.nonzero(floor_height_np > -500.0)
+        more = 0.0
+        if len(i) and -89.0 < pitch < 0.0:
+            p = np.column_stack((i - 63.5, floor_height_np[i, k], k - 63.5))
+            p = np.vstack((p, p + (0.0, camera_rules.HEADROOM, 0.0)))
+            more = camera_rules.back_to_fit(p, high * 1.2 ** 0.4 - RENDER_Y_OFFSET, back * 1.2, math.radians(-pitch), wide[0] / max(1, wide[1]))
+        _fixed_fit = (key, more / 1.2)                           # (1.2 = the zoom of the normal distance, 5)
+    more = _fixed_fit[1] * zoom
+    return high * zoom ** 0.4 - more * math.sin(math.radians(pitch)), back * zoom + more * math.cos(math.radians(pitch)), pitch
+
 spotlight_strength = 0.443  # Spotlight intensity (adjustable via GUI slider)
 spotlight_enabled = False  # Beetle-following spotlight (MOVING LIGHT button; off 2026-12-17)
 spotlight_height = 36.0  # Spotlight height above beetles (lower = smaller/focused, higher = bigger/softer)
@@ -28596,21 +28640,14 @@ try:
         # Target game camera position - match 3rd person camera for seamless handoff
         if third_person_camera:
             target_beetle = beetles[0]  # Default follow beetle at start
-            angle = target_beetle.rotation + math.pi / 2
-            game_cam_x = target_beetle.x - math.sin(angle) * THIRD_PERSON_DISTANCE
-            tp_zoom = THIRD_PERSON_DISTANCE / 60.0
-            game_cam_y = physics_params.get("CAMERA_BASE_HEIGHT", 74.7) * (tp_zoom ** 0.4) + TP_CAMERA_RAISE
-            game_cam_z = target_beetle.z + math.cos(angle) * THIRD_PERSON_DISTANCE
-            game_cam_pitch = physics_params.get("CAMERA_PITCH", -30.85)
+            game_cam_x, game_cam_y, game_cam_z, game_cam_pitch = _third_person_view(target_beetle.x, target_beetle.z, target_beetle.rotation, target_beetle.y, frame_dt)
             # Yaw toward beetle
             dx = target_beetle.x - game_cam_x
             dz = target_beetle.z - game_cam_z
             game_cam_yaw = math.degrees(math.atan2(dx, dz))
         else:
             game_cam_x = 0.0
-            game_cam_y = physics_params.get("CAMERA_BASE_HEIGHT", 74.7)
-            game_cam_z = physics_params.get("CAMERA_DISTANCE", 76.35)
-            game_cam_pitch = physics_params.get("CAMERA_PITCH", -30.85)
+            game_cam_y, game_cam_z, game_cam_pitch = _fixed_view(fixed_camera_zoom)
             game_cam_yaw = 180.0
 
         # Interpolate camera position
@@ -28676,11 +28713,11 @@ try:
     # Camera (runs every frame at frame rate)
     # Skip camera controls during title screen states
     if game_state not in [GAME_STATE_TITLE, GAME_STATE_TITLE_TRANSITION]:
-        # Toggle auto-follow camera with C key
+        # C key: 3rd person <-> fixed camera
         if window.is_pressed('c'):
             if not hasattr(window, 'c_key_was_pressed') or not window.c_key_was_pressed:
-                auto_follow_enabled = not auto_follow_enabled
-                print(f"Auto-follow camera: {'ENABLED' if auto_follow_enabled else 'DISABLED'}")
+                third_person_camera = not third_person_camera
+                print(f"Camera mode: {'3RD PERSON' if third_person_camera else 'FIXED'}")
             window.c_key_was_pressed = True
         else:
             window.c_key_was_pressed = False
@@ -28716,11 +28753,6 @@ try:
         _cam_slot = next((_ci for _ci in range(active_player_count)
                           if beetles[_ci] is target_beetle), 0)
         respawn_timer = respawn_timers[_cam_slot]
-
-        # Height scales with distance (dampened) so camera pulls back at an angle
-        tp_zoom = THIRD_PERSON_DISTANCE / 60.0  # Ratio vs default distance
-        target_y = physics_params["CAMERA_BASE_HEIGHT"] * (tp_zoom ** 0.4) + TP_CAMERA_RAISE
-        target_pitch = physics_params["CAMERA_PITCH"]
 
         # Death breathing: wait 1 second before moving camera to spawn position
         # Timer counts down from 4.0, so > 3.0 means just died
@@ -28777,9 +28809,7 @@ try:
 
             # Position camera behind the spawn point
             target_beetle.camera_lag = 0.0
-            angle = spawn_rot + math.pi / 2
-            target_x = spawn_x - math.sin(angle) * THIRD_PERSON_DISTANCE
-            target_z = spawn_z + math.cos(angle) * THIRD_PERSON_DISTANCE
+            target_x, target_y, target_z, target_pitch = _third_person_view(spawn_x, spawn_z, spawn_rot, 0.0, frame_dt)
 
             lerp_factor = 0.08 * frame_dt * 60.0
             lerp_factor = min(1.0, lerp_factor)
@@ -28803,9 +28833,8 @@ try:
             # Smoothly follow behind beetle (lerp, not instant) — the DRAWN
             # pose (net-correction glide included), not the raw physics pose
             _tvx, _tvz, _tvrot = _vis_pose(target_beetle)
-            angle = _tvrot + _camera_lag(target_beetle, frame_dt) + math.pi / 2  # Offset 90 deg to be behind
-            target_x = _tvx - math.sin(angle) * THIRD_PERSON_DISTANCE
-            target_z = _tvz + math.cos(angle) * THIRD_PERSON_DISTANCE
+            target_x, target_y, target_z, target_pitch = _third_person_view(
+                _tvx, _tvz, _tvrot + _camera_lag(target_beetle, frame_dt), target_beetle.y, frame_dt)
 
             # Reduce camera lerp when beetle is being shoved by comet (smooths jitter)
             comet_shove_damping = False
@@ -28854,172 +28883,10 @@ try:
                 yaw_diff += 360.0
             camera.yaw += yaw_diff * yaw_lerp
 
-    elif auto_follow_enabled and game_state not in [GAME_STATE_TITLE, GAME_STATE_TITLE_TRANSITION]:
-        # Edge-aware auto-follow camera: track beetles AND nearest arena edge
-        # Detect if beetles have fallen off the platform
-        FALL_HEIGHT_THRESHOLD = -10.0  # Y position below which beetle is considered fallen
-
-        effective_radius = simulation.ARENAS['ballbowl']['r'] if _on_ball_bowl() else ARENA_RADIUS
-
-        # GOAL-LANE-AWARE FRAMING (2026-07-20): the on-platform test was a
-        # bare circle (dist < effective_radius = 44), so anything smashed
-        # ~9 voxels past the goal mouth (35) left the framing and its
-        # explosion happened off-screen. The lane is exempt from the bowl
-        # cap so travel there is unbounded — deliberately NO invisible
-        # wall (user call); the camera follows instead. Lane entities stay
-        # framed at any depth and down to fall-death Y (-25, vs the -10
-        # platform cutoff) so pit explosions are watched to the end
-        def _framed(ent, lane_fall_y):
-            if _in_goal_lane(ent.x, ent.z):
-                return ent.y > lane_fall_y
-            _d = math.sqrt(ent.x**2 + ent.z**2)
-            return ent.y > FALL_HEIGHT_THRESHOLD and _d < effective_radius
-        blue_on_platform = _framed(beetles[0], -25.0)
-        red_on_platform = _framed(beetles[1], -25.0)
-
-        # Framing points: platform/lane beetles, plus (ball mode) any ball
-        # in a goal lane — the camera never tracked balls, so rocketed
-        # goal shots vanished off-screen before the score explosion
-        _pts = []
-        if blue_on_platform:
-            _pts.append(_vis_pose(beetles[0])[:2])  # drawn pose (net glide)
-        if red_on_platform:
-            _pts.append(_vis_pose(beetles[1])[:2])
-        if beetle_ball.active:
-            for _fb in balls:
-                if _fb.active and _in_goal_lane(_fb.x, _fb.z) and _fb.y > -3.0:
-                    _pts.append((_fb.x, _fb.z))
-        if _pts:
-            mid_x = sum(_p[0] for _p in _pts) / len(_pts)
-            mid_z = sum(_p[1] for _p in _pts) / len(_pts)
-        else:
-            # Everyone gone: safe fallback
-            mid_x = 0.0
-            mid_z = 0.0
-
-        # Calculate separation distance for dynamic height
-        dx = beetles[1].x - beetles[0].x
-        dz = beetles[1].z - beetles[0].z
-        separation = math.sqrt(dx*dx + dz*dz)
-
-        # Find nearest point on circular arena edge
-        # Calculate distance and angle from origin to midpoint
-        dist_from_origin = math.sqrt(mid_x*mid_x + mid_z*mid_z)
-
-        # Handle center case (beetles at origin)
-        if dist_from_origin < 0.1:
-            # Default to north edge when at center
-            angle_to_midpoint = math.pi / 2.0  # 90 degrees = north
-        else:
-            angle_to_midpoint = math.atan2(mid_z, mid_x)
-
-        # Smooth angle transitions
-        if camera_edge_angle is None:
-            # First frame: initialize with current angle
-            camera_edge_angle = angle_to_midpoint
-        else:
-            # Calculate angle difference (handle wrapping)
-            angle_diff = angle_to_midpoint - camera_edge_angle
-            # Normalize to -pi to +pi range
-            while angle_diff > math.pi:
-                angle_diff -= 2.0 * math.pi
-            while angle_diff < -math.pi:
-                angle_diff += 2.0 * math.pi
-
-            # Always track beetles with smooth transition
-            camera_edge_angle += angle_diff * 0.3  # 30% blend factor
-
-        # Nearest edge point is along smoothed angle at effective radius
-        nearest_edge_x = math.cos(camera_edge_angle) * effective_radius
-        nearest_edge_z = math.sin(camera_edge_angle) * effective_radius
-
-        # Calculate direction vector FROM midpoint TO edge
-        edge_dx = nearest_edge_x - mid_x
-        edge_dz = nearest_edge_z - mid_z
-        edge_dist = math.sqrt(edge_dx*edge_dx + edge_dz*edge_dz)
-
-        # Normalize edge direction
-        if edge_dist > 0.1:
-            edge_dx_norm = edge_dx / edge_dist
-            edge_dz_norm = edge_dz / edge_dist
-        else:
-            # Beetles very close to edge, use angle to origin
-            edge_dx_norm = math.cos(angle_to_midpoint)
-            edge_dz_norm = math.sin(angle_to_midpoint)
-
-        # Calculate edge proximity (0.0 = center, 1.0 = at edge). Clamped:
-        # a lane-framed midpoint can now sit BEYOND the radius (was
-        # impossible before goal-lane framing) and an unclamped value
-        # would over-shrink the camera distance
-        edge_proximity = min(1.0, dist_from_origin / effective_radius)
-
-        # Camera distance: reduce when beetles near edge (so edge is visible)
-        base_camera_distance = physics_params["CAMERA_DISTANCE"]
-        edge_factor = 1.0 - (edge_proximity * 0.4)  # Reduce by up to 40% at edge
-        adjusted_camera_distance = base_camera_distance * edge_factor
-
-        # Position camera on SAME SIDE as edge (beetles in foreground, edge in background)
-        target_x = mid_x + (edge_dx_norm * adjusted_camera_distance)
-        target_z = mid_z + (edge_dz_norm * adjusted_camera_distance)
-
-        # Fixed camera height (dynamic scaling disabled)
-        base_height = physics_params["CAMERA_BASE_HEIGHT"]
-        target_y = base_height
-        target_y = max(20.0, min(150.0, target_y))  # Clamp height
-
-        # LANE DEPTH GUARANTEE (2026-07-20): the camera stands edge-side
-        # of the action and faces INWARD, so anything outward of the
-        # camera's own standpoint is behind the lens — a ball tapped just
-        # past the goal mouth sat in that dead space. If a framed point
-        # is in a goal lane deeper than the camera would stand, push the
-        # camera outward past it (+margin) so the lane depth is back in
-        # front of the lens
-        _deep = 0.0
-        for _p in _pts:
-            if _in_goal_lane(_p[0], _p[1]):
-                _pd = math.sqrt(_p[0]**2 + _p[1]**2)
-                if _pd > _deep:
-                    _deep = _pd
-        if _deep > 0.0:
-            _cam_d = math.sqrt(target_x**2 + target_z**2)
-            _need = _deep + 12.0
-            if _cam_d < _need:
-                target_x += edge_dx_norm * (_need - _cam_d)
-                target_z += edge_dz_norm * (_need - _cam_d)
-
-        # Smooth interpolation (lerp) to avoid jarring camera movement
-        lerp_factor = 0.1 * frame_dt * 60.0  # Scale by frame time
-        lerp_factor = min(1.0, lerp_factor)  # Clamp to 1.0 max
-
-        camera.pos_x += (target_x - camera.pos_x) * lerp_factor
-        camera.pos_y += (target_y - camera.pos_y) * lerp_factor
-        camera.pos_z += (target_z - camera.pos_z) * lerp_factor
-
-        # Maintain appropriate pitch angle (from slider)
-        target_pitch = physics_params["CAMERA_PITCH"]
-        camera.pitch += (target_pitch - camera.pitch) * lerp_factor
-
-        # Rotate camera to face TOWARD beetles (edge in background)
-        base_yaw = math.degrees(math.atan2(edge_dx_norm, edge_dz_norm))
-        target_yaw = (base_yaw + 180.0) % 360.0
-
-        # Smooth yaw transition (handle angle wrapping)
-        yaw_diff = target_yaw - camera.yaw
-        if yaw_diff > 180.0:
-            yaw_diff -= 360.0
-        elif yaw_diff < -180.0:
-            yaw_diff += 360.0
-        camera.yaw += yaw_diff * lerp_factor
-        camera.yaw = camera.yaw % 360.0  # Normalize to 0-360
-
     elif game_state not in [GAME_STATE_TITLE, GAME_STATE_TITLE_TRANSITION]:
         # Camera tracking off - smoothly move to settled starting view
-        # Zoom multiplier scales both height and horizontal distance equally,
-        # so camera moves along the line from arena center through its position
         home_x = 0.0
-        home_z = physics_params["CAMERA_DISTANCE"] * fixed_camera_zoom
-        home_y = physics_params["CAMERA_BASE_HEIGHT"] * (fixed_camera_zoom ** 0.4)
-        home_pitch = physics_params["CAMERA_PITCH"]  # -30.85
+        home_y, home_z, home_pitch = _fixed_view(fixed_camera_zoom)
         home_yaw = 180.0
 
         lerp_factor = 0.05 * frame_dt * 60.0
@@ -29050,9 +28917,6 @@ try:
             ref_angle = math.atan2(camera.pos_z - ref_mid_z, camera.pos_x - ref_mid_x)
             ref_angle -= math.radians(90)  # Shift patrol area 90 deg to the right
             update_referee_position(ref_angle, ref_mid_x, ref_mid_z, frame_dt, stay_far=True)
-        elif auto_follow_enabled and camera_edge_angle is not None:
-            ref_angle = camera_edge_angle
-            update_referee_position(ref_angle, ref_mid_x, ref_mid_z, frame_dt)
         else:
             # Camera locked to home position (+Z side), so angle is π/2
             ref_angle = math.pi / 2.0
@@ -34739,25 +34603,17 @@ try:
 
                 # Camera mode buttons (below heading)
                 cam_start_y = fs_y0 - 0.025 - 0.022
-                cam_modes = [('3RD PERSON', '3rd'), ('FIXED', 'fixed'), ('MOVING', 'moving')]
+                cam_modes = [('3RD PERSON', '3rd'), ('FIXED', 'fixed')]
                 for ci, (clabel, cmode) in enumerate(cam_modes):
                     cy1 = cam_start_y - ci * (lbtn_h + lgap)
                     cy0 = cy1 - lbtn_h
                     if lbtn_x0 <= mx <= lbtn_x1 and cy0 <= my <= cy1:
-                        if cmode == 'moving':
-                            auto_follow_enabled = True
-                            third_person_camera = False
-                        elif cmode == 'fixed':
-                            auto_follow_enabled = False
-                            third_person_camera = False
-                        elif cmode == '3rd':
-                            third_person_camera = True
-                            auto_follow_enabled = False
+                        third_person_camera = cmode == '3rd'
                         print(f"Camera mode: {clabel}")
                         break
 
                 # Camera distance adjuster
-                dist_y1 = cam_start_y - 3 * (lbtn_h + lgap) - 0.005
+                dist_y1 = cam_start_y - 2 * (lbtn_h + lgap) - 0.005
                 dist_y0 = dist_y1 - lbtn_h
                 arrow_w = 0.04
                 if dist_y0 <= my <= dist_y1:
@@ -35280,20 +35136,11 @@ try:
         window_gui.text("")
         window_gui.text("=== CAMERA ===")
 
-        # Determine current camera mode
-        fixed_camera = not auto_follow_enabled and not third_person_camera
-
-        # MOVING CAMERA (auto-follow)
-        moving_text = "MOVING CAMERA: ON" if auto_follow_enabled else "MOVING CAMERA: OFF"
-        if window_gui.button(moving_text):
-            auto_follow_enabled = True
-            third_person_camera = False
-            print("Camera mode: MOVING")
+        fixed_camera = not third_person_camera
 
         # FIXED CAMERA
         fixed_text = "FIXED CAMERA: ON" if fixed_camera else "FIXED CAMERA: OFF"
         if window_gui.button(fixed_text):
-            auto_follow_enabled = False
             third_person_camera = False
             print("Camera mode: FIXED")
 
@@ -35305,7 +35152,6 @@ try:
         tp_text = "3RD PERSON: ON" if third_person_camera else "3RD PERSON: OFF"
         if window_gui.button(tp_text):
             third_person_camera = True
-            auto_follow_enabled = False
             print("Camera mode: 3RD PERSON")
 
         # 3rd person distance slider (only show when 3rd person is active)
@@ -36881,7 +36727,7 @@ try:
             physics_params["RESTORING_STRENGTH"] = window_gui.slider_float("Restoring (Settled)", physics_params["RESTORING_STRENGTH"], 5.0, 50.0)
             physics_params["WEAK_RESTORING"] = window_gui.slider_float("Restoring (Bouncing)", physics_params["WEAK_RESTORING"], 5.0, 50.0)
 
-            window_gui.text("--- Auto-Follow Camera ---")
+            window_gui.text("--- Camera ---")
             physics_params["CAMERA_PITCH"] = window_gui.slider_float("Camera Angle", physics_params["CAMERA_PITCH"], -90.0, -30.0)
             physics_params["CAMERA_BASE_HEIGHT"] = window_gui.slider_float("Camera Height", physics_params["CAMERA_BASE_HEIGHT"], 20.0, 120.0)
             physics_params["CAMERA_DISTANCE"] = window_gui.slider_float("Camera Distance", physics_params["CAMERA_DISTANCE"], 10.0, 80.0)

@@ -1,7 +1,7 @@
 # Bigger world: wider, taller, and cameras that fit (plan, 2027-01-01)
 
 User: "lets get bigger world plan. if we can increase vertical space that is good too, we also need to adapt camera to bigger/smaller
-boards, and 3rd person needs to scale with height". Status: PLAN, nothing built.
+boards, and 3rd person needs to scale with height". Status: steps 1 and 2 DONE 2027-01-01 (`camera_rules.py`), step 3 dropped, next = step 4.
 
 ## What it is today (looked up in the code)
 
@@ -33,7 +33,9 @@ the cleaning of rows, and drawing that ends at +66.
 
 Cameras FIRST: they help the boards of today at once (hill, funnel, star), and no big board can be judged without them.
 
-### Step 1: 3rd person follows the height
+### Step 1: 3rd person follows the height (DONE 2027-01-01, user to play it)
+Checked: flat boards exactly the same camera in 1530 of 1530 pictures; on the slopes the beetle stays between -42 % and -2 % of the screen (was -39 to +44; +20 only while
+falling into the funnel), no bigger jerks than before. `_third_person_view`; tune in `camera_rules.py`: AIR_ROOM, SEE_OVER.
 - The camera's height = the GROUND under your beetle (made smooth) + 46, same distance, same angle. So it looks the same on a hill as on the flat.
 - Ground, not the beetle itself: small hops and bumps must not shake the picture. In the air it goes along slowly, only as
   far as needed to keep you on the screen (thrown high). Falling off the board: it stays up, as today.
@@ -43,15 +45,15 @@ Cameras FIRST: they help the boards of today at once (hill, funnel, star), and n
 - Flat boards: exactly today's picture (check: camera position the same to the last digit).
 - Distance stays the user's own setting, it does NOT grow with the board: your beetle keeps its size on the screen.
 
-### Step 2: fixed camera fits the board
+### Step 2: fixed camera fits the board (DONE 2027-01-01)
+As built it never comes CLOSER than the distance setting, only goes back when a board does not fit: today BALL BOWL 15, king of the hill and lip yin-yang 3,
+all others exactly as before. `_fixed_view`.
 - After a board is built, its outline and heights are known (`floor_height_np`). The camera goes back just far enough that all of it is on the
   screen, with room for a beetle on top: worked out exactly from the outline, the angle and the screen's shape. No list of arenas.
 - Small boards: it also comes CLOSER. Set so that the normal circle looks as today; the distance setting 1 to 8 zooms from there.
 
-### Step 3: moving camera frames the players
-- All living players (today only 1 and 2, in a 4 player match 3 and 4 can be off the screen), and balls in a goal as now.
-- As close as it can while everybody is on it; never closer than today, never farther than the fixed camera. Heights count too.
-- The board's real edge instead of the circle of 32.
+### Step 3: moving camera: OUT (user 2027-01-01: "we can cut the moving camera for now we dont need it")
+Code, button and menu entry removed; the C key switches 3rd person / fixed. Last version with it: `da92e20`. For a new one: frame ALL living players, as close as it can.
 
 ### Step 4: names instead of numbers, world still 128 (nothing to see)
 - `GRID_W` (sideways), `GRID_H` (up), the middle and the edges worked out from them, in ONE place. About 500 lines name 128, 127, 126, 64, 63.5,
