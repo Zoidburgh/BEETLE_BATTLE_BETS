@@ -1326,12 +1326,12 @@ def _build_extract_boxes():
     dynamic needs a box here while its stamper runs."""
     if game_state not in (GAME_STATE_LOCAL_PLAY, GAME_STATE_ONLINE_PLAY):
         return []
-    if referee_beam_active:
+    if referee_beam_active or _beetle_bounds_cache is None:
         return []
     boxes = []
     # Beetles: EXACT stamped AABB from the stamp kernel's atomics (+1 margin;
     # +2 on max = +1 margin and inclusive->exclusive)
-    bounds = read_small(beetle_stamp_bounds)
+    bounds = _beetle_bounds_cache            # (read once a frame, right after the stamps)
     for _slot in range(active_player_count):
         if not beetles[_slot].active:
             continue
@@ -8610,8 +8610,8 @@ def render_score_digits(a: ti.types.ndarray()):
                           a[p, 7], a[p, 8], int(a[p, 9]))
 
 
-@ti.kernel
-def clear_score_digits():
+@ti.func
+def _clear_score_digits():
     """Clear score digit voxels - OPTIMIZED: only scan known digit locations instead of full grid
     Score digits are at fixed positions: Blue=(96,53,64), Red=(32,53,64)
     Digits can scale up to 3x height during bounce animation, so Y range needs to be 43-85
@@ -10883,6 +10883,9 @@ def beetle_pairs_touch(pair_count):
     """Which of the first pair_count staged pairs (_pair_np_data / _pair_np_colors) touch: one
     launch, arrays in and out (field uploads + readback took most of the ~0.9 ms)."""
     out = np.zeros(MAX_COLLISION_PAIRS, dtype=np.int32)
+    d = _pair_np_data[:pair_count].tolist()
+    if not any(q[7] > q[6] and q[9] > q[8] for q in d):      # (no two of them have drawn boxes that meet: nothing to look through)
+        return out
     _beetle_pairs_touch_kernel(pair_count, _pair_np_data, _pair_np_colors, out)
     return out
 
@@ -14705,6 +14708,7 @@ def clear_dirty_voxels():
         # Only clear beetle voxels (not floor/concrete/shadow) - shadows cleared separately
         if vtype >= simulation.BEETLE_BLUE and vtype != simulation.SHADOW and vtype != simulation.MINE and vtype != simulation.MINE_CORE:
             simulation.voxel_type[dirty_voxel_x[i], dirty_voxel_y[i], dirty_voxel_z[i]] = simulation.EMPTY
+    _clear_score_digits()            # (drawn again every frame too; a call of its own cost 0.2 ms)
 
 @ti.kernel
 def clear_beetles_bounded(x1: ti.f32, y1: ti.f32, z1: ti.f32, x2: ti.f32, y2: ti.f32, z2: ti.f32):
@@ -15194,7 +15198,7 @@ def clear_and_render_ball_fast(ball, ball_x, ball_y, ball_z, rotation, pitch, ro
     grid_z = int(ball_z + simulation.n_grid / 2.0)
 
     # Sub-voxel render offset: the fraction int() drops (numpy staging — one
-    # flush_owner_transforms() per frame uploads all owners)
+    # flush_frame_data() per frame uploads all owners)
     renderer.owner_frac_np[_slot] = (
         ball_x + simulation.n_grid / 2.0 - grid_x,
         ball_y + RENDER_Y_OFFSET - grid_y,
@@ -24934,6 +24938,7 @@ _t_window = time.perf_counter()
 print(f"[Timing] Module-level code took {_t_window - simulation._startup_clock:.2f}s")
 
 window = ti.ui.Window("Beetle Physics", WINDOW_RESOLUTION, vsync=VSYNC_ENABLED, pos=WINDOW_POS)
+window_gui = window.get_gui()      # (the same object all the time: asked for anew at each of ~200 texts and sliders it took 1 ms a frame)
 canvas = window.get_canvas()
 scene = window.get_scene()
 
@@ -25911,20 +25916,20 @@ def show_imgui_loading(status_text, progress=0.0):
     pump_messages()  # Keep Windows happy between compilation steps
     canvas.set_background_color(LOADING_BG_COLOR)
     # Title
-    window.GUI.begin("Loading", 0.22, 0.32, 0.56, 0.36)
-    window.GUI.text("BEETLE BATTLE BROS")
-    window.GUI.text("")
-    window.GUI.text(status_text)
-    window.GUI.text("")
+    window_gui.begin("Loading", 0.22, 0.32, 0.56, 0.36)
+    window_gui.text("BEETLE BATTLE BROS")
+    window_gui.text("")
+    window_gui.text(status_text)
+    window_gui.text("")
     # Progress bar (text-based since imgui doesn't have native bar)
     bar_width = 30
     filled = int(progress * bar_width)
     bar = "[" + "=" * filled + "-" * (bar_width - filled) + f"] {int(progress * 100)}%"
-    window.GUI.text(bar)
+    window_gui.text(bar)
     if progress < 0.3:
-        window.GUI.text("")
-        window.GUI.text("First launch takes longer.")
-    window.GUI.end()
+        window_gui.text("")
+        window_gui.text("First launch takes longer.")
+    window_gui.end()
     safe_window_show(window)
 
 # Close splash immediately — Taichi window is now visible with imgui loading
@@ -26580,7 +26585,7 @@ renderer.beetle_voxel_scale[None] = renderer.BEETLE_VOXEL_SCALE_DEFAULT
 _ = renderer.beetle_voxel_scale[None]
 renderer.set_leg_rest(0, renderer._NO_FRAME, renderer._NO_REST)
 renderer.set_leg_rest(0)
-renderer.flush_owner_transforms()  # warms the owner-transform uploads incl. owner_stamp_yaw
+renderer.flush_frame_data()  # warms the one upload per frame
 
 # ============== WARMUP WITH LOADING SCREEN ==============
 # Phase 0 uses imgui loading bar (no renderer needed).
@@ -26787,7 +26792,6 @@ boot_mark("  P2d grid cleanups + 10 field copies")
 # to the dirty-region path, whose kernels had never run. Warm them all. The
 # static index is NOT kept valid (built from menu voxels here) — the real
 # build still runs on the first gameplay frame, it just no longer compiles.
-renderer.upload_dyn_boxes(np.zeros((renderer.MAX_DYN_BOXES, 7), dtype=np.int32), renderer.MAX_DYN_BOXES)
 renderer.upload_owner_frac(renderer.owner_frac_np)
 renderer.set_num_shadows(0)
 renderer.build_static_index(simulation.voxel_type)
@@ -27039,7 +27043,6 @@ boot_mark("warmup P7: silk")
 clear_referee_beam_voxels()
 render_referee_beam(0.0, -100.0, 0.0, 0.0, -100.0, 0.0, 0.5, 0.0, 0.0, simulation.SCORE_DIGIT_BLUE)
 render_score_digits(np.array([[0, 0.0, -100.0, 0.0, simulation.SCORE_DIGIT_BLUE, 1.0, 1.0, 0.0, 0.0, 7]] * 2, dtype=np.float32))  # Score digit warmup
-clear_score_digits()  # Clear score digits warmup
 spawn_score_burst(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1, 0, 1)
 clear_ladybug_exact(7)  # sentinel bounds -> zero work, JIT-compiles the kernel
 place_ladybug_kernel(0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7)
@@ -33771,9 +33774,6 @@ try:
     # Finalize shadow disc count for renderer
     renderer.set_num_shadows(shadow_idx)
 
-    # Render floating score digits above goal pits (always visible, not just in ball mode)
-    clear_score_digits()
-
     # Update delay timers and trigger referee beam
     if blue_score_delay_timer > 0:
         prev_blue_delay = blue_score_delay_timer
@@ -33987,7 +33987,7 @@ try:
         simulation.blue_score_flash[None], simulation.red_score_flash[None] = _flash_now
         _score_flash_sent = _flash_now
 
-    # Render referee beam effect (magical spiral to score) - must be after clear_score_digits
+    # Render referee beam effect (magical spiral to score) - must be after clear_dirty_voxels (takes the old digits out)
     update_and_render_referee_beam(frame_dt)
 
     # Digit positions in grid coords:
@@ -34006,10 +34006,6 @@ try:
          red_scale_x, red_scale_y, camera.pos_x, camera.pos_z, red_reveal]], dtype=np.float32))
 
     # === SCENE RENDER TIMING ===
-    # One upload for all owner transforms staged this frame (beetles, balls,
-    # bomb, ladybug, UFO) — replaces ~9-21 per-element field writes
-    renderer.flush_owner_transforms()
-
     perf_monitor.start('scene_render')
 
     # Title screen uses special lighting aimed at title text
@@ -34104,6 +34100,8 @@ try:
     # [] = full-scan fallback (title/menus, referee beam, overflow)
     perf_monitor.start('sr_render')
     renderer.set_dynamic_boxes(_build_extract_boxes())
+    # One upload for everything small staged this frame: owner transforms (beetles, balls, bomb, ladybug, UFO), shadow discs, boxes
+    renderer.flush_frame_data()
     _gliding = _hit_glide_draw(alpha)
     renderer.render(camera, canvas, scene, simulation.voxel_type, simulation.n_grid,
                     dynamic_lighting=dynamic_lighting_enabled,
@@ -34851,35 +34849,35 @@ try:
     # the settings window itself.
     gui_panel_off = gui_skip_content or hide_settings_panel
     if gui_skip_content:
-        window.GUI.begin(" ", 0.01, 0.01, 0.10, 0.04)
-        window.GUI.text(f"FPS: {actual_fps:3.0f}")
-        window.GUI.end()
+        window_gui.begin(" ", 0.01, 0.01, 0.10, 0.04)
+        window_gui.text(f"FPS: {actual_fps:3.0f}")
+        window_gui.end()
     elif hide_settings_panel:
-        window.GUI.begin(" ", 0.01, 0.01, 0.10, 0.075)
-        window.GUI.text(f"FPS: {actual_fps:3.0f}")
-        if window.GUI.button("PANEL"):
+        window_gui.begin(" ", 0.01, 0.01, 0.10, 0.075)
+        window_gui.text(f"FPS: {actual_fps:3.0f}")
+        if window_gui.button("PANEL"):
             hide_settings_panel = False
-        window.GUI.end()
+        window_gui.end()
     else:
-        window.GUI.begin("SETTINGS AND NETWORKING", 0.01, 0.01, 0.35, 0.95)
-        window.GUI.text(f"FPS: {actual_fps:3.0f}")
+        window_gui.begin("SETTINGS AND NETWORKING", 0.01, 0.01, 0.35, 0.95)
+        window_gui.text(f"FPS: {actual_fps:3.0f}")
 
         # SAVE PERF LOG — very top of the menu (user call 2026-12-17: it used
         # to sit at the bottom, a long scroll away mid-test)
-        if window.GUI.button("SAVE PERF LOG"):
+        if window_gui.button("SAVE PERF LOG"):
             save_perf_log()
             _perf_saved_label = time.strftime("%H:%M:%S")
         if _perf_saved_label:
-            window.GUI.text(f"  saved {_perf_saved_label}")
-        if window.GUI.button("OPEN LOGS FOLDER"):
+            window_gui.text(f"  saved {_perf_saved_label}")
+        if window_gui.button("OPEN LOGS FOLDER"):
             open_logs_folder()  # Documents\BeetleBattle Logs
         # Press when the arena is invisible: snapshots the floor state into
         # the perf log (Arena Watch) and forces a render-floor rebuild
-        if window.GUI.button("FIX ARENA (report)"):
+        if window_gui.button("FIX ARENA (report)"):
             _arena_snapshot(game_state, "USER REPORT")
 
         # Collapse the panel (perf: skips the whole widget forest below)
-        if window.GUI.button("HIDE PANEL (+FPS)"):
+        if window_gui.button("HIDE PANEL (+FPS)"):
             hide_settings_panel = True
 
         # (FFA-LIVES HUD moved OUT of this panel 2026-07-19 — it sat at
@@ -34890,17 +34888,17 @@ try:
 
         # Fullscreen toggle button
         fs_text = "FULLSCREEN: ON" if is_fullscreen else "FULLSCREEN: OFF"
-        if window.GUI.button(fs_text):
+        if window_gui.button(fs_text):
             toggle_fullscreen_windows()
 
         # Standalone per-beetle stats window toggle
         bt_text = "BEETLE TUNING: ON" if show_beetle_tuning else "BEETLE TUNING: OFF"
-        if window.GUI.button(bt_text):
+        if window_gui.button(bt_text):
             show_beetle_tuning = not show_beetle_tuning
 
         # Standalone per-type identity window toggle (movement/weight/horn speed)
         ti_text = "TYPE IDENTITY: ON" if show_type_identity else "TYPE IDENTITY: OFF"
-        if window.GUI.button(ti_text):
+        if window_gui.button(ti_text):
             show_type_identity = not show_type_identity
 
         # Solo bot match controls (2026-07-26): one-click restart + bot type
@@ -34908,22 +34906,22 @@ try:
         if (game_state == GAME_STATE_ONLINE_PLAY and network_manager
                 and getattr(network_manager, 'bot_peers', None)
                 and not network_manager.has_real_guests()):
-            if window.GUI.button("RESTART BOT MATCH"):
+            if window_gui.button("RESTART BOT MATCH"):
                 _roll_bot_types()
                 reset_match()
             _btr_text = "BOT TYPES: RANDOM" if bot_types_random else "BOT TYPES: FIXED"
-            if window.GUI.button(_btr_text):
+            if window_gui.button(_btr_text):
                 bot_types_random = not bot_types_random
 
     # === NETWORK / ONLINE PLAY SECTION ===
     if NETWORK_AVAILABLE and not gui_panel_off:
-        window.GUI.text("")
+        window_gui.text("")
 
         # Show different UI based on game state
         if game_state == GAME_STATE_LOCAL_PLAY:
             # Local play mode - show option to go online
-            window.GUI.text("=== CONNECT ===")
-            if window.GUI.button("HOST ONLINE GAME"):
+            window_gui.text("=== CONNECT ===")
+            if window_gui.button("HOST ONLINE GAME"):
                 game_state = GAME_STATE_LOBBY_HOST
                 network_manager = NetworkManager()
                 if network_manager.init():
@@ -34934,21 +34932,21 @@ try:
                     game_state = GAME_STATE_LOCAL_PLAY
                     network_manager = None
 
-            if window.GUI.button("JOIN ONLINE GAME"):
+            if window_gui.button("JOIN ONLINE GAME"):
                 game_state = GAME_STATE_LOBBY_JOIN
                 lobby_id_input = ""
                 network_error_msg = ""
 
         elif game_state == GAME_STATE_LOBBY_HOST:
             # Hosting - show lobby ID and wait for opponent
-            window.GUI.text("=== HOSTING GAME ===")
-            window.GUI.text("You control: BEETLE 1")
+            window_gui.text("=== HOSTING GAME ===")
+            window_gui.text("You control: BEETLE 1")
             if network_manager and network_manager.lobby_id:
-                window.GUI.text(f"Lobby ID: {network_manager.lobby_id}")
-                if window.GUI.button("COPY LOBBY ID"):
+                window_gui.text(f"Lobby ID: {network_manager.lobby_id}")
+                if window_gui.button("COPY LOBBY ID"):
                     copy_to_clipboard(str(network_manager.lobby_id))
                 # TODO: Re-enable copy link once it works smoothly
-                # if window.GUI.button("COPY INVITE LINK"):
+                # if window_gui.button("COPY INVITE LINK"):
                 #     try:
                 #         import subprocess
                 #         invite_link = f"steam://joinlobby/3998620/{network_manager.lobby_id}"
@@ -34957,11 +34955,11 @@ try:
                 #                       capture_output=True)
                 #     except:
                 #         pass
-                # window.GUI.text("(Share invite link - friend clicks to join)")
+                # window_gui.text("(Share invite link - friend clicks to join)")
             else:
-                window.GUI.text("Creating lobby...")
+                window_gui.text("Creating lobby...")
 
-            window.GUI.text(f"Status: {network_manager.get_status() if network_manager else 'Error'}")
+            window_gui.text(f"Status: {network_manager.get_status() if network_manager else 'Error'}")
 
             # Apply any received beetle config from opponent
             if network_manager:
@@ -34970,20 +34968,20 @@ try:
             # --lanhost auto-start status (countdown / waiting / cancelled)
             if LAN_HOST_MODE and not LAN_AUTOSTART:
                 if not (network_manager and network_manager.connected):
-                    window.GUI.text("Waiting for guest..."
+                    window_gui.text("Waiting for guest..."
                                     + (f" (+{NET_BOTS_COUNT} bots join at START)" if NET_BOTS_REQUESTED else ""))
                 elif not _lan_guest_config_seen:
-                    window.GUI.text("Guest connecting... (waiting for its beetle setup)")
+                    window_gui.text("Guest connecting... (waiting for its beetle setup)")
                 else:
-                    window.GUI.text("Guest READY - press START MATCH")
+                    window_gui.text("Guest READY - press START MATCH")
             elif LAN_HOST_MODE and not _lan_autostart_cancelled:
                 if _lan_autostart_left is not None:
-                    window.GUI.text(f"AUTO-START in {max(0.0, _lan_autostart_left):.1f}s"
+                    window_gui.text(f"AUTO-START in {max(0.0, _lan_autostart_left):.1f}s"
                                     + (f" (+{NET_BOTS_COUNT} bots)" if NET_BOTS_REQUESTED else ""))
                 else:
-                    window.GUI.text("Waiting for guest... auto-start when ready"
+                    window_gui.text("Waiting for guest... auto-start when ready"
                                     + (f" (+{NET_BOTS_COUNT} bots)" if NET_BOTS_REQUESTED else ""))
-                if window.GUI.button("CANCEL AUTO-START"):
+                if window_gui.button("CANCEL AUTO-START"):
                     _lan_autostart_cancelled = True
                     _lan_autostart_left = None
                     print("[LAN] Auto-start cancelled - manual START from now on")
@@ -34995,19 +34993,19 @@ try:
                     _real_guests = sum(1 for _pid in network_manager.peers
                                        if _pid not in network_manager.bot_peers)
                     _predicted_players = min(4, 1 + _real_guests + NET_BOTS_COUNT)
-                    window.GUI.text(f"Guests connected: {_real_guests}")
+                    window_gui.text(f"Guests connected: {_real_guests}")
                     # Send our beetle config to opponent (do this every few frames to ensure delivery)
                     if physics_frame % 30 == 0:
                         send_local_beetle_config(network_manager, is_host=True)
                     _start_label = f"START MATCH ({_predicted_players} players)"
                 else:
-                    window.GUI.text("No guest yet - solo bot match available")
+                    window_gui.text("No guest yet - solo bot match available")
                     _start_label = ("START SOLO (no guest)" if LAN_HOST_MODE
                                     else "START BOT MATCH (solo test)")
-                if window.GUI.button(_start_label):
+                if window_gui.button(_start_label):
                     _host_start_online_match()
 
-            if window.GUI.button("CANCEL"):
+            if window_gui.button("CANCEL"):
                 if network_manager:
                     network_manager.shutdown()
                     network_manager = None
@@ -35015,12 +35013,12 @@ try:
 
         elif game_state == GAME_STATE_LOBBY_JOIN:
             # Joining - show input for lobby ID
-            window.GUI.text("=== JOIN GAME ===")
-            window.GUI.text("Enter Lobby ID:")
-            window.GUI.text(f"> {lobby_id_input}_")
+            window_gui.text("=== JOIN GAME ===")
+            window_gui.text("Enter Lobby ID:")
+            window_gui.text(f"> {lobby_id_input}_")
 
             # Paste from clipboard button (most reliable method)
-            if window.GUI.button("PASTE FROM CLIPBOARD"):
+            if window_gui.button("PASTE FROM CLIPBOARD"):
                 try:
                     import subprocess
                     result = subprocess.run(['powershell', '-command', 'Get-Clipboard'],
@@ -35034,10 +35032,10 @@ try:
                     pass
 
             # Clear button
-            if len(lobby_id_input) > 0 and window.GUI.button("CLEAR"):
+            if len(lobby_id_input) > 0 and window_gui.button("CLEAR"):
                 lobby_id_input = ""
 
-            if len(lobby_id_input) > 0 and window.GUI.button("CONNECT"):
+            if len(lobby_id_input) > 0 and window_gui.button("CONNECT"):
                 try:
                     lobby_id = int(lobby_id_input)
                     network_manager = NetworkManager()
@@ -35051,22 +35049,22 @@ try:
                     network_error_msg = "Invalid lobby ID"
 
             if network_error_msg:
-                window.GUI.text(f"Error: {network_error_msg}")
+                window_gui.text(f"Error: {network_error_msg}")
 
-            if window.GUI.button("CANCEL"):
+            if window_gui.button("CANCEL"):
                 game_state = GAME_STATE_LOCAL_PLAY
                 lobby_id_input = ""
 
         elif game_state == GAME_STATE_LOBBY_CONNECTING:
             # Connecting to lobby
-            window.GUI.text("=== CONNECTING ===")
-            window.GUI.text(f"Status: {network_manager.get_status() if network_manager else 'Error'}")
+            window_gui.text("=== CONNECTING ===")
+            window_gui.text(f"Status: {network_manager.get_status() if network_manager else 'Error'}")
 
             # Check if connected
             if network_manager and network_manager.in_lobby:
                 game_state = GAME_STATE_LOBBY_WAITING
 
-            if window.GUI.button("CANCEL"):
+            if window_gui.button("CANCEL"):
                 if network_manager:
                     network_manager.shutdown()
                     network_manager = None
@@ -35074,10 +35072,10 @@ try:
 
         elif game_state == GAME_STATE_LOBBY_WAITING:
             # In lobby, waiting for host to start
-            window.GUI.text("=== IN LOBBY ===")
-            window.GUI.text("You control: BEETLE 2")
-            window.GUI.text(f"Status: {network_manager.get_status() if network_manager else 'Error'}")
-            window.GUI.text("Waiting for host to start...")
+            window_gui.text("=== IN LOBBY ===")
+            window_gui.text("You control: BEETLE 2")
+            window_gui.text(f"Status: {network_manager.get_status() if network_manager else 'Error'}")
+            window_gui.text("Waiting for host to start...")
 
             # Apply any received beetle config from opponent (host)
             if network_manager:
@@ -35115,7 +35113,7 @@ try:
                 print(f"[Game] Guest received START, sent SYNC_READY. Delay: {GUEST_INPUT_DELAY_FRAMES} frames")
                 _arena_event("guest START (arena kept)")
 
-            if window.GUI.button("LEAVE"):
+            if window_gui.button("LEAVE"):
                 if network_manager:
                     network_manager.shutdown()
                     network_manager = None
@@ -35123,10 +35121,10 @@ try:
 
         elif game_state == GAME_STATE_SYNCING:
             # Countdown sync - both players wait until GO
-            window.GUI.text("=== SYNCING ===")
+            window_gui.text("=== SYNCING ===")
             player_color = "BEETLE 1 (Host)" if local_player_id == 0 else "BEETLE 2 (Guest)"
-            window.GUI.text(f"You are: {player_color}")
-            window.GUI.text("Syncing with opponent...")
+            window_gui.text(f"You are: {player_color}")
+            window_gui.text("Syncing with opponent...")
 
             # Check if sync is complete
             if network_manager and network_manager.is_ready_to_simulate():
@@ -35135,7 +35133,7 @@ try:
                 reset_net_hud()  # Reset net debug HUD stats for this match
                 print(f"[Game] Sync complete! Starting simulation.")
 
-            if window.GUI.button("CANCEL"):
+            if window_gui.button("CANCEL"):
                 if network_manager:
                     network_manager.shutdown()
                     network_manager = None
@@ -35146,18 +35144,18 @@ try:
 
         elif game_state == GAME_STATE_ONLINE_PLAY:
             # Playing online
-            window.GUI.text("=== ONLINE MATCH ===")
+            window_gui.text("=== ONLINE MATCH ===")
             player_color = "BEETLE 1" if local_player_id == 0 else "BEETLE 2"
-            window.GUI.text(f"You are: {player_color}")
-            window.GUI.text(f"Ping: {network_manager.ping_ms:3d}ms" if network_manager else "")
+            window_gui.text(f"You are: {player_color}")
+            window_gui.text(f"Ping: {network_manager.ping_ms:3d}ms" if network_manager else "")
 
             # Show disconnect status
             if opponent_disconnected:
                 if opponent_left_gracefully:
-                    window.GUI.text("OPPONENT LEFT THE GAME")
+                    window_gui.text("OPPONENT LEFT THE GAME")
                 else:
-                    window.GUI.text("CONNECTION LOST")
-                if window.GUI.button("RETURN TO MENU"):
+                    window_gui.text("CONNECTION LOST")
+                if window_gui.button("RETURN TO MENU"):
                     # Clean up and go back to local play
                     if network_manager:
                         try:
@@ -35173,12 +35171,12 @@ try:
                     opponent_disconnected = False
                     opponent_left_gracefully = False
             elif input_buffer.waiting_for_remote:
-                window.GUI.text(f"Waiting... ({input_buffer.frames_waited:4d} frames)")
+                window_gui.text(f"Waiting... ({input_buffer.frames_waited:4d} frames)")
             else:
-                window.GUI.text("")  # Empty line for layout
-            window.GUI.text(f"Frame: {input_buffer.current_frame:6d} | Delay: {input_buffer.delay}")
+                window_gui.text("")  # Empty line for layout
+            window_gui.text(f"Frame: {input_buffer.current_frame:6d} | Delay: {input_buffer.delay}")
 
-            if window.GUI.button("DISCONNECT"):
+            if window_gui.button("DISCONNECT"):
                 if network_manager:
                     # Send graceful disconnect message before shutting down
                     try:
@@ -35196,44 +35194,44 @@ try:
                 disconnect_timer = 0.0
                 reconnect_banner_timer = 0.0
 
-        window.GUI.text("")
+        window_gui.text("")
 
     # === CAMERA SECTION ===
     if not gui_panel_off:
-        window.GUI.text("")
-        window.GUI.text("=== CAMERA ===")
+        window_gui.text("")
+        window_gui.text("=== CAMERA ===")
 
         # Determine current camera mode
         fixed_camera = not auto_follow_enabled and not third_person_camera
 
         # MOVING CAMERA (auto-follow)
         moving_text = "MOVING CAMERA: ON" if auto_follow_enabled else "MOVING CAMERA: OFF"
-        if window.GUI.button(moving_text):
+        if window_gui.button(moving_text):
             auto_follow_enabled = True
             third_person_camera = False
             print("Camera mode: MOVING")
 
         # FIXED CAMERA
         fixed_text = "FIXED CAMERA: ON" if fixed_camera else "FIXED CAMERA: OFF"
-        if window.GUI.button(fixed_text):
+        if window_gui.button(fixed_text):
             auto_follow_enabled = False
             third_person_camera = False
             print("Camera mode: FIXED")
 
         # Fixed camera distance slider (only show when fixed camera is active)
         if fixed_camera:
-            fixed_camera_zoom = window.GUI.slider_float("Zoom", fixed_camera_zoom, 0.85, 1.6)
+            fixed_camera_zoom = window_gui.slider_float("Zoom", fixed_camera_zoom, 0.85, 1.6)
 
         # 3RD PERSON
         tp_text = "3RD PERSON: ON" if third_person_camera else "3RD PERSON: OFF"
-        if window.GUI.button(tp_text):
+        if window_gui.button(tp_text):
             third_person_camera = True
             auto_follow_enabled = False
             print("Camera mode: 3RD PERSON")
 
         # 3rd person distance slider (only show when 3rd person is active)
         if third_person_camera:
-            THIRD_PERSON_DISTANCE = window.GUI.slider_float("Distance", THIRD_PERSON_DISTANCE, 40.0, 80.0)
+            THIRD_PERSON_DISTANCE = window_gui.slider_float("Distance", THIRD_PERSON_DISTANCE, 40.0, 80.0)
 
     # Arena controls - skip during title screen or collapsed panel
     if not gui_panel_off:
@@ -35262,20 +35260,20 @@ try:
                 current_mode = "Cut Square"
             elif squiggle_mode:
                 current_mode = "Squiggle"
-            window.GUI.text("")
-            window.GUI.text("=== ARENA ===")
-            window.GUI.text(f"Arena: {current_mode} (host controls)")
+            window_gui.text("")
+            window_gui.text("=== ARENA ===")
+            window_gui.text(f"Arena: {current_mode} (host controls)")
         else:
             # === ARENA SECTION ===
-            window.GUI.text("")
-            window.GUI.text("=== ARENA ===")
+            window_gui.text("")
+            window_gui.text("=== ARENA ===")
 
             # Determine if circle (default) mode is active
             circle_mode = not donut_mode and not x_stage_mode and not barbell_mode and not figure8_mode and not yinyang_mode and not hourglass_mode and not square_bridge_mode and not square_mode and not squiggle_mode and not beetle_ball.active
 
             # === CIRCLE MODE (default) ===
             circle_button_text = "CIRCLE: ON" if circle_mode else "CIRCLE: OFF"
-            if window.GUI.button(circle_button_text):
+            if window_gui.button(circle_button_text):
                 # Disable all other arena modes
                 if beetle_ball.active:
                     if ball_last_rendered[0] == 1:
@@ -35320,7 +35318,7 @@ try:
 
             # === BALL BOWL ===
             ball_button_text = "BALL BOWL: ON" if beetle_ball.active else "BALL BOWL: OFF"
-            if window.GUI.button(ball_button_text):
+            if window_gui.button(ball_button_text):
                 if beetle_ball.active:
                     # Disabling ball - clear voxels immediately
                     if ball_last_rendered[0] == 1:
@@ -35399,7 +35397,7 @@ try:
 
             # === DONUT MODE ===
             donut_button_text = "DONUT: ON" if donut_mode else "DONUT: OFF"
-            if window.GUI.button(donut_button_text):
+            if window_gui.button(donut_button_text):
                 if donut_mode:
                     # Disabling donut
                     donut_mode = False
@@ -35447,7 +35445,7 @@ try:
 
             # === X STAGE MODE ===
             x_stage_button_text = "X STAGE: ON" if x_stage_mode else "X STAGE: OFF"
-            if window.GUI.button(x_stage_button_text):
+            if window_gui.button(x_stage_button_text):
                 if x_stage_mode:
                     # Disabling x stage
                     x_stage_mode = False
@@ -35495,7 +35493,7 @@ try:
 
             # === BARBELL MODE ===
             barbell_button_text = "BARBELL: ON" if barbell_mode else "BARBELL: OFF"
-            if window.GUI.button(barbell_button_text):
+            if window_gui.button(barbell_button_text):
                 if barbell_mode:
                     # Disabling barbell
                     barbell_mode = False
@@ -35543,7 +35541,7 @@ try:
 
             # === FIGURE 8 MODE ===
             figure8_button_text = "FIGURE 8: ON" if figure8_mode else "FIGURE 8: OFF"
-            if window.GUI.button(figure8_button_text):
+            if window_gui.button(figure8_button_text):
                 if figure8_mode:
                     # Disabling figure 8
                     figure8_mode = False
@@ -35591,7 +35589,7 @@ try:
 
             # === YIN-YANG MODE ===
             yinyang_button_text = "YIN-YANG: ON" if yinyang_mode else "YIN-YANG: OFF"
-            if window.GUI.button(yinyang_button_text):
+            if window_gui.button(yinyang_button_text):
                 if yinyang_mode:
                     # Disabling yin-yang
                     yinyang_mode = False
@@ -35639,7 +35637,7 @@ try:
 
             # === HOURGLASS MODE ===
             hourglass_button_text = "HOURGLASS: ON" if hourglass_mode else "HOURGLASS: OFF"
-            if window.GUI.button(hourglass_button_text):
+            if window_gui.button(hourglass_button_text):
                 if hourglass_mode:
                     # Disabling hourglass
                     hourglass_mode = False
@@ -35687,7 +35685,7 @@ try:
 
             # === SQUARE BRIDGE MODE ===
             square_bridge_button_text = "SQUARE BRIDGE: ON" if square_bridge_mode else "SQUARE BRIDGE: OFF"
-            if window.GUI.button(square_bridge_button_text):
+            if window_gui.button(square_bridge_button_text):
                 if square_bridge_mode:
                     # Disabling square bridge
                     square_bridge_mode = False
@@ -35735,7 +35733,7 @@ try:
 
             # === SQUARE MODE ===
             square_button_text = "SQUARE: ON" if square_mode else "SQUARE: OFF"
-            if window.GUI.button(square_button_text):
+            if window_gui.button(square_button_text):
                 if square_mode:
                     # Disabling square
                     square_mode = False
@@ -35783,7 +35781,7 @@ try:
 
             # === CUT SQUARE MODE ===
             cut_square_button_text = "CUT SQUARE: ON" if cut_square_mode else "CUT SQUARE: OFF"
-            if window.GUI.button(cut_square_button_text):
+            if window_gui.button(cut_square_button_text):
                 if cut_square_mode:
                     # Disabling cut square
                     cut_square_mode = False
@@ -35833,7 +35831,7 @@ try:
 
             # === SQUIGGLE MODE ===
             squiggle_button_text = "SQUIGGLE: ON" if squiggle_mode else "SQUIGGLE: OFF"
-            if window.GUI.button(squiggle_button_text):
+            if window_gui.button(squiggle_button_text):
                 if squiggle_mode:
                     # Disabling squiggle
                     squiggle_mode = False
@@ -35879,7 +35877,7 @@ try:
 
             # === STAR MODE ===
             star_button_text = "STAR: ON" if star_mode else "STAR: OFF"
-            if window.GUI.button(star_button_text):
+            if window_gui.button(star_button_text):
                 if star_mode:
                     # Disabling star
                     star_mode = False
@@ -35927,7 +35925,7 @@ try:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
             # === TRI-PAD MODE ===
             tripad_button_text = "TRI-PAD: ON" if tripad_mode else "TRI-PAD: OFF"
-            if window.GUI.button(tripad_button_text):
+            if window_gui.button(tripad_button_text):
                 if tripad_mode:
                     # Disabling tri-pad
                     tripad_mode = False
@@ -35974,11 +35972,11 @@ try:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             # === HAZARDS ===
-            window.GUI.text("")
-            window.GUI.text("=== HAZARDS ===")
+            window_gui.text("")
+            window_gui.text("=== HAZARDS ===")
 
             tornado_button_text = "TORNADO: ON" if tornado_mode else "TORNADO: OFF"
-            if window.GUI.button(tornado_button_text):
+            if window_gui.button(tornado_button_text):
                 tornado_mode = not tornado_mode
                 if tornado_mode:
                     tornado_time = 0.0
@@ -35999,7 +35997,7 @@ try:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             sandstorm_button_text = "SANDSTORM: ON" if sandstorm_mode else "SANDSTORM: OFF"
-            if window.GUI.button(sandstorm_button_text):
+            if window_gui.button(sandstorm_button_text):
                 sandstorm_mode = not sandstorm_mode
                 if sandstorm_mode:
                     sandstorm_time = 0.0
@@ -36016,7 +36014,7 @@ try:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             ufo_button_text = "UFO LASER: ON" if ufo_mode else "UFO LASER: OFF"
-            if window.GUI.button(ufo_button_text):
+            if window_gui.button(ufo_button_text):
                 ufo_mode = not ufo_mode
                 if ufo_mode:
                     ufo_time = 0.0
@@ -36050,7 +36048,7 @@ try:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             ice_button_text = "ICE PATCHES: ON" if ice_mode else "ICE PATCHES: OFF"
-            if window.GUI.button(ice_button_text):
+            if window_gui.button(ice_button_text):
                 ice_mode = not ice_mode
                 if ice_mode:
                     ice_time = 0.0
@@ -36069,7 +36067,7 @@ try:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             hole_button_text = "MOVING HOLE: ON" if hole_mode else "MOVING HOLE: OFF"
-            if window.GUI.button(hole_button_text):
+            if window_gui.button(hole_button_text):
                 hole_mode = not hole_mode
                 if hole_mode:
                     hole_time = 0.0
@@ -36095,17 +36093,17 @@ try:
 
             # Shrinking edge (plans/shrink_edge_plan.md) — offline only until Phase 3
             shrink_button_text = "SHRINK EDGE: ON" if shrink_mode else "SHRINK EDGE: OFF"
-            if window.GUI.button(shrink_button_text):
+            if window_gui.button(shrink_button_text):
                 shrink_mode = not shrink_mode
                 shrink_full_reset()
                 print(f"Shrinking edge {'ON' if shrink_mode else 'OFF'}")
             if shrink_mode:
-                SHRINK_GRACE = window.GUI.slider_float("Shrink Grace (s)", SHRINK_GRACE, 0.0, 60.0)
-                SHRINK_STEP_INTERVAL = window.GUI.slider_float("Shrink Step (s)", SHRINK_STEP_INTERVAL, 0.3, 8.0)
-                SHRINK_MIN_R = window.GUI.slider_float("Shrink Min Radius", SHRINK_MIN_R, 4.0, 30.0)
+                SHRINK_GRACE = window_gui.slider_float("Shrink Grace (s)", SHRINK_GRACE, 0.0, 60.0)
+                SHRINK_STEP_INTERVAL = window_gui.slider_float("Shrink Step (s)", SHRINK_STEP_INTERVAL, 0.3, 8.0)
+                SHRINK_MIN_R = window_gui.slider_float("Shrink Min Radius", SHRINK_MIN_R, 4.0, 30.0)
 
             comet_button_text = "COMET RAIN: ON" if comet_mode else "COMET RAIN: OFF"
-            if window.GUI.button(comet_button_text):
+            if window_gui.button(comet_button_text):
                 comet_mode = not comet_mode
                 if comet_mode:
                     comet_time = 0.0
@@ -36135,7 +36133,7 @@ try:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
             board_break_button_text = "BOARD BREAK: ON" if board_break_mode else "BOARD BREAK: OFF"
-            if window.GUI.button(board_break_button_text):
+            if window_gui.button(board_break_button_text):
                 board_break_mode = not board_break_mode
                 if board_break_mode:
                     board_break_time = 0.0
@@ -36163,17 +36161,17 @@ try:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
         # === ARENA COLORS (personal settings, not networked) ===
-        window.GUI.text("")
-        window.GUI.text("=== ARENA COLORS ===")
+        window_gui.text("")
+        window_gui.text("=== ARENA COLORS ===")
 
         # Background color picker
-        new_bg_color = window.GUI.color_edit_3("Background", window.background_color)
+        new_bg_color = window_gui.color_edit_3("Background", window.background_color)
         if new_bg_color != window.background_color:
             window.background_color = new_bg_color
             refresh_default_sky()  # the no-biome dome derives from this color
 
         # Board color picker
-        new_board_color = window.GUI.color_edit_3("Board", window.board_color)
+        new_board_color = window_gui.color_edit_3("Board", window.board_color)
         if new_board_color != window.board_color:
             window.board_color = new_board_color
             simulation.board_color[None] = ti.Vector([new_board_color[0], new_board_color[1], new_board_color[2]])
@@ -36188,7 +36186,7 @@ try:
         bg_is_default = colors_match(window.background_color, default_bg)
         board_is_default = colors_match(window.board_color, default_board)
         if not bg_is_default or not board_is_default:
-            if window.GUI.button("DEFAULT COLORS"):
+            if window_gui.button("DEFAULT COLORS"):
                 window.background_color = default_bg
                 window.board_color = default_board
                 simulation.board_color[None] = ti.Vector([0.42, 0.3, 0.16])
@@ -36197,24 +36195,24 @@ try:
 
         # Mesh floor toggle
         mesh_text = "FLAT FLOOR: ON" if renderer.mesh_floor_enabled else "FLAT FLOOR: OFF"
-        if window.GUI.button(mesh_text):
+        if window_gui.button(mesh_text):
             renderer.mesh_floor_enabled = not renderer.mesh_floor_enabled
             renderer.invalidate_floor_cache()
 
         # === BACKGROUND EFFECTS ===
-        window.GUI.text("")
-        window.GUI.text("=== BACKGROUND ===")
+        window_gui.text("")
+        window_gui.text("=== BACKGROUND ===")
 
         # Active themes display
         active_count = len(simulation.active_themes)
         total_voxels = simulation.num_bg_voxels[None]
-        window.GUI.text(f"Themes: {active_count} | Voxels: {total_voxels}")
+        window_gui.text(f"Themes: {active_count} | Voxels: {total_voxels}")
 
         # Theme toggle buttons (ON/OFF labels)
         def theme_label(name, theme_id):
             return f"{name}: ON" if simulation.is_theme_active(theme_id) else f"{name}: OFF"
 
-        window.GUI.text("--- BIOMES ---")
+        window_gui.text("--- BIOMES ---")
 
         biome_ids = [simulation.THEME_DESERT, simulation.THEME_GRASS, simulation.THEME_WAVES, simulation.THEME_SWAMP, simulation.THEME_LAVA]
 
@@ -36231,75 +36229,75 @@ try:
                 simulation.toggle_theme(theme_id)
                 apply_biome_sky(theme_id)
 
-        if window.GUI.button(theme_label("DESERT", simulation.THEME_DESERT)):
+        if window_gui.button(theme_label("DESERT", simulation.THEME_DESERT)):
             toggle_biome(simulation.THEME_DESERT)
 
-        if window.GUI.button(theme_label("GRASS", simulation.THEME_GRASS)):
+        if window_gui.button(theme_label("GRASS", simulation.THEME_GRASS)):
             toggle_biome(simulation.THEME_GRASS)
 
-        if window.GUI.button(theme_label("OCEAN", simulation.THEME_WAVES)):
+        if window_gui.button(theme_label("OCEAN", simulation.THEME_WAVES)):
             toggle_biome(simulation.THEME_WAVES)
 
-        if window.GUI.button(theme_label("SWAMP", simulation.THEME_SWAMP)):
+        if window_gui.button(theme_label("SWAMP", simulation.THEME_SWAMP)):
             toggle_biome(simulation.THEME_SWAMP)
 
-        if window.GUI.button(theme_label("LAVA", simulation.THEME_LAVA)):
+        if window_gui.button(theme_label("LAVA", simulation.THEME_LAVA)):
             toggle_biome(simulation.THEME_LAVA)
 
-        window.GUI.text("--- EXTRA ---")
+        window_gui.text("--- EXTRA ---")
 
-        if window.GUI.button(theme_label("STARS", simulation.THEME_STARS)):
+        if window_gui.button(theme_label("STARS", simulation.THEME_STARS)):
             simulation.toggle_theme(simulation.THEME_STARS)
 
-        if window.GUI.button(theme_label("COMET", simulation.THEME_COMET)):
+        if window_gui.button(theme_label("COMET", simulation.THEME_COMET)):
             simulation.toggle_theme(simulation.THEME_COMET)
 
-        if window.GUI.button(theme_label("FIREFLY", simulation.THEME_FIREFLIES)):
+        if window_gui.button(theme_label("FIREFLY", simulation.THEME_FIREFLIES)):
             simulation.toggle_theme(simulation.THEME_FIREFLIES)
 
-        if window.GUI.button(theme_label("BTTRFLY", simulation.THEME_BUTTERFLIES)):
+        if window_gui.button(theme_label("BTTRFLY", simulation.THEME_BUTTERFLIES)):
             simulation.toggle_theme(simulation.THEME_BUTTERFLIES)
 
-        if window.GUI.button(theme_label("PALMS", simulation.THEME_PALM_TREES)):
+        if window_gui.button(theme_label("PALMS", simulation.THEME_PALM_TREES)):
             simulation.toggle_theme(simulation.THEME_PALM_TREES)
 
 
-        if window.GUI.button(theme_label("CLOUDS", simulation.THEME_CLOUDS)):
+        if window_gui.button(theme_label("CLOUDS", simulation.THEME_CLOUDS)):
             simulation.toggle_theme(simulation.THEME_CLOUDS)
 
-        if window.GUI.button(theme_label("PTERO", simulation.THEME_PTERODACTYL)):
+        if window_gui.button(theme_label("PTERO", simulation.THEME_PTERODACTYL)):
             simulation.toggle_theme(simulation.THEME_PTERODACTYL)
 
-        if window.GUI.button("CLEAR ALL"):
+        if window_gui.button("CLEAR ALL"):
             simulation.clear_all_themes()
             apply_biome_sky(None)
             print("All background themes cleared")
 
         # Beetle voxel size (render-only; 1.0 = old look, default 1.1)
         _bvs_old = renderer.beetle_voxel_scale[None]
-        _bvs_new = window.GUI.slider_float("BEETLE VOXEL SIZE", _bvs_old, 0.8, 1.4)
+        _bvs_new = window_gui.slider_float("BEETLE VOXEL SIZE", _bvs_old, 0.8, 1.4)
         if _bvs_new != _bvs_old:
             renderer.beetle_voxel_scale[None] = _bvs_new
 
         # === ATMOSPHERE (BACKGROUND_ART_PLAN.md) ===
-        window.GUI.text("--- ATMOSPHERE ---")
-        BG_MUTE_STRENGTH = window.GUI.slider_float("BIOME MUTE", BG_MUTE_STRENGTH, 0.0, 3.0)
-        BG_FOG_START = window.GUI.slider_float("FOG START", BG_FOG_START, 0.0, 250.0)
-        BG_FOG_END = window.GUI.slider_float("FOG END", BG_FOG_END, 40.0, 400.0)
-        BG_FOG_MAX = window.GUI.slider_float("FOG MAX", BG_FOG_MAX, 0.0, 1.0)
+        window_gui.text("--- ATMOSPHERE ---")
+        BG_MUTE_STRENGTH = window_gui.slider_float("BIOME MUTE", BG_MUTE_STRENGTH, 0.0, 3.0)
+        BG_FOG_START = window_gui.slider_float("FOG START", BG_FOG_START, 0.0, 250.0)
+        BG_FOG_END = window_gui.slider_float("FOG END", BG_FOG_END, 40.0, 400.0)
+        BG_FOG_MAX = window_gui.slider_float("FOG MAX", BG_FOG_MAX, 0.0, 1.0)
         # Sky gradient placement. Dragging either re-bakes the dome live (the
         # fog target reads the globals every frame, so it follows). SKY LEVEL
         # is the one to move if the sunset sits too high to see in gameplay.
-        _new_level = window.GUI.slider_float("SKY LEVEL", BG_SKY_LEVEL, -0.50, 0.40)
-        _new_spread = window.GUI.slider_float("SKY SPREAD", BG_SKY_SPREAD, 0.10, 1.20)
+        _new_level = window_gui.slider_float("SKY LEVEL", BG_SKY_LEVEL, -0.50, 0.40)
+        _new_spread = window_gui.slider_float("SKY SPREAD", BG_SKY_SPREAD, 0.10, 1.20)
         if _new_level != BG_SKY_LEVEL or _new_spread != BG_SKY_SPREAD:
             BG_SKY_LEVEL = _new_level
             BG_SKY_SPREAD = _new_spread
             if CURRENT_BIOME_THEME is not None:
                 apply_biome_sky(CURRENT_BIOME_THEME)  # rebuild dome gradient
         # Biome brightness cap (1.5 = off). Fed straight to the kernel, no rebake.
-        BG_CONTRAST_CEIL = window.GUI.slider_float("BG CEILING", BG_CONTRAST_CEIL, 0.30, 1.50)
-        if window.GUI.button("SKY DOME: ON" if SKY_DOME_ON else "SKY DOME: OFF"):
+        BG_CONTRAST_CEIL = window_gui.slider_float("BG CEILING", BG_CONTRAST_CEIL, 0.30, 1.50)
+        if window_gui.button("SKY DOME: ON" if SKY_DOME_ON else "SKY DOME: OFF"):
             SKY_DOME_ON = not SKY_DOME_ON
             apply_biome_sky(CURRENT_BIOME_THEME)
 
@@ -36308,28 +36306,28 @@ try:
         #     total_ms = perf_monitor.get_avg('frame_total')
         #     physics_ms = perf_monitor.get_avg('physics')
         #     render_ms = perf_monitor.get_avg('beetle_render') + perf_monitor.get_avg('scene_render')
-        #     window.GUI.text(f"Frame: {total_ms:.1f}ms | Phys: {physics_ms:.1f}ms | Rend: {render_ms:.1f}ms")
+        #     window_gui.text(f"Frame: {total_ms:.1f}ms | Phys: {physics_ms:.1f}ms | Rend: {render_ms:.1f}ms")
         #     if perf_monitor.show_detailed:
         #         for line in perf_monitor.get_detailed_breakdown():
-        #             window.GUI.text(line)
-        # if window.GUI.button("Toggle Perf Stats"):
+        #             window_gui.text(line)
+        # if window_gui.button("Toggle Perf Stats"):
         #     perf_monitor.show_stats = not perf_monitor.show_stats
 
-        window.GUI.text("")
+        window_gui.text("")
 
         # Blue/Red beetle stats (commented out - too cluttered)
         # if beetles[0].active:
-        #     window.GUI.text("BLUE BEETLE (TFGH + RY + VB)")
-        #     window.GUI.text(f"  Pos: ({beetles[0].x:.1f}, {beetles[0].y:.1f}, {beetles[0].z:.1f})")
-        #     window.GUI.text(f"  Speed: {math.sqrt(beetles[0].vx**2 + beetles[0].vz**2):.1f}")
-        #     window.GUI.text(f"  Facing: {math.degrees(beetles[0].rotation):.0f}°")
-        #     window.GUI.text(f"  Horn pitch: {math.degrees(beetles[0].horn_pitch):.1f}°")
-        #     window.GUI.text(f"  Horn yaw: {math.degrees(beetles[0].horn_yaw):.1f}°")
+        #     window_gui.text("BLUE BEETLE (TFGH + RY + VB)")
+        #     window_gui.text(f"  Pos: ({beetles[0].x:.1f}, {beetles[0].y:.1f}, {beetles[0].z:.1f})")
+        #     window_gui.text(f"  Speed: {math.sqrt(beetles[0].vx**2 + beetles[0].vz**2):.1f}")
+        #     window_gui.text(f"  Facing: {math.degrees(beetles[0].rotation):.0f}°")
+        #     window_gui.text(f"  Horn pitch: {math.degrees(beetles[0].horn_pitch):.1f}°")
+        #     window_gui.text(f"  Horn yaw: {math.degrees(beetles[0].horn_yaw):.1f}°")
         # if beetles[1].active:
-        #     window.GUI.text("RED BEETLE (IJKL + UO + NM)")
+        #     window_gui.text("RED BEETLE (IJKL + UO + NM)")
         #     ...
 
-        window.GUI.text("")
+        window_gui.text("")
 
         # (A customization-GUI throttle lived here — full sliders only every
         # 6th frame during "active gameplay" — REMOVED 2026-07-19: its
@@ -36350,15 +36348,15 @@ try:
         front_body_height = 4
 
         # === BEETLE 1 TYPE ===
-        window.GUI.text("")
-        window.GUI.text("=== BEETLE 1 TYPE ===")
+        window_gui.text("")
+        window_gui.text("=== BEETLE 1 TYPE ===")
         if can_edit_blue and show_full_customization:
             blue_type_idx = BEETLE_TYPES.index(blue_horn_type) if blue_horn_type in BEETLE_TYPES else 0
-            window.GUI.text(f"B1 TYPE: {blue_horn_type.upper()}")
+            window_gui.text(f"B1 TYPE: {blue_horn_type.upper()}")
             old_blue_type_idx = blue_type_idx
-            new_blue_type_idx = window.GUI.slider_int("B1 Type", blue_type_idx, 0, len(BEETLE_TYPES) - 1)
-            b1_type_prev = window.GUI.button("< B1 PREV TYPE")
-            b1_type_next = window.GUI.button("> B1 NEXT TYPE")
+            new_blue_type_idx = window_gui.slider_int("B1 Type", blue_type_idx, 0, len(BEETLE_TYPES) - 1)
+            b1_type_prev = window_gui.button("< B1 PREV TYPE")
+            b1_type_next = window_gui.button("> B1 NEXT TYPE")
             if new_blue_type_idx != blue_type_idx:
                 blue_type_idx = new_blue_type_idx
             elif b1_type_prev:
@@ -36385,29 +36383,29 @@ try:
                     send_local_beetle_config(network_manager, is_host=True)
         else:
             # Read-only display (opponent's beetle OR throttled during gameplay)
-            window.GUI.text(f"B1: {blue_horn_type.upper()}")
+            window_gui.text(f"B1: {blue_horn_type.upper()}")
 
         if can_edit_blue:
-            window.GUI.text("=== BEETLE 1 GENETICS ===")
+            window_gui.text("=== BEETLE 1 GENETICS ===")
         else:
-            window.GUI.text("=== BEETLE 1 (opponent) ===")
+            window_gui.text("=== BEETLE 1 (opponent) ===")
 
         # Blue beetle sliders - only editable if can_edit_blue, throttled during gameplay
         if can_edit_blue and show_full_customization:
-            new_blue_shaft = window.GUI.slider_int("Blue Horn Shaft", window.blue_horn_shaft_value, 8, 15)
-            new_blue_prong = window.GUI.slider_int("Blue Horn Prong", window.blue_horn_prong_value, 3, 6)
-            new_blue_back_body = window.GUI.slider_int("Blue Back Body", window.blue_back_body_height_value, 4, 8)
-            new_blue_body_length = window.GUI.slider_int("Blue Body Length", window.blue_body_length_value, 9, 14)
-            new_blue_body_width = window.GUI.slider_int("Blue Body Width", window.blue_body_width_value, 5, 9)
-            new_blue_leg_length = window.GUI.slider_int("Blue Leg Length", window.blue_leg_length_value, 6, 10)
+            new_blue_shaft = window_gui.slider_int("Blue Horn Shaft", window.blue_horn_shaft_value, 8, 15)
+            new_blue_prong = window_gui.slider_int("Blue Horn Prong", window.blue_horn_prong_value, 3, 6)
+            new_blue_back_body = window_gui.slider_int("Blue Back Body", window.blue_back_body_height_value, 4, 8)
+            new_blue_body_length = window_gui.slider_int("Blue Body Length", window.blue_body_length_value, 9, 14)
+            new_blue_body_width = window_gui.slider_int("Blue Body Width", window.blue_body_width_value, 5, 9)
+            new_blue_leg_length = window_gui.slider_int("Blue Leg Length", window.blue_leg_length_value, 6, 10)
         else:
             # Show read-only values (opponent's beetle OR throttled during gameplay)
-            window.GUI.text(f"Horn Shaft: {window.blue_horn_shaft_value}")
-            window.GUI.text(f"Horn Prong: {window.blue_horn_prong_value}")
-            window.GUI.text(f"Back Body: {window.blue_back_body_height_value}")
-            window.GUI.text(f"Body Length: {window.blue_body_length_value}")
-            window.GUI.text(f"Body Width: {window.blue_body_width_value}")
-            window.GUI.text(f"Leg Length: {window.blue_leg_length_value}")
+            window_gui.text(f"Horn Shaft: {window.blue_horn_shaft_value}")
+            window_gui.text(f"Horn Prong: {window.blue_horn_prong_value}")
+            window_gui.text(f"Back Body: {window.blue_back_body_height_value}")
+            window_gui.text(f"Body Length: {window.blue_body_length_value}")
+            window_gui.text(f"Body Width: {window.blue_body_width_value}")
+            window_gui.text(f"Leg Length: {window.blue_leg_length_value}")
             # Keep values unchanged
             new_blue_shaft = window.blue_horn_shaft_value
             new_blue_prong = window.blue_horn_prong_value
@@ -36417,7 +36415,7 @@ try:
             new_blue_leg_length = window.blue_leg_length_value
 
         # Random blue beetle button - only if can edit and not throttled
-        if can_edit_blue and show_full_customization and window.GUI.button("RANDOMIZE BEETLE 1"):
+        if can_edit_blue and show_full_customization and window_gui.button("RANDOMIZE BEETLE 1"):
             new_blue_shaft = random.randint(8, 15)
             new_blue_prong = random.randint(3, 6)
             new_blue_back_body = random.randint(4, 8)
@@ -36456,36 +36454,36 @@ try:
                 send_local_beetle_config(network_manager, is_host=True)
 
         # Blue beetle color pickers - only if can edit, throttled during gameplay
-        window.GUI.text("")
+        window_gui.text("")
         if can_edit_blue and show_full_customization:
-            window.GUI.text("=== BEETLE 1 COLORS ===")
+            window_gui.text("=== BEETLE 1 COLORS ===")
             blue_color_changed = False
 
-            new_blue_body_color = window.GUI.color_edit_3("B1 Body", window.blue_body_color)
+            new_blue_body_color = window_gui.color_edit_3("B1 Body", window.blue_body_color)
             if new_blue_body_color != window.blue_body_color:
                 window.blue_body_color = new_blue_body_color
                 simulation.blue_body_color[None] = ti.Vector([new_blue_body_color[0], new_blue_body_color[1], new_blue_body_color[2]])
                 blue_color_changed = True
 
-            new_blue_leg_color = window.GUI.color_edit_3("B1 Legs", window.blue_leg_color)
+            new_blue_leg_color = window_gui.color_edit_3("B1 Legs", window.blue_leg_color)
             if new_blue_leg_color != window.blue_leg_color:
                 window.blue_leg_color = new_blue_leg_color
                 simulation.blue_leg_color[None] = ti.Vector([new_blue_leg_color[0], new_blue_leg_color[1], new_blue_leg_color[2]])
                 blue_color_changed = True
 
-            new_blue_leg_tip_color = window.GUI.color_edit_3("B1 Leg Tips", window.blue_leg_tip_color)
+            new_blue_leg_tip_color = window_gui.color_edit_3("B1 Leg Tips", window.blue_leg_tip_color)
             if new_blue_leg_tip_color != window.blue_leg_tip_color:
                 window.blue_leg_tip_color = new_blue_leg_tip_color
                 simulation.blue_leg_tip_color[None] = ti.Vector([new_blue_leg_tip_color[0], new_blue_leg_tip_color[1], new_blue_leg_tip_color[2]])
                 blue_color_changed = True
 
-            new_blue_stripe_color = window.GUI.color_edit_3("B1 Stripe", window.blue_stripe_color)
+            new_blue_stripe_color = window_gui.color_edit_3("B1 Stripe", window.blue_stripe_color)
             if new_blue_stripe_color != window.blue_stripe_color:
                 window.blue_stripe_color = new_blue_stripe_color
                 simulation.blue_stripe_color[None] = ti.Vector([new_blue_stripe_color[0], new_blue_stripe_color[1], new_blue_stripe_color[2]])
                 blue_color_changed = True
 
-            new_blue_horn_tip_color = window.GUI.color_edit_3("B1 Horn Tips", window.blue_horn_tip_color)
+            new_blue_horn_tip_color = window_gui.color_edit_3("B1 Horn Tips", window.blue_horn_tip_color)
             if new_blue_horn_tip_color != window.blue_horn_tip_color:
                 window.blue_horn_tip_color = new_blue_horn_tip_color
                 simulation.blue_horn_tip_color[None] = ti.Vector([new_blue_horn_tip_color[0], new_blue_horn_tip_color[1], new_blue_horn_tip_color[2]])
@@ -36499,11 +36497,11 @@ try:
 
             # B1 skin preset controls - slider + prev/next buttons
             b1_skin_name = BEETLE_PRESETS[blue_preset_index % len(BEETLE_PRESETS)]["name"]
-            window.GUI.text(f"B1 SKIN: {b1_skin_name}")
+            window_gui.text(f"B1 SKIN: {b1_skin_name}")
             old_blue_preset = blue_preset_index
-            new_blue_preset = window.GUI.slider_int("B1 Skin", blue_preset_index, 0, len(BEETLE_PRESETS) - 1)
-            b1_prev = window.GUI.button("< B1 PREV SKIN")
-            b1_next = window.GUI.button("> B1 NEXT SKIN")
+            new_blue_preset = window_gui.slider_int("B1 Skin", blue_preset_index, 0, len(BEETLE_PRESETS) - 1)
+            b1_prev = window_gui.button("< B1 PREV SKIN")
+            b1_next = window_gui.button("> B1 NEXT SKIN")
             if new_blue_preset != blue_preset_index:
                 blue_preset_index = new_blue_preset
             elif b1_prev:
@@ -36518,15 +36516,15 @@ try:
                 print(f"B1 skin: {palette['name']}")
 
         # === BEETLE 2 TYPE ===
-        window.GUI.text("")
-        window.GUI.text("=== BEETLE 2 TYPE ===")
+        window_gui.text("")
+        window_gui.text("=== BEETLE 2 TYPE ===")
         if can_edit_red and show_full_customization:
             red_type_idx = BEETLE_TYPES.index(red_horn_type) if red_horn_type in BEETLE_TYPES else 0
-            window.GUI.text(f"B2 TYPE: {red_horn_type.upper()}")
+            window_gui.text(f"B2 TYPE: {red_horn_type.upper()}")
             old_red_type_idx = red_type_idx
-            new_red_type_idx = window.GUI.slider_int("B2 Type", red_type_idx, 0, len(BEETLE_TYPES) - 1)
-            b2_type_prev = window.GUI.button("< B2 PREV TYPE")
-            b2_type_next = window.GUI.button("> B2 NEXT TYPE")
+            new_red_type_idx = window_gui.slider_int("B2 Type", red_type_idx, 0, len(BEETLE_TYPES) - 1)
+            b2_type_prev = window_gui.button("< B2 PREV TYPE")
+            b2_type_next = window_gui.button("> B2 NEXT TYPE")
             if new_red_type_idx != red_type_idx:
                 red_type_idx = new_red_type_idx
             elif b2_type_prev:
@@ -36553,29 +36551,29 @@ try:
                     send_local_beetle_config(network_manager, is_host=False)
         else:
             # Read-only display (opponent's beetle OR throttled during gameplay)
-            window.GUI.text(f"B2: {red_horn_type.upper()}")
+            window_gui.text(f"B2: {red_horn_type.upper()}")
 
         if can_edit_red:
-            window.GUI.text("=== BEETLE 2 GENETICS ===")
+            window_gui.text("=== BEETLE 2 GENETICS ===")
         else:
-            window.GUI.text("=== BEETLE 2 (opponent) ===")
+            window_gui.text("=== BEETLE 2 (opponent) ===")
 
         # Red beetle sliders - only editable if can_edit_red, throttled during gameplay
         if can_edit_red and show_full_customization:
-            new_red_shaft = window.GUI.slider_int("Red Horn Shaft", window.red_horn_shaft_value, 8, 15)
-            new_red_prong = window.GUI.slider_int("Red Horn Prong", window.red_horn_prong_value, 3, 6)
-            new_red_back_body = window.GUI.slider_int("Red Back Body", window.red_back_body_height_value, 4, 8)
-            new_red_body_length = window.GUI.slider_int("Red Body Length", window.red_body_length_value, 9, 14)
-            new_red_body_width = window.GUI.slider_int("Red Body Width", window.red_body_width_value, 5, 9)
-            new_red_leg_length = window.GUI.slider_int("Red Leg Length", window.red_leg_length_value, 6, 10)
+            new_red_shaft = window_gui.slider_int("Red Horn Shaft", window.red_horn_shaft_value, 8, 15)
+            new_red_prong = window_gui.slider_int("Red Horn Prong", window.red_horn_prong_value, 3, 6)
+            new_red_back_body = window_gui.slider_int("Red Back Body", window.red_back_body_height_value, 4, 8)
+            new_red_body_length = window_gui.slider_int("Red Body Length", window.red_body_length_value, 9, 14)
+            new_red_body_width = window_gui.slider_int("Red Body Width", window.red_body_width_value, 5, 9)
+            new_red_leg_length = window_gui.slider_int("Red Leg Length", window.red_leg_length_value, 6, 10)
         else:
             # Show read-only values (opponent's beetle OR throttled during gameplay)
-            window.GUI.text(f"Horn Shaft: {window.red_horn_shaft_value}")
-            window.GUI.text(f"Horn Prong: {window.red_horn_prong_value}")
-            window.GUI.text(f"Back Body: {window.red_back_body_height_value}")
-            window.GUI.text(f"Body Length: {window.red_body_length_value}")
-            window.GUI.text(f"Body Width: {window.red_body_width_value}")
-            window.GUI.text(f"Leg Length: {window.red_leg_length_value}")
+            window_gui.text(f"Horn Shaft: {window.red_horn_shaft_value}")
+            window_gui.text(f"Horn Prong: {window.red_horn_prong_value}")
+            window_gui.text(f"Back Body: {window.red_back_body_height_value}")
+            window_gui.text(f"Body Length: {window.red_body_length_value}")
+            window_gui.text(f"Body Width: {window.red_body_width_value}")
+            window_gui.text(f"Leg Length: {window.red_leg_length_value}")
             # Keep values unchanged
             new_red_shaft = window.red_horn_shaft_value
             new_red_prong = window.red_horn_prong_value
@@ -36585,7 +36583,7 @@ try:
             new_red_leg_length = window.red_leg_length_value
 
         # Random red beetle button - only if can edit and not throttled
-        if can_edit_red and show_full_customization and window.GUI.button("RANDOMIZE BEETLE 2"):
+        if can_edit_red and show_full_customization and window_gui.button("RANDOMIZE BEETLE 2"):
             new_red_shaft = random.randint(8, 15)
             new_red_prong = random.randint(3, 6)
             new_red_back_body = random.randint(4, 8)
@@ -36624,36 +36622,36 @@ try:
                 send_local_beetle_config(network_manager, is_host=False)
 
         # Red beetle color pickers - only if can edit, throttled during gameplay
-        window.GUI.text("")
+        window_gui.text("")
         if can_edit_red and show_full_customization:
-            window.GUI.text("=== BEETLE 2 COLORS ===")
+            window_gui.text("=== BEETLE 2 COLORS ===")
             red_color_changed = False
 
-            new_red_body_color = window.GUI.color_edit_3("B2 Body", window.red_body_color)
+            new_red_body_color = window_gui.color_edit_3("B2 Body", window.red_body_color)
             if new_red_body_color != window.red_body_color:
                 window.red_body_color = new_red_body_color
                 simulation.red_body_color[None] = ti.Vector([new_red_body_color[0], new_red_body_color[1], new_red_body_color[2]])
                 red_color_changed = True
 
-            new_red_leg_color = window.GUI.color_edit_3("B2 Legs", window.red_leg_color)
+            new_red_leg_color = window_gui.color_edit_3("B2 Legs", window.red_leg_color)
             if new_red_leg_color != window.red_leg_color:
                 window.red_leg_color = new_red_leg_color
                 simulation.red_leg_color[None] = ti.Vector([new_red_leg_color[0], new_red_leg_color[1], new_red_leg_color[2]])
                 red_color_changed = True
 
-            new_red_leg_tip_color = window.GUI.color_edit_3("B2 Leg Tips", window.red_leg_tip_color)
+            new_red_leg_tip_color = window_gui.color_edit_3("B2 Leg Tips", window.red_leg_tip_color)
             if new_red_leg_tip_color != window.red_leg_tip_color:
                 window.red_leg_tip_color = new_red_leg_tip_color
                 simulation.red_leg_tip_color[None] = ti.Vector([new_red_leg_tip_color[0], new_red_leg_tip_color[1], new_red_leg_tip_color[2]])
                 red_color_changed = True
 
-            new_red_stripe_color = window.GUI.color_edit_3("B2 Stripe", window.red_stripe_color)
+            new_red_stripe_color = window_gui.color_edit_3("B2 Stripe", window.red_stripe_color)
             if new_red_stripe_color != window.red_stripe_color:
                 window.red_stripe_color = new_red_stripe_color
                 simulation.red_stripe_color[None] = ti.Vector([new_red_stripe_color[0], new_red_stripe_color[1], new_red_stripe_color[2]])
                 red_color_changed = True
 
-            new_red_horn_tip_color = window.GUI.color_edit_3("B2 Horn Tips", window.red_horn_tip_color)
+            new_red_horn_tip_color = window_gui.color_edit_3("B2 Horn Tips", window.red_horn_tip_color)
             if new_red_horn_tip_color != window.red_horn_tip_color:
                 window.red_horn_tip_color = new_red_horn_tip_color
                 simulation.red_horn_tip_color[None] = ti.Vector([new_red_horn_tip_color[0], new_red_horn_tip_color[1], new_red_horn_tip_color[2]])
@@ -36667,11 +36665,11 @@ try:
 
             # B2 skin preset controls - slider + prev/next buttons
             b2_skin_name = BEETLE_PRESETS[red_preset_index % len(BEETLE_PRESETS)]["name"]
-            window.GUI.text(f"B2 SKIN: {b2_skin_name}")
+            window_gui.text(f"B2 SKIN: {b2_skin_name}")
             old_red_preset = red_preset_index
-            new_red_preset = window.GUI.slider_int("B2 Skin", red_preset_index, 0, len(BEETLE_PRESETS) - 1)
-            b2_prev = window.GUI.button("< B2 PREV SKIN")
-            b2_next = window.GUI.button("> B2 NEXT SKIN")
+            new_red_preset = window_gui.slider_int("B2 Skin", red_preset_index, 0, len(BEETLE_PRESETS) - 1)
+            b2_prev = window_gui.button("< B2 PREV SKIN")
+            b2_next = window_gui.button("> B2 NEXT SKIN")
             if new_red_preset != red_preset_index:
                 red_preset_index = new_red_preset
             elif b2_prev:
@@ -36687,46 +36685,46 @@ try:
 
         # Winner announcement and restart button
         if blue_celebrating or red_celebrating:
-            window.GUI.text("")
-            window.GUI.text("="*30)
+            window_gui.text("")
+            window_gui.text("="*30)
             if blue_celebrating and red_celebrating:
-                window.GUI.text("*** DOUBLE KO! ***")
+                window_gui.text("*** DOUBLE KO! ***")
             elif blue_celebrating:
-                window.GUI.text("*** BEETLE 1 SCORES! ***")
+                window_gui.text("*** BEETLE 1 SCORES! ***")
             else:
-                window.GUI.text("*** BEETLE 2 SCORES! ***")
-            window.GUI.text("="*30)
-            window.GUI.text("")
-            if window.GUI.button("RESTART MATCH"):
+                window_gui.text("*** BEETLE 2 SCORES! ***")
+            window_gui.text("="*30)
+            window_gui.text("")
+            if window_gui.button("RESTART MATCH"):
                 reset_match()
 
         # Advanced settings toggle (collapsed by default for performance - saves ~36 slider renders)
-        window.GUI.text("")
+        window_gui.text("")
         adv_button_text = "HIDE ADVANCED SETTINGS" if show_advanced_settings else "SHOW ADVANCED SETTINGS"
-        if window.GUI.button(adv_button_text):
+        if window_gui.button(adv_button_text):
             show_advanced_settings = not show_advanced_settings
 
         if show_advanced_settings:
             # Horn combat physics tuning
-            window.GUI.text("")
-            window.GUI.text("=== HORN COMBAT PHYSICS ===")
+            window_gui.text("")
+            window_gui.text("=== HORN COMBAT PHYSICS ===")
 
-            new_horn_lift = window.GUI.slider_float("Horn Lift Strength", physics_params["HORN_LIFT_STRENGTH"], 0.05, 2.0)
+            new_horn_lift = window_gui.slider_float("Horn Lift Strength", physics_params["HORN_LIFT_STRENGTH"], 0.05, 2.0)
             if new_horn_lift != physics_params["HORN_LIFT_STRENGTH"]:
                 physics_params["HORN_LIFT_STRENGTH"] = new_horn_lift
 
-            new_horn_tip = window.GUI.slider_float("Tipover Torque", physics_params["HORN_TIP_STRENGTH"], 0.5, 5.0)  # renamed from "Horn Tip Strength" 2026-07-26: it's tilt-over torque on horn hits, unrelated to the (now-zeroed) tip-vs-shaft bonus
+            new_horn_tip = window_gui.slider_float("Tipover Torque", physics_params["HORN_TIP_STRENGTH"], 0.5, 5.0)  # renamed from "Horn Tip Strength" 2026-07-26: it's tilt-over torque on horn hits, unrelated to the (now-zeroed) tip-vs-shaft bonus
             if new_horn_tip != physics_params["HORN_TIP_STRENGTH"]:
                 physics_params["HORN_TIP_STRENGTH"] = new_horn_tip
 
             # Ball physics sliders (only when ball is active)
             if beetle_ball.active:
-                window.GUI.text("")
-                window.GUI.text("=== BALL PHYSICS ===")
+                window_gui.text("")
+                window_gui.text("=== BALL PHYSICS ===")
                 # BALL COUNT (MB4 UI): live add/remove — each ball gets its
                 # own fixed spawn point (center / +z / -z). Removing clears
                 # the ball's stamp (spawn_extra_balls handles it)
-                new_ball_count = window.GUI.slider_int("Ball Count", len(balls), 1, 3)
+                new_ball_count = window_gui.slider_int("Ball Count", len(balls), 1, 3)
                 if new_ball_count != len(balls):
                     MULTI_BALL_COUNT = new_ball_count  # future mode-entries keep it
                     spawn_extra_balls(new_ball_count)
@@ -36741,97 +36739,97 @@ try:
                     # v7: guests mirror the live count (options carry it)
                     if network_manager and network_manager.is_host and game_state == GAME_STATE_ONLINE_PLAY:
                         network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
-                window.GUI.text("(weight, bounce, lift, squish, roll drag: BEETLE TUNING window)")
-                window.GUI.text(f"Ball Position: ({beetle_ball.x:.1f}, {beetle_ball.y:.1f}, {beetle_ball.z:.1f})")
-                window.GUI.text(f"Ball Velocity: ({beetle_ball.vx:.1f}, {beetle_ball.vy:.1f}, {beetle_ball.vz:.1f})")
-                physics_params["BALL_GRAVITY_MULTIPLIER"] = window.GUI.slider_float("Gravity Multiplier", physics_params["BALL_GRAVITY_MULTIPLIER"], 1.0, 5.0)
-                physics_params["SCOOP_FLICK_WINDOW"] = window.GUI.slider_float("Flick Window", physics_params.get("SCOOP_FLICK_WINDOW", 0.05), 0.0, 0.5)
+                window_gui.text("(weight, bounce, lift, squish, roll drag: BEETLE TUNING window)")
+                window_gui.text(f"Ball Position: ({beetle_ball.x:.1f}, {beetle_ball.y:.1f}, {beetle_ball.z:.1f})")
+                window_gui.text(f"Ball Velocity: ({beetle_ball.vx:.1f}, {beetle_ball.vy:.1f}, {beetle_ball.vz:.1f})")
+                physics_params["BALL_GRAVITY_MULTIPLIER"] = window_gui.slider_float("Gravity Multiplier", physics_params["BALL_GRAVITY_MULTIPLIER"], 1.0, 5.0)
+                physics_params["SCOOP_FLICK_WINDOW"] = window_gui.slider_float("Flick Window", physics_params.get("SCOOP_FLICK_WINDOW", 0.05), 0.0, 0.5)
                 # How much a ball bounces off the last stop over the bowl's rim
-                physics_params["BALL_RIM_BOUNCE"] = window.GUI.slider_float("Rim Bounce", physics_params.get("BALL_RIM_BOUNCE", 0.21), 0.0, 0.9)
-                new_ang_fric = window.GUI.slider_float("Spin Retain", physics_params["BALL_ANGULAR_FRICTION"], 0.90, 0.995)
+                physics_params["BALL_RIM_BOUNCE"] = window_gui.slider_float("Rim Bounce", physics_params.get("BALL_RIM_BOUNCE", 0.21), 0.0, 0.9)
+                new_ang_fric = window_gui.slider_float("Spin Retain", physics_params["BALL_ANGULAR_FRICTION"], 0.90, 0.995)
                 if new_ang_fric != physics_params["BALL_ANGULAR_FRICTION"]:
                     physics_params["BALL_ANGULAR_FRICTION"] = new_ang_fric
 
             # Physics parameter sliders
-            window.GUI.text("")
-            window.GUI.text("=== PHYSICS TUNING ===")
-            physics_params["GRAVITY"] = window.GUI.slider_float("Gravity", physics_params["GRAVITY"], 0.5, 200.0)
-            physics_params["RESTITUTION"] = window.GUI.slider_float("Bounce", physics_params["RESTITUTION"], 0.0, 0.5)
+            window_gui.text("")
+            window_gui.text("=== PHYSICS TUNING ===")
+            physics_params["GRAVITY"] = window_gui.slider_float("Gravity", physics_params["GRAVITY"], 0.5, 200.0)
+            physics_params["RESTITUTION"] = window_gui.slider_float("Bounce", physics_params["RESTITUTION"], 0.0, 0.5)
             # Engagement resistance (0 / 1.0 = classic hard-block feel)
-            physics_params["HORN_LOCK_TURN_FACTOR"] = window.GUI.slider_float("Horn Lock Turn", physics_params["HORN_LOCK_TURN_FACTOR"], 0.0, 1.0)
-            physics_params["HORN_DAMPING_CAP"] = window.GUI.slider_float("Horn Damping Cap", physics_params["HORN_DAMPING_CAP"], 0.5, 1.0)
+            physics_params["HORN_LOCK_TURN_FACTOR"] = window_gui.slider_float("Horn Lock Turn", physics_params["HORN_LOCK_TURN_FACTOR"], 0.0, 1.0)
+            physics_params["HORN_DAMPING_CAP"] = window_gui.slider_float("Horn Damping Cap", physics_params["HORN_DAMPING_CAP"], 0.5, 1.0)
             # Vertical share of horn-vs-horn separation (0 = old horizontal-only)
-            physics_params["SVS_VERTICAL_SCALE"] = window.GUI.slider_float("Horn Sep Vertical", physics_params.get("SVS_VERTICAL_SCALE", 1.0), 0.0, 1.0)
+            physics_params["SVS_VERTICAL_SCALE"] = window_gui.slider_float("Horn Sep Vertical", physics_params.get("SVS_VERTICAL_SCALE", 1.0), 0.0, 1.0)
             # Smoothness caps (plans/smoothness_plan.md S1; max = old uncapped feel)
-            physics_params["LEG_CONTACT_FORCE"] = window.GUI.slider_float("Leg Contact Force", physics_params["LEG_CONTACT_FORCE"], 0.0, 1.0)
-            physics_params["FORWARD_SPEED"] = window.GUI.slider_float("Forward Speed", physics_params["FORWARD_SPEED"], 1.0, 15.0)
-            physics_params["BACKWARD_SPEED"] = window.GUI.slider_float("Backward Speed", physics_params["BACKWARD_SPEED"], 1.0, 15.0)
-            physics_params["SPEED_RAMP_TIME"] = window.GUI.slider_float("Speed Ramp Time", physics_params["SPEED_RAMP_TIME"], 0.5, 5.0)
-            physics_params["TURN_RAMP_BONUS"] = window.GUI.slider_float("Turn Ramp Bonus", physics_params["TURN_RAMP_BONUS"], 0.0, 0.8)
-            physics_params["TURN_RAMP_TIME"] = window.GUI.slider_float("Turn Ramp Time", physics_params["TURN_RAMP_TIME"], 0.5, 5.0)
+            physics_params["LEG_CONTACT_FORCE"] = window_gui.slider_float("Leg Contact Force", physics_params["LEG_CONTACT_FORCE"], 0.0, 1.0)
+            physics_params["FORWARD_SPEED"] = window_gui.slider_float("Forward Speed", physics_params["FORWARD_SPEED"], 1.0, 15.0)
+            physics_params["BACKWARD_SPEED"] = window_gui.slider_float("Backward Speed", physics_params["BACKWARD_SPEED"], 1.0, 15.0)
+            physics_params["SPEED_RAMP_TIME"] = window_gui.slider_float("Speed Ramp Time", physics_params["SPEED_RAMP_TIME"], 0.5, 5.0)
+            physics_params["TURN_RAMP_BONUS"] = window_gui.slider_float("Turn Ramp Bonus", physics_params["TURN_RAMP_BONUS"], 0.0, 0.8)
+            physics_params["TURN_RAMP_TIME"] = window_gui.slider_float("Turn Ramp Time", physics_params["TURN_RAMP_TIME"], 0.5, 5.0)
             # Inertia: writes the param only — apply_weight_to_beetles()
             # (called every physics frame) pushes it to ALL beetles on ALL
             # 3 axes x per-type weight. The old direct write here was the
             # audit 5a bug: yaw-only, beetles[0..1] only
-            physics_params["MOMENT_OF_INERTIA_FACTOR"] = window.GUI.slider_float("Inertia", physics_params["MOMENT_OF_INERTIA_FACTOR"], 0.1, 5.0)
+            physics_params["MOMENT_OF_INERTIA_FACTOR"] = window_gui.slider_float("Inertia", physics_params["MOMENT_OF_INERTIA_FACTOR"], 0.1, 5.0)
 
-            window.GUI.text("--- Airborne Tumbling ---")
-            physics_params["AIR_CONTROL"] = window.GUI.slider_float("Air Drive Floor", physics_params["AIR_CONTROL"], 0.0, 1.0)
-            physics_params["TILT_DRIVE_START"] = window.GUI.slider_float("Tilt Drive Start", physics_params["TILT_DRIVE_START"], 0.0, 1.0)
-            physics_params["TILT_DRIVE_FLOOR"] = window.GUI.slider_float("Tilt Drive Floor", physics_params["TILT_DRIVE_FLOOR"], 0.0, 1.0)
-            physics_params["NERF_SPEED_CUT"] = window.GUI.slider_float("Nerf Speed Cut", physics_params["NERF_SPEED_CUT"], 0.0, 0.5)
-            physics_params["KNOCKBACK_CAP"] = window.GUI.slider_float("Knockback Cap", physics_params["KNOCKBACK_CAP"], 5.0, 20.0)
+            window_gui.text("--- Airborne Tumbling ---")
+            physics_params["AIR_CONTROL"] = window_gui.slider_float("Air Drive Floor", physics_params["AIR_CONTROL"], 0.0, 1.0)
+            physics_params["TILT_DRIVE_START"] = window_gui.slider_float("Tilt Drive Start", physics_params["TILT_DRIVE_START"], 0.0, 1.0)
+            physics_params["TILT_DRIVE_FLOOR"] = window_gui.slider_float("Tilt Drive Floor", physics_params["TILT_DRIVE_FLOOR"], 0.0, 1.0)
+            physics_params["NERF_SPEED_CUT"] = window_gui.slider_float("Nerf Speed Cut", physics_params["NERF_SPEED_CUT"], 0.0, 0.5)
+            physics_params["KNOCKBACK_CAP"] = window_gui.slider_float("Knockback Cap", physics_params["KNOCKBACK_CAP"], 5.0, 20.0)
             # (Stance/Charge Brace + Push sliders live in the BEETLE
             # TUNING window's COMBAT FEEL section — moved 2026-07-19, the
             # user kept losing them in this buried advanced section)
-            physics_params["KNOCKBACK_GRACE"] = window.GUI.slider_float("Knockback Grace", physics_params["KNOCKBACK_GRACE"], 0.0, 1.5)
+            physics_params["KNOCKBACK_GRACE"] = window_gui.slider_float("Knockback Grace", physics_params["KNOCKBACK_GRACE"], 0.0, 1.5)
             # (Air Nudge Cap moved to BEETLE TUNING's COMBAT FEEL section)
-            physics_params["AIR_GRACE_LIFT"] = window.GUI.slider_float("Air Grace Lift", physics_params["AIR_GRACE_LIFT"], 0.5, 3.0)
-            physics_params["AIR_DEAD_LIFT"] = window.GUI.slider_float("Air Dead Lift", physics_params["AIR_DEAD_LIFT"], 1.5, 7.0)
-            physics_params["SLOPE_SPEED"] = window.GUI.slider_float("Slope Speed / Hops (0 old)", physics_params.get("SLOPE_SPEED", 1.0), 0.0, 1.0)
-            physics_params["LEGS_BEND"] = float(window.GUI.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
-            physics_params["SLOPE_PULL"] = window.GUI.slider_float("Slope Pull (1 real, 0 old)", physics_params.get("SLOPE_PULL", 0.0), 0.0, 1.5)
-            physics_params["TIP_FALL"] = window.GUI.slider_float("Tip Speed, slopes + edges", physics_params.get("TIP_FALL", 14.0), 4.0, 50.0)
-            physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
-            physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
-            physics_params["SLOPE_MOMENTUM"] = window.GUI.slider_float("Slope Momentum (0 old)", physics_params.get("SLOPE_MOMENTUM", 1.0), 0.0, 1.5)
-            physics_params["SLOPE_BALL_GRAVITY"] = window.GUI.slider_float("Slope Ball Gravity", physics_params.get("SLOPE_BALL_GRAVITY", 1.0), 0.0, 2.0)
-            physics_params["AIRBORNE_DAMPING"] = window.GUI.slider_float("Air Damping", physics_params["AIRBORNE_DAMPING"], 0.2, 0.99)
-            physics_params["AIRBORNE_TILT_SPEED"] = window.GUI.slider_float("Air Tilt Speed", physics_params["AIRBORNE_TILT_SPEED"], 4.0, 200.0)
-            physics_params["GROUND_TILT_SPEED"] = window.GUI.slider_float("Ground Tilt Speed", physics_params["GROUND_TILT_SPEED"], 2.0, 20.0)
-            physics_params["VISUAL_TILT_STEP"] = window.GUI.slider_float("Tilt Vis Step", physics_params["VISUAL_TILT_STEP"], 0.0, 30.0)
-            physics_params["GROUND_TILT_ANGLE"] = window.GUI.slider_float("Ground Tilt Max", physics_params["GROUND_TILT_ANGLE"], 30.0, 300.0)
-            physics_params["RESTORING_STRENGTH"] = window.GUI.slider_float("Restoring (Settled)", physics_params["RESTORING_STRENGTH"], 5.0, 50.0)
-            physics_params["WEAK_RESTORING"] = window.GUI.slider_float("Restoring (Bouncing)", physics_params["WEAK_RESTORING"], 5.0, 50.0)
+            physics_params["AIR_GRACE_LIFT"] = window_gui.slider_float("Air Grace Lift", physics_params["AIR_GRACE_LIFT"], 0.5, 3.0)
+            physics_params["AIR_DEAD_LIFT"] = window_gui.slider_float("Air Dead Lift", physics_params["AIR_DEAD_LIFT"], 1.5, 7.0)
+            physics_params["SLOPE_SPEED"] = window_gui.slider_float("Slope Speed / Hops (0 old)", physics_params.get("SLOPE_SPEED", 1.0), 0.0, 1.0)
+            physics_params["LEGS_BEND"] = float(window_gui.slider_int("Legs Bend (1 on, 0 straight)", int(physics_params.get("LEGS_BEND", 1.0)), 0, 1))
+            physics_params["SLOPE_PULL"] = window_gui.slider_float("Slope Pull (1 real, 0 old)", physics_params.get("SLOPE_PULL", 0.0), 0.0, 1.5)
+            physics_params["TIP_FALL"] = window_gui.slider_float("Tip Speed, slopes + edges", physics_params.get("TIP_FALL", 14.0), 4.0, 50.0)
+            physics_params["SLOPE_LEGS"] = window_gui.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
+            physics_params["SLOPE_GRAVITY"] = window_gui.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
+            physics_params["SLOPE_MOMENTUM"] = window_gui.slider_float("Slope Momentum (0 old)", physics_params.get("SLOPE_MOMENTUM", 1.0), 0.0, 1.5)
+            physics_params["SLOPE_BALL_GRAVITY"] = window_gui.slider_float("Slope Ball Gravity", physics_params.get("SLOPE_BALL_GRAVITY", 1.0), 0.0, 2.0)
+            physics_params["AIRBORNE_DAMPING"] = window_gui.slider_float("Air Damping", physics_params["AIRBORNE_DAMPING"], 0.2, 0.99)
+            physics_params["AIRBORNE_TILT_SPEED"] = window_gui.slider_float("Air Tilt Speed", physics_params["AIRBORNE_TILT_SPEED"], 4.0, 200.0)
+            physics_params["GROUND_TILT_SPEED"] = window_gui.slider_float("Ground Tilt Speed", physics_params["GROUND_TILT_SPEED"], 2.0, 20.0)
+            physics_params["VISUAL_TILT_STEP"] = window_gui.slider_float("Tilt Vis Step", physics_params["VISUAL_TILT_STEP"], 0.0, 30.0)
+            physics_params["GROUND_TILT_ANGLE"] = window_gui.slider_float("Ground Tilt Max", physics_params["GROUND_TILT_ANGLE"], 30.0, 300.0)
+            physics_params["RESTORING_STRENGTH"] = window_gui.slider_float("Restoring (Settled)", physics_params["RESTORING_STRENGTH"], 5.0, 50.0)
+            physics_params["WEAK_RESTORING"] = window_gui.slider_float("Restoring (Bouncing)", physics_params["WEAK_RESTORING"], 5.0, 50.0)
 
-            window.GUI.text("--- Auto-Follow Camera ---")
-            physics_params["CAMERA_PITCH"] = window.GUI.slider_float("Camera Angle", physics_params["CAMERA_PITCH"], -90.0, -30.0)
-            physics_params["CAMERA_BASE_HEIGHT"] = window.GUI.slider_float("Camera Height", physics_params["CAMERA_BASE_HEIGHT"], 20.0, 120.0)
-            physics_params["CAMERA_DISTANCE"] = window.GUI.slider_float("Camera Distance", physics_params["CAMERA_DISTANCE"], 10.0, 80.0)
-            if window.GUI.button(f"MOVING LIGHT: {'ON' if spotlight_enabled else 'OFF'}"):
+            window_gui.text("--- Auto-Follow Camera ---")
+            physics_params["CAMERA_PITCH"] = window_gui.slider_float("Camera Angle", physics_params["CAMERA_PITCH"], -90.0, -30.0)
+            physics_params["CAMERA_BASE_HEIGHT"] = window_gui.slider_float("Camera Height", physics_params["CAMERA_BASE_HEIGHT"], 20.0, 120.0)
+            physics_params["CAMERA_DISTANCE"] = window_gui.slider_float("Camera Distance", physics_params["CAMERA_DISTANCE"], 10.0, 80.0)
+            if window_gui.button(f"MOVING LIGHT: {'ON' if spotlight_enabled else 'OFF'}"):
                 spotlight_enabled = not spotlight_enabled
-            spotlight_strength = window.GUI.slider_float("Spotlight Strength", spotlight_strength, 0.0, 1.5)
-            spotlight_height = window.GUI.slider_float("Spotlight Size", spotlight_height, 10.0, 100.0)
-            base_light_brightness = window.GUI.slider_float("Base Light Brightness", base_light_brightness, 0.0, 2.0)
-            front_light_strength = window.GUI.slider_float("Front Light Strength", front_light_strength, 0.0, 1.5)
+            spotlight_strength = window_gui.slider_float("Spotlight Strength", spotlight_strength, 0.0, 1.5)
+            spotlight_height = window_gui.slider_float("Spotlight Size", spotlight_height, 10.0, 100.0)
+            base_light_brightness = window_gui.slider_float("Base Light Brightness", base_light_brightness, 0.0, 2.0)
+            front_light_strength = window_gui.slider_float("Front Light Strength", front_light_strength, 0.0, 1.5)
 
             # Dynamic lighting toggle
             lighting_button_text = "DYNAMIC LIGHTING: ON" if dynamic_lighting_enabled else "DYNAMIC LIGHTING: OFF"
-            if window.GUI.button(lighting_button_text):
+            if window_gui.button(lighting_button_text):
                 dynamic_lighting_enabled = not dynamic_lighting_enabled
 
             # Ladybug cheerleader test
-            window.GUI.text("")
-            window.GUI.text("=== LADYBUG CHEERLEADERS ===")
+            window_gui.text("")
+            window_gui.text("=== LADYBUG CHEERLEADERS ===")
             ladybug_button_text = "HIDE TEST LADYBUG" if test_ladybug is not None else "SHOW TEST LADYBUG"
-            if window.GUI.button(ladybug_button_text):
+            if window_gui.button(ladybug_button_text):
                 if test_ladybug is not None:
                     clear_test_ladybug()
                 else:
                     spawn_test_ladybug()
 
             circle_button_text = "HIDE CIRCLE LADYBUGS" if len(active_ladybugs) > 0 else "SHOW CIRCLE LADYBUGS"
-            if window.GUI.button(circle_button_text):
+            if window_gui.button(circle_button_text):
                 if len(active_ladybugs) > 0:
                     clear_circle_ladybugs()
                 else:
@@ -36841,14 +36839,14 @@ try:
             # the per-frame refresh covers all beetles, all 3 axes)
 
         # Ladybug referee toggle (bottom of menu)
-        window.GUI.text("")
+        window_gui.text("")
         ref_text = "LADYBUG REF: ON" if referee_enabled else "LADYBUG REF: OFF"
-        if window.GUI.button(ref_text):
+        if window_gui.button(ref_text):
             toggle_referee()
 
         # (SAVE PERF LOG moved to the very top of this panel 2026-12-17)
 
-        window.GUI.end()
+        window_gui.end()
 
     # === NET STATS CSV LOG (automatic during online play, 1 row/sec) ===
     if network_manager is not None and game_state == GAME_STATE_ONLINE_PLAY:
@@ -36856,37 +36854,37 @@ try:
 
     # === BEETLE TUNING WINDOW (standalone, toggled from settings panel) ===
     if show_beetle_tuning and not gui_skip_content:
-        window.GUI.begin("BEETLE TUNING", 0.37, 0.01, 0.26, 0.62)
+        window_gui.begin("BEETLE TUNING", 0.37, 0.01, 0.26, 0.62)
         # THE FEW KNOBS THAT MATTER (user 2026-12-30), all the others behind the button below
         for _gk_name, _gk_rows in GAME_KNOBS:
-            window.GUI.text(f"--- {_gk_name} ---")
+            window_gui.text(f"--- {_gk_name} ---")
             for _gk_label, _gk, _gk_lo, _gk_hi in _gk_rows:
-                physics_params[_gk] = window.GUI.slider_float(_gk_label, float(physics_params[_gk]), _gk_lo, _gk_hi)
-        window.GUI.text("(each beetle: window TYPE IDENTITY)")
-        if window.GUI.button("SAVE ALL TUNING"):
+                physics_params[_gk] = window_gui.slider_float(_gk_label, float(physics_params[_gk]), _gk_lo, _gk_hi)
+        window_gui.text("(each beetle: window TYPE IDENTITY)")
+        if window_gui.button("SAVE ALL TUNING"):
             beetle_tuning_note = "saved: knobs + all beetles" if save_all_tuning() else "SAVE FAILED - see console"
-        if window.GUI.button("RELOAD ALL TUNING"):
+        if window_gui.button("RELOAD ALL TUNING"):
             beetle_tuning_note = "back to the last save" if reload_all_tuning() else "RELOAD FAILED - see console"
         if beetle_tuning_note:
-            window.GUI.text(beetle_tuning_note)
-        if window.GUI.button("HIDE ADVANCED" if beetle_tuning_advanced else "SHOW ADVANCED"):
+            window_gui.text(beetle_tuning_note)
+        if window_gui.button("HIDE ADVANCED" if beetle_tuning_advanced else "SHOW ADVANCED"):
             beetle_tuning_advanced = not beetle_tuning_advanced
     if show_beetle_tuning and not gui_skip_content and not beetle_tuning_advanced:
-        window.GUI.end()
+        window_gui.end()
     if show_beetle_tuning and not gui_skip_content and beetle_tuning_advanced:
-        window.GUI.text("--- ADVANCED ---")
-        beetle_tuning_sel = window.GUI.slider_int("Type", beetle_tuning_sel, 0, len(BEETLE_TYPE_STATS) - 1)
+        window_gui.text("--- ADVANCED ---")
+        beetle_tuning_sel = window_gui.slider_int("Type", beetle_tuning_sel, 0, len(BEETLE_TYPE_STATS) - 1)
         _bs = BEETLE_TYPE_STATS[beetle_tuning_sel]
-        window.GUI.text(f">>> {_bs['name'].upper()} <<<")
+        window_gui.text(f">>> {_bs['name'].upper()} <<<")
         # (Movement + horn SPEED sliders moved to the TYPE IDENTITY window
         # 2026-12-10 — one slider per key, never two windows writing one
         # value. This window keeps the horn RANGES + global COMBAT FEEL.)
 
-        window.GUI.text("--- Horn Range (degrees) ---")
-        _bs["pitch_up"] = window.GUI.slider_float("Pitch Up Max", _bs["pitch_up"], -45.0, 75.0)
-        _bs["pitch_dn"] = window.GUI.slider_float("Pitch Down Min", _bs["pitch_dn"], -60.0, 30.0)
-        _bs["yaw_max"] = window.GUI.slider_float("Yaw Max", _bs["yaw_max"], -10.0, 60.0)
-        _bs["yaw_min"] = window.GUI.slider_float("Yaw Min", _bs["yaw_min"], -60.0, 10.0)
+        window_gui.text("--- Horn Range (degrees) ---")
+        _bs["pitch_up"] = window_gui.slider_float("Pitch Up Max", _bs["pitch_up"], -45.0, 75.0)
+        _bs["pitch_dn"] = window_gui.slider_float("Pitch Down Min", _bs["pitch_dn"], -60.0, 30.0)
+        _bs["yaw_max"] = window_gui.slider_float("Yaw Max", _bs["yaw_max"], -10.0, 60.0)
+        _bs["yaw_min"] = window_gui.slider_float("Yaw Min", _bs["yaw_min"], -60.0, 10.0)
         # Keep min <= max so the physics clamps can't cross
         if _bs["pitch_dn"] > _bs["pitch_up"]:
             _bs["pitch_dn"] = _bs["pitch_up"]
@@ -36894,48 +36892,48 @@ try:
             _bs["yaw_min"] = _bs["yaw_max"]
         rebuild_horn_limit_tables()  # Apply range edits to the physics lookup tables
 
-        window.GUI.text("")
-        window.GUI.text("--- BALL (live) ---")
+        window_gui.text("")
+        window_gui.text("--- BALL (live) ---")
         if beetle_ball.active:
-            _resize_ball(float(window.GUI.slider_int("Ball: Radius", int(beetle_ball.radius), 3, 10)))
-        physics_params["BALL_WEIGHT"] = window.GUI.slider_float("Ball: Weight (rhino = 1)", physics_params.get("BALL_WEIGHT", 0.3), 0.05, 2.0)
-        physics_params["BALL_HIT_BOUNCE"] = window.GUI.slider_float("Ball: Bounce", physics_params.get("BALL_HIT_BOUNCE", 0.824), 0.0, 0.95)
-        physics_params["BALL_HIT_LIFT"] = window.GUI.slider_float("Ball: Lift (1 real)", physics_params.get("BALL_HIT_LIFT", 1.0), 0.0, 5.0)
-        physics_params["BALL_SQUASH"] = window.GUI.slider_float("Ball: Squish (looks only)", physics_params.get("BALL_SQUASH", 0.71), 0.0, 2.0)
-        physics_params["BALL_ROLL_DRAG"] = window.GUI.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.19), 0.0, 0.3)
-        window.GUI.text("--- HITS (beetle vs beetle, live) ---")
-        physics_params["SPAWN_ANIM"] = window.GUI.slider_int("Spawn Animation (0 off, for testing)", int(physics_params.get("SPAWN_ANIM", 1)), 0, 1)
-        physics_params["CHARGE_RUN"] = window.GUI.slider_float("New: Charge From Running (0 old)", physics_params.get("CHARGE_RUN", 1.0), 0.0, 1.0)
-        physics_params["NEW_HOOK"] = window.GUI.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)
-        physics_params["NEW_SWING_SLOW"] = window.GUI.slider_float("New: Swing Slowdown (0 none)", physics_params.get("NEW_SWING_SLOW", 1.0), 0.0, 3.0)
-        physics_params["NEW_HIT_SPIN"] = window.GUI.slider_float("New: Spin (1 real)", physics_params.get("NEW_HIT_SPIN", 1.0), 0.0, 3.0)
-        physics_params["NEW_TURN_SLIP"] = window.GUI.slider_float("New: Turn Slip (0.65 = none)", physics_params.get("NEW_TURN_SLIP", 0.99), 0.65, 0.99)
-        physics_params["NEW_HIT_TIP"] = window.GUI.slider_float("New: Tip (1 real)", physics_params.get("NEW_HIT_TIP", 1.0), 0.0, 3.0)
-        physics_params["NECK_GIVE"] = window.GUI.slider_float("New: Neck Gives, giraffe (0 stiff)", physics_params.get("NECK_GIVE", 1.0), 0.0, 3.0)
-        window.GUI.text("--- COMBAT FEEL (global, live) ---")
+            _resize_ball(float(window_gui.slider_int("Ball: Radius", int(beetle_ball.radius), 3, 10)))
+        physics_params["BALL_WEIGHT"] = window_gui.slider_float("Ball: Weight (rhino = 1)", physics_params.get("BALL_WEIGHT", 0.3), 0.05, 2.0)
+        physics_params["BALL_HIT_BOUNCE"] = window_gui.slider_float("Ball: Bounce", physics_params.get("BALL_HIT_BOUNCE", 0.824), 0.0, 0.95)
+        physics_params["BALL_HIT_LIFT"] = window_gui.slider_float("Ball: Lift (1 real)", physics_params.get("BALL_HIT_LIFT", 1.0), 0.0, 5.0)
+        physics_params["BALL_SQUASH"] = window_gui.slider_float("Ball: Squish (looks only)", physics_params.get("BALL_SQUASH", 0.71), 0.0, 2.0)
+        physics_params["BALL_ROLL_DRAG"] = window_gui.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.19), 0.0, 0.3)
+        window_gui.text("--- HITS (beetle vs beetle, live) ---")
+        physics_params["SPAWN_ANIM"] = window_gui.slider_int("Spawn Animation (0 off, for testing)", int(physics_params.get("SPAWN_ANIM", 1)), 0, 1)
+        physics_params["CHARGE_RUN"] = window_gui.slider_float("New: Charge From Running (0 old)", physics_params.get("CHARGE_RUN", 1.0), 0.0, 1.0)
+        physics_params["NEW_HOOK"] = window_gui.slider_float("New: Lift Hook (0 only from under)", physics_params.get("NEW_HOOK", 1.0), 0.0, 1.0)
+        physics_params["NEW_SWING_SLOW"] = window_gui.slider_float("New: Swing Slowdown (0 none)", physics_params.get("NEW_SWING_SLOW", 1.0), 0.0, 3.0)
+        physics_params["NEW_HIT_SPIN"] = window_gui.slider_float("New: Spin (1 real)", physics_params.get("NEW_HIT_SPIN", 1.0), 0.0, 3.0)
+        physics_params["NEW_TURN_SLIP"] = window_gui.slider_float("New: Turn Slip (0.65 = none)", physics_params.get("NEW_TURN_SLIP", 0.99), 0.65, 0.99)
+        physics_params["NEW_HIT_TIP"] = window_gui.slider_float("New: Tip (1 real)", physics_params.get("NEW_HIT_TIP", 1.0), 0.0, 3.0)
+        physics_params["NECK_GIVE"] = window_gui.slider_float("New: Neck Gives, giraffe (0 stiff)", physics_params.get("NECK_GIVE", 1.0), 0.0, 3.0)
+        window_gui.text("--- COMBAT FEEL (global, live) ---")
         # Weight-moment stance bracing (0 = OFF, user call "better without")
-        physics_params["STANCE_BRACE"] = window.GUI.slider_float("Stance Brace", physics_params.get("STANCE_BRACE", 0.0), 0.0, 15.0)
-        physics_params["STANCE_BRACE_CHARGE"] = window.GUI.slider_float("Charge Brace", physics_params.get("STANCE_BRACE_CHARGE", 0.0), 0.0, 30.0)
+        physics_params["STANCE_BRACE"] = window_gui.slider_float("Stance Brace", physics_params.get("STANCE_BRACE", 0.0), 0.0, 15.0)
+        physics_params["STANCE_BRACE_CHARGE"] = window_gui.slider_float("Charge Brace", physics_params.get("STANCE_BRACE_CHARGE", 0.0), 0.0, 30.0)
         # F/m: drive force divides by weight^this. 1 = heavies wind up
         # slow + can't chase (weight-OP guard); 0 = old uncoupled accel
-        physics_params["ACCEL_MASS_LINK"] = window.GUI.slider_float("Accel Mass Link", physics_params.get("ACCEL_MASS_LINK", 1.0), 0.0, 1.0)
+        physics_params["ACCEL_MASS_LINK"] = window_gui.slider_float("Accel Mass Link", physics_params.get("ACCEL_MASS_LINK", 1.0), 0.0, 1.0)
         # Which way hits tip a beetle: 1 = away from the hit, 0 = old
         # (depended on which way it faced). Same strength
         # Picture only: glide small jumps from hits over a few frames, 0 = off
-        physics_params["HIT_GLIDE"] = window.GUI.slider_float("Smooth Hit Visuals (0 off)", physics_params.get("HIT_GLIDE", 0.6), 0.0, 0.85)
-        physics_params["HIT_POP_LIMIT"] = window.GUI.slider_float("Hit Pop Limit (20 old)", physics_params.get("HIT_POP_LIMIT", 45.0), 20.0, 60.0)
-        physics_params["WEAPON_SPLASH"] = window.GUI.slider_float("Weapon Splash (0 off)", physics_params.get("WEAPON_SPLASH", 0.25), 0.0, 1.0)
-        physics_params["VENOM_TIP"] = window.GUI.slider_float("Venom / Spray Tip (0 old, 1 normal)", physics_params.get("VENOM_TIP", 1.0), 0.0, 2.0)
-        physics_params["HAZARD_TIP"] = window.GUI.slider_float("Bomb / Hazard Tip (0 old, 1 normal)", physics_params.get("HAZARD_TIP", 1.0), 0.0, 2.0)
+        physics_params["HIT_GLIDE"] = window_gui.slider_float("Smooth Hit Visuals (0 off)", physics_params.get("HIT_GLIDE", 0.6), 0.0, 0.85)
+        physics_params["HIT_POP_LIMIT"] = window_gui.slider_float("Hit Pop Limit (20 old)", physics_params.get("HIT_POP_LIMIT", 45.0), 20.0, 60.0)
+        physics_params["WEAPON_SPLASH"] = window_gui.slider_float("Weapon Splash (0 off)", physics_params.get("WEAPON_SPLASH", 0.25), 0.0, 1.0)
+        physics_params["VENOM_TIP"] = window_gui.slider_float("Venom / Spray Tip (0 old, 1 normal)", physics_params.get("VENOM_TIP", 1.0), 0.0, 2.0)
+        physics_params["HAZARD_TIP"] = window_gui.slider_float("Bomb / Hazard Tip (0 old, 1 normal)", physics_params.get("HAZARD_TIP", 1.0), 0.0, 2.0)
         # Push power left when knocked off the ground: 0 = none, 1 = old
-        physics_params["AIR_GRIP"] = window.GUI.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
+        physics_params["AIR_GRIP"] = window_gui.slider_float("Air Grip (1 old)", physics_params.get("AIR_GRIP", 0.0), 0.0, 1.0)
         # How far real hits slide a beetle before its feet grip again: 0.88 = old
-        physics_params["KNOCK_SLIDE"] = window.GUI.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.99), 0.88, 0.99)
+        physics_params["KNOCK_SLIDE"] = window_gui.slider_float("Knock Slide (0.88 old)", physics_params.get("KNOCK_SLIDE", 0.99), 0.88, 0.99)
         # Air/ground switch band: stops hover-height flicker of friction/
         # nudge/traction. 0 = old knife-edge at exactly Air Grace Lift
-        physics_params["AIR_HYST"] = window.GUI.slider_float("Air Hysteresis", physics_params.get("AIR_HYST", 0.2), 0.0, 0.5)
+        physics_params["AIR_HYST"] = window_gui.slider_float("Air Hysteresis", physics_params.get("AIR_HYST", 0.2), 0.0, 0.5)
 
-        window.GUI.end()
+        window_gui.end()
 
     # === TYPE IDENTITY WINDOW (standalone, 2026-12-10 identity plan) ===
     # Per-type movement/weight/horn-speed sliders. Shares beetle_tuning_sel
@@ -36944,134 +36942,134 @@ try:
     # band — the left strip (x 0.01-0.36) belongs to the SETTINGS panel,
     # which hid the first placement entirely
     if show_type_identity and not gui_skip_content:
-        window.GUI.begin("TYPE IDENTITY", 0.64, 0.15, 0.24, 0.80)
-        beetle_tuning_sel = window.GUI.slider_int("Type", beetle_tuning_sel, 0, len(BEETLE_TYPE_STATS) - 1)
+        window_gui.begin("TYPE IDENTITY", 0.64, 0.15, 0.24, 0.80)
+        beetle_tuning_sel = window_gui.slider_int("Type", beetle_tuning_sel, 0, len(BEETLE_TYPE_STATS) - 1)
         _ts = BEETLE_TYPE_STATS[beetle_tuning_sel]
-        window.GUI.text(f">>> {_ts['name'].upper()} <<<")
+        window_gui.text(f">>> {_ts['name'].upper()} <<<")
         # Caveat line: which sliders are inert for this type (can't grey out)
-        window.GUI.text(TYPE_IDENTITY_NOTES.get(beetle_tuning_sel, ""))
+        window_gui.text(TYPE_IDENTITY_NOTES.get(beetle_tuning_sel, ""))
 
-        window.GUI.text("--- Movement (x global base) ---")
-        _ts["fwd"] = window.GUI.slider_float("Fwd Speed x", _ts["fwd"], 0.1, 3.0)
-        _ts["back"] = window.GUI.slider_float("Back Speed x", _ts["back"], 0.1, 3.0)
-        _ts["accel"] = window.GUI.slider_float("Accel x", _ts["accel"], 0.1, 3.0)
-        _ts["charge"] = window.GUI.slider_float("Charge Bonus", _ts["charge"], 0.0, 3.0)
-        _ts["ramp_time"] = window.GUI.slider_float("Ramp Time x", _ts["ramp_time"], 0.1, 3.0)
-        _ts["turn"] = window.GUI.slider_float("Turn Speed x", _ts["turn"], 0.1, 3.0)
+        window_gui.text("--- Movement (x global base) ---")
+        _ts["fwd"] = window_gui.slider_float("Fwd Speed x", _ts["fwd"], 0.1, 3.0)
+        _ts["back"] = window_gui.slider_float("Back Speed x", _ts["back"], 0.1, 3.0)
+        _ts["accel"] = window_gui.slider_float("Accel x", _ts["accel"], 0.1, 3.0)
+        _ts["charge"] = window_gui.slider_float("Charge Bonus", _ts["charge"], 0.0, 3.0)
+        _ts["ramp_time"] = window_gui.slider_float("Ramp Time x", _ts["ramp_time"], 0.1, 3.0)
+        _ts["turn"] = window_gui.slider_float("Turn Speed x", _ts["turn"], 0.1, 3.0)
         # Turn loss at full speed ramp: 0 = steers freely while charging,
         # 0.30 = old global feel, 1.0 = full turn LOCK at max charge
-        _ts["turn_nerf"] = window.GUI.slider_float("Turn Nerf @ Speed", _ts["turn_nerf"], 0.0, 1.0)
+        _ts["turn_nerf"] = window_gui.slider_float("Turn Nerf @ Speed", _ts["turn_nerf"], 0.0, 1.0)
         _ti_base = physics_params["FORWARD_SPEED"] * _ts["fwd"]
-        window.GUI.text(f" = {_ti_base:.1f} u/s, {_ti_base * (1.0 + _ts['charge']):.1f} charged, "
+        window_gui.text(f" = {_ti_base:.1f} u/s, {_ti_base * (1.0 + _ts['charge']):.1f} charged, "
                         f"ramp {physics_params['SPEED_RAMP_TIME'] * _ts['ramp_time']:.1f}s")
 
-        window.GUI.text("--- Body ---")
-        _ts["weight"] = window.GUI.slider_float("Weight x", _ts["weight"], 0.1, 4.0)
-        _ts["grip"] = window.GUI.slider_float("Grip x (slopes, edges)", _ts["grip"], 0.0, 3.0)      # (x CLAW_GRIP, see _claw_grip)
+        window_gui.text("--- Body ---")
+        _ts["weight"] = window_gui.slider_float("Weight x", _ts["weight"], 0.1, 4.0)
+        _ts["grip"] = window_gui.slider_float("Grip x (slopes, edges)", _ts["grip"], 0.0, 3.0)      # (x CLAW_GRIP, see _claw_grip)
         if beetle_tuning_sel in (3, 5, 6):
-            _ts["weapon"] = window.GUI.slider_float(("Venom" if beetle_tuning_sel == 3 else "Spray" if beetle_tuning_sel == 5 else "Silk Slow") + " Strength x", _ts["weapon"], 0.0, 3.0)
+            _ts["weapon"] = window_gui.slider_float(("Venom" if beetle_tuning_sel == 3 else "Spray" if beetle_tuning_sel == 5 else "Silk Slow") + " Strength x", _ts["weapon"], 0.0, 3.0)
 
-        window.GUI.text("--- Horn Speed (x global base) ---")
-        _ts["tilt"] = window.GUI.slider_float("Pitch Speed x", _ts["tilt"], 0.1, 3.0)      # (spider / bombardier: how fast the body aims up and down)
-        _ts["yaw"] = window.GUI.slider_float("Yaw Speed x", _ts["yaw"], 0.1, 3.0)
+        window_gui.text("--- Horn Speed (x global base) ---")
+        _ts["tilt"] = window_gui.slider_float("Pitch Speed x", _ts["tilt"], 0.1, 3.0)      # (spider / bombardier: how fast the body aims up and down)
+        _ts["yaw"] = window_gui.slider_float("Yaw Speed x", _ts["yaw"], 0.1, 3.0)
 
-        window.GUI.text("")
-        if window.GUI.button("SAVE ALL TUNING"):
+        window_gui.text("")
+        if window_gui.button("SAVE ALL TUNING"):
             type_identity_note = "saved: knobs + all beetles" if save_all_tuning() else "SAVE FAILED - see console"
-        if window.GUI.button("RELOAD ALL TUNING"):
+        if window_gui.button("RELOAD ALL TUNING"):
             type_identity_note = "back to the last save" if reload_all_tuning() else "RELOAD FAILED - see console"
-        if window.GUI.button("RESET TYPE TO CODE DEFAULTS"):
+        if window_gui.button("RESET TYPE TO CODE DEFAULTS"):
             # Identity keys only — horn RANGES (other window) survive a reset
             for _ik in IDENTITY_KEYS:
                 _ts[_ik] = BEETLE_TYPE_DEFAULTS[beetle_tuning_sel][_ik]
             type_identity_note = f"{_ts['name']}: identity keys -> code defaults"
         _sa_text = "SHOW ALL TYPES: ON" if show_all_types else "SHOW ALL TYPES: OFF"
-        if window.GUI.button(_sa_text):
+        if window_gui.button(_sa_text):
             show_all_types = not show_all_types
         if show_all_types:
-            window.GUI.text("name   fwd turn acc chg rmp wgt")
+            window_gui.text("name   fwd turn acc chg rmp wgt")
             for _tr in BEETLE_TYPE_STATS:
-                window.GUI.text(f"{_tr['name'][:6]:<6} {_tr['fwd']:.2f} {_tr['turn']:.2f} "
+                window_gui.text(f"{_tr['name'][:6]:<6} {_tr['fwd']:.2f} {_tr['turn']:.2f} "
                                 f"{_tr['accel']:.2f} {_tr['charge']:.2f} "
                                 f"{_tr['ramp_time']:.2f} {_tr['weight']:.2f}")
         if type_identity_note:
-            window.GUI.text(type_identity_note)
-        window.GUI.end()
+            window_gui.text(type_identity_note)
+        window_gui.end()
 
     # === LEARNED FIGHTER (offline, or a bot match without real guests) ===
     if not gui_skip_content and _learned_levels() and (game_state == GAME_STATE_LOCAL_PLAY or (
             game_state == GAME_STATE_ONLINE_PLAY and network_manager and not network_manager.has_real_guests())):
-        window.GUI.begin("LEARNED FIGHTER", 0.37, 0.64, 0.26, 0.17)      # (under BEETLE TUNING)
+        window_gui.begin("LEARNED FIGHTER", 0.37, 0.64, 0.26, 0.17)      # (under BEETLE TUNING)
         for _ls, _lname in ((0, "Beetle 1 (0 = you)"), (1, "Beetle 2 (0 off)")) if game_state == GAME_STATE_LOCAL_PLAY else ((1, "Bots (0 off)"),):
-            learned_level[_ls] = window.GUI.slider_int(_lname, learned_level[_ls], 0, len(_learned_levels()))
+            learned_level[_ls] = window_gui.slider_int(_lname, learned_level[_ls], 0, len(_learned_levels()))
             _lrow = _learned_row(_ls)
             if _lrow is not None:
-                window.GUI.text(_lrow[1])
+                window_gui.text(_lrow[1])
                 if not any(_learned_plays(_lp) for _lp in ((_ls,) if game_state == GAME_STATE_LOCAL_PLAY else range(1, active_player_count))):
-                    window.GUI.text("does nothing: it only plays " + " / ".join(_lrow[2]))
+                    window_gui.text("does nothing: it only plays " + " / ".join(_lrow[2]))
         if any(learned_level) and simulation.CURRENT_ARENA != 'circle':
-            window.GUI.text("they only practised on the plain round board")
+            window_gui.text("they only practised on the plain round board")
         if game_state == GAME_STATE_LOCAL_PLAY:
-            play_recording[0] = window.GUI.checkbox("Record how I play (beetle 1)", play_recording[0])
+            play_recording[0] = window_gui.checkbox("Record how I play (beetle 1)", play_recording[0])
             if play_recording[0] and _learned_plays(0):
-                window.GUI.text("off: a brain plays beetle 1, put its level on 0")
+                window_gui.text("off: a brain plays beetle 1, put its level on 0")
             elif play_recording[0] and active_player_count != 2:
-                window.GUI.text("off: only with two beetles")
+                window_gui.text("off: only with two beetles")
             elif play_recording[0] and _play_recorder[0]:
-                window.GUI.text(f"{_play_recorder[0].seconds / 60:.1f} min in {_play_recorder[0].fights} fights")
-        window.GUI.end()
+                window_gui.text(f"{_play_recorder[0].seconds / 60:.1f} min in {_play_recorder[0].fights} fights")
+        window_gui.end()
 
     # === FFA-LIVES HUD (standalone, fixed size — moved out of the
     # settings panel 2026-07-19: its variable line count at the panel top
     # made every widget below jump on lives/elimination/banner changes) ===
     if active_player_count > 2 and not gui_skip_content:
-        window.GUI.begin("LIVES", 0.64, 0.01, 0.13, 0.14)
+        window_gui.begin("LIVES", 0.64, 0.01, 0.13, 0.14)
         _lh_names = ("BLUE", "RED", "GREEN", "GOLD")
         for _lh in range(active_player_count):
             if eliminated[_lh]:
-                window.GUI.text(f"{_lh_names[_lh]}: OUT")
+                window_gui.text(f"{_lh_names[_lh]}: OUT")
             else:
-                window.GUI.text(f"{_lh_names[_lh]}: {lives[_lh]} lives")
+                window_gui.text(f"{_lh_names[_lh]}: {lives[_lh]} lives")
         # Banner line always rendered (empty when no winner) — fixed height
-        window.GUI.text(f"*** {_lh_names[win_banner_slot]} WINS! ***"
+        window_gui.text(f"*** {_lh_names[win_banner_slot]} WINS! ***"
                         if win_banner_slot is not None else "")
-        window.GUI.end()
+        window_gui.end()
 
     # === OPPONENT DISCONNECTED BANNER (center screen, impossible to miss) ===
     if opponent_disconnected and game_state == GAME_STATE_ONLINE_PLAY and not gui_skip_content:
-        window.GUI.begin("!! CONNECTION !!", 0.35, 0.40, 0.30, 0.10)
+        window_gui.begin("!! CONNECTION !!", 0.35, 0.40, 0.30, 0.10)
         if opponent_left_gracefully:
-            window.GUI.text("OPPONENT LEFT THE GAME")
+            window_gui.text("OPPONENT LEFT THE GAME")
         else:
-            window.GUI.text("CONNECTION LOST")
-            window.GUI.text("(waiting for reconnect...)")
-        window.GUI.end()
+            window_gui.text("CONNECTION LOST")
+            window_gui.text("(waiting for reconnect...)")
+        window_gui.end()
 
     # === NET DEBUG HUD (toggle with N key during online sessions) ===
     if show_net_debug and network_manager is not None and not gui_skip_content:
-        window.GUI.begin("NET DEBUG", 0.78, 0.01, 0.21, 0.40)
+        window_gui.begin("NET DEBUG", 0.78, 0.01, 0.21, 0.40)
         role = "HOST" if network_manager.is_host else "GUEST"
-        window.GUI.text(f"{role}  ping {network_manager.ping_ms}ms")
-        window.GUI.text(f"fps {actual_fps:3.0f}  phys/frame {physics_iterations_this_frame}")
+        window_gui.text(f"{role}  ping {network_manager.ping_ms}ms")
+        window_gui.text(f"fps {actual_fps:3.0f}  phys/frame {physics_iterations_this_frame}")
         rates = network_manager.pkt_rates
-        window.GUI.text(f"in  {rates['in_pps']:5.0f} pkt/s {rates['in_bps'] / 1000:5.1f} KB/s")
-        window.GUI.text(f"out {rates['out_pps']:5.0f} pkt/s {rates['out_bps'] / 1000:5.1f} KB/s")
+        window_gui.text(f"in  {rates['in_pps']:5.0f} pkt/s {rates['in_bps'] / 1000:5.1f} KB/s")
+        window_gui.text(f"out {rates['out_pps']:5.0f} pkt/s {rates['out_bps'] / 1000:5.1f} KB/s")
         frame_diff = input_buffer.remote_frame_received - input_buffer.current_frame
-        window.GUI.text(f"frame {input_buffer.current_frame}  diff {frame_diff:+d}")
-        window.GUI.text(f"delay {input_buffer.delay}f  stalls {network_stats['accumulator_drains']}")
-        window.GUI.text(f"waits {input_buffer.total_waits}  stale {input_buffer.total_stale}")
+        window_gui.text(f"frame {input_buffer.current_frame}  diff {frame_diff:+d}")
+        window_gui.text(f"delay {input_buffer.delay}f  stalls {network_stats['accumulator_drains']}")
+        window_gui.text(f"waits {input_buffer.total_waits}  stale {input_buffer.total_stale}")
         if not network_manager.is_host:
             if net_hud['last_sync_time'] > 0:
                 sync_age_ms = (time.time() - net_hud['last_sync_time']) * 1000.0
-                window.GUI.text(f"sync age {sync_age_ms:4.0f}ms")
+                window_gui.text(f"sync age {sync_age_ms:4.0f}ms")
             else:
-                window.GUI.text("sync age --")
-            window.GUI.text(f"corr B {net_hud['corr_blue']:.2f}  R {net_hud['corr_red']:.2f}")
-            window.GUI.text(f"corr5s avg {net_hud['corr_avg']:.2f} pk {net_hud['corr_peak']:.2f}")
-            window.GUI.text(f"snaps {net_hud['snap_count']}")
+                window_gui.text("sync age --")
+            window_gui.text(f"corr B {net_hud['corr_blue']:.2f}  R {net_hud['corr_red']:.2f}")
+            window_gui.text(f"corr5s avg {net_hud['corr_avg']:.2f} pk {net_hud['corr_peak']:.2f}")
+            window_gui.text(f"snaps {net_hud['snap_count']}")
         if network_manager.sim_lag_ms > 0 or network_manager.sim_loss_pct > 0:
-            window.GUI.text(f"SIM +{network_manager.sim_lag_ms:.0f}ms / {network_manager.sim_loss_pct:.0f}% loss")
-        window.GUI.end()
+            window_gui.text(f"SIM +{network_manager.sim_lag_ms:.0f}ms / {network_manager.sim_loss_pct:.0f}% loss")
+        window_gui.end()
 
     perf_monitor.stop('gui')
 

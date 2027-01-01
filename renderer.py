@@ -1393,12 +1393,7 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
 _shadow_np = np.zeros((MAX_SHADOW_DISCS, 3), dtype=np.float32)
 
 
-@ti.kernel
-def _upload_shadows(a: ti.types.ndarray(), n: ti.i32):
-    num_shadow_discs[None] = n
-    ti.loop_config(serialize=True)
-    for d in range(n):
-        shadow_disc_params[d] = [a[d, 0], a[d, 1], a[d, 2]]
+_shadow_count = 0
 
 
 def set_shadow_params(index, x, z, radius):
@@ -1406,11 +1401,12 @@ def set_shadow_params(index, x, z, radius):
     Bounds-clamped: an over-index would silently corrupt the Taichi field."""
     if index >= MAX_SHADOW_DISCS:
         return
-    _shadow_np[index] = (x, z, radius)   # sent by set_num_shadows, all in one go
+    _shadow_np[index] = (x, z, radius)   # sent by flush_frame_data, all in one go
 
 def set_num_shadows(count):
-    """Set number of active shadow discs and send them (called from beetle_physics)"""
-    _upload_shadows(_shadow_np, min(count, MAX_SHADOW_DISCS))
+    """Number of shadow discs this frame (called from beetle_physics), sent by flush_frame_data"""
+    global _shadow_count
+    _shadow_count = min(count, MAX_SHADOW_DISCS)
 
 # TERRAIN floor mode (slope arenas): set by beetle_physics.build_floor_height_cache
 terrain_floor_mode = ti.field(ti.i32, shape=())
@@ -2500,12 +2496,7 @@ _dyn_box_count = 0
 _dyn_box_total_cells = 0
 _dyn_box_overflow_warned = False
 
-@ti.kernel
-def upload_dyn_boxes(data: ti.types.ndarray(), n: ti.i32):
-    ti.loop_config(serialize=True)
-    for b in range(n):
-        for c in range(7):
-            dyn_box_data[b, c] = data[b, c]
+_dyn_box_np = np.zeros((MAX_DYN_BOXES, 7), dtype=np.int32)      # (sent by flush_frame_data)
 
 
 def set_dynamic_boxes(boxes):
@@ -2522,7 +2513,8 @@ def set_dynamic_boxes(boxes):
         _dyn_box_total_cells = 0
         return
     n = len(boxes)
-    data = np.zeros((MAX_DYN_BOXES, 7), dtype=np.int32)
+    data = _dyn_box_np
+    data[:] = 0
     total = 0
     for b in range(n):
         x0, y0, z0, x1, y1, z1 = boxes[b]
@@ -2534,8 +2526,6 @@ def set_dynamic_boxes(boxes):
         total += max(0, x1 - x0) * max(0, y1 - y0) * max(0, z1 - z0)
     _dyn_box_count = n
     _dyn_box_total_cells = total
-    if n > 0:
-        upload_dyn_boxes(data, MAX_DYN_BOXES)
 
 @ti.func
 def _is_floor_vtype(vtype: ti.i32) -> ti.i32:
@@ -3241,15 +3231,27 @@ owner_rot_pivot_np = np.zeros((10, 3), dtype=np.float32)
 owner_stamp_yaw_np = np.zeros(10, dtype=np.float32)
 
 @ti.kernel
-def _upload_owner_transforms(frac: ti.types.ndarray(), res: ti.types.ndarray(), pivot: ti.types.ndarray(),
-                             yaw: ti.types.ndarray()):
-    ti.loop_config(serialize=True)   # 10 rows: 4 x from_numpy woke all threads 4 times (0.6 ms)
+def _upload_frame(a: ti.types.ndarray(), shadows: ti.i32):
+    """Everything small the drawing needs, in ONE call: every call costs 0.2 - 0.3 ms however little it does, and these were three.
+    Rows: 10 x (draw offset 3, left-over turn 3, pivot 3, yaw), then the shadow discs (x, z, radius), then the boxes (7 whole numbers, as bits)."""
+    num_shadow_discs[None] = shadows
+    ti.loop_config(serialize=True)   # one thread: waking them all costs more than the work
     for o in range(10):
         for c in range(3):
-            owner_frac_offset[o][c] = frac[o, c]
-            owner_rot_residual[o][c] = res[o, c]
-            owner_rot_pivot[o][c] = pivot[o, c]
-        owner_stamp_yaw[o] = yaw[o]
+            owner_frac_offset[o][c] = a[o, c]
+            owner_rot_residual[o][c] = a[o, 3 + c]
+            owner_rot_pivot[o][c] = a[o, 6 + c]
+        owner_stamp_yaw[o] = a[o, 9]
+    ti.loop_config(serialize=True)
+    for d in range(shadows):
+        shadow_disc_params[d] = [a[10 + d, 0], a[10 + d, 1], a[10 + d, 2]]
+    ti.loop_config(serialize=True)
+    for b in range(MAX_DYN_BOXES):
+        for c in range(7):
+            dyn_box_data[b, c] = ti.bit_cast(a[10 + MAX_SHADOW_DISCS + b, c], ti.i32)
+
+
+_frame_np = np.zeros((10 + MAX_SHADOW_DISCS + MAX_DYN_BOXES, 10), dtype=np.float32)
 
 
 @ti.kernel
@@ -3261,8 +3263,13 @@ def upload_owner_frac(frac: ti.types.ndarray()):
             owner_frac_offset[o][c] = frac[o, c]
 
 
-def flush_owner_transforms():
-    _upload_owner_transforms(owner_frac_np, owner_rot_residual_np, owner_rot_pivot_np, owner_stamp_yaw_np)
+def flush_frame_data():
+    """Once a frame, after set_num_shadows and set_dynamic_boxes, before render()."""
+    a = _frame_np
+    a[:10, 0:3], a[:10, 3:6], a[:10, 6:9], a[:10, 9] = owner_frac_np, owner_rot_residual_np, owner_rot_pivot_np, owner_stamp_yaw_np
+    a[10:10 + MAX_SHADOW_DISCS, :3] = _shadow_np
+    a.view(np.int32)[10 + MAX_SHADOW_DISCS:, :7] = _dyn_box_np
+    _upload_frame(a, _shadow_count)
 
 # Squash & stretch (ball bounce): applied in the FLOAT extract stage, so the
 # deformation is sub-voxel smooth — the stamped grid stays a perfect sphere.
@@ -3773,7 +3780,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     # Build shadow discs into the ACTIVE tier's floor-field tail BEFORE the
     # merged mesh call. Runs even at disc_count 0 — it also collapses unused
     # disc slots to degenerate points so the fixed shadow block draws nothing.
-    disc_count = num_shadow_discs[None]
+    disc_count = _shadow_count
     _t_shadow0 = time.perf_counter()
     if draw_small_tier:
         build_shadow_discs(float(floor_y), voxel_field, n_grid, use_mesh,
