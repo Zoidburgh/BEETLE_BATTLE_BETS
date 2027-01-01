@@ -22543,7 +22543,14 @@ def _edge_look(b):
     feet = feet[_floor_there(feet[:, 0], feet[:, 2], immune)]
     if len(feet):
         o['feet'] = min(1.0, float((np.abs(feet[:, 1] - 0.5 - _ground_heights(feet[:, 0], feet[:, 2])) < low + EDGE_TOUCH).sum()) / 2.0)
+    if not over and o['feet'] > 0.0:                                 # (its claws hook over the edge)
+        o['out'] -= max(0.0, _edge_hold() - 1.0)
     return o
+
+
+def _edge_hold():
+    """Where a beetle stands at the board's edge ends, for its weight: 0 = a voxel before the edge, 1 = at the edge, 2 = a voxel past it."""
+    return physics_params.get("EDGE_HOLD", 2.0)
 
 
 def _edge_floor(b):
@@ -22749,14 +22756,28 @@ def _edge_stance(b):
     else:
         def board(x, z):
             return _board_share(x, z, immune)
+    seen = getattr(b, '_edge_seen', None)
+    seen = seen if seen is not None and seen['step'] >= physics_frame - 1 else None
+    hold = _edge_hold()
+    hooks = max(0.0, hold - 1.0)
+    if hooks > 0.0 and seen is not None and seen['way'] != (0.0, 0.0):      # (the claws hook over the edge: it holds them this far past it)
+        bare, hx, hz = board, hooks * seen['way'][0], hooks * seen['way'][1]
+
+        def board(x, z):
+            return np.maximum(bare(x, z), bare(x - hx, z - hz))
     share = board(b.x + ahead * c - across * s, b.z + ahead * s + across * c)
     moved = None
     if share.min() < 1.0:
         far, wide = weight[1] + (ahead - weight[1]) * _STEP_IN[:, None], across * _STEP_IN[:, None]
         on = board((b.x + far * c - wide * s).ravel(), (b.z + far * s + wide * c).ravel()).reshape(-1, n)
-        full = on >= 1.0
+        # A foot pushes up to its outer side: what stands at the board's edge ends AT the edge, where half of it is on the board (EDGE_HOLD 1).
+        # 0 = where the whole foot is on, a voxel before it: everybody fell with the weight still on the board (user 2027-01-02)
+        least = 1.0 - 0.5 * min(1.0, hold)
+        full = on >= least
         k, every = full.argmax(axis=0), np.arange(n)
-        t = np.where(k > 0, _STEP_IN[k] + on[np.maximum(k - 1, 0), every] * (_STEP_IN[0] - _STEP_IN[1]), 1.0)
+        here, out = on[k, every], on[np.maximum(k - 1, 0), every]
+        part = out if least >= 1.0 else (here - least) / np.maximum(here - out, 1e-6)      # (between two looks)
+        t = np.where(k > 0, _STEP_IN[k] + part * (_STEP_IN[0] - _STEP_IN[1]), 1.0)
         some = full.any(axis=0)
         t, share = np.where(some, t, 0.0), np.where(some, 1.0, on[-1])
         moved = np.column_stack((np.ones(n), weight[1] + (ahead - weight[1]) * t, across * t))
@@ -22766,8 +22787,7 @@ def _edge_stance(b):
     up[n - len(under):] = [-q[2] for q in under]
     if TERRAIN_ON:
         up += [_edge_ground(float(p), float(q)) for p, q in zip(b.x + ahead * c - across * s, b.z + ahead * s + across * c)]
-    seen = getattr(b, '_edge_seen', None)
-    ledge = seen.get('ledge') if seen is not None and seen['step'] >= physics_frame - 1 else None
+    ledge = seen.get('ledge') if seen is not None else None
     if ledge is not None and moved is not None:
         # IT LIES ON A LEDGE high above the board under its weight, with a leg's end, its tail...: that spot holds that side up and the body leans down
         # from there onto its feet. Only the middles of the feet were looked at, over the hole and so put down on the floor in front: one leg end on a
@@ -26380,6 +26400,7 @@ physics_params = {
     "SLOPE_SPEED": 1.0,  # TERRAIN arenas: a running beetle keeps the up/down speed the slope gives it (planted downhill, hops over crests when fast). 0 = old
     "TIP_FALL": 14.0,    # how fast a body tips over, on a slope's edge AND the board's edge (rad / s^2): its weight alone gives ~7, the feet that hold it
                          # on a 68 deg wall pull about as much again. At 7 a beetle at full walk was past the edge before it leaned
+    "EDGE_HOLD": 2.0,    # at the board's edge (never on hills inside it): how far its weight gets before it tips, _edge_hold. 0 = a voxel before the edge (old)
     "CLAW_GRIP": 1.32,   # TERRAIN arenas: how hard a beetle of weight 1 holds on to a slope, in gravities (_claw_grip). 1 or more = stands still on any slope (user 2026-12-29: 0.8, 0.88, now 1.32 to try). 0 = off
     "SLOPE_PULL": 1.0,   # TERRAIN arenas: downhill pull of the real shape (_slope_pull), 1 = real strength. 0 = the old one (SLOPE_GRAVITY)
     "LEGS_BEND": 1.0,  # TERRAIN arenas: each leg bends down until its foot is on the ground (_bend_legs). 0 = straight legs
@@ -26478,7 +26499,7 @@ GAME_KNOBS = [
                 ("Lift Tip (1 real)", "NEW_LIFT_TIP", 0.0, 30.0), ("Air Levelling (0 none)", "AIR_LEVEL", 0.0, 2.0)]),
     ("HANDLING", [("Horn Wind-Up, s (0 instant)", "HORN_WINDUP", 0.0, 0.4), ("Turn Wind-Up, s (0 instant)", "TURN_WINDUP", 0.0, 0.4),
                   ("Running Out, s (0 old)", "COAST", 0.0, 0.5)]),
-    ("GROUND", [("Grip, slopes + edges (0 off)", "CLAW_GRIP", 0.0, 3.0)]),
+    ("GROUND", [("Grip, slopes + edges (0 off)", "CLAW_GRIP", 0.0, 3.0), ("Edge Hold (0 old, 1 to the edge)", "EDGE_HOLD", 0.0, 4.0)]),
 ]
 GAME_TUNING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "game_tuning.json")
 
