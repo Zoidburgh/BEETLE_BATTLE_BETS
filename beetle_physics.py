@@ -27048,7 +27048,6 @@ _tc = renderer.terrain_col_top.to_numpy()
 renderer.mark_open_columns()                               # holes in sloped floors warmup
 renderer.terrain_col_top.from_numpy(_tc)
 renderer.merge_terrain_rects(simulation.voxel_type, GRID_W)   # 2D merge warmup
-renderer.emit_terrain_underlay(simulation.voxel_type, GRID_W)  # backing layer warmup
 renderer.emit_goal_net(*renderer.goal_net_cords(), 0)       # goal nets warmup
 simulation.update_ice_patches(0.0, 0.0, 0.0, 0.0, 16.0)  # Ice patches warmup
 simulation.clear_ice_patches()  # Ice patches cleanup warmup

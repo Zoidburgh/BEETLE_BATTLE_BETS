@@ -526,13 +526,25 @@ def goal_tint(x: ti.f32, z: ti.f32) -> ti.i32:
     return on
 
 
+TERRAIN_OVERLAP = 0.06      # every piece of sloped floor reaches this far over its neighbours, along its own plane (_emit_over)
+
+
+@ti.func
+def _before_overlap(x: ti.f32) -> ti.f32:
+    """Where a corner of a floor piece was before _emit_over pushed it out: on the grid of half voxels."""
+    at = ti.round(x * 2.0) * 0.5
+    if ti.abs(x - at) > TERRAIN_OVERLAP + 0.001:
+        at = x                                   # (a point of the outline)
+    return at
+
+
 @ti.kernel
 def tint_goal_floor():
     """After the floor quads are built (the cells around the goals are drawn one by one,
     so the color can't smear along a merged quad)."""
     for v in range(ti.min(num_floor_quads[None], MAX_FLOOR_QUADS) * 4):
         p = floor_vertices[v]
-        if goal_tint(p[0], p[2]) == 1:
+        if goal_tint(_before_overlap(p[0]), _before_overlap(p[2])) == 1:
             team = simulation.blue_body_color[None]
             if p[0] > 0.0:
                 team = simulation.red_body_color[None]
@@ -1546,17 +1558,16 @@ def _surface_y(wx: ti.f32, wz: ti.f32) -> ti.f32:
     # next to a missing cell: the missing cells take the arena's ground CONTINUED
     # past the edge (terrain_h_ext) - the rim is drawn at the real surface (an
     # average of the floor cells zig-zagged on steep edges: funnel hole, halfpipe)
-    h = ti.max(ti.max(h00, h10), ti.max(h01, h11))
-    if h > -500.0:
-        if h00 <= -500.0:
-            h00 = terrain_h_ext[i0, k0]
-        if h10 <= -500.0:
-            h10 = terrain_h_ext[i0 + 1, k0]
-        if h01 <= -500.0:
-            h01 = terrain_h_ext[i0, k0 + 1]
-        if h11 <= -500.0:
-            h11 = terrain_h_ext[i0 + 1, k0 + 1]
-        h = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
+    # (also where none of the 4 is floor: the tip of a pointed outline reaches past the last cell)
+    if h00 <= -500.0:
+        h00 = terrain_h_ext[i0, k0]
+    if h10 <= -500.0:
+        h10 = terrain_h_ext[i0 + 1, k0]
+    if h01 <= -500.0:
+        h01 = terrain_h_ext[i0, k0 + 1]
+    if h11 <= -500.0:
+        h11 = terrain_h_ext[i0 + 1, k0 + 1]
+    h = (h00 * (1.0 - tx) + h10 * tx) * (1.0 - tz) + (h01 * (1.0 - tx) + h11 * tx) * tz
     return 33.0 + h + VOXEL_RADIUS
 
 
@@ -1774,36 +1785,6 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
 
 
 @ti.func
-def _emit_smooth_run(voxel_field: ti.template(), run_start: ti.i32, i_end: ti.i32,
-                     k: ti.i32, half_grid: ti.f32):
-    """One quad over cells [run_start, i_end] of row k on the smooth terrain
-    surface (the run is planar, so its 4 outer corners describe it exactly)."""
-    HALF = ti.static(0.5)
-    wx0 = float(run_start) - half_grid - HALF
-    wx1 = float(i_end) - half_grid + HALF
-    wz0 = float(k) - half_grid - HALF
-    wz1 = float(k) - half_grid + HALF
-    c0 = _corner_at[run_start, k, 0]
-    c1 = _corner_at[i_end, k, 1]
-    c2 = _corner_at[i_end, k, 2]
-    c3 = _corner_at[run_start, k, 3]
-    qi = ti.atomic_add(num_floor_quads[None], 1)
-    if qi < MAX_FLOOR_QUADS:
-        base = qi * 4
-        up = ti.math.vec3(0.0, 1.0, 0.0)
-        floor_vertices[base + 0] = ti.math.vec3(wx0, c0[0], wz0)
-        floor_vertices[base + 1] = ti.math.vec3(wx1, c1[0], wz0)
-        floor_vertices[base + 2] = ti.math.vec3(wx1, c2[0], wz1)
-        floor_vertices[base + 3] = ti.math.vec3(wx0, c3[0], wz1)
-        for v in ti.static(range(4)):
-            floor_normals[base + v] = up
-        floor_colors[base + 0] = _corner_col[run_start, k, 0] * c0[1]
-        floor_colors[base + 1] = _corner_col[i_end, k, 1] * c1[1]
-        floor_colors[base + 2] = _corner_col[i_end, k, 2] * c2[1]
-        floor_colors[base + 3] = _corner_col[run_start, k, 3] * c3[1]
-
-
-@ti.func
 def _emit_quad(p0: ti.math.vec3, p1: ti.math.vec3, p2: ti.math.vec3, p3: ti.math.vec3,
                k0: ti.math.vec3, k1: ti.math.vec3, k2: ti.math.vec3, k3: ti.math.vec3):
     qi = ti.atomic_add(num_floor_quads[None], 1)
@@ -1820,6 +1801,21 @@ def _emit_quad(p0: ti.math.vec3, p1: ti.math.vec3, p2: ti.math.vec3, p3: ti.math
         floor_colors[base + 3] = k3
         for v in ti.static(range(4)):
             floor_normals[base + v] = up
+
+
+@ti.func
+def _emit_over(p0: ti.math.vec3, p1: ti.math.vec3, p2: ti.math.vec3, p3: ti.math.vec3,
+               k0: ti.math.vec3, k1: ti.math.vec3, k2: ti.math.vec3, k3: ti.math.vec3):
+    """_emit_quad for a rectangle (p0 -x-z, p1 +x-z, p2 +x+z, p3 -x+z) that OVERLAPS its neighbours a little: a long straight side against
+    a few short ones is up to TERRAIN_MERGE_EPS higher or lower than they are, and through that slit the background showed as a dark
+    hairline (2027-01-02; before, a second floor lay under the first to hide them)."""
+    O = ti.static(TERRAIN_OVERLAP)
+    x0 = (p1.y - p0.y) / (p1.x - p0.x) * O      # (how much each side rises over that bit)
+    x1 = (p2.y - p3.y) / (p2.x - p3.x) * O
+    z0 = (p3.y - p0.y) / (p3.z - p0.z) * O
+    z1 = (p2.y - p1.y) / (p2.z - p1.z) * O
+    _emit_quad(ti.math.vec3(p0.x - O, p0.y - x0 - z0, p0.z - O), ti.math.vec3(p1.x + O, p1.y + x0 - z1, p1.z - O),
+               ti.math.vec3(p2.x + O, p2.y + x1 + z1, p2.z + O), ti.math.vec3(p3.x - O, p3.y - x1 + z0, p3.z + O), k0, k1, k2, k3)
 
 
 @ti.func
@@ -1869,16 +1865,16 @@ def _emit_cell_bend(voxel_field: ti.template(), i: ti.i32, k: ti.i32, half_grid:
     err_z = ti.max(ti.abs(yc - 0.5 * (y_mx + y_px)),
                    ti.max(ti.abs(y_mz - 0.5 * (c00[0] + c10[0])), ti.abs(y_pz - 0.5 * (c01[0] + c11[0]))))
     if err_x <= TERRAIN_MERGE_EPS and err_x <= err_z:
-        _emit_quad(p00, pmz, ppz, p01, k00, kmz, kpz, k01)      # -x half | +x half
-        _emit_quad(pmz, p10, p11, ppz, kmz, k10, k11, kpz)
+        _emit_over(p00, pmz, ppz, p01, k00, kmz, kpz, k01)      # -x half | +x half
+        _emit_over(pmz, p10, p11, ppz, kmz, k10, k11, kpz)
     elif err_z <= TERRAIN_MERGE_EPS:
-        _emit_quad(p00, p10, ppx, pmx, k00, k10, kpx, kmx)      # -z half / +z half
-        _emit_quad(pmx, ppx, p11, p01, kmx, kpx, k11, k01)
+        _emit_over(p00, p10, ppx, pmx, k00, k10, kpx, kmx)      # -z half / +z half
+        _emit_over(pmx, ppx, p11, p01, kmx, kpx, k11, k01)
     else:
-        _emit_quad(p00, pmz, pc, pmx, k00, kmz, kc, kmx)
-        _emit_quad(pmz, p10, ppx, pc, kmz, k10, kpx, kc)
-        _emit_quad(pc, ppx, p11, ppz, kc, kpx, k11, kpz)
-        _emit_quad(pmx, pc, ppz, p01, kmx, kc, kpz, k01)
+        _emit_over(p00, pmz, pc, pmx, k00, kmz, kc, kmx)
+        _emit_over(pmz, p10, ppx, pc, kmz, k10, kpx, kc)
+        _emit_over(pc, ppx, p11, ppz, kc, kpx, k11, kpz)
+        _emit_over(pmx, pc, ppz, p01, kmx, kc, kpz, k01)
 
 
 # 2D MERGE (2026-12-23): row runs are COLLECTED here, then merge_terrain_rects
@@ -1913,20 +1909,8 @@ def _emit_rect(voxel_field: ti.template(), st: ti.i32, en: ti.i32, k0: ti.i32, k
     c1 = _corner_at[en, k0, 1]
     c2 = _corner_at[en, k1, 2]
     c3 = _corner_at[st, k1, 3]
-    qi = ti.atomic_add(num_floor_quads[None], 1)
-    if qi < MAX_FLOOR_QUADS:
-        base = qi * 4
-        up = ti.math.vec3(0.0, 1.0, 0.0)
-        floor_vertices[base + 0] = ti.math.vec3(wx0, c0[0], wz0)
-        floor_vertices[base + 1] = ti.math.vec3(wx1, c1[0], wz0)
-        floor_vertices[base + 2] = ti.math.vec3(wx1, c2[0], wz1)
-        floor_vertices[base + 3] = ti.math.vec3(wx0, c3[0], wz1)
-        for v in ti.static(range(4)):
-            floor_normals[base + v] = up
-        floor_colors[base + 0] = _corner_col[st, k0, 0] * c0[1]
-        floor_colors[base + 1] = _corner_col[en, k0, 1] * c1[1]
-        floor_colors[base + 2] = _corner_col[en, k1, 2] * c2[1]
-        floor_colors[base + 3] = _corner_col[st, k1, 3] * c3[1]
+    _emit_over(ti.math.vec3(wx0, c0[0], wz0), ti.math.vec3(wx1, c1[0], wz0), ti.math.vec3(wx1, c2[0], wz1), ti.math.vec3(wx0, c3[0], wz1),
+               _corner_col[st, k0, 0] * c0[1], _corner_col[en, k0, 1] * c1[1], _corner_col[en, k1, 2] * c2[1], _corner_col[st, k1, 3] * c3[1])
 
 
 @ti.func
@@ -2103,7 +2087,7 @@ def merge_terrain_smooth(voxel_field: ti.template(), n_grid: ti.i32):
                     elif bend > TERRAIN_BEND_EPS:
                         _emit_cell_bend(voxel_field, i, k, half_grid)
                     else:
-                        _emit_smooth_run(voxel_field, i, i, k, half_grid)
+                        _emit_rect(voxel_field, i, i, k, k, half_grid)
             else:
                 if run_start >= 0:
                     _push_run(voxel_field, k, run_start, i - 1, half_grid)
@@ -2119,79 +2103,6 @@ def _rim_vert(x: ti.f32, z: ti.f32, col: ti.math.vec3) -> ti.math.vec4:
 
 
 TERRAIN_SHADOW_LIFT = 0.16      # shadow discs above the terrain (covers the drawing's ~0.1 on bends)
-TERRAIN_UNDERLAY_BLOCK = 4      # cells per side of one backing tile
-TERRAIN_UNDERLAY_DROP = 0.15    # clearance below the ground
-TERRAIN_UNDERLAY_SHADE = 0.92   # the floor's color, a touch darker (reads as shade)
-
-
-@ti.kernel
-def emit_terrain_underlay(voxel_field: ti.template(), n_grid: ti.i32):
-    """BACKING LAYER under the smooth terrain floor (2026-12-23): where two floor
-    tiles meet with a sub-0.1 sliver (a big tile's straight edge vs a small
-    neighbor's exact corner), the background showed through as a dark hairline.
-    One floor-colored tile per 4x4 block follows the ground just below it (corners
-    on the surface, dropped by the most the surface dips under the tile + 0.15) -
-    it never pokes through, and through a sliver you now see floor. Blocks touching the edge
-    (any missing cell in the block + border) are skipped: it never sticks out."""
-    B = ti.static(TERRAIN_UNDERLAY_BLOCK)
-    half_grid = float(n_grid) / 2.0
-    for bi, bk in ti.ndrange(GRID_W // B, GRID_W // B):
-        i0 = bi * B
-        k0 = bk * B
-        ok = 1
-        for di, dk in ti.ndrange(B + 2, B + 2):
-            ci = i0 - 1 + di
-            ck = k0 - 1 + dk
-            h = _th(ci, ck)
-            if h < -500.0 or _col_top_j(voxel_field, ci, ck) < 0:
-                ok = 0
-        if ok == 1 and board_break_mask_active[None] == 1:
-            for di, dk in ti.ndrange(B + 2, B + 2):
-                if board_break_mask[i0 - 1 + di, k0 - 1 + dk] != 0:
-                    ok = 0
-        if ok == 1:
-            wx0 = float(i0) - half_grid - 0.5
-            wx1 = float(i0 + B - 1) - half_grid + 0.5
-            wz0 = float(k0) - half_grid - 0.5
-            wz1 = float(k0 + B - 1) - half_grid + 0.5
-            # FOLLOWS THE SLOPE: corners on the ground at the block corners, then
-            # dropped just enough to stay under the surface everywhere inside (a
-            # flat tile at the block's lowest point sat ~10 below a steep slope -
-            # a gap's line of sight never reached it)
-            ya = _surface_y(wx0, wz0)
-            yb = _surface_y(wx1, wz0)
-            yc = _surface_y(wx1, wz1)
-            yd = _surface_y(wx0, wz1)
-            over = 0.0
-            for di, dk in ti.ndrange(2 * B + 1, 2 * B + 1):   # cell centers + corners
-                fx = float(di) / float(2 * B)
-                fz = float(dk) / float(2 * B)
-                px = wx0 + (wx1 - wx0) * fx
-                pz = wz0 + (wz1 - wz0) * fz
-                q = (ya * (1.0 - fx) + yb * fx) * (1.0 - fz) + (yd * (1.0 - fx) + yc * fx) * fz
-                over = ti.max(over, q - _surface_y(px, pz))
-            drop = over + ti.abs((ya + yc) - (yb + yd)) * 0.25 + TERRAIN_UNDERLAY_DROP
-            ya -= drop
-            yb -= drop
-            yc -= drop
-            yd -= drop
-            # the floor's own color at the block center (stone texture + slope
-            # shade), a touch darker - a gap then shows nearly the same color
-            cmid = i0 + B // 2
-            kmid = k0 + B // 2
-            col = stone_texture_color(get_floor_color(2, 0.5 * (wx0 + wx1), 0.5 * (wz0 + wz1)), cmid, kmid) * \
-                _smooth_corner(cmid, kmid, -1, -1)[1] * TERRAIN_UNDERLAY_SHADE
-            qi = ti.atomic_add(num_floor_quads[None], 1)
-            if qi < MAX_FLOOR_QUADS:
-                base = qi * 4
-                up = ti.math.vec3(0.0, 1.0, 0.0)
-                floor_vertices[base + 0] = ti.math.vec3(wx0, ya, wz0)
-                floor_vertices[base + 1] = ti.math.vec3(wx1, yb, wz0)
-                floor_vertices[base + 2] = ti.math.vec3(wx1, yc, wz1)
-                floor_vertices[base + 3] = ti.math.vec3(wx0, yd, wz1)
-                for v in ti.static(range(4)):
-                    floor_normals[base + v] = up
-                    floor_colors[base + v] = col
 
 
 @ti.kernel
@@ -3671,7 +3582,6 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             merge_terrain_smooth(voxel_field, n_grid)
             merge_terrain_rects(voxel_field, n_grid)
             emit_terrain_rim(voxel_field, n_grid)
-            emit_terrain_underlay(voxel_field, n_grid)   # backing layer: hides hairline seams
             if goal_tint_on[None] == 1:
                 tint_goal_floor()
                 net = goal_net_cords()
