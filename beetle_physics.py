@@ -1351,10 +1351,9 @@ def _build_extract_boxes():
             _bk = int(_bx.z) + 64
             boxes.append((_bi - _br, _bj - _br, _bk - _br,
                           _bi + _br + 1, _bj + _br + 1, _bk + _br + 1))
-    # Score digits: fixed fat regions (mirror clear_score_digits boxes —
-    # cover billboard rotation + up-to-3x bounce scale)
-    boxes.append((88, 43, 56, 104, 85, 72))
-    boxes.append((24, 43, 56, 40, 85, 72))
+    for _q in _digit_boxes.tolist():         # score digits (out of their drawing, as the beetles)
+        if _q[3] > _q[0]:
+            boxes.append(tuple(_q))
     # Landmines: tiny box per mine (dynamic voxel type 77 — must be inside a
     # window or it never renders)
     for _mb in mines:
@@ -1367,24 +1366,10 @@ def _build_extract_boxes():
         _uk = int(ufo_render_z) + 64
         _uj = int(_ufo_y(ufo_render_x, ufo_render_z) + RENDER_Y_OFFSET)
         boxes.append((_ui - 17, 30, _uk - 17, _ui + 18, _uj + 9, _uk + 18))
-    # Ladybugs: referee (default on) + dev-spawned ones
-    _lbs = []
-    if referee_ladybug is not None and referee_enabled:
-        _lbs.append(referee_ladybug)
-    if test_ladybug is not None:
-        _lbs.append(test_ladybug)
-    _lbs.extend(active_ladybugs)
-    for _lb in _lbs:
-        _li = int(_lb.x) + 64
-        _lj = int(_lb.y + RENDER_Y_OFFSET)
-        _lk = int(_lb.z) + 64
-        # Horizontal +-22: antenna local_x reaches 18 under any yaw + head
-        # turn/wobble. Vertical -14..+24: the referee flies with body_tilt
-        # ~30deg(+-18) which rotates antennae to ~+20 ABOVE center and legs
-        # ~-10 below (audit 2026-12-09 caught exactly this: vtype 37/38
-        # uncovered at center+16..+21 and center-10 — don't re-tighten
-        # without an --extractaudit tour)
-        boxes.append((_li - 22, _lj - 14, _lk - 22, _li + 23, _lj + 25, _lk + 23))
+    # Ladybugs (referee, test, cheerleaders): what each really covers, out of the stamping itself
+    for _q in _ladybug_boxes.values():
+        if _q[3] >= _q[0]:
+            boxes.append((int(_q[0]), int(_q[1]), int(_q[2]), int(_q[3]) + 1, int(_q[4]) + 1, int(_q[5]) + 1))
     return boxes
 
 
@@ -8528,7 +8513,7 @@ for l in range(26):
         letter_pattern_field[l, r] = LETTER_PATTERNS[l][r]
 
 @ti.func
-def _draw_score_digit(digit, base_x, base_y, base_z, voxel_type, scale_x, scale_y, cam_x, cam_z, reveal_rows):
+def _draw_score_digit(digit, base_x, base_y, base_z, voxel_type, scale_x, scale_y, cam_x, cam_z, reveal_rows, p, box: ti.template()):
     """Render a single digit (0-9) as 3D extruded voxels with billboarding (always faces camera)
     base_x, base_y, base_z: center of digit in grid coords
     voxel_type: SCORE_DIGIT_BLUE or SCORE_DIGIT_RED
@@ -8598,16 +8583,28 @@ def _draw_score_digit(digit, base_x, base_y, base_z, voxel_type, scale_x, scale_
                     # Bounds check
                     if 0 <= vx < 128 and 0 <= vy < 128 and 0 <= vz < 128:
                         simulation.voxel_type[vx, vy, vz] = voxel_type
+                        box[p, 0] = ti.min(box[p, 0], vx)
+                        box[p, 1] = ti.min(box[p, 1], vy)
+                        box[p, 2] = ti.min(box[p, 2], vz)
+                        box[p, 3] = ti.max(box[p, 3], vx + 1)
+                        box[p, 4] = ti.max(box[p, 4], vy + 1)
+                        box[p, 5] = ti.max(box[p, 5], vz + 1)
+
+
+_digit_boxes = np.zeros((2, 6), dtype=np.int32)      # what each score digit covers in the grid (max exclusive)
 
 
 @ti.kernel
-def render_score_digits(a: ti.types.ndarray()):
+def render_score_digits(a: ti.types.ndarray(), box: ti.types.ndarray()):
     """Both score digits. Row: digit, x, y, z, voxel type, scale x, scale y, camera x, camera z,
-    revealed rows. One launch, one array (2 x 10 arguments cost 0.34 ms)."""
+    revealed rows. box: gets what each covers. One launch, one array (2 x 10 arguments cost 0.34 ms)."""
     ti.loop_config(serialize=True)
     for p in range(2):
+        for c in range(3):
+            box[p, c] = 10000
+            box[p, 3 + c] = -10000
         _draw_score_digit(int(a[p, 0]), a[p, 1], a[p, 2], a[p, 3], int(a[p, 4]), a[p, 5], a[p, 6],
-                          a[p, 7], a[p, 8], int(a[p, 9]))
+                          a[p, 7], a[p, 8], int(a[p, 9]), p, box)
 
 
 @ti.func
@@ -19936,11 +19933,13 @@ def clear_ladybug_exact(bounds_slot: ti.i32):
 def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
                          rotation: ti.f32, body_tilt: ti.f32, body_roll: ti.f32,
                          kick_phase: ti.f32, wing_phase: ti.f32, head_turn: ti.f32,
-                         bounds_slot: ti.i32):
+                         bounds_slot: ti.i32, out: ti.types.ndarray()):
     """Place a ladybug at world position with rotation, tilt, roll, kick, wing
     flap, and head turn. ALSO clears last frame's stamp first (merged from
     clear_ladybug_exact 2026-12-16 — one kernel launch per ladybug instead of
-    two; the bounds still hold the previous AABB when the kernel starts)."""
+    two; the bounds still hold the previous AABB when the kernel starts).
+    One thread: waking all of them four times cost more than the work. out: the new
+    AABB, for the draw boxes."""
     center_x = int(world_x + simulation.n_grid / 2.0)
     center_z = int(world_z + simulation.n_grid / 2.0)
     base_y = int(world_y + RENDER_Y_OFFSET)
@@ -19955,7 +19954,8 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
     csy = ti.max(0, cy1 - cy0 + 1)
     csz = ti.max(0, cz1 - cz0 + 1)
     cvol = ti.max(0, cx1 - cx0 + 1) * csy * csz
-    for t in range(cvol):  # top-level loop = parallelized; runs before the stamp loops
+    ti.loop_config(serialize=True)
+    for t in range(cvol):  # runs before the stamp loops
         ci = cx0 + t // (csy * csz)
         crem = t % (csy * csz)
         cj = cy0 + crem // csz
@@ -19993,6 +19993,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
     antenna_wobble = -ti.sin(wing_phase - 1.0) * 1.0  # Reduced to prevent gaps
 
     # Place body voxels
+    ti.loop_config(serialize=True)
     for i in range(ladybug_body_cache_size[None]):
         local_x = float(ladybug_body_cache_x[i])
         local_y = float(ladybug_body_cache_y[i])
@@ -20044,6 +20045,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
                 ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 5], grid_z)
 
     # Place wing voxels with flapping animation
+    ti.loop_config(serialize=True)
     for wing_id in range(2):
         start_idx = ladybug_wing_start_idx[wing_id]
         end_idx = ladybug_wing_end_idx[wing_id]
@@ -20094,6 +20096,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
                     ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 5], grid_z)
 
     # Place leg voxels with natural sway animation
+    ti.loop_config(serialize=True)
     for leg_id in range(6):
         start_idx = ladybug_leg_start_idx[leg_id]
         end_idx = ladybug_leg_end_idx[leg_id]
@@ -20166,6 +20169,14 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
                     ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 4], grid_y)
                     ti.atomic_max(ladybug_stamp_bounds[bounds_slot, 5], grid_z)
 
+    ti.loop_config(serialize=True)
+    for c in range(6):
+        out[c] = ladybug_stamp_bounds[bounds_slot, c]
+
+
+_ladybug_boxes = {}       # {bounds slot: what that ladybug covers in the grid}, only those drawn this frame
+
+
 def render_ladybug(ladybug, dt, bounds_slot=0):
     """Render a single ladybug and update its animation.
 
@@ -20213,10 +20224,11 @@ def render_ladybug(ladybug, dt, bounds_slot=0):
         float(int(_lb_wx)) - 64.0, 0.0, float(int(_lb_wz)) - 64.0)
 
     # Place voxels
+    _ladybug_boxes[bounds_slot] = _box = np.empty(6, dtype=np.int32)
     place_ladybug_kernel(ladybug.x, ladybug.y + bob_offset, ladybug.z,
                          _lb_rot_q, ladybug.body_tilt, ladybug.body_roll,
                          ladybug.kick_phase, ladybug.antenna_phase, head_turn,
-                         bounds_slot)
+                         bounds_slot, _box)
 
     # Save current position for next frame's clearing
     ladybug.prev_x = ladybug.x
@@ -27061,10 +27073,10 @@ boot_mark("warmup P7: silk")
 # PHASE 8: Referee, score digits, and ladybug kernels
 clear_referee_beam_voxels()
 render_referee_beam(0.0, -100.0, 0.0, 0.0, -100.0, 0.0, 0.5, 0.0, 0.0, simulation.SCORE_DIGIT_BLUE)
-render_score_digits(np.array([[0, 0.0, -100.0, 0.0, simulation.SCORE_DIGIT_BLUE, 1.0, 1.0, 0.0, 0.0, 7]] * 2, dtype=np.float32))  # Score digit warmup
+render_score_digits(np.array([[0, 0.0, -100.0, 0.0, simulation.SCORE_DIGIT_BLUE, 1.0, 1.0, 0.0, 0.0, 7]] * 2, dtype=np.float32), _digit_boxes)  # Score digit warmup
 spawn_score_burst(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1, 0, 1)
 clear_ladybug_exact(7)  # sentinel bounds -> zero work, JIT-compiles the kernel
-place_ladybug_kernel(0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7)
+place_ladybug_kernel(0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 7, np.empty(6, dtype=np.int32))
 update_all_stuck_silk_positions(
     [_warm_silk_state[:15] + (0.0, 0.0, 0.0)] * 4,  # all four slots (see silk warmup note)
     (0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0))
@@ -33595,6 +33607,7 @@ try:
     # (clear is MERGED into place_ladybug_kernel since 2026-12-16 — one launch
     # per ladybug; standalone clear_ladybug_exact remains for despawn paths)
 
+    _ladybug_boxes.clear()
     # Render test ladybug (if active) — bounds slot 1
     if test_ladybug is not None:
         render_ladybug(test_ladybug, frame_dt, 1)
@@ -34025,7 +34038,7 @@ try:
         [scores[0] % 10, blue_digit_x, digit_y, 64.0, simulation.SCORE_DIGIT_BLUE,
          blue_scale_x, blue_scale_y, camera.pos_x, camera.pos_z, blue_reveal],
         [scores[1] % 10, red_digit_x, digit_y, 64.0, simulation.SCORE_DIGIT_RED,
-         red_scale_x, red_scale_y, camera.pos_x, camera.pos_z, red_reveal]], dtype=np.float32))
+         red_scale_x, red_scale_y, camera.pos_x, camera.pos_z, red_reveal]], dtype=np.float32), _digit_boxes)
 
     # === SCENE RENDER TIMING ===
     perf_monitor.start('scene_render')

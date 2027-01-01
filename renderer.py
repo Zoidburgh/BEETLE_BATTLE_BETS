@@ -2493,7 +2493,8 @@ def invalidate_static_extract():
 MAX_DYN_BOXES = 24
 dyn_box_data = ti.field(dtype=ti.i32, shape=(MAX_DYN_BOXES, 7))
 _dyn_box_count = 0
-_dyn_box_total_cells = 0
+_dyn_box_total_cells = 0    # (for the perf log)
+_dyn_box_slices = 0
 _dyn_box_overflow_warned = False
 
 _dyn_box_np = np.zeros((MAX_DYN_BOXES, 7), dtype=np.int32)      # (sent by flush_frame_data)
@@ -2504,28 +2505,30 @@ def set_dynamic_boxes(boxes):
     space, max exclusive — one per active dynamic entity. Clamped to the
     full-scan region here. MORE than MAX_DYN_BOXES forces the full-scan path
     (correctness over speed) rather than silently dropping coverage."""
-    global _dyn_box_count, _dyn_box_total_cells, _dyn_box_overflow_warned
+    global _dyn_box_count, _dyn_box_total_cells, _dyn_box_slices, _dyn_box_overflow_warned
     if len(boxes) > MAX_DYN_BOXES:
         if not _dyn_box_overflow_warned:
             _dyn_box_overflow_warned = True
             print(f"[Extract] WARNING: {len(boxes)} dynamic boxes > {MAX_DYN_BOXES} — falling back to full scan")
         _dyn_box_count = 0
-        _dyn_box_total_cells = 0
+        _dyn_box_total_cells = _dyn_box_slices = 0
         return
     n = len(boxes)
     data = _dyn_box_np
     data[:] = 0
-    total = 0
+    total = slices = 0
     for b in range(n):
         x0, y0, z0, x1, y1, z1 = boxes[b]
         # Clamp to the same region the full scan covers: (2,126),(1,100),(2,126)
         x0 = max(2, min(126, x0)); x1 = max(2, min(126, x1))
         y0 = max(1, min(100, y0)); y1 = max(1, min(100, y1))
         z0 = max(2, min(126, z0)); z1 = max(2, min(126, z1))
-        data[b] = (x0, y0, z0, x1, y1, z1, total)
+        data[b] = (x0, y0, z0, x1, y1, z1, slices)
+        slices += max(0, x1 - x0)
         total += max(0, x1 - x0) * max(0, y1 - y0) * max(0, z1 - z0)
     _dyn_box_count = n
     _dyn_box_total_cells = total
+    _dyn_box_slices = slices
 
 @ti.func
 def _is_floor_vtype(vtype: ti.i32) -> ti.i32:
@@ -2595,42 +2598,37 @@ def emit_static_index(voxel_field: ti.template(), n_grid: ti.i32,
 
 @ti.kernel
 def emit_dynamic_windows(voxel_field: ti.template(), n_grid: ti.i32,
-                         box_count: ti.i32, total_cells: ti.i32,
+                         box_count: ti.i32, slices: ti.i32,
                          audit_frame: ti.i32):
-    """Per-frame dynamic pass: scan only the window boxes. Flat loop over the
-    exact cell total (no padded ndrange waste); overlapping boxes dedup by
-    first-box-wins so a cell never emits twice."""
-    for t in range(total_cells):
-        # Locate which box this flat index falls in (<= MAX_DYN_BOXES scans;
-        # row 6 = prefix/flat start, next row's prefix or total ends it)
-        b = 0
+    """Per-frame dynamic pass: search only the window boxes, slice by slice
+    (one x of one box). Overlapping boxes: the first box has the cell, so it
+    never comes out twice - asked only for cells that hold something.
+    One thread: with exact boxes (~80k cells) all of them were no faster."""
+    ti.loop_config(serialize=True)
+    for s in range(slices):
+        b = 0                                # whose slice is it (col 6 = a box's first slice)
         for bb in range(box_count):
-            if t >= dyn_box_data[bb, 6]:
+            if s >= dyn_box_data[bb, 6]:
                 b = bb
-        local = t - dyn_box_data[b, 6]
-        sy = dyn_box_data[b, 4] - dyn_box_data[b, 1]
-        sz = dyn_box_data[b, 5] - dyn_box_data[b, 2]
-        i = dyn_box_data[b, 0] + local // (sy * sz)
-        rem = local % (sy * sz)
-        j = dyn_box_data[b, 1] + rem // sz
-        k = dyn_box_data[b, 2] + rem % sz
-        # First-box-wins dedup: skip if an EARLIER box also contains this cell
-        owned = 1
-        for bb in range(b):
-            if (i >= dyn_box_data[bb, 0] and i < dyn_box_data[bb, 3]
-                    and j >= dyn_box_data[bb, 1] and j < dyn_box_data[bb, 4]
-                    and k >= dyn_box_data[bb, 2] and k < dyn_box_data[bb, 5]):
-                owned = 0
-        if owned == 1:
-            if audit_frame >= 0:
-                audit_cover[i, j, k] = audit_frame
-            vtype = voxel_field[i, j, k]
-            if vtype != 0 and vtype != 4 and _is_dynamic_vtype(vtype) == 1:
-                world_x = float(i) - n_grid / 2.0
-                world_y = float(j)
-                world_z = float(k) - n_grid / 2.0
-                color = get_voxel_color(vtype, world_x, world_z)
-                _emit_nonfloor_voxel(vtype, world_x, world_y, world_z, color)
+        i = dyn_box_data[b, 0] + s - dyn_box_data[b, 6]
+        for j in range(dyn_box_data[b, 1], dyn_box_data[b, 4]):
+            for k in range(dyn_box_data[b, 2], dyn_box_data[b, 5]):
+                if audit_frame >= 0:
+                    audit_cover[i, j, k] = audit_frame
+                vtype = voxel_field[i, j, k]
+                if vtype != 0 and vtype != 4 and _is_dynamic_vtype(vtype) == 1:
+                    owned = 1
+                    for bb in range(b):
+                        if (i >= dyn_box_data[bb, 0] and i < dyn_box_data[bb, 3]
+                                and j >= dyn_box_data[bb, 1] and j < dyn_box_data[bb, 4]
+                                and k >= dyn_box_data[bb, 2] and k < dyn_box_data[bb, 5]):
+                            owned = 0
+                    if owned == 1:
+                        world_x = float(i) - n_grid / 2.0
+                        world_y = float(j)
+                        world_z = float(k) - n_grid / 2.0
+                        color = get_voxel_color(vtype, world_x, world_z)
+                        _emit_nonfloor_voxel(vtype, world_x, world_y, world_z, color)
 
 checksum_out = ti.field(dtype=ti.f64, shape=3)  # pos-sum, color-sum, radius-sum
 
@@ -3598,9 +3596,9 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             _audit_frame_no += 1
             if _static_index_count > 0:
                 emit_static_index(voxel_field, n_grid, _audit_frame_no)
-            if _dyn_box_total_cells > 0:
+            if _dyn_box_slices > 0:
                 emit_dynamic_windows(voxel_field, n_grid, _dyn_box_count,
-                                     _dyn_box_total_cells, _audit_frame_no)
+                                     _dyn_box_slices, _audit_frame_no)
             extract_checksum()
             new_count = num_voxels[None]
             new_cs = [checksum_out[0], checksum_out[1], checksum_out[2]]
@@ -3641,9 +3639,9 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
         else:
             if _static_index_count > 0:
                 emit_static_index(voxel_field, n_grid, -1)
-            if _dyn_box_total_cells > 0:
+            if _dyn_box_slices > 0:
                 emit_dynamic_windows(voxel_field, n_grid, _dyn_box_count,
-                                     _dyn_box_total_cells, -1)
+                                     _dyn_box_slices, -1)
     else:
         extract_voxels(voxel_field, n_grid, use_mesh, skip_floor)
     extract_particles()

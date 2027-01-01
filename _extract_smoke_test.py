@@ -26,7 +26,7 @@ if sc > 0:
 else:  # still JIT-compile it
     renderer.emit_static_index(simulation.voxel_type, simulation.n_grid, -1)
 renderer.emit_dynamic_windows(simulation.voxel_type, simulation.n_grid,
-                              renderer._dyn_box_count, renderer._dyn_box_total_cells, -1)
+                              renderer._dyn_box_count, renderer._dyn_box_slices, -1)
 print(f"[smoke] windowed emit OK, voxels = {renderer.num_voxels[None]} (expect 0 — no entities stamped)")
 
 print("[smoke] checksum + audit reporter...")
