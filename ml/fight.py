@@ -8,6 +8,11 @@ from ml.world import World
 VARY_STATS = ('weight', 'accel', 'fwd', 'charge', 'turn')
 VARY_RULES = ('NEW_HIT_STRENGTH', 'HIT_SLIDE', 'NEW_THROW_HEIGHT', 'NEW_LIFT_TIP')
 
+# Practice partners with other stats: 'rhino+heavy' as a kind. Times the saved tuning, only in the memory of the training. (Stats belong to the type: not in a fight against its own type.)
+# Measured on the rhino (2027-01-01), normal / heavy / light: speed after 1.8 s 28 / 24 / 33, turn in 1 s 199 / 166 / 241 deg, speed when the stag hits it 22.4 / 20.0 / 24.2, speed its charge gives the stag
+# 16.2 / 16.7 / 15.1. Weight alone made the heavy one weak (slow, 14.3): it needs the legs to carry it.
+SETUPS = {'heavy': dict(weight=1.5, accel=1.5, fwd=0.85, turn=0.85), 'light': dict(weight=0.7, accel=0.8, fwd=1.2, turn=1.2)}
+
 
 class Fight:
     def __init__(self, root='.', vary=0.15):
@@ -18,15 +23,17 @@ class Fight:
     def start(self, rng, kinds=('rhino', 'rhino')):
         """Both somewhere on the board, looking anywhere. A few strengths differ from fight to fight, so no exact number can be learned by heart."""
         w, v = self.w, self.vary
+        kinds, setups = zip(*[k.partition('+')[::2] for k in kinds])
+        assert not any(setups) or kinds[0] != kinds[1], 'a setup needs two different types'
         w.P.update(self.rules)
         for now, was in zip(w.stats, self.stats):
             now.update(was)
         for k in VARY_RULES:
             w.P[k] = self.rules[k] * rng.uniform(1 - v, 1 + v)
-        for kind in dict.fromkeys(kinds):        # (not a set: its order differs from process to process)
+        for kind, setup in dict.fromkeys(zip(kinds, setups)):        # (not a set: its order differs from process to process)
             i = w.names.index(kind)
             for k in VARY_STATS:
-                w.stats[i][k] = self.stats[i][k] * rng.uniform(1 - v, 1 + v)
+                w.stats[i][k] = self.stats[i][k] * SETUPS.get(setup, {}).get(k, 1.0) * rng.uniform(1 - v, 1 + v)
         while True:
             at = [(r * math.cos(a), r * math.sin(a)) for r, a in ((rng.uniform(0, self.edge * 0.7), rng.uniform(-math.pi, math.pi)) for _ in (0, 1))]
             if math.dist(*at) > 22.0:
