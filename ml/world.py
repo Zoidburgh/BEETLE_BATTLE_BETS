@@ -25,7 +25,7 @@ LEFT_OUT = [
     ('_t_', ''), ('_hz_now =', ''), ('_physics_timing[', ''), ('_bp0_s', ''), ('accumulator -=', ''), ('physics_iterations_this_frame +=', ''), ('input_buffer.advance_frame()', ''),
     ('if physics_iterations_this_frame >=', ''), ('if game_state == GAME_STATE_ONLINE_PLAY', ''), ('is_host_or_local =', ''), ('if is_host_or_local:', ''), ('g = globals()', ''),
     # ball and bomb
-    ('for _mb_ball in balls', ''), ('for _pb in balls', ''), ('for _rb in balls', ''), ('_bb_list =', ''), ('if len(_bb_list)', ''), ('_ball_close =', ''), ('if beetle_ball.active:', ''),
+    ('for _mb_ball in balls', ''), ('for _pb in balls', ''), ('for _rb in balls', ''), ('_bb_list =', ''), ('if len(_bb_list)', ''), ('_ball_close =', ''), ('if _on_ball_bowl():', ''),
     ('if ball_dust_cooldown', ''), ('if any(_b.active and not _b.has_exploded', ''), ("if g['goal_scored_by']", ''), ('if BALL_TRACE', ''), ('if bomb_mode:', ''), ('tick_blast_waves(', ''),
     # hazards and arenas
     ('if ice_mode:', ''), ('if hole_mode:', ''), ('if tornado_mode:', ''), ('if sandstorm_mode:', ''), ('if ufo_mode', ''), ('if comet_mode:', ''), ('if comet_shove_effects:', ''),

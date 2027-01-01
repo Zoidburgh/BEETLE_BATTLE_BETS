@@ -3882,27 +3882,10 @@ RENDER_Y_OFFSET = 33.0  # Shift voxel rendering up so Y=0 maps to grid Y=33 (128
 
 # Ball physics constants (tunable via sliders for smooth rolling/bouncing)
 # These will be overridden by slider values in the main loop
-BALL_SEPARATION_FORCE = 0.9  # How hard ball pushes away from beetles (0.1-2.0)
-BALL_MOMENTUM_TRANSFER = 0.96  # How much beetle velocity transfers to ball (0.0-2.0) — 2026-07-12 tamed to 0.8 after speed-cap fix; 2026-07-16 +20% ("hit higher/farther")
-BALL_RESTITUTION = 0.2  # Bounciness coefficient (0=no bounce, 1=full bounce)
-BALL_MASS_RATIO = 0.6  # Ball weight vs beetle (0.1=very light, 2.0=heavy)
-BALL_ROLLING_FRICTION = 0.99  # Horizontal slowdown (0.80=high friction, 0.99=ice)
-BALL_PUSH_MULTIPLIER = 3.9  # How easily beetles can push the ball (1.0=normal, 3.0=very easy)
-BALL_SPIN_MULTIPLIER = 5.0  # How easily ball spins when hit (1.0=normal, 4.0=very spinny)
 BALL_ANGULAR_FRICTION = 0.99  # How quickly ball spin slows (0.9=fast stop, 0.99=long spin)
 
 # Ball torque/lift physics (realistic soccer ball behavior)
-BALL_LIFT_STRENGTH = 7.8  # How much ball lifts when scooping with horn (0.0-10.0). 3.6->7.8 user tune 2026-07-21 (found the real weak-lift lever)
-BALL_PASSIVE_LIFT_STRENGTH = 0.5  # Passive lift when touching bottom of ball (0.0-10.0)
-BALL_TIP_STRENGTH = 5.0  # How much ball tips down when hit from above (0.0-5.0)
-BALL_TORQUE_STRENGTH = 8.0  # How much ball spins from side hits (0.0-10.0)
 BALL_GRAVITY_MULTIPLIER = 1.8  # Extra gravity for ball (multiplier, 1.0-5.0)
-
-# Bowl perimeter physics (ball mode)
-BOWL_SLIDE_STRENGTH = 1.0  # Base inward push force on slippery surface
-BOWL_SLIDE_EXPONENT = 2.5  # Exponential scaling (higher = stronger at far edges)
-BOWL_VELOCITY_DAMPEN = 0.85  # Dampen outward velocity on ice (0.0=full stop, 1.0=no effect)
-BOWL_MAX_DISTANCE = 12.0  # Max distance beyond arena edge before hard cap
 
 # Beetle state with physics
 class Beetle:
@@ -4619,7 +4602,7 @@ class Beetle:
     # NOTE: the old arena_collision() wall-bounce method was DEAD CODE
     # (never called) and booby-trapped — it clamped at ARENA_RADIUS -
     # self.radius with BEETLE_RADIUS=16, i.e. a 16-voxel circle. Removed
-    # 2026-07-15; the live boundary is apply_bowl_slide (+ rim bounce).
+    # 2026-07-15; the live boundary is _bowl_lip.
 
 # Game state
 match_winner = None  # Legacy variable, no longer used (kept for compatibility with reset_match)
@@ -5382,10 +5365,6 @@ def spawn_extra_balls(count):
         _nb.explosion_pos_x = _nb.explosion_pos_y = _nb.explosion_pos_z = 0.0
         _nb.assembling = False
         _nb.assembly_timer = 0.0
-        _nb.squash_amount = 0.0
-        _nb.squash_timer = 0.0
-        _nb.squash_yaw = 0.0
-        _nb.squash_horiz = False
         _nb.last_render = (None, None, None, None, None, None)
         _nb.net_vis_offset = [0.0, 0.0, 0.0]
         _nb.scored_this_fall = False
@@ -5457,10 +5436,6 @@ bomb_ball.explosion_timer = 0.0
 bomb_ball.explosion_pos_x = bomb_ball.explosion_pos_y = bomb_ball.explosion_pos_z = 0.0
 bomb_ball.assembling = False
 bomb_ball.assembly_timer = 0.0
-bomb_ball.squash_amount = 0.0
-bomb_ball.squash_timer = 0.0
-bomb_ball.squash_yaw = 0.0
-bomb_ball.squash_horiz = False
 bomb_ball.last_render = (None, None, None, None, None, None)
 bomb_ball.net_vis_offset = [0.0, 0.0, 0.0]
 bomb_ball.scored_this_fall = False
@@ -5479,11 +5454,6 @@ beetle_ball.explosion_pos_x = 0.0
 beetle_ball.explosion_pos_y = 0.0
 beetle_ball.explosion_pos_z = 0.0
 ball_dust_cooldown = 0.0  # Cooldown timer for bounce dust
-beetle_ball.squash_timer = 0.0   # Bounce squash-stretch animation time remaining
-beetle_ball.squash_amount = 0.0  # Peak squash of the current bounce (from rebound speed)
-beetle_ball.squash_yaw = 0.0     # Impact axis for HORIZONTAL squish (rotated squash frame)
-beetle_ball.squash_horiz = False # True = compress along the impact axis; False = classic vertical
-BALL_SQUASH_DURATION = 0.32  # Seconds: squash -> vertical overshoot -> round (0.22 read too snappy)
 
 # Donut arena mode (hole in the middle)
 donut_mode = False
@@ -9189,15 +9159,15 @@ floor_height_cache = ti.field(ti.f32, shape=(128, 128))
 
 @ti.kernel
 def build_floor_height_cache_kernel():
-    """Pre-compute floor heights for entire arena (including bowl ice)"""
+    """Pre-compute floor heights for entire arena"""
     for i, k in ti.ndrange(128, 128):
         highest_y = -1000.0
         floor_base_y = int(RENDER_Y_OFFSET)  # 33
-        # Check Y range that includes main floor and bowl slope
+        # Check Y range that includes the main floor
         for j in range(floor_base_y - 2, floor_base_y + 5):
             if 0 <= j < 128:
                 vtype = simulation.voxel_type[i, j, k]
-                if vtype == simulation.CONCRETE or vtype == simulation.SLIPPERY:
+                if vtype == simulation.CONCRETE:
                     world_y = float(j) - RENDER_Y_OFFSET
                     if world_y > highest_y:
                         highest_y = world_y
@@ -13435,10 +13405,8 @@ def check_floor_collision(world_x: ti.f32, world_z: ti.f32) -> ti.f32:
 
 
 def _in_goal_lane(x, z):
-    """Goal-mouth lane test, shared by the bowl slide, the rim squeeze,
-    the ice-ring slope bounce and the ball's MIN_Y exemption — the lanes
-    have no ice and the pits have no floor, so every rim/floor rule must
-    stand aside there."""
+    """For the camera: is this spot in front of or over a goal of the BALL BOWL? Other arenas: the strip through the middle, left and
+    right of the classic ring, where the camera keeps following somebody who is off the ring."""
     if _on_ball_bowl():
         a = simulation.ARENAS['ballbowl']
         return abs(z) < a['goal_z'] and abs(x) > a['goal_x0']
@@ -13673,169 +13641,6 @@ def _bowl_lip(entity, params):
         out *= 1.0 + (params.get("BALL_RIM_BOUNCE", 0.21) if ball else 0.0)
         entity.vx -= ox * out
         entity.vz -= oz * out
-
-
-def apply_bowl_slide(entity, params):
-    """Push entity toward arena center if on slippery bowl perimeter.
-
-    Uses exponential force scaling - gentle near arena, very strong at far edges.
-    Also dampens outward velocity to prevent escape.
-    Works on grounded and airborne entities at ANY height — the ball always
-    stays in play (user call: no fly-overs).
-    """
-    if _on_ball_bowl():        # real bowl: the ground itself brings things back
-        return _bowl_lip(entity, params)
-    dist_from_center = math.sqrt(entity.x**2 + entity.z**2)
-    _is_ball = entity.horn_type == "ball"
-    # Grace bands: play extends closer to the edge before the slide bites
-    # (2026-07-12 user tune: ball +2 -> 5, beetles 0 -> 2)
-    _start_r = ARENA_RADIUS + (params.get("BOWL_BALL_GRACE", 8.0) if _is_ball
-                               else params.get("BOWL_BEETLE_GRACE", 5.0))
-    if dist_from_center > _start_r:
-        # Check if in goal pit area (no ice there, so no slide).
-        # Goal mouth FUNNEL: the lane starts at |x|>=30 (was 32) — the old
-        # sharp rectangle left an un-exempt crescent between the circular rim
-        # and the lane, so angled shots at the goal bounced off empty air
-        if _in_goal_lane(entity.x, entity.z):
-            return  # No slide in goal pit areas
-        if (_is_ball and abs(entity.x) > 37.5 and entity.y < 8.0
-                and (abs(entity.z) < 12.0
-                     or (entity.y < 2.0 and abs(entity.z) < 12.0 + entity.radius))):
-            # GOAL BOX INTERIOR: rim systems stand aside deep in the goal
-            # (z margin only once the ball is DOWN at floor level — the
-            # airspace above the z 12..16 floor shoulder keeps normal rim
-            # behavior, matching the floor gate above)
-            return
-
-        # On the bowl - apply exponential inward force
-        slide_strength = params.get("BOWL_SLIDE_STRENGTH", BOWL_SLIDE_STRENGTH)
-        dist_into_bowl = dist_from_center - _start_r
-
-        # Exponential force scaling - gentle near edge, very strong far out
-        # normalized_dist goes from 0 (at slide start) to 1 (at the hard cap)
-        _bowl_span = max(1.0, (ARENA_RADIUS + BOWL_MAX_DISTANCE) - _start_r)
-        normalized_dist = min(dist_into_bowl / _bowl_span, 1.0)
-        force_multiplier = (normalized_dist ** BOWL_SLIDE_EXPONENT) * 10.0 + 1.0
-
-        # Direction toward center (normalized)
-        if dist_from_center > 0.01:  # Avoid division by zero
-            dir_x = -entity.x / dist_from_center
-            dir_z = -entity.z / dist_from_center
-
-            # Calculate outward velocity component
-            outward_vel = -(entity.vx * dir_x + entity.vz * dir_z)  # Positive = moving outward
-
-            if outward_vel > 0:
-                _rim_bounce = params.get("BALL_RIM_BOUNCE", 0.21) if _is_ball else 0.0
-                if _is_ball and _rim_bounce > 0.001 and outward_vel > params.get("BALL_RIM_BOUNCE_MIN", 6.0):
-                    # RIM BOUNCE (boards): a fast shot into the band REFLECTS
-                    # back into play. The old slide only ERASED outward
-                    # velocity — shots died at the rim and oozed back (the
-                    # one wall-bounce implementation, arena_collision, was
-                    # dead code). Slider 0 restores the soft ooze
-                    entity.vx += dir_x * outward_vel * (1.0 + _rim_bounce)
-                    entity.vz += dir_z * outward_vel * (1.0 + _rim_bounce)
-                    # Mark the substep so the ice-slope FLOOR bounce doesn't
-                    # ALSO add restitution this step — both firing at the lip
-                    # corner stacked into a rocket toward mid-arena
-                    entity.rim_bounce_frame = physics_frame
-                    # HORIZONTAL SQUISH on board bounces (2026-07-18): the
-                    # impact axis is radial; same override arbitration as
-                    # the beetle-hit squish
-                    _rb_amt = min(0.44, 0.08 + max(0.0, outward_vel - 6.0) / 16.0 * 0.36)  # steeper scale (see beetle side-hit squish)
-                    if (beetle_ball.squash_timer <= 0.0
-                            or _rb_amt > beetle_ball.squash_amount):
-                        beetle_ball.squash_amount = _rb_amt
-                        beetle_ball.squash_timer = BALL_SQUASH_DURATION
-                        beetle_ball.squash_yaw = math.atan2(entity.z, entity.x)
-                        beetle_ball.squash_horiz = True
-                        _ball_squash(entity, (dir_x, 0.0, dir_z), outward_vel)
-                else:
-                    # Dampen outward velocity (stronger dampening further out).
-                    # RAMP MOMENTUM: the ball keeps most of its speed on the
-                    # ice so slow/medium rolls visibly ride up the bowl and
-                    # return via the slide force (the slope-gravity proxy),
-                    # instead of stopping dead; beetles keep original grip
-                    _dbase = params.get("BALL_RIM_MOMENTUM", 0.97) if _is_ball else BOWL_VELOCITY_DAMPEN
-                    dampen = _dbase ** (1.0 + normalized_dist * 2.0)
-                    # Remove the outward component and add back dampened version
-                    entity.vx += dir_x * outward_vel * (1.0 - dampen)
-                    entity.vz += dir_z * outward_vel * (1.0 - dampen)
-
-            # Direct position slide (exponentially stronger at edges)
-            slide_amount = slide_strength * force_multiplier * 0.05
-            if _is_ball:
-                # The slide is a positional CONVEYOR (up to ~0.55/substep at
-                # depth = ~130 vox/s) — THIS, not the rim bounce restitution,
-                # was the "strong force back toward the middle": medium
-                # shots that kept their momentum and penetrated deep were
-                # slung back harder than fast shots that bounced at entry.
-                # Scale it down for the ball ("Rim Return", 1 = old full)
-                slide_amount *= params.get("BALL_RIM_RETURN", 0.4)
-            entity.x += dir_x * slide_amount
-            entity.z += dir_z * slide_amount
-            # Also update prev position to avoid jitter
-            entity.prev_x += dir_x * slide_amount
-            entity.prev_z += dir_z * slide_amount
-
-        # Hard cap - can't go beyond max distance (absolute radius, so the
-        # ball grace band doesn't move the outer wall)
-        if dist_from_center > ARENA_RADIUS + BOWL_MAX_DISTANCE:
-            cap_dist = ARENA_RADIUS + BOWL_MAX_DISTANCE
-            entity.x = (entity.x / dist_from_center) * cap_dist
-            entity.z = (entity.z / dist_from_center) * cap_dist
-            entity.prev_x = entity.x
-            entity.prev_z = entity.z
-            # Kill outward velocity completely at hard cap
-            if dist_from_center > 0.01:
-                dir_x = -entity.x / dist_from_center
-                dir_z = -entity.z / dist_from_center
-                outward_vel = -(entity.vx * dir_x + entity.vz * dir_z)
-                if outward_vel > 0:
-                    entity.vx += dir_x * outward_vel
-                    entity.vz += dir_z * outward_vel
-
-
-def apply_bowl_tilt(beetle):
-    """Tilt beetle to match bowl slope when on the perimeter"""
-    dist_from_center = math.sqrt(beetle.x**2 + beetle.z**2)
-    if dist_from_center > ARENA_RADIUS and dist_from_center > 0.01:
-        # Calculate the slope angle based on bowl geometry
-        # Bowl rises 0.4 voxels per voxel outward = ~22 degree slope
-        bowl_slope_angle = math.atan(0.4)  # ~0.38 radians (~22 degrees)
-
-        # Direction FROM center (outward) - this is the "uphill" direction
-        outward_x = beetle.x / dist_from_center
-        outward_z = beetle.z / dist_from_center
-
-        # Calculate beetle's facing direction
-        facing_x = math.cos(beetle.rotation)
-        facing_z = math.sin(beetle.rotation)
-
-        # Right direction (perpendicular to facing)
-        right_x = -math.sin(beetle.rotation)
-        right_z = math.cos(beetle.rotation)
-
-        # How much is the beetle facing uphill vs sideways?
-        # Dot product of facing with outward = how much pitch needed
-        # Dot product of right with outward = how much roll needed
-        pitch_factor = facing_x * outward_x + facing_z * outward_z
-        roll_factor = right_x * outward_x + right_z * outward_z
-
-        # Apply tilt (facing uphill = pitch back, facing downhill = pitch forward)
-        # Negative pitch_factor means facing toward center (downhill)
-        target_pitch = -pitch_factor * bowl_slope_angle
-        target_roll = -roll_factor * bowl_slope_angle
-
-        # Smoothly blend toward target tilt
-        blend_speed = 0.15
-        beetle.pitch += (target_pitch - beetle.pitch) * blend_speed
-        beetle.roll += (target_roll - beetle.roll) * blend_speed
-    else:
-        # On flat arena - gradually return to level
-        blend_speed = 0.1
-        beetle.pitch *= (1.0 - blend_speed)
-        beetle.roll *= (1.0 - blend_speed)
 
 
 def make_lowest_point_kernel(slot):
@@ -14624,9 +14429,9 @@ def make_place_beetle_kernel(slot):
                     grid_z = grid_z + int(ti.round(sin_yaw * amt))
 
             if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < simulation.n_grid:
-                # Don't overwrite floor (CONCRETE), shadow, slippery bowl, or goal voxels
+                # Don't overwrite floor (CONCRETE) or shadow voxels
                 existing_voxel = simulation.voxel_type[grid_x, grid_y, grid_z]
-                if existing_voxel != simulation.CONCRETE and existing_voxel != simulation.SHADOW and existing_voxel != simulation.SLIPPERY and existing_voxel != simulation.GOAL and existing_voxel != simulation.MINE and existing_voxel != simulation.MINE_CORE:
+                if existing_voxel != simulation.CONCRETE and existing_voxel != simulation.SHADOW and existing_voxel != simulation.MINE and existing_voxel != simulation.MINE_CORE:
                     # OPTIMIZATION: Use pre-computed voxel metadata instead of calculating every frame
                     # Eliminates ~90 lines of conditional logic per voxel (600-800 voxels per beetle)
                     is_hook_interior = body_hook_flags[i]
@@ -14797,9 +14602,9 @@ def make_place_beetle_kernel(slot):
                 grid_z = center_z + int(ti.round(final_z))
 
                 if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < simulation.n_grid:
-                    # Don't overwrite floor (CONCRETE), shadow, slippery, or goal voxels
+                    # Don't overwrite floor (CONCRETE) or shadow voxels
                     existing_leg = simulation.voxel_type[grid_x, grid_y, grid_z]
-                    if existing_leg != simulation.CONCRETE and existing_leg != simulation.SHADOW and existing_leg != simulation.SLIPPERY and existing_leg != simulation.GOAL and existing_leg != simulation.MINE and existing_leg != simulation.MINE_CORE:
+                    if existing_leg != simulation.CONCRETE and existing_leg != simulation.SHADOW and existing_leg != simulation.MINE and existing_leg != simulation.MINE_CORE:
                         simulation.voxel_type[grid_x, grid_y, grid_z] = leg_color
                         ti.atomic_min(beetle_stamp_bounds[slot, 0], grid_x)
                         ti.atomic_min(beetle_stamp_bounds[slot, 1], grid_y)
@@ -14855,9 +14660,9 @@ def make_place_beetle_kernel(slot):
                 grid_z = center_z + int(ti.round(final_z))
 
                 if 0 <= grid_x < simulation.n_grid and 0 <= grid_z < simulation.n_grid and 0 <= grid_y < simulation.n_grid:
-                    # Don't overwrite floor (CONCRETE), shadow, slippery, or goal voxels
+                    # Don't overwrite floor (CONCRETE) or shadow voxels
                     existing_tip = simulation.voxel_type[grid_x, grid_y, grid_z]
-                    if existing_tip != simulation.CONCRETE and existing_tip != simulation.SHADOW and existing_tip != simulation.SLIPPERY and existing_tip != simulation.GOAL and existing_tip != simulation.MINE and existing_tip != simulation.MINE_CORE:
+                    if existing_tip != simulation.CONCRETE and existing_tip != simulation.SHADOW and existing_tip != simulation.MINE and existing_tip != simulation.MINE_CORE:
                         simulation.voxel_type[grid_x, grid_y, grid_z] = leg_tip_color
                         ti.atomic_min(beetle_stamp_bounds[slot, 0], grid_x)
                         ti.atomic_min(beetle_stamp_bounds[slot, 1], grid_y)
@@ -14889,43 +14694,9 @@ def clear_dirty_voxels():
     ti.loop_config(serialize=True)
     for i in range(n):
         vtype = simulation.voxel_type[dirty_voxel_x[i], dirty_voxel_y[i], dirty_voxel_z[i]]
-        # Only clear beetle voxels (not floor/concrete/shadow/slippery/goal) - shadows cleared separately
-        if vtype >= simulation.BEETLE_BLUE and vtype != simulation.SHADOW and vtype != simulation.SLIPPERY and vtype != simulation.GOAL and vtype != simulation.MINE and vtype != simulation.MINE_CORE:
+        # Only clear beetle voxels (not floor/concrete/shadow) - shadows cleared separately
+        if vtype >= simulation.BEETLE_BLUE and vtype != simulation.SHADOW and vtype != simulation.MINE and vtype != simulation.MINE_CORE:
             simulation.voxel_type[dirty_voxel_x[i], dirty_voxel_y[i], dirty_voxel_z[i]] = simulation.EMPTY
-
-@ti.kernel
-def clear_shadow_layer(floor_y: ti.i32, ball_mode_active: ti.i32):
-    """Restore shadow voxels back to concrete floor (or slippery if in bowl area and ball mode)"""
-    center = 64
-    arena_radius = 32.0
-    for i, k in ti.ndrange(128, 128):
-        if simulation.voxel_type[i, floor_y, k] == simulation.SHADOW:
-            # Check if in bowl area (outside arena radius) and ball mode is on
-            dx = ti.cast(i - center, ti.f32)
-            dz = ti.cast(k - center, ti.f32)
-            dist = ti.sqrt(dx * dx + dz * dz)
-            if ball_mode_active == 1 and dist > arena_radius:
-                simulation.voxel_type[i, floor_y, k] = simulation.SLIPPERY
-            else:
-                simulation.voxel_type[i, floor_y, k] = simulation.CONCRETE
-
-@ti.kernel
-def place_shadow_kernel(x: ti.f32, z: ti.f32, radius: ti.f32, floor_y: ti.i32):
-    """Place shadow blob on floor by changing floor voxels to shadow type"""
-    grid_x = ti.cast(x + 64, ti.i32)
-    grid_z = ti.cast(z + 64, ti.i32)
-    radius_int = ti.cast(radius + 1, ti.i32)
-    radius_sq = radius * radius
-    for dx, dz in ti.ndrange((-radius_int, radius_int + 1), (-radius_int, radius_int + 1)):
-        dist_sq = ti.cast(dx * dx + dz * dz, ti.f32)
-        if dist_sq <= radius_sq:
-            gx = grid_x + dx
-            gz = grid_z + dz
-            if 0 <= gx < 128 and 0 <= gz < 128:
-                # Replace concrete or slippery floor voxels (don't overwrite beetles/other stuff)
-                vtype = simulation.voxel_type[gx, floor_y, gz]
-                if vtype == simulation.CONCRETE or vtype == simulation.SLIPPERY:
-                    simulation.voxel_type[gx, floor_y, gz] = simulation.SHADOW
 
 @ti.kernel
 def clear_beetles_bounded(x1: ti.f32, y1: ti.f32, z1: ti.f32, x2: ti.f32, y2: ti.f32, z2: ti.f32):
@@ -17292,58 +17063,7 @@ def update_pending_arena_switch(dt):
         elif mode_name == 'tripad':
             simulation.init_tripad_arena()
             renderer.set_arena_snap(13)
-        elif mode_name == 'ball':
-            simulation.init_beetle_arena()
-            renderer.set_arena_snap(8)
-        elif mode_name == 'ball_off':
-            # Restore appropriate arena when ball mode turns off
-            if donut_mode:
-                simulation.init_donut_arena()
-                renderer.set_arena_snap(2)
-            elif x_stage_mode:
-                simulation.init_x_stage_arena()
-                renderer.set_arena_snap(3)
-            elif barbell_mode:
-                simulation.init_barbell_arena()
-                renderer.set_arena_snap(4)
-            elif figure8_mode:
-                simulation.init_figure8_arena()
-                renderer.set_arena_snap(9)
-            elif yinyang_mode:
-                simulation.init_yinyang_arena()
-                renderer.set_arena_snap(5)
-            elif hourglass_mode:
-                simulation.init_hourglass_arena()
-                renderer.set_arena_snap(6)
-            elif square_bridge_mode:
-                simulation.init_square_bridge_arena()
-                renderer.set_arena_snap(7)
-            elif square_mode:
-                simulation.init_square_arena()
-                renderer.set_arena_snap(11)
-            elif cut_square_mode:
-                simulation.init_cut_square_arena()
-                renderer.set_arena_snap(11)
-            elif squiggle_mode:
-                simulation.init_squiggle_arena()
-                renderer.set_arena_snap(10)
-            elif star_mode and STAR_VARIANT in simulation.SHAPE_ARENAS:
-                simulation.init_shape_arena(STAR_VARIANT)
-                renderer.set_arena_snap(14)
-            elif star_mode:
-                simulation.init_star_arena(STAR_VARIANT)
-                renderer.set_arena_snap(12)
-            elif tripad_mode:
-                simulation.init_tripad_arena()
-                renderer.set_arena_snap(13)
-            else:
-                simulation.init_beetle_arena()
-                renderer.set_arena_snap(1)
 
-        # Re-render bowl perimeter if ball is active (arena rebuild wipes it)
-        if beetle_ball.active and simulation.CURRENT_ARENA != 'ballbowl':   # (the BALL BOWL has its own ground + goals)
-            simulation.render_bowl_perimeter()
-            simulation.clear_goal_pit_floor()
         build_floor_height_cache()
         _seat_beetles_on_terrain()
         renderer.invalidate_static_extract()  # arena rebuild = static voxels may have been added
@@ -17360,12 +17080,8 @@ def queue_arena_switch(mode_name):
 
 def set_network_ball_mode(active):
     """
-    Guest applies the host's ball mode with the SAME full setup the host does
-    locally (ball init + queue_arena_switch, which rebuilds the arena, sets
-    the arena snap, renders the bowl rim, and refreshes the floor cache).
-
-    Called from BOTH the MSG_GAME_OPTIONS handler and the state-sync fallback;
-    whichever arrives first wins, the other sees no change and returns.
+    Guest: the host's ball comes or goes. Called from BOTH the MSG_GAME_OPTIONS handler and the state-sync fallback; whichever
+    arrives first wins, the other sees no change and returns. The arena itself (the BALL BOWL) comes with the star options.
     """
     global ball_cache_initialized
     if active == beetle_ball.active:
@@ -17403,7 +17119,6 @@ def set_network_ball_mode(active):
         beetle_ball.explosion_timer = 0.0
         beetle_ball.visible = True; beetle_ball.assembling = False; beetle_ball.assembly_timer = 0.0
         beetle_ball.active = True
-        queue_arena_switch('ball')
         print("Ball mode ON (from host)")
     else:
         if ball_last_rendered[0] == 1:
@@ -17414,13 +17129,11 @@ def set_network_ball_mode(active):
         else:
             clear_ball()
         deactivate_extra_balls()  # MB2: balls 2/3 off + cleared
-        simulation.clear_bowl_perimeter()
         beetle_ball.active = False
         scores[0] = 0
         scores[1] = 0
         g['blue_score'] = 0
         g['red_score'] = 0
-        queue_arena_switch('ball_off')
         print("Ball mode OFF (from host)")
 
 
@@ -20288,7 +20001,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
 
         if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
             existing = simulation.voxel_type[grid_x, grid_y, grid_z]
-            if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL and existing != simulation.MINE and existing != simulation.MINE_CORE:
+            if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.MINE and existing != simulation.MINE_CORE:
                 simulation.voxel_type[grid_x, grid_y, grid_z] = vtype
                 ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 0], grid_x)
                 ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 1], grid_y)
@@ -20338,7 +20051,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
 
             if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
                 existing = simulation.voxel_type[grid_x, grid_y, grid_z]
-                if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL and existing != simulation.MINE and existing != simulation.MINE_CORE:
+                if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.MINE and existing != simulation.MINE_CORE:
                     simulation.voxel_type[grid_x, grid_y, grid_z] = simulation.LADYBUG_WINGS
                     ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 0], grid_x)
                     ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 1], grid_y)
@@ -20411,7 +20124,7 @@ def place_ladybug_kernel(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
 
             if 0 <= grid_x < simulation.n_grid and 0 <= grid_y < simulation.n_grid and 0 <= grid_z < simulation.n_grid:
                 existing = simulation.voxel_type[grid_x, grid_y, grid_z]
-                if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.SLIPPERY and existing != simulation.GOAL and existing != simulation.MINE and existing != simulation.MINE_CORE:
+                if existing != simulation.CONCRETE and existing != simulation.SHADOW and existing != simulation.MINE and existing != simulation.MINE_CORE:
                     simulation.voxel_type[grid_x, grid_y, grid_z] = simulation.LADYBUG_LEGS
                     ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 0], grid_x)
                     ti.atomic_min(ladybug_stamp_bounds[bounds_slot, 1], grid_y)
@@ -25294,7 +25007,6 @@ HAZARD_MODES = [
 
 ARENA_MODES = [
     ('CIRCLE', 'circle'),
-    ('BALL', 'ball'),
     ('BALL BOWL', 'ballbowl'),
     ('DONUT', 'donut'),
     ('X STAGE', 'x_stage'),
@@ -25855,7 +25567,6 @@ def _overlay_get_state():
     # Determine active arena
     active_arena = 'circle'
     if star_mode and STAR_VARIANT == 'ballbowl': active_arena = 'ballbowl'
-    elif beetle_ball.active: active_arena = 'ball'
     elif donut_mode: active_arena = 'donut'
     elif x_stage_mode: active_arena = 'x_stage'
     elif barbell_mode: active_arena = 'barbell'
@@ -26470,43 +26181,22 @@ physics_params = {
     "WEAK_RESTORING": 25.0,  # How fast beetles level out while bouncing
 
     # Ball physics parameters (tunable via sliders for smooth rolling/bouncing)
-    "BALL_SEPARATION_FORCE": BALL_SEPARATION_FORCE,  # How hard ball pushes away from beetles
-    "BALL_MOMENTUM_TRANSFER": BALL_MOMENTUM_TRANSFER,  # How much beetle velocity transfers to ball
-    "BALL_RESTITUTION": BALL_RESTITUTION,  # Bounciness coefficient
-    "BALL_MASS_RATIO": BALL_MASS_RATIO,  # Ball weight vs beetle
-    "BALL_ROLLING_FRICTION": BALL_ROLLING_FRICTION,  # Horizontal slowdown
     # Edge (ice-ring) bounce feel, 2026-07-16 "scoots in instead of bouncing up":
     # BOWL_BOUNCE_NORMAL 1.0→0.5 halves the reflection normal's inward tilt
     # (~11 deg instead of the full 22 — bounce goes mostly UP with a modest
     # inward nudge) and BALL_ICE_BOUNCE 0.4→0.55 keeps more bounce energy
-    "BALL_ICE_BOUNCE": 0.6,
-    "BOWL_BOUNCE_NORMAL": 0.5,
     # Ball-on-BEETLE bounce, 2026-07-17 "not bouncy enough / sometimes no
     # bounce at all": restitution 0.45→0.65 (was HALF the floor's 0.9), and
     # the min-impact gate 2.0→0.75 voxel-drop equivalent — the old 2-voxel
     # deadband settled (killed) every dribble and second-bounce on a back
     # or horn, an asymmetry the floor never had (floor reflects everything
     # down to 2 u/s). The max(3.0, ...) floor still kills micro-chatter.
-    "BALL_FLOOR_MIN_DROP": 2.0,  # 2026-07-18 floor micro-bounce cut: drops below N voxels settle, restitution ramps to full by ~4N (0 = old flat restitution)
     "SCOOP_FLICK_WINDOW": 0.05,  # 2026-07-20 (--balltrace: only 12% of ball contacts had the horn mid-swing, vs 59% with good geometry — a ~60deg horn range is ~0.5s of travel and contact strobes, so real flicks were missed): seconds a real upward swing keeps counting for the scoop, decaying to zero. NOT phantom velocity — the horn did move that fast; holding at the cap still earns nothing. 0 = old exact-substep gate. User tune 0.15->0.05 (2026-07-21) after the real lever turned out to be Scoop Lift strength
-    "GOAL_EDGE_BOUNCE": 0.3,  # 2026-07-18 dead-corner fix: damped pop for non-pitward landings in the near-pit band (0 = old dead stop)
-    "LIP_GUARD_BOUNCE": 0.2,  # 2026-07-18: small vertical arc kept on same-substep rim+floor lip hits (0 = old flat)
-    "BALL_PUSH_MULTIPLIER": BALL_PUSH_MULTIPLIER,  # How easily beetles can push the ball
-    "BALL_SPIN_MULTIPLIER": BALL_SPIN_MULTIPLIER,  # How easily ball spins when hit
     "BALL_ANGULAR_FRICTION": BALL_ANGULAR_FRICTION,  # How quickly ball spin slows
 
     # Ball torque/lift/tip parameters (realistic contact physics)
-    "BALL_LIFT_STRENGTH": BALL_LIFT_STRENGTH,  # How much ball lifts when hit from below (scoop)
-    "BALL_PASSIVE_LIFT_STRENGTH": BALL_PASSIVE_LIFT_STRENGTH,  # Passive lift when touching bottom of ball
-    "BALL_TIP_STRENGTH": BALL_TIP_STRENGTH,  # How much ball tips down when hit from above
-    "BALL_TORQUE_STRENGTH": BALL_TORQUE_STRENGTH,  # How much ball spins from side hits
     "BALL_GRAVITY_MULTIPLIER": BALL_GRAVITY_MULTIPLIER,  # Extra gravity for ball (1.0-5.0)
 
-    # Bowl perimeter physics (ball mode)
-    "BOWL_SLIDE_STRENGTH": BOWL_SLIDE_STRENGTH,  # Base inward push force on slippery surface
-    "BOWL_SLIDE_EXPONENT": BOWL_SLIDE_EXPONENT,  # Exponential scaling (higher = stronger at far edges)
-    "BOWL_VELOCITY_DAMPEN": BOWL_VELOCITY_DAMPEN,  # Dampen outward velocity (0=full stop, 1=no effect)
-    "BOWL_MAX_DISTANCE": BOWL_MAX_DISTANCE,  # Max distance beyond arena edge before hard cap
 
     # Camera parameters (for auto-follow mode)
     "CAMERA_PITCH": -30.85,  # Camera pitch angle (-90=top-down, -45=side view, -30.85=default)
@@ -27908,11 +27598,7 @@ try:
         # Detect if beetles have fallen off the platform
         FALL_HEIGHT_THRESHOLD = -10.0  # Y position below which beetle is considered fallen
 
-        # Use extended radius when ball mode is active (ice bowl extends 12 voxels beyond arena)
-        BOWL_WIDTH = 12.0
-        effective_radius = ARENA_RADIUS + BOWL_WIDTH if beetle_ball.active else ARENA_RADIUS
-        if _on_ball_bowl():
-            effective_radius = simulation.ARENAS['ballbowl']['r']
+        effective_radius = simulation.ARENAS['ballbowl']['r'] if _on_ball_bowl() else ARENA_RADIUS
 
         # GOAL-LANE-AWARE FRAMING (2026-07-20): the on-platform test was a
         # bare circle (dist < effective_radius = 44), so anything smashed
@@ -28446,7 +28132,7 @@ try:
                     continue
                 if _bid == 0:
                     # Ball-mode toggle: full setup shared with the game-options
-                    # path (arena rebuild + snap + bowl rim). BEFORE the
+                    # path. BEFORE the
                     # correction so a just-enabled ball 0 gets corrected now
                     set_network_ball_mode(host_ball['active'])
                 if _bid >= len(balls):
@@ -29385,10 +29071,10 @@ try:
                 beetles[_slot].update_physics(PHYSICS_TIMESTEP, on_ice=on_ice[_slot])
                 _spin_about_weight(beetles[_slot])
 
-        # Apply bowl slide physics when ball mode is active (slippery perimeter)
-        if beetle_ball.active:
+        # BALL BOWL: its rim holds everybody, its goals' nets too
+        if _on_ball_bowl():
             for _slot in range(active_player_count):
-                apply_bowl_slide(beetles[_slot], physics_params)
+                _bowl_lip(beetles[_slot], physics_params)
 
         # === BEETLE PHYSICS TIMING END ===
         _t_beetle_phys_end = time.perf_counter()
@@ -29457,14 +29143,13 @@ try:
                                          float(RENDER_Y_OFFSET + _mb_ball.y - _rdn[1] * _mb_ball.radius),
                                          float(_mb_ball.z - _rdn[2] * _mb_ball.radius),
                                          float(_mb_ball.vx), float(_mb_ball.vz), float(_mb_ball.radius))
-                if _mb_ball is not bomb_ball or _on_ball_bowl():    # (players may knock the bomb off any edge)
-                    apply_bowl_slide(_mb_ball, physics_params)   # (old BALL arena: its rim; BALL BOWL: chutes + last stop)
+                if _on_ball_bowl():
+                    _bowl_lip(_mb_ball, physics_params)         # (the last stop over its rim)
 
             # Score detection - check if ball fell through goal pit
             # Ball Y is in physics space where floor is at ~0, so check well below
-            # Goals are at x=-32 (blue) and x=32 (red) in physics space
+            # Goals: west blue, east red. Only they have no floor in the BALL BOWL
             # Network mode: only host detects goals, sends MSG_SCORE to guest
-            goal_pit_half_width = 12
             g = globals()
             is_host_or_local_ball = game_state != GAME_STATE_ONLINE_PLAY or (network_manager and network_manager.is_host)
             # Detect as soon as the ball is COMMITTED (below floor level in the
@@ -29475,8 +29160,8 @@ try:
             # detection block never runs again (goal silently missed)
             if is_host_or_local_ball and _mb_ball.y < -3 and not getattr(_mb_ball, 'is_bomb', False):  # Below floor = only the pits are down here; the bomb never scores
                 if not _mb_ball.scored_this_fall:  # Only score once per fall
-                    if abs(_mb_ball.z) < goal_pit_half_width or _on_ball_bowl():  # In goal lane (z is centered at 0 in physics space; BALL BOWL: only the goals have no floor)
-                        if _mb_ball.x < (0 if _on_ball_bowl() else -30):  # Blue goal pit (west, incl. mouth corners) - RED scores
+                    if _on_ball_bowl():
+                        if _mb_ball.x < 0:  # Blue goal pit (west, incl. mouth corners) - RED scores
                             _mb_ball.scored_this_fall = True
                             g['goal_scored_by'] = "RED"
                             g['goal_celebration_timer'] = 0.0
@@ -29488,7 +29173,7 @@ try:
                                 network_manager.send_score(1, score_type=1, killer=_gf)  # Red scores (ball goal)
                             print(f"RED SCORES!")
                             simulation.trigger_stadium_excitement()
-                        elif _mb_ball.x > (0 if _on_ball_bowl() else 30):  # Red goal pit (east, incl. mouth corners) - BLUE scores
+                        elif _mb_ball.x > 0:  # Red goal pit (east, incl. mouth corners) - BLUE scores
                             _mb_ball.scored_this_fall = True
                             g['goal_scored_by'] = "BLUE"
                             g['goal_celebration_timer'] = 0.0
@@ -30145,7 +29830,7 @@ try:
                     else:
                         # Only restore normal if other modes aren't on
                         if not opts.get('donut_mode', False) and not opts.get('x_stage_mode', False) and not opts.get('barbell_mode', False) and not opts.get('figure8_mode', False) and not opts.get('yinyang_mode', False) and not opts.get('hourglass_mode', False) and not opts.get('squiggle_mode', False) and not opts.get('square_mode', False) and not opts.get('cut_square_mode', False) and not opts.get('star_mode', False):
-                            queue_arena_switch('ball' if beetle_ball.active else 'normal')   # (BALL BOWL -> old ball arena)
+                            queue_arena_switch('normal')
                             print("Normal arena restored (from host)")
                 if opts.get('tripad_mode', False) != tripad_mode:
                     tripad_mode = opts.get('tripad_mode', False)
@@ -32533,7 +32218,7 @@ try:
         _t_fl = time.perf_counter()
         _physics_timing['fl_beetles'] += (_t_fl - _t_hazards_end) * 1000
 
-        # Ball floor collision (same as beetles, but skip in goal pit areas)
+        # Ball floor collision
         for _mb_ball in balls + [bomb_ball]:  # MB1: per-ball floor collision (+ bomb)
             if not _mb_ball.active:
                 continue
@@ -32546,354 +32231,113 @@ try:
                                                _bw_hit, _mb_ball.radius, _bw_min)
                         g['ball_dust_cooldown'] = 0.1
                 continue
-            # Check if ball is in goal pit area (no floor there) — with rounded corners
-            goal_pit_half_width = 12
-            near_goal_margin = _mb_ball.radius  # Ball edge can be over pit while center isn't
-            az = abs(_mb_ball.z)
-            in_goal_pit = False
-            near_goal_pit = False
-            # BOMB EXEMPT from all goal-pit special-casing: these rules model
-            # the BALL GAME's pits — in combat mode there is REAL floor at
-            # these coordinates and the bomb was falling through it
-            _pit_rules = not getattr(_mb_ball, 'is_bomb', False)
-
-            # Pit with rounded corners (world coords: blue at x<=-32, red at x>=32)
-            corner_r = 5.0
-            if _pit_rules and az < goal_pit_half_width and (_mb_ball.x <= -35 or _mb_ball.x >= 35):
-                # Distance from corner (where wall meets pit edge)
-                if _mb_ball.x <= -32:
-                    dx_corner = -32.0 - _mb_ball.x
-                else:
-                    dx_corner = _mb_ball.x - 32.0
-                dz_corner = goal_pit_half_width - az
-
-                if dx_corner < corner_r and dz_corner < corner_r:
-                    # Corner zone: inside quarter-circle = floor (rounded)
-                    if dx_corner * dx_corner + dz_corner * dz_corner >= corner_r * corner_r:
-                        in_goal_pit = True
-                else:
-                    in_goal_pit = True  # Main pit body
-            if _pit_rules and az < goal_pit_half_width and (_mb_ball.x < -32 + near_goal_margin or _mb_ball.x > 32 - near_goal_margin):
-                # Only suppress bounce when ball is actually dropping into pit (below floor)
-                if _mb_ball.y < 1.0:
-                    near_goal_pit = True
-
-            # Latch: once ball drops below floor in goal area, commit to falling (prevents corner pop-back)
-            if _pit_rules and _mb_ball.y < -1.0 and _mb_ball.vy < 0:
-                in_goal_pit = True
-
-            # GOAL BOX INTERIOR: past the bevels and LOW = inside the goal,
-            # with a ball-radius margin on z. The goal's visual walls have
-            # no physics, so a deep shot drifting a little past |z|=12
-            # exited the pit region SIDEWAYS, found the ice lip's floor,
-            # got snapped up onto it and slid back toward center — read as
-            # "teleports to the middle, slightly shallower, then falls"
-            # Ball-radius z-margin ONLY when the ball is already DOWN at
-            # floor level (inside the wall-less pit, where the ice lip
-            # would snap it) — an airborne ball above the floor shoulder
-            # at z 12..16 past the bevels was falling THROUGH that real
-            # floor strip because the margin swallowed it
-            if _pit_rules and abs(_mb_ball.x) > 37.5 and _mb_ball.y < 8.0:
-                # BACK-CORNER CLIP FIX (2026-07-18): the z-margin swallow
-                # used y < 2.0 — but a ball CENTER in 0.5..2.0 over the z
-                # 12..16 shoulder is above the floor top with only its
-                # underside sunk: that's a catchable landing (low sideways
-                # arcs at the back corners fell THROUGH the real shoulder
-                # floor = the corner clipping). Swallow only when the center
-                # is below the floor top (y < 0.5) — the true teleport case
-                # this margin exists for (deep pit ball drifting sideways
-                # getting snapped 4+ voxels up onto the lip)
-                if az < goal_pit_half_width or (_mb_ball.y < 0.5
-                        and az < goal_pit_half_width + _mb_ball.radius):
-                    in_goal_pit = True
-
-            if in_goal_pit:
-                # Ball is in goal pit - no floor collision, let it fall
-                _mb_ball.on_ground = False
-                floor_cache_ball = (None, None, -1000.0)  # Invalidate cache in goal pit
-                # PIT EDGE DEFLECTION (2026-07-18, user diagnosis): floor
-                # support is CENTER-sampled — the moment the center crosses
-                # the pit edge the ball free-falls straight down while its
-                # curved side still overlaps the lip (visible clip-through
-                # at the goal edges/corners). Sphere-vs-EDGE contact against
-                # the analytic pit outline at floor-top height (mouth line
-                # x=35, rounded corners: r=5 arcs about (32, +-12), side
-                # shoulders z=+-12): push out along edge->center, kill the
-                # approach velocity — the ball ROLLS OFF the lip away from
-                # the edge as it falls instead of sinking through it
-                if -8.0 < _mb_ball.y < 6.0 and az <= 12.5:
-                    _px = abs(_mb_ball.x)   # fold to one goal side
-                    _psx = 1.0 if _mb_ball.x >= 0.0 else -1.0
-                    _psz = 1.0 if _mb_ball.z >= 0.0 else -1.0
-                    # Nearest point on the pit boundary (folded 2D)
-                    if az <= 8.0:
-                        _ebx, _ebz = 35.0, _mb_ball.z      # mouth straight edge
-                    elif _px >= 37.0:
-                        _ebx, _ebz = _px, _psz * 12.0      # side shoulder edge
-                    else:
-                        # Rounded corner: boundary is the r=5 arc about the
-                        # (32, +-12) corner center (floor bulges into the pit)
-                        _cdx = _px - 32.0
-                        _cdz = az - 12.0
-                        _cl = math.sqrt(_cdx * _cdx + _cdz * _cdz)
-                        if _cl > 1e-4:
-                            _ebx = 32.0 + _cdx / _cl * 5.0
-                            _ebz = _psz * (12.0 + _cdz / _cl * 5.0)
-                        else:
-                            _ebx, _ebz = 35.0, _psz * 12.0
-                    _edx = _px - _ebx
-                    _edy = _mb_ball.y - 0.5                # edge at floor top
-                    _edz = _mb_ball.z - _ebz
-                    _el = math.sqrt(_edx * _edx + _edy * _edy + _edz * _edz)
-                    # Contact radius slightly UNDER the true radius (user
-                    # tune 2026-07-18): full radius let the ball hover a
-                    # touch too far past the lip — a ~0.45 voxel underlap
-                    # tips it in sooner; the sliver of visual overlap at the
-                    # lip is unnoticeable at roll-off speed
-                    _er = _mb_ball.radius - 0.45
-                    if 1e-4 < _el < _er:
-                        _enx = _psx * (_edx / _el)
-                        _eny = _edy / _el
-                        _enz = _edz / _el
-                        _epush = min(_er - _el, 1.0)
-                        _mb_ball.x += _enx * _epush
-                        _mb_ball.y += _eny * _epush
-                        _mb_ball.z += _enz * _epush
-                        _evn = (_mb_ball.vx * _enx + _mb_ball.vy * _eny
-                                + _mb_ball.vz * _enz)
-                        if _evn < 0.0:  # moving into the edge
-                            _mb_ball.vx -= _evn * _enx
-                            _mb_ball.vy -= _evn * _eny
-                            _mb_ball.vz -= _evn * _enz
-            else:
-                # Check if we can reuse cached floor height
-                cache_x, cache_z, cache_y = floor_cache_ball
-                if TERRAIN_ON:
-                    cache_x = None   # smooth terrain: sample every step (cheap)
-                if cache_x is not None:
-                    dx = _mb_ball.x - cache_x
-                    dz = _mb_ball.z - cache_z
-                    if dx*dx + dz*dz < FLOOR_CACHE_THRESHOLD * FLOOR_CACHE_THRESHOLD:
-                        floor_y_ball = cache_y  # Reuse cached value
-                    else:
-                        floor_y_ball = probe_floor_height(_mb_ball.x, _mb_ball.z)
-                        floor_cache_ball = (_mb_ball.x, _mb_ball.z, floor_y_ball)
+            # (every other arena: the bomb)
+            # Check if we can reuse cached floor height
+            cache_x, cache_z, cache_y = floor_cache_ball
+            if TERRAIN_ON:
+                cache_x = None   # smooth terrain: sample every step (cheap)
+            if cache_x is not None:
+                dx = _mb_ball.x - cache_x
+                dz = _mb_ball.z - cache_z
+                if dx*dx + dz*dz < FLOOR_CACHE_THRESHOLD * FLOOR_CACHE_THRESHOLD:
+                    floor_y_ball = cache_y  # Reuse cached value
                 else:
                     floor_y_ball = probe_floor_height(_mb_ball.x, _mb_ball.z)
                     floor_cache_ball = (_mb_ball.x, _mb_ball.z, floor_y_ball)
-                # HOLE + BOARD-BREAK overrides (2026-12-15): these hazards drop
-                # floor via masks, not voxels — beetles got the override, balls
-                # never needed it (combat-only hazards)... until the bomb, which
-                # rolled across broken cells and over the hole on phantom floor
-                if floor_y_ball > -100.0 and not beetle_ball.active:
-                    if hole_mode:
-                        _hdx = _mb_ball.x - hole_x
-                        _hdz = _mb_ball.z - hole_z
-                        if _hdx * _hdx + _hdz * _hdz < HOLE_FLOOR_DROP_RADIUS * HOLE_FLOOR_DROP_RADIUS:
-                            floor_y_ball = -1000.0
-                    if board_break_active and floor_y_ball > -100.0:
-                        _bgi = int(_mb_ball.x + 64.0)
-                        _bgk = int(_mb_ball.z + 64.0)
-                        if (0 <= _bgi < 128 and 0 <= _bgk < 128
-                                and renderer.board_break_mask[_bgi, _bgk] == 1):
-                            floor_y_ball = -1000.0
-                    # Shrinking edge: balls (incl. the bomb) fall off removed floor too
-                    if shrink_radius is not None and floor_y_ball > -100.0:
-                        _sgi = int(_mb_ball.x + 64.0)
-                        _sgk = int(_mb_ball.z + 64.0)
-                        if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
-                            floor_y_ball = -1000.0
-                if floor_y_ball > -100.0:  # Floor detected under ball
-                    # Ball's lowest point is center Y minus radius
-                    lowest_point_ball = _mb_ball.y - _mb_ball.radius
-                    floor_surface = floor_y_ball + 0.5  # Top of floor voxel in world space
-                    if TERRAIN_ON and lowest_point_ball < floor_surface + 0.5:
-                        # ROLLS DOWNHILL (slider SLOPE_BALL_GRAVITY)
-                        _bgx, _bgz = terrain_grad(_mb_ball.x, _mb_ball.z)
-                        _bsg = (physics_params.get("SLOPE_BALL_GRAVITY", 1.0) * _ball_gravity(_mb_ball, physics_params)
-                                * PHYSICS_TIMESTEP)
-                        _mb_ball.vx -= _bgx * _bsg
-                        _mb_ball.vz -= _bgz * _bsg
+            else:
+                floor_y_ball = probe_floor_height(_mb_ball.x, _mb_ball.z)
+                floor_cache_ball = (_mb_ball.x, _mb_ball.z, floor_y_ball)
+            # HOLE + BOARD-BREAK overrides (2026-12-15): these hazards drop
+            # floor via masks, not voxels — beetles got the override, balls
+            # never needed it (combat-only hazards)... until the bomb, which
+            # rolled across broken cells and over the hole on phantom floor
+            if floor_y_ball > -100.0 and not beetle_ball.active:
+                if hole_mode:
+                    _hdx = _mb_ball.x - hole_x
+                    _hdz = _mb_ball.z - hole_z
+                    if _hdx * _hdx + _hdz * _hdz < HOLE_FLOOR_DROP_RADIUS * HOLE_FLOOR_DROP_RADIUS:
+                        floor_y_ball = -1000.0
+                if board_break_active and floor_y_ball > -100.0:
+                    _bgi = int(_mb_ball.x + 64.0)
+                    _bgk = int(_mb_ball.z + 64.0)
+                    if (0 <= _bgi < 128 and 0 <= _bgk < 128
+                            and renderer.board_break_mask[_bgi, _bgk] == 1):
+                        floor_y_ball = -1000.0
+                # Shrinking edge: balls (incl. the bomb) fall off removed floor too
+                if shrink_radius is not None and floor_y_ball > -100.0:
+                    _sgi = int(_mb_ball.x + 64.0)
+                    _sgk = int(_mb_ball.z + 64.0)
+                    if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
+                        floor_y_ball = -1000.0
+            if floor_y_ball > -100.0:  # Floor detected under ball
+                # Ball's lowest point is center Y minus radius
+                lowest_point_ball = _mb_ball.y - _mb_ball.radius
+                floor_surface = floor_y_ball + 0.5  # Top of floor voxel in world space
+                if TERRAIN_ON and lowest_point_ball < floor_surface + 0.5:
+                    # ROLLS DOWNHILL (slider SLOPE_BALL_GRAVITY)
+                    _bgx, _bgz = terrain_grad(_mb_ball.x, _mb_ball.z)
+                    _bsg = (physics_params.get("SLOPE_BALL_GRAVITY", 1.0) * _ball_gravity(_mb_ball, physics_params)
+                            * PHYSICS_TIMESTEP)
+                    _mb_ball.vx -= _bgx * _bsg
+                    _mb_ball.vz -= _bgz * _bsg
 
-                    if lowest_point_ball < floor_surface:  # Ball penetrating floor
-                        # Push ball upward to sit on floor
-                        _mb_ball.y = floor_surface + _mb_ball.radius
-                        # Clamp the interpolation start instead of teleporting
-                        # (prev_y = y killed the interp and made every ground
-                        # contact a visible pop) - the render can never dip
-                        # below the surface but the bounce stays smooth
-                        if _mb_ball.prev_y < _mb_ball.y:
-                            _mb_ball.prev_y = _mb_ball.y
+                if lowest_point_ball < floor_surface:  # Ball penetrating floor
+                    # Push ball upward to sit on floor
+                    _mb_ball.y = floor_surface + _mb_ball.radius
+                    # Clamp the interpolation start instead of teleporting
+                    # (prev_y = y killed the interp and made every ground
+                    # contact a visible pop) - the render can never dip
+                    # below the surface but the bounce stays smooth
+                    if _mb_ball.prev_y < _mb_ball.y:
+                        _mb_ball.prev_y = _mb_ball.y
 
-                        # Apply bounce (reverse velocity with bounce coefficient)
-                        if _mb_ball.vy < 0:
-                            # Capture impact speed before reversing velocity
-                            impact_speed = abs(_mb_ball.vy)
+                    # Apply bounce (reverse velocity with bounce coefficient)
+                    if _mb_ball.vy < 0:
+                        # Capture impact speed before reversing velocity
+                        impact_speed = abs(_mb_ball.vy)
 
-                            # Shared bounce gate: the impact speed of a 2-voxel
-                            # drop at live gravity — dust and squash both key
-                            # off it so they always fire (and scale) together
-                            _sq_g = _ball_gravity(_mb_ball, physics_params)
-                            _sq_min_impact = math.sqrt(2.0 * _sq_g * 2.0)
+                        # Dust from the impact speed of a 2-voxel drop on
+                        _sq_min_impact = math.sqrt(4.0 * _ball_gravity(_mb_ball, physics_params))
 
-                            # MICRO-BOUNCE CONTROL (2026-07-18): flat
-                            # restitution gave the floor a long tail of tiny
-                            # hops (real balls go INELASTIC at low impact —
-                            # the beetle-back branch has had this via
-                            # BALL_BOUNCE_MIN_DROP since 7/17; the floor
-                            # never did). Effective restitution ramps:
-                            #   impact <= a FLOOR_MIN_DROP-voxel fall: 0
-                            #   ramping linearly to FULL by 2x that speed
-                            #   (~4x the drop height) — regular hits arc way
-                            #   above the band and are untouched.
-                            # Slider FLOOR MIN DROP, 0 = old flat restitution
-                            _fmd = physics_params.get("BALL_FLOOR_MIN_DROP", 2.0)
-                            if _fmd > 0.001:
-                                _v_micro = math.sqrt(2.0 * _sq_g * _fmd)
-                                _micro = max(0.0, min(1.0, (impact_speed - _v_micro) / _v_micro))
-                            else:
-                                _micro = 1.0
+                        # Dust ring: subtle few motes at the gate, splashier
+                        # with fall height (kernel scales count/speed/height).
+                        _dust_y = RENDER_Y_OFFSET + floor_surface
+                        if impact_speed >= _sq_min_impact and g['ball_dust_cooldown'] <= 0.0:
+                            spawn_ball_bounce_dust(_mb_ball.x, _dust_y, _mb_ball.z,
+                                                   impact_speed, _mb_ball.radius, _sq_min_impact)
+                            g['ball_dust_cooldown'] = 0.1  # 0.1 second cooldown
 
-                            # Dust ring: subtle few motes at the gate, splashier
-                            # with fall height (kernel scales count/speed/height).
-                            # Spawn at the ACTUAL floor surface — the hardcoded
-                            # +0.5 sat below the raised ice-bowl lip, so edge
-                            # bounces buried the dust inside the ice (invisible)
-                            _dust_y = RENDER_Y_OFFSET + floor_surface
-                            if impact_speed >= _sq_min_impact and g['ball_dust_cooldown'] <= 0.0:
-                                spawn_ball_bounce_dust(_mb_ball.x, _dust_y, _mb_ball.z,
-                                                       impact_speed, _mb_ball.radius, _sq_min_impact)
-                                g['ball_dust_cooldown'] = 0.1  # 0.1 second cooldown
+                        _ball_on_ground(_mb_ball, 0.0, 1.0, 0.0, physics_params)
+                        # If bounce is very small, stop bouncing and settle.
+                        # Threshold SCALES WITH GRAVITY (2026-07-17): at
+                        # rest the ball gains g*dt downward each step and
+                        # the bounce reflects it — with gravity 90*1.8 and
+                        # bounce 0.9 that reflected 2.43 u/s, above the old
+                        # fixed 2.0, so a resting ball bounced FOREVER
+                        _settle_v = max(2.0, physics_params["GRAVITY"]
+                                        * physics_params["BALL_GRAVITY_MULTIPLIER"]
+                                        * PHYSICS_TIMESTEP * 1.3)
+                        if abs(_mb_ball.vy) < _settle_v:
+                            _mb_ball.vy = 0.0
+                            _mb_ball.y = floor_surface + _mb_ball.radius  # Settle on floor exactly
 
-                            # Suppress bounce if ball is near goal pit edge (prevent bouncing out of goal)
-                            if near_goal_pit:
-                                # DEAD-CORNER FIX (2026-07-18): the near-pit
-                                # rectangle (|x|>32-r, y<1) overlaps REAL
-                                # floor — the mouth strip and the rounded
-                                # corner wedges — so corner-skim landings got
-                                # vy=0 and died flat ("ball loses all bounce
-                                # at the pit corner"). Full suppression only
-                                # when the ball is actually heading INTO the
-                                # pit (the bounce-out case this exists for);
-                                # other landings keep a damped pop — still
-                                # can't arc out of the goal approach.
-                                # Slider GOAL EDGE BOUNCE, 0 = old dead stop
-                                _pitward = (_mb_ball.vx > 0.5 if _mb_ball.x > 0
-                                            else _mb_ball.vx < -0.5)
-                                if _pitward:
-                                    _mb_ball.vy = 0.0
-                                else:
-                                    _mb_ball.vy = impact_speed * physics_params.get("GOAL_EDGE_BOUNCE", 0.3) * _micro
-                            elif getattr(_mb_ball, 'rim_bounce_frame', -1) == physics_frame:
-                                # LIP GUARD (consistency plan ph2): the rim
-                                # band already reflected the ball THIS substep
-                                # — a second FULL restitution here stacked
-                                # into a rocket toward mid-arena at the lip
-                                # corner. Keep the position resolve but leave
-                                # a SMALL arc (2026-07-18): total vy kill made
-                                # lip-corner board bounces come back weirdly
-                                # flat. Slider LIP BOUNCE, 0 = old flat
-                                if _mb_ball.vy < 0:
-                                    _mb_ball.vy = impact_speed * physics_params.get("LIP_GUARD_BOUNCE", 0.2) * _micro
-                            else:
-                                _grip = physics_params.get("BALL_BOUNCE_GRIP", 0.899)
-                                # only a real bounce scrubs speed: a rolling ball lost 11% every step here
-                                _grip = 1.0 - (1.0 - _grip) * _micro
-                                _bfd = math.sqrt(_mb_ball.x ** 2 + _mb_ball.z ** 2)
-                                _slope_mix = physics_params.get("BOWL_BOUNCE_NORMAL", 1.0)
-                                _on_ice_ring = (_bfd > ARENA_RADIUS and _bfd > 0.01
-                                                and not _in_goal_lane(_mb_ball.x, _mb_ball.z))
-                                # RING RAMP AT HALF WIDTH (2026-07-18): the
-                                # ice bounce base (0.4) is ALREADY the edge
-                                # damp — stacking the full-width micro ramp
-                                # on it double-counted and killed mid-size
-                                # edge bounces (0.4 * 0.4 = nearly dead).
-                                # Half threshold keeps true settle-chatter
-                                # suppression; mid-size bounces get 0.4 back.
-                                # Inward slope redirect unchanged
-                                if _fmd > 0.001:
-                                    _vm_ring = math.sqrt(2.0 * _sq_g * _fmd * 0.5)
-                                    _micro_ring = max(0.0, min(1.0, (impact_speed - _vm_ring) / _vm_ring))
-                                else:
-                                    _micro_ring = 1.0
-                                if _on_ice_ring and _slope_mix > 0.001:
-                                    # SLOPE-AWARE BOUNCE (consistency plan ph1):
-                                    # reflect about the ANALYTIC ice-slope
-                                    # normal (bowl rises 0.4/voxel outward ->
-                                    # n = (-0.4*out, 1)/sqrt(1.16), up-and-
-                                    # inward) instead of straight up — lip
-                                    # bounces deflect back into play in ONE
-                                    # arc instead of popping vertically and
-                                    # then being dragged by the slide. The
-                                    # floor system has no normals anywhere
-                                    # else (flat), so only the ring changes.
-                                    # Slider 0 = old vertical-only
-                                    _ox = _mb_ball.x / _bfd
-                                    _oz = _mb_ball.z / _bfd
-                                    _inv = 1.0 / math.sqrt(1.16)
-                                    _nx = -0.4 * _ox * _inv * _slope_mix
-                                    _nz = -0.4 * _oz * _inv * _slope_mix
-                                    _ny = _inv * _slope_mix + (1.0 - _slope_mix)
-                                    _nl = math.sqrt(_nx * _nx + _ny * _ny + _nz * _nz)
-                                    _nx /= _nl
-                                    _ny /= _nl
-                                    _nz /= _nl
-                                    _vn = (_mb_ball.vx * _nx + _mb_ball.vy * _ny
-                                           + _mb_ball.vz * _nz)
-                                    if _vn < 0.0:
-                                        # Ice-ring restitution: DEADER than
-                                        # concrete — the 22-deg normal turns
-                                        # fall speed into INWARD speed, and
-                                        # at the floor's 0.8 a dropping ball
-                                        # rocketed back to mid-arena
-                                        _rest = physics_params.get("BALL_ICE_BOUNCE", 0.4) * _micro_ring
-                                        _tvx = _mb_ball.vx - _vn * _nx
-                                        _tvy = _mb_ball.vy - _vn * _ny
-                                        _tvz = _mb_ball.vz - _vn * _nz
-                                        _mb_ball.vx = _tvx * _grip - _vn * _rest * _nx
-                                        _mb_ball.vy = _tvy - _vn * _rest * _ny
-                                        _mb_ball.vz = _tvz * _grip - _vn * _rest * _nz
-                                    else:
-                                        # moving along/off the slope already —
-                                        # no reflection, just settle handling
-                                        _mb_ball.vy = abs(_mb_ball.vy) * physics_params.get("BALL_ICE_BOUNCE", 0.4) * _micro_ring
-                                else:
-                                    _ball_on_ground(_mb_ball, 0.0, 1.0, 0.0, physics_params)
-                                # Squash & stretch: same 2-voxel gate as the
-                                # dust (computed above), SUBTLE at the gate and
-                                # ramping hard with fall height
-                                if getattr(_mb_ball, 'floor_hit_step', -1) != physics_frame:   # (ice ring, goal edge; the floor did its own)
-                                    _ball_squash(_mb_ball, (0.0, 1.0, 0.0), impact_speed)
-                                # If bounce is very small, stop bouncing and settle.
-                                # Threshold SCALES WITH GRAVITY (2026-07-17): at
-                                # rest the ball gains g*dt downward each step and
-                                # the bounce reflects it — with gravity 90*1.8 and
-                                # bounce 0.9 that reflected 2.43 u/s, above the old
-                                # fixed 2.0, so a resting ball bounced FOREVER
-                                _settle_v = max(2.0, physics_params["GRAVITY"]
-                                                * physics_params["BALL_GRAVITY_MULTIPLIER"]
-                                                * PHYSICS_TIMESTEP * 1.3)
-                                if abs(_mb_ball.vy) < _settle_v:
-                                    _mb_ball.vy = 0.0
-                                    _mb_ball.y = floor_surface + _mb_ball.radius  # Settle on floor exactly
-
-                        # After bounce with upward velocity, mark airborne so gravity doesn't eat bounce
-                        if _mb_ball.vy > 0:
-                            _mb_ball.on_ground = False
-                        else:
-                            _mb_ball.on_ground = True
-                    elif lowest_point_ball < floor_surface + 0.5:  # Close to ground
-                        _mb_ball.on_ground = True
-                    else:
-                        # Ball is airborne - clear on_ground so rolling friction doesn't apply
+                    # After bounce with upward velocity, mark airborne so gravity doesn't eat bounce
+                    if _mb_ball.vy > 0:
                         _mb_ball.on_ground = False
+                    else:
+                        _mb_ball.on_ground = True
+                elif lowest_point_ball < floor_surface + 0.5:  # Close to ground
+                    _mb_ball.on_ground = True
                 else:
-                    # NO floor below at all (off the arena / over a void):
-                    # definitely airborne. Without this, on_ground kept its
-                    # stale on-board value — a bomb knocked off the edge kept
-                    # "rolling", spraying ground dust at floor height in mid-air
-                    # (the off-arena ghost trails)
+                    # Ball is airborne - clear on_ground so rolling friction doesn't apply
                     _mb_ball.on_ground = False
+            else:
+                # NO floor below at all (off the arena / over a void):
+                # definitely airborne. Without this, on_ground kept its
+                # stale on-board value — a bomb knocked off the edge kept
+                # "rolling", spraying ground dust at floor height in mid-air
+                # (the off-arena ghost trails)
+                _mb_ball.on_ground = False
         if BALL_TRACE and beetle_ball.active:
             _ball_trace_rows.append((
                 physics_frame,
@@ -34723,7 +34167,6 @@ try:
                             else:
                                 clear_ball()
                             deactivate_extra_balls()  # MB2: balls 2/3 off + cleared
-                            simulation.clear_bowl_perimeter()
                             beetle_ball.active = False
                             scores[0] = 0
                             scores[1] = 0
@@ -34743,7 +34186,7 @@ try:
                         # Enable selected mode
                         if mode_id == 'circle':
                             queue_arena_switch('normal')
-                        elif mode_id in ('ball', 'ballbowl'):
+                        elif mode_id == 'ballbowl':
                             _set_ball_size(mode_id)
                             if not ball_cache_initialized:
                                 init_ball_cache(beetle_ball.radius)
@@ -34780,9 +34223,8 @@ try:
                                 _xb.visible = True
                                 _xb.active = True
                                 _xb.save_previous_state()
-                            if mode_id == 'ballbowl':
-                                star_mode = True
-                                STAR_VARIANT = mode_id
+                            star_mode = True
+                            STAR_VARIANT = mode_id
                             queue_arena_switch(mode_id)
                         elif mode_id == 'donut':
                             donut_mode = True
@@ -35643,7 +35085,7 @@ try:
             # Guest sees mode states but can't toggle
             current_mode = "Circle"
             if beetle_ball.active:
-                current_mode = "Ball"
+                current_mode = "Ball Bowl"
             elif donut_mode:
                 current_mode = "Donut"
             elif x_stage_mode:
@@ -35685,7 +35127,6 @@ try:
                         ball_last_rendered[0] = 0
                     else:
                         clear_ball()
-                    simulation.clear_bowl_perimeter()
                     beetle_ball.active = False
                     scores[0] = 0
                     scores[1] = 0
@@ -35719,11 +35160,11 @@ try:
                 if network_manager and network_manager.is_host:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
 
-            # === BALL MODE ===
-            ball_button_text = "BEETLE BALL: ON" if beetle_ball.active else "BEETLE BALL: OFF"
+            # === BALL BOWL ===
+            ball_button_text = "BALL BOWL: ON" if beetle_ball.active else "BALL BOWL: OFF"
             if window.GUI.button(ball_button_text):
                 if beetle_ball.active:
-                    # Disabling ball - clear voxels and bowl perimeter immediately
+                    # Disabling ball - clear voxels immediately
                     if ball_last_rendered[0] == 1:
                         num_voxels = ball_cache_size[None]
                         if num_voxels > 0:
@@ -35731,28 +35172,18 @@ try:
                         ball_last_rendered[0] = 0
                     else:
                         clear_ball()
-                    simulation.clear_bowl_perimeter()
                     scores[0] = 0
                     scores[1] = 0
                     beetle_ball.active = False
-                    queue_arena_switch('ball_off')
+                    star_mode = False
+                    queue_arena_switch('normal')
                 else:
                     # Enabling ball - disable other arena modes first
-                    if donut_mode:
-                        donut_mode = False
-                    if x_stage_mode:
-                        x_stage_mode = False
-                    if barbell_mode:
-                        barbell_mode = False
-                    if figure8_mode:
-                        figure8_mode = False
-                    if yinyang_mode:
-                        yinyang_mode = False
-                    if hourglass_mode:
-                        hourglass_mode = False
-                    if square_mode:
-                        square_mode = False
+                    donut_mode = x_stage_mode = barbell_mode = figure8_mode = yinyang_mode = hourglass_mode = False
+                    square_bridge_mode = square_mode = cut_square_mode = squiggle_mode = tripad_mode = False
+                    star_mode, STAR_VARIANT = True, 'ballbowl'
                     # Initialize ball
+                    _set_ball_size('ballbowl')
                     if not ball_cache_initialized:
                         init_ball_cache(beetle_ball.radius)
                         ball_cache_initialized = True
@@ -35803,7 +35234,7 @@ try:
                         _xb.visible = True
                         _xb.active = True
                         _xb.save_previous_state()
-                    queue_arena_switch('ball')
+                    queue_arena_switch('ballbowl')
                 # Sync to guest
                 if network_manager and network_manager.is_host:
                     network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
@@ -35826,7 +35257,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                         scores[0] = 0
                         scores[1] = 0
@@ -35875,7 +35305,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                         scores[0] = 0
                         scores[1] = 0
@@ -35924,7 +35353,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                         scores[0] = 0
                         scores[1] = 0
@@ -35973,7 +35401,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                         scores[0] = 0
                         scores[1] = 0
@@ -36022,7 +35449,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                         scores[0] = 0
                         scores[1] = 0
@@ -36071,7 +35497,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                         scores[0] = 0
                         scores[1] = 0
@@ -36120,7 +35545,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
@@ -36169,7 +35593,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
@@ -36218,7 +35641,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
@@ -36269,7 +35691,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
@@ -36316,7 +35737,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
@@ -36365,7 +35785,6 @@ try:
                             ball_last_rendered[0] = 0
                         else:
                             clear_ball()
-                        simulation.clear_bowl_perimeter()
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
@@ -37164,104 +36583,13 @@ try:
                     # v7: guests mirror the live count (options carry it)
                     if network_manager and network_manager.is_host and game_state == GAME_STATE_ONLINE_PLAY:
                         network_manager.send_game_options(referee_enabled, beetle_ball.active, donut_mode, x_stage_mode, barbell_mode, yinyang_mode, hourglass_mode, tornado_mode, sandstorm_mode, ufo_mode, ice_mode, figure8_mode, squiggle_mode, hole_mode, comet_mode, square_mode, cut_square_mode, board_break_mode, _star_net(), bomb_mode=bomb_mode, mine_mode=_mine_net(), ball_count=MULTI_BALL_COUNT, tripad_mode=tripad_mode)
-                window.GUI.text("(new ball: BEETLE TUNING window. All below: OLD ball / old arena rim only)")
+                window.GUI.text("(weight, bounce, lift, squish, roll drag: BEETLE TUNING window)")
                 window.GUI.text(f"Ball Position: ({beetle_ball.x:.1f}, {beetle_ball.y:.1f}, {beetle_ball.z:.1f})")
                 window.GUI.text(f"Ball Velocity: ({beetle_ball.vx:.1f}, {beetle_ball.vy:.1f}, {beetle_ball.vz:.1f})")
-
-                window.GUI.text("")
-                window.GUI.text("--- Ball Physics Tuning ---")
-                new_separation = window.GUI.slider_float("Separation Force", physics_params["BALL_SEPARATION_FORCE"], 0.1, 2.0)
-                if new_separation != physics_params["BALL_SEPARATION_FORCE"]:
-                    physics_params["BALL_SEPARATION_FORCE"] = new_separation
-                new_momentum = window.GUI.slider_float("Momentum Transfer", physics_params["BALL_MOMENTUM_TRANSFER"], 0.0, 2.0)
-                if new_momentum != physics_params["BALL_MOMENTUM_TRANSFER"]:
-                    physics_params["BALL_MOMENTUM_TRANSFER"] = new_momentum
-                new_restitution = window.GUI.slider_float("Restitution (Bounce)", physics_params["BALL_RESTITUTION"], 0.0, 1.0)
-                if new_restitution != physics_params["BALL_RESTITUTION"]:
-                    physics_params["BALL_RESTITUTION"] = new_restitution
-                new_friction = window.GUI.slider_float("Rolling Friction", physics_params["BALL_ROLLING_FRICTION"], 0.80, 0.99)
-                if new_friction != physics_params["BALL_ROLLING_FRICTION"]:
-                    physics_params["BALL_ROLLING_FRICTION"] = new_friction
                 physics_params["BALL_GRAVITY_MULTIPLIER"] = window.GUI.slider_float("Gravity Multiplier", physics_params["BALL_GRAVITY_MULTIPLIER"], 1.0, 5.0)
-                # Horizontal slow-down: per-tick air drag + per-bounce grip scrub
-                physics_params["BALL_AIR_DRAG"] = window.GUI.slider_float("Air Drag", physics_params.get("BALL_AIR_DRAG", 0.99), 0.97, 1.0)
-                physics_params["BALL_BOUNCE_GRIP"] = window.GUI.slider_float("Bounce Grip", physics_params.get("BALL_BOUNCE_GRIP", 0.899), 0.5, 1.0)
-                # Bounce squash-stretch intensity (0 = off, 1 = default, 2 = cartoony)
-                # Bounciness of beetle backs/horns (0 = roll off like before)
-                # Lift credit while the bulldozer carries the ball (the
-                # carry keeps penetration ~0, which starved sweep-lifts)
-                # Below this closing speed the ball RIDES the horn/body
-                # (carry) instead of popping away; hits above it pop full.
-                # 0 = old always-pop
-                # Volley reflection on scoop flicks: fraction of a falling
-                # ball's speed bounced back upward (0 = flick strength only)
-                # Seconds a real horn flick keeps counting for the scoop
-                # (contact strobes; 0 = must be mid-swing that exact step)
                 physics_params["SCOOP_FLICK_WINDOW"] = window.GUI.slider_float("Flick Window", physics_params.get("SCOOP_FLICK_WINDOW", 0.05), 0.0, 0.5)
-                # Min fall (voxels) before the ball bounces off a beetle at
-                # all — below it contact settles (kills mini-bounce chatter)
-                # Floor micro-bounce cut (2026-07-18): drops below N voxels
-                # don't bounce, ramping to full by ~4N (0 = old flat rest.)
-                physics_params["BALL_FLOOR_MIN_DROP"] = window.GUI.slider_float("Floor Min Drop", physics_params.get("BALL_FLOOR_MIN_DROP", 2.0), 0.0, 8.0)
-                # Penetration (voxels) into a beetle's shapes for FULL ball
-                # push-out; shoves taper below it, so a resting ball isn't
-                # constantly nudged (0 = old always-full separation)
-                physics_params["BALL_SEP_DEPTH"] = window.GUI.slider_float("Ball Sep Depth", physics_params.get("BALL_SEP_DEPTH", 3.0), 0.0, 8.0)
-                # Ball bounce direction: 1 = true surface normal (closest
-                # point on body/horn shapes), 0 = old center-to-center
-                physics_params["BALL_SURFACE_NORMAL"] = window.GUI.slider_float("Ball Surf Normal", physics_params.get("BALL_SURFACE_NORMAL", 1.0), 0.0, 1.0)
-                # Arena rim (bowl band) feel: restitution for fast shots
-                # into the band (0 = old soft ooze), and how much speed the
-                # ball keeps on the ice (higher = rides the ramp farther)
+                # How much a ball bounces off the last stop over the bowl's rim
                 physics_params["BALL_RIM_BOUNCE"] = window.GUI.slider_float("Rim Bounce", physics_params.get("BALL_RIM_BOUNCE", 0.21), 0.0, 0.9)
-                # Dead-corner fixes 2026-07-18 (0 = old dead-stop behavior)
-                physics_params["GOAL_EDGE_BOUNCE"] = window.GUI.slider_float("Goal Edge Bounce", physics_params.get("GOAL_EDGE_BOUNCE", 0.3), 0.0, 0.8)
-                physics_params["LIP_GUARD_BOUNCE"] = window.GUI.slider_float("Lip Bounce", physics_params.get("LIP_GUARD_BOUNCE", 0.2), 0.0, 0.8)
-                physics_params["BALL_RIM_MOMENTUM"] = window.GUI.slider_float("Rim Momentum", physics_params.get("BALL_RIM_MOMENTUM", 0.97), 0.85, 1.0)
-                # How hard the ice conveyor slings the ball back to mid
-                # (the return force; 1 = old full-strength slide)
-                physics_params["BALL_RIM_RETURN"] = window.GUI.slider_float("Rim Return", physics_params.get("BALL_RIM_RETURN", 0.4), 0.1, 1.0)
-                # Ice-ring bounce restitution (the slope converts fall speed
-                # into inward speed; deader than the concrete floor's)
-                physics_params["BALL_ICE_BOUNCE"] = window.GUI.slider_float("Ice Bounce", physics_params.get("BALL_ICE_BOUNCE", 0.4), 0.0, 0.8)
-                # How far past the arena edge each entity travels free
-                # before the rim band bites (voxels)
-                physics_params["BOWL_BALL_GRACE"] = window.GUI.slider_float("Ball Rim Grace", physics_params.get("BOWL_BALL_GRACE", 8.0), 0.0, 12.0)
-                physics_params["BOWL_BEETLE_GRACE"] = window.GUI.slider_float("Beetle Rim Grace", physics_params.get("BOWL_BEETLE_GRACE", 5.0), 0.0, 12.0)
-                # Ice-ring bounce direction: 1 = true slope normal (deflects
-                # up-and-inward off the bowl), 0 = old vertical-only bounce
-                physics_params["BOWL_BOUNCE_NORMAL"] = window.GUI.slider_float("Bowl Bnc Normal", physics_params.get("BOWL_BOUNCE_NORMAL", 1.0), 0.0, 1.0)
-                # Resting-ball friction on beetle surfaces: how fast the
-                # ball converges to the motion of the back/horn it sits on
-                # (0 = old frictionless surfaces)
-                physics_params["BALL_CARRY_GRIP"] = window.GUI.slider_float("Carry Grip", physics_params.get("BALL_CARRY_GRIP", 0.25), 0.0, 0.8)
-                # Tangential transfer per BOUNCE off a beetle (fraction of
-                # relative motion KEPT: lower = grippier; floor stays 0.899)
-                physics_params["BALL_BEETLE_BOUNCE_GRIP"] = window.GUI.slider_float("Beetle Bnc Grip", physics_params.get("BALL_BEETLE_BOUNCE_GRIP", 0.6), 0.2, 1.0)
-
-                window.GUI.text("")
-                window.GUI.text("--- Ball Contact Physics ---")
-                new_lift = window.GUI.slider_float("Scoop Lift", physics_params["BALL_LIFT_STRENGTH"], 0.0, 10.0)
-                if new_lift != physics_params["BALL_LIFT_STRENGTH"]:
-                    physics_params["BALL_LIFT_STRENGTH"] = new_lift
-                new_passive_lift = window.GUI.slider_float("Passive Lift", physics_params["BALL_PASSIVE_LIFT_STRENGTH"], 0.0, 10.0)
-                if new_passive_lift != physics_params["BALL_PASSIVE_LIFT_STRENGTH"]:
-                    physics_params["BALL_PASSIVE_LIFT_STRENGTH"] = new_passive_lift
-                new_tip = window.GUI.slider_float("Tip Strength", physics_params["BALL_TIP_STRENGTH"], 0.0, 5.0)
-                if new_tip != physics_params["BALL_TIP_STRENGTH"]:
-                    physics_params["BALL_TIP_STRENGTH"] = new_tip
-                new_torque = window.GUI.slider_float("Torque Strength", physics_params["BALL_TORQUE_STRENGTH"], 0.0, 10.0)
-                if new_torque != physics_params["BALL_TORQUE_STRENGTH"]:
-                    physics_params["BALL_TORQUE_STRENGTH"] = new_torque
-
-                window.GUI.text("")
-                window.GUI.text("--- Ball Feel (Mass/Spin) ---")
-                new_push = window.GUI.slider_float("Push Ease", physics_params["BALL_PUSH_MULTIPLIER"], 0.5, 4.0)
-                if new_push != physics_params["BALL_PUSH_MULTIPLIER"]:
-                    physics_params["BALL_PUSH_MULTIPLIER"] = new_push
-                new_spin = window.GUI.slider_float("Spin Ease", physics_params["BALL_SPIN_MULTIPLIER"], 0.5, 10.0)
-                if new_spin != physics_params["BALL_SPIN_MULTIPLIER"]:
-                    physics_params["BALL_SPIN_MULTIPLIER"] = new_spin
                 new_ang_fric = window.GUI.slider_float("Spin Retain", physics_params["BALL_ANGULAR_FRICTION"], 0.90, 0.995)
                 if new_ang_fric != physics_params["BALL_ANGULAR_FRICTION"]:
                     physics_params["BALL_ANGULAR_FRICTION"] = new_ang_fric

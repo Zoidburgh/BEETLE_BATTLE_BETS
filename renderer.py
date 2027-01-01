@@ -808,21 +808,6 @@ def get_voxel_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.
         else:
             color = bc * 0.4 + ti.math.vec3(0.18, 0.18, 0.18)
 
-    # Slippery bowl perimeter (slightly blue-tinted to indicate slippery)
-    elif voxel_type == 21:  # SLIPPERY
-        color = ti.math.vec3(0.35, 0.40, 0.50)  # Blue-gray to indicate slippery ice-like surface
-        ip = ice_params[None]
-        if ip[4] > 0.0:  # radius > 0 means ice active
-            d1 = ti.sqrt((world_x - ip[0])**2 + (world_z - ip[1])**2)
-            d2 = ti.sqrt((world_x - ip[2])**2 + (world_z - ip[3])**2)
-            dist = ti.min(d1, d2)
-            blend = ti.math.clamp((ip[4] - dist) / 2.0, 0.0, 1.0)
-            ice_color = ti.math.vec3(0.45, 0.65, 0.88)
-            color = color * (1.0 - blend) + ice_color * blend
-
-    # Goal doorway walls (sandy/tan stone)
-    elif voxel_type == 22:  # GOAL
-        color = ti.math.vec3(0.6, 0.5, 0.3)  # Sandy/tan stone color
     # Floating score digits (with flash effect support)
     elif voxel_type == 23:  # SCORE_DIGIT_BLUE
         flash = simulation.blue_score_flash[None]
@@ -964,11 +949,9 @@ def get_voxel_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.
 
 @ti.func
 def get_floor_color(voxel_type: ti.i32, world_x: ti.f32, world_z: ti.f32) -> ti.math.vec3:
-    """Simplified color for floor-only types (CONCRETE=2, SLIPPERY=21).
+    """Simplified color for floor-only types (CONCRETE=2).
     Avoids inlining the full 45-branch get_voxel_color into merge kernels."""
     color = simulation.board_color[None]
-    if voxel_type == 21:  # SLIPPERY
-        color = ti.math.vec3(0.35, 0.40, 0.50)
     ip = ice_params[None]
     if ip[4] > 0.0:
         d1 = ti.sqrt((world_x - ip[0])**2 + (world_z - ip[1])**2)
@@ -1081,45 +1064,6 @@ def arena_sdf(x: ti.f32, z: ti.f32, mode: ti.i32) -> ti.f32:
         ring = ti.max(outer, hole_interior)
         bridge = ti.max(ti.abs(x) - p2, ti.abs(z) - p4)
         d = ti.min(ring, bridge)
-    elif mode == 8:
-        # Circle with bowl perimeter (beetle ball): radius 44 minus goal pits with rounded corners
-        d_circ = ti.sqrt(x * x + z * z) - 44.0
-        corner_r = 5.0
-        az = ti.abs(z)
-
-        # Blue pit subtraction (x <= -32, |z| <= 12, rounded corners at (-32, ±12))
-        bx_b = -x - 32.0   # positive inside pit
-        bz_b = 12.0 - az   # positive inside pit
-        d_sub_b = -999.0    # default: far outside pit
-        if bx_b >= 0.0 and bz_b >= 0.0:
-            if bx_b < corner_r and bz_b < corner_r:
-                d_sub_b = ti.sqrt(bx_b * bx_b + bz_b * bz_b) - corner_r
-            else:
-                d_sub_b = ti.min(bx_b, bz_b)
-        elif bx_b < 0.0 and bz_b < 0.0:
-            d_sub_b = -ti.sqrt(bx_b * bx_b + bz_b * bz_b)
-        elif bx_b < 0.0:
-            d_sub_b = bx_b
-        else:
-            d_sub_b = bz_b
-
-        # Red pit subtraction (x >= 32, |z| <= 12, rounded corners at (32, ±12))
-        bx_r = x - 32.0    # positive inside pit
-        bz_r = 12.0 - az   # positive inside pit
-        d_sub_r = -999.0
-        if bx_r >= 0.0 and bz_r >= 0.0:
-            if bx_r < corner_r and bz_r < corner_r:
-                d_sub_r = ti.sqrt(bx_r * bx_r + bz_r * bz_r) - corner_r
-            else:
-                d_sub_r = ti.min(bx_r, bz_r)
-        elif bx_r < 0.0 and bz_r < 0.0:
-            d_sub_r = -ti.sqrt(bx_r * bx_r + bz_r * bz_r)
-        elif bx_r < 0.0:
-            d_sub_r = bx_r
-        else:
-            d_sub_r = bz_r
-
-        d = ti.max(d_circ, ti.max(d_sub_b, d_sub_r))
     elif mode == 9:
         # True figure 8: two circles r=p1 at +-p0 along an axis rotated p3
         # (radians, 45 deg = diagonal), path half-width p2
@@ -1255,9 +1199,9 @@ def _shadow_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti.i32, t
             if terrain_h[gi, gk] > -500.0:
                 on = 1
     elif 0 <= gi < n_grid and 0 <= gk < n_grid:
-        for jj in ti.static(range(3)):      # (the floor can step up: the ice ring)
+        for jj in ti.static(range(3)):      # (the floor can step up)
             vt = voxel_field[gi, floor_j + jj, gk]
-            if vt == 2 or vt == 21:         # concrete, slippery
+            if vt == 2:                     # concrete
                 on = 1
     # Along the edge the drawn outline decides, not the square cells: they stick out past a rounded edge (user 2026-12-29)
     if arena_shape_mode[None] > 0 and 1 <= gi < 127 and 1 <= gk < 127:
@@ -1289,7 +1233,6 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
     or the small-tier equivalents — Taichi instantiates one variant per field
     set (both warmed at boot)."""
     CONCRETE_T = ti.static(2)
-    SLIPPERY_T = ti.static(21)
     PI2 = 3.14159265358979 * 2.0
     floor_j = ti.cast(floor_y, ti.i32)
 
@@ -1327,7 +1270,7 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
         if 0 <= ci < n_grid and 0 <= ck < n_grid:
             for jj in ti.static(range(3)):
                 cvt = voxel_field[ci, floor_j + jj, ck]
-                if cvt == CONCRETE_T or cvt == SLIPPERY_T:
+                if cvt == CONCRETE_T:
                     c_lift = float(jj)
         # A straddling disc rides the HIGHER layer entirely: the triangle fan
         # sloping between per-vertex layers submerged into the step (only the
@@ -1339,7 +1282,7 @@ def build_shadow_discs(floor_y: ti.f32, voxel_field: ti.template(), n_grid: ti.i
             if 0 <= rgi < n_grid and 0 <= rgk < n_grid:
                 for jj in ti.static(range(3)):
                     rvt = voxel_field[rgi, floor_j + jj, rgk]
-                    if (rvt == CONCRETE_T or rvt == SLIPPERY_T) and float(jj) > c_lift:
+                    if rvt == CONCRETE_T and float(jj) > c_lift:
                         c_lift = float(jj)
         # The disc is a fan from ONE spot on the board: its middle, or past an edge the board's nearest spot to that. (The whole
         # shadow went out as soon as its middle was past the edge: half of it or nothing, user 2026-12-28)
@@ -1739,7 +1682,6 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
     Reduces ~2800 interior 1x1 quads to ~80-100 row-runs.
     """
     CONCRETE = ti.static(2)
-    SLIPPERY = ti.static(21)
 
     up = ti.math.vec3(0.0, 1.0, 0.0)
     half_grid = float(n_grid) / 2.0
@@ -1762,7 +1704,7 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
             for i in range(2, 126):
                 vtype = voxel_field[i, j, k]
                 is_interior = 0
-                if vtype == CONCRETE or vtype == SLIPPERY:
+                if vtype == CONCRETE:
                     n_mx = voxel_field[i - 1, j, k]
                     n_px = voxel_field[i + 1, j, k]
                     n_mz = voxel_field[i, j, k - 1]
@@ -1778,14 +1720,14 @@ def merge_interior_floor(voxel_field: ti.template(), n_grid: ti.i32, floor_j: ti
                                 _col_top_j(voxel_field, i - 1, k - 1) >= 0 and _col_top_j(voxel_field, i + 1, k - 1) >= 0 and
                                 _col_top_j(voxel_field, i + 1, k + 1) >= 0 and _col_top_j(voxel_field, i - 1, k + 1) >= 0):
                             is_interior = 1
-                    elif (n_mx == CONCRETE or n_mx == SLIPPERY) and \
-                       (n_px == CONCRETE or n_px == SLIPPERY) and \
-                       (n_mz == CONCRETE or n_mz == SLIPPERY) and \
-                       (n_pz == CONCRETE or n_pz == SLIPPERY) and \
-                       (n_mxmz == CONCRETE or n_mxmz == SLIPPERY) and \
-                       (n_pxmz == CONCRETE or n_pxmz == SLIPPERY) and \
-                       (n_pxpz == CONCRETE or n_pxpz == SLIPPERY) and \
-                       (n_mxpz == CONCRETE or n_mxpz == SLIPPERY):
+                    elif n_mx == CONCRETE and \
+                       n_px == CONCRETE and \
+                       n_mz == CONCRETE and \
+                       n_pz == CONCRETE and \
+                       n_mxmz == CONCRETE and \
+                       n_pxmz == CONCRETE and \
+                       n_pxpz == CONCRETE and \
+                       n_mxpz == CONCRETE:
                         is_interior = 1
                     # Skip interior voxels that have ANY corner inside the hole
                     if is_interior == 1:
@@ -2074,7 +2016,6 @@ def merge_terrain_smooth(voxel_field: ti.template(), n_grid: ti.i32):
     quads on the smooth surface; neighbors merge along the row only while they
     lie on ONE plane (flat floor and straight ramps collapse into long quads)."""
     CONCRETE = ti.static(2)
-    SLIPPERY = ti.static(21)
     half_grid = float(n_grid) / 2.0
     for k in range(2, 126):
         _run_n[k] = 0
@@ -2088,7 +2029,7 @@ def merge_terrain_smooth(voxel_field: ti.template(), n_grid: ti.i32):
             interior = 0
             if top >= 0:
                 vtype = voxel_field[i, top, k]
-                if (vtype == CONCRETE or vtype == SLIPPERY) and \
+                if vtype == CONCRETE and \
                         _col_top_j(voxel_field, i - 1, k) >= 0 and _col_top_j(voxel_field, i + 1, k) >= 0 and \
                         _col_top_j(voxel_field, i, k - 1) >= 0 and _col_top_j(voxel_field, i, k + 1) >= 0 and \
                         _col_top_j(voxel_field, i - 1, k - 1) >= 0 and _col_top_j(voxel_field, i + 1, k - 1) >= 0 and \
@@ -2315,7 +2256,6 @@ def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
     snapped 4-corner quads zig-zagged up to 1 voxel sideways, which a sloped rim
     turned into height teeth.) Skirts run along the cut, 2 deep."""
     CONCRETE = ti.static(2)
-    SLIPPERY = ti.static(21)
     HALF = ti.static(0.5)
     half_grid = float(n_grid) / 2.0
     for i, k in ti.ndrange((2, 126), (2, 126)):
@@ -2323,7 +2263,7 @@ def emit_terrain_rim(voxel_field: ti.template(), n_grid: ti.i32):
         is_floor = 0
         if top >= 0:
             vt = voxel_field[i, top, k]
-            if vt == CONCRETE or vt == SLIPPERY:
+            if vt == CONCRETE:
                 is_floor = 1
         nfloor = 0
         for di, dk in ti.static([(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]):
@@ -2599,7 +2539,7 @@ def set_dynamic_boxes(boxes):
 
 @ti.func
 def _is_floor_vtype(vtype: ti.i32) -> ti.i32:
-    return 1 if (vtype == 2 or vtype == 21) else 0  # CONCRETE / SLIPPERY
+    return 1 if vtype == 2 else 0  # CONCRETE
 
 @ti.func
 def _is_dynamic_vtype(vtype: ti.i32) -> ti.i32:
@@ -2883,7 +2823,6 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
     DEBRIS_TYPE = ti.static(4)
 
     CONCRETE = ti.static(2)
-    SLIPPERY = ti.static(21)
     HALF = ti.static(0.5)
 
     for i, j, k in ti.ndrange((2, 126), (1, 100), (2, 126)):
@@ -2894,7 +2833,7 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
             world_z = float(k) - n_grid / 2.0
             color = get_voxel_color(vtype, world_x, world_z)
 
-            if vtype == CONCRETE or vtype == SLIPPERY:
+            if vtype == CONCRETE:
                 # Check if floor voxel is inside or on the edge of the moving hole
                 hp = hole_params[None]
                 in_hole = 0
@@ -3002,13 +2941,13 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                     npx_t = voxel_field[i + 1, j, k]
                     nmz_t = voxel_field[i, j, k - 1]
                     npz_t = voxel_field[i, j, k + 1]
-                    if (nmx_t == CONCRETE or nmx_t == SLIPPERY) and (world_x - 1.0 - hx_h) ** 2 + (world_z - hz_h) ** 2 < r2_h:
+                    if nmx_t == CONCRETE and (world_x - 1.0 - hx_h) ** 2 + (world_z - hz_h) ** 2 < r2_h:
                         side_h[0] = 1.0
-                    if (npx_t == CONCRETE or npx_t == SLIPPERY) and (world_x + 1.0 - hx_h) ** 2 + (world_z - hz_h) ** 2 < r2_h:
+                    if npx_t == CONCRETE and (world_x + 1.0 - hx_h) ** 2 + (world_z - hz_h) ** 2 < r2_h:
                         side_h[1] = 1.0
-                    if (nmz_t == CONCRETE or nmz_t == SLIPPERY) and (world_x - hx_h) ** 2 + (world_z - 1.0 - hz_h) ** 2 < r2_h:
+                    if nmz_t == CONCRETE and (world_x - hx_h) ** 2 + (world_z - 1.0 - hz_h) ** 2 < r2_h:
                         side_h[2] = 1.0
-                    if (npz_t == CONCRETE or npz_t == SLIPPERY) and (world_x - hx_h) ** 2 + (world_z + 1.0 - hz_h) ** 2 < r2_h:
+                    if npz_t == CONCRETE and (world_x - hx_h) ** 2 + (world_z + 1.0 - hz_h) ** 2 < r2_h:
                         side_h[3] = 1.0
                     _emit_skirts(side_h, ti.math.vec4(c0x, c1x, c2x, c3x), ti.math.vec4(top_y_h, top_y_h, top_y_h, top_y_h),
                                  ti.math.vec4(c0z, c1z, c2z, c3z), color * SKIRT_SHADE)
@@ -3042,10 +2981,10 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                         n_px = voxel_field[i + 1, j, k]
                         n_mz = voxel_field[i, j, k - 1]
                         n_pz = voxel_field[i, j, k + 1]
-                        is_floor_mx = (n_mx == CONCRETE or n_mx == SLIPPERY)
-                        is_floor_px = (n_px == CONCRETE or n_px == SLIPPERY)
-                        is_floor_mz = (n_mz == CONCRETE or n_mz == SLIPPERY)
-                        is_floor_pz = (n_pz == CONCRETE or n_pz == SLIPPERY)
+                        is_floor_mx = n_mx == CONCRETE
+                        is_floor_px = n_px == CONCRETE
+                        is_floor_mz = n_mz == CONCRETE
+                        is_floor_pz = n_pz == CONCRETE
                         t_mx = -1
                         t_px = -1
                         t_mz = -1
@@ -3121,10 +3060,10 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                             n_pxmz = voxel_field[i + 1, j, k - 1]
                             n_pxpz = voxel_field[i + 1, j, k + 1]
                             n_mxpz = voxel_field[i - 1, j, k + 1]
-                            all_diag = (n_mxmz == CONCRETE or n_mxmz == SLIPPERY) and \
-                                       (n_pxmz == CONCRETE or n_pxmz == SLIPPERY) and \
-                                       (n_pxpz == CONCRETE or n_pxpz == SLIPPERY) and \
-                                       (n_mxpz == CONCRETE or n_mxpz == SLIPPERY)
+                            all_diag = n_mxmz == CONCRETE and \
+                                       n_pxmz == CONCRETE and \
+                                       n_pxpz == CONCRETE and \
+                                       n_mxpz == CONCRETE
                             if terrain_floor_mode[None] == 1:
                                 all_diag = (_col_top_j(voxel_field, i - 1, k - 1) >= 0 and
                                             _col_top_j(voxel_field, i + 1, k - 1) >= 0 and
@@ -3147,7 +3086,7 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                             n_diag = n_pxpz
                                         elif v == 3:
                                             n_diag = n_mxpz
-                                        if n_diag != CONCRETE and n_diag != SLIPPERY:
+                                        if n_diag != CONCRETE:
                                             corner_ci = 2 * i + (-1 if v == 0 or v == 3 else 1)
                                             corner_ck = 2 * k + (-1 if v == 0 or v == 1 else 1)
                                             snapped = sdf_snap_corner_cached(corner_ci, corner_ck)
@@ -3180,19 +3119,19 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                                         corner_z = world_z + (-HALF if v == 0 or v == 1 else HALF)
                                         nc = is_floor_mx  # default (v==0)
                                         nz_v = is_floor_mz
-                                        nd = (n_mxmz == CONCRETE or n_mxmz == SLIPPERY)
+                                        nd = n_mxmz == CONCRETE
                                         if v == 1:
                                             nc = is_floor_px
                                             nz_v = is_floor_mz
-                                            nd = (n_pxmz == CONCRETE or n_pxmz == SLIPPERY)
+                                            nd = n_pxmz == CONCRETE
                                         elif v == 2:
                                             nc = is_floor_px
                                             nz_v = is_floor_pz
-                                            nd = (n_pxpz == CONCRETE or n_pxpz == SLIPPERY)
+                                            nd = n_pxpz == CONCRETE
                                         elif v == 3:
                                             nc = is_floor_mx
                                             nz_v = is_floor_pz
-                                            nd = (n_mxpz == CONCRETE or n_mxpz == SLIPPERY)
+                                            nd = n_mxpz == CONCRETE
                                         if not nc or not nz_v or not nd:
                                             corner_ci = 2 * i + (-1 if v == 0 or v == 3 else 1)
                                             corner_ck = 2 * k + (-1 if v == 0 or v == 1 else 1)
@@ -3229,7 +3168,7 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                         is_edge = 0
                         for di, dk in ti.static([(-1, 0), (1, 0), (0, -1), (0, 1)]):
                             ntype = voxel_field[i + di, j, k + dk]
-                            if ntype != CONCRETE and ntype != SLIPPERY:
+                            if ntype != CONCRETE:
                                 is_edge = 1
                         if is_edge:
                             # Edge → sphere fallback
@@ -3243,7 +3182,7 @@ def extract_voxels(voxel_field: ti.template(), n_grid: ti.i32, use_mesh_floor: t
                             all_diag_nonsdf = 1
                             for di, dk in ti.static([(-1, -1), (1, -1), (1, 1), (-1, 1)]):
                                 ntype2 = voxel_field[i + di, j, k + dk]
-                                if ntype2 != CONCRETE and ntype2 != SLIPPERY:
+                                if ntype2 != CONCRETE:
                                     all_diag_nonsdf = 0
                             if all_diag_nonsdf:
                                 pass  # Fully interior — merge kernel handles

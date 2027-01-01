@@ -3,7 +3,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 
 ## 0. ROUGH ORDER (agreed with user 2026-12-26; a guide, can change any time)
 **NEXT STEPS (agreed with user 2027-01-01):** (1) s1 stag done, fights today's stag. (2) Parity check training <-> real game, and only MEASURE speed: what takes the time inside a training fight, fresh fps baseline of the game.
-(3) GHOST (between the steps): copying our bot works (train_your_beetle_plan.md, RESULT OF THE GHOST TEST), recorder is in the game (window LEARNED FIGHTER, "Record how I play"). WAITS FOR THE USER: ~10 min as rhino against a rhino of level 3-5, then make the ghost, train that level against it (and one without the ghost), blind test. (3) Test "does teaching make different beetles": explain the plan to the user first, they want to learn the machine learning behind it. DONE 2027-01-01: they get better but hardly specialise (train_your_beetle_plan.md, RESULT OF TEST 1). (4) Old edge code out: DONE 2027-01-01. (5) The 8 on/off switches out: DONE 2027-01-01. (6) Old BALL arena out, ask right before.
+(3) GHOST (between the steps): copying our bot works (train_your_beetle_plan.md, RESULT OF THE GHOST TEST), recorder is in the game (window LEARNED FIGHTER, "Record how I play"). WAITS FOR THE USER: ~10 min as rhino against a rhino of level 3-5, then make the ghost, train that level against it (and one without the ghost), blind test. (3) Test "does teaching make different beetles": explain the plan to the user first, they want to learn the machine learning behind it. DONE 2027-01-01: they get better but hardly specialise (train_your_beetle_plan.md, RESULT OF TEST 1). (4) Old edge code out: DONE 2027-01-01. (5) The 8 on/off switches out: DONE 2027-01-01. (6) Old BALL arena out: DONE 2027-01-01.
 (7) One fight step, then stats per beetle. (8) Speed.
 
 1. **Finish beetle physics:** butt / side lifts weak (start here), jitter when walking + turning into someone, small jumps on another's back,
@@ -13,7 +13,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 4. ~~Remove the old hit rules~~ DONE 2026-12-31 (beetles, ball, hazards). The old edge code is gone too (2027-01-01).
 5. **Optimize**, old vs new must give the same hits. Start: beetle-on-beetle hits (`bc_response`: 3.1 ms average, 6-15 ms in most of the slowest frames),
    **BEFORE IT: old ways out.** (1) OLD EDGE CODE: OUT 2027-01-01 (about 1 600 lines, 21 functions and kernels; ten offline check scripts in plans/combat_audit_tools still name it, adapt them when they are needed; window EDGE TUNING, slider Edge System; 40 training fights bit for bit the same, real game checked). The user's OK (2027-01-01: "they feel good overall, but we might need more tuning at some point"). Tuning stays: Tip Speed, Grip (all + per type), lip steepness per arena.
-   (2) Pure on/off switches: OUT 2027-01-01 (about 1 300 lines, the hand-written horn / leg shapes too): Exact Contact, Real Shapes, Slope Fixes, Tip Over Edges, Spin About Weight, Ground Hits, Wall Push, Horn Follows Tilt. Old audit scripts that set them compare nothing any more. SEEN, small: the perf log counters pairs_checked, voxel_collisions, max_contact_cluster, body_sep_pushes, horn_crossing... stay at 0 (what fed them went out with the old hit rules): take the dead lines out or feed them again. (3) Old BALL arena: ask once more right before.
+   (2) Pure on/off switches: OUT 2027-01-01 (about 1 300 lines, the hand-written horn / leg shapes too): Exact Contact, Real Shapes, Slope Fixes, Tip Over Edges, Spin About Weight, Ground Hits, Wall Push, Horn Follows Tilt. Old audit scripts that set them compare nothing any more. SEEN, small: the perf log counters pairs_checked, voxel_collisions, max_contact_cluster, body_sep_pushes, horn_crossing... stay at 0 (what fed them went out with the old hit rules): take the dead lines out or feed them again. (3) Old BALL arena: OUT 2027-01-01 (about 1 000 lines: rim, ice ring, goal pits, 27 ball settings nothing read any more; protocol v22). SEEN, small: the camera keeps following somebody off the classic ring only left and right of it, a leftover of the old goals (`_in_goal_lane`); on bigger boards it should follow everywhere over the board.
    STAY, these are strengths to tune even if 0 says "old": Slope Pull, Slope Momentum, Slope Speed, Slope Leg Strength, Allowance Along Slope, Charge From Running, venom / hazard tip, wind-up, running out, slides. Must play the same.
    **FIRST STEP, before any speeding up (user 2027-01-01): ONE FIGHT STEP for the game and the training**, plan in `ml_fighter_plan.md` "ONE FIGHT STEP". Then every speedup counts for both.
    then drawing, then the slow full rebuild. Baseline: perf_20261226_213524_4p (BALL BOWL, 4 rhinos, 3 balls): 45 fps, ~24.5 ms a frame,
@@ -96,9 +96,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 
 ## 2. Next builds
 - [ ] Ball on the new hit system: B0-B5 built 2026-12-26 (BALL SYSTEM slider, default on for now), NOT play-tested. To try: every type, 3-4 beetles on one ball, claws, ball on a back, 3 balls.
-- [ ] Ball size: BALL BOWL has radius 5 (`ball_r`, user tried 6), old BALL arena still 4.
+- [ ] Ball size: BALL BOWL has radius 5 (`ball_r`, user tried 6).
 - [x] Ball rolling, floor, slopes, ball against ball on real physics (2026-12-26, user: "conform to physics properly"). NOT play-tested. Watch: floatier (gravity now as for beetles, was x1.8),
-      flat BALL arena rim / ice ring and bomb still use the old rules, silk and ice circles under the ball never tried.
+      silk and ice circles under the ball never tried.
 - [ ] SLOW FULL REBUILD (user: later, 2026-12-26): one start step, "P2j floor merge + ice" (4 terrain drawing kernels in renderer.py: merge_terrain_smooth, emit_terrain_rim,
       merge_terrain_rects, emit_terrain_underlay), takes 219 of 289 s when everything is rebuilt, and ~5.5 s of every normal start. Time each, split / simplify the slow one, same look.
       Rebuild of everything happens when a Taichi field is added / removed / changes shape, or the cache is lost: warn the user before such a change.
@@ -159,7 +159,7 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - [ ] With the next change that rebuilds everything anyway: 7 unused fields can go (`beetle1_occupied_x/z/count`, `beetle2_occupied_x/z/count`, `collision_spatial_hash`).
 - [ ] Frozen game copies of older training runs (`ml_runs/m2_rhino`, `m3_rhino`) no longer load in today's `ml/world.py`; retraining makes a new copy.
 - [ ] Remove the temporary clip trace (CLIP_TRACE) once terrain is confirmed done.
-- [ ] Old BALL arena: keep it next to BALL BOWL, or drop it? User decides.
+- [x] Old BALL arena: dropped (user, 2027-01-01).
 
 ## 7. Ideas (not decided, not started)
 - [ ] LOOSE OBJECTS to hit around (user 2026-12-27: "hilarious to just spawn bananas", maybe an exploding banana). Fits the plan: the hit rule only needs a touched spot, a speed and a weight.

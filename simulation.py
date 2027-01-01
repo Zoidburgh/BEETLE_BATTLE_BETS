@@ -573,8 +573,6 @@ BALL_STRIPE = 17  # Soccer ball stripe pattern (darker for contrast)
 STAG_HOOK_INTERIOR_BLUE = 18  # Blue beetle stag hook interior (curved inward section)
 STAG_HOOK_INTERIOR_RED = 19  # Red beetle stag hook interior (curved inward section)
 SHADOW = 20  # Shadow blob beneath airborne beetles
-SLIPPERY = 21  # Slippery bowl perimeter (ball mode only)
-GOAL = 22  # Goal doorway walls (ball mode only)
 SCORE_DIGIT_BLUE = 23  # Blue team floating score digit
 SCORE_DIGIT_RED = 24  # Red team floating score digit
 ASSEMBLY_VOXEL_BALL = 27  # Ball assembly animation voxel
@@ -1206,7 +1204,7 @@ def clear_terrain_high_rows():
     """Wipe floor voxels above the rows every arena builder clears (41..60):
     only terrain arenas put floor there, and it must not survive a switch."""
     for i, j, k in ti.ndrange(n_grid, (41, 61), n_grid):
-        if voxel_type[i, j, k] == CONCRETE or voxel_type[i, j, k] == SLIPPERY:
+        if voxel_type[i, j, k] == CONCRETE:
             voxel_type[i, j, k] = EMPTY
 
 
@@ -1654,7 +1652,7 @@ def _build_circle_arena(arena_radius: ti.i32):
     """
     BEETLE BATTLE ARENA - Circular fighting pit
     """
-    # Clear floor layers only (Y=30-40 covers floor at 33, bowl perimeter up to ~36)
+    # Clear floor layers only (Y=30-40 covers floor at 33, shape arenas up to ~36)
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
@@ -1697,7 +1695,7 @@ def _build_donut_arena(arena_radius: ti.i32, inner_radius: ti.i32):
     """
     DONUT ARENA - Circular fighting pit with hole in the middle
     """
-    # Clear floor layers only (Y=30-40 covers floor at 33, bowl perimeter up to ~36)
+    # Clear floor layers only (Y=30-40 covers floor at 33, shape arenas up to ~36)
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
@@ -1736,7 +1734,7 @@ def _build_x_stage_arena(arena_radius: ti.i32, arm_half_width: ti.i32):
     Arms extend in cardinal directions (N/S/E/W)
     Beetles fall off if they walk into the cut-out corner wedges
     """
-    # Clear floor layers only (Y=30-40 covers floor at 33, bowl perimeter up to ~36)
+    # Clear floor layers only (Y=30-40 covers floor at 33, shape arenas up to ~36)
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
@@ -1776,7 +1774,7 @@ def _build_barbell_arena(center_off: ti.i32, circle_radius: ti.i32, bridge_half_
     BARBELL ARENA - Two circles connected by a narrow bridge
     Longer than normal arena, beetles can fall off edges or into gaps
     """
-    # Clear floor layers only (Y=30-40 covers floor at 33, bowl perimeter up to ~36)
+    # Clear floor layers only (Y=30-40 covers floor at 33, shape arenas up to ~36)
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
@@ -1829,7 +1827,7 @@ def _build_figure8_arena(center_off: ti.i32, circle_r: ti.f32, half_width: ti.f3
     Two circles R=circle_r at +-center_off along an axis rotated angle_deg
     from +X (45 = diagonal: the 2026-12-19 bigger loops only fit that way)
     """
-    # Clear floor layers only (Y=30-40 covers floor at 33, bowl perimeter up to ~36)
+    # Clear floor layers only (Y=30-40 covers floor at 33, shape arenas up to ~36)
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
@@ -1879,7 +1877,7 @@ def _build_yinyang_arena(outer_radius: ti.i32, inner_radius: ti.i32, bridge_half
     YIN-YANG ARENA - Large hollow ring with S-curved bridge through middle
     The bridge curves like a yin-yang symbol, creating interesting movement paths
     """
-    # Clear floor layers only (Y=30-40 covers floor at 33, bowl perimeter up to ~36)
+    # Clear floor layers only (Y=30-40 covers floor at 33, shape arenas up to ~36)
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
@@ -1962,7 +1960,7 @@ def _build_hourglass_arena(arena_length: ti.i32, waist_width: ti.i32, tip_width:
     HOURGLASS ARENA - Two triangles meeting at a narrow pinch point
     Forces close combat at the center waist, easy to knock off at the sides
     """
-    # Clear floor layers only (Y=30-40 covers floor at 33, bowl perimeter up to ~36)
+    # Clear floor layers only (Y=30-40 covers floor at 33, shape arenas up to ~36)
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
@@ -2010,7 +2008,7 @@ def _build_square_bridge_arena(outer_half_x: ti.i32, outer_half_z: ti.i32, inner
     SQUARE BRIDGE ARENA - Rectangular ring (perimeter) with long bridge through middle
     Like yin-yang but rectangular shape with straight bridge running the long way
     """
-    # Clear floor layers only (Y=30-40 covers floor at 33, bowl perimeter up to ~36)
+    # Clear floor layers only (Y=30-40 covers floor at 33, shape arenas up to ~36)
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
@@ -2367,7 +2365,7 @@ def _build_squiggle_arena(half_width: ti.f32, spacing: ti.f32, seg_half_len: ti.
     connected by 4 horizontal turns. Beetles spawn on opposite ends.
     Gaps between segments are tight enough for horn combat through gaps.
     """
-    # Clear floor layers only (Y=30-40 covers floor at 33, bowl perimeter up to ~36)
+    # Clear floor layers only (Y=30-40 covers floor at 33, shape arenas up to ~36)
     for i, j, k in ti.ndrange(n_grid, (30, 41), n_grid):
         voxel_type[i, j, k] = EMPTY
 
@@ -8898,119 +8896,6 @@ def clear_all_themes():
         _bg_size_np[i] = 0.0
     bg_flush()
     print("Cleared all background themes")
-
-@ti.kernel
-def render_bowl_perimeter():
-    """
-    Render slippery bowl perimeter around arena (for ball mode)
-    Creates shallow upward slope extending 8 voxels from arena edge
-    Skips goal pit areas so ball can fall through
-    """
-    center_x = 64
-    center_z = 64
-    arena_radius = 32
-    bowl_width = 12
-    floor_y_offset = 33
-    bowl_slope = 0.15  # Height increase per voxel outward (0.15 = rises 1 voxel every ~7 voxels)
-
-    # Goal pit parameters - wide enough for ball (max radius 10 = diameter 20)
-    goal_pit_half_width = 12  # Half width of pit opening (24 total, fits ball easily)
-
-    # Iterate through the bowl ring area
-    for i in range(center_x - arena_radius - bowl_width - 1, center_x + arena_radius + bowl_width + 2):
-        for k in range(center_z - arena_radius - bowl_width - 1, center_z + arena_radius + bowl_width + 2):
-            dx = float(i - center_x)
-            dz = float(k - center_z)
-            dist = ti.sqrt(dx * dx + dz * dz)
-
-            # Only place voxels in the bowl ring (outside arena, within bowl width)
-            if dist > arena_radius and dist <= arena_radius + bowl_width:
-                # Skip goal pit areas with rounded corners
-                # Blue goal at x<=32, red goal at x>=96, centered at z=64
-                in_goal_pit = False
-                corner_r = 5.0
-                az = ti.abs(float(k - center_z))  # Distance from center in Z
-                if az < goal_pit_half_width:
-                    if i <= 32 or i >= 96:
-                        # Distance from corner (where wall meets pit edge)
-                        dx_corner = 0.0
-                        if i <= 32:
-                            dx_corner = 32.0 - float(i)
-                        else:
-                            dx_corner = float(i) - 96.0
-                        dz_corner = float(goal_pit_half_width) - az
-
-                        if dx_corner < corner_r and dz_corner < corner_r:
-                            # Corner zone: inside quarter-circle = filled (rounded)
-                            if dx_corner * dx_corner + dz_corner * dz_corner >= corner_r * corner_r:
-                                in_goal_pit = True
-                        else:
-                            in_goal_pit = True  # Main pit body
-
-                if not in_goal_pit:
-                    # Calculate height based on distance from arena edge
-                    dist_from_edge = dist - arena_radius
-                    bowl_height = int(dist_from_edge * bowl_slope)
-                    bowl_y = floor_y_offset + bowl_height
-
-                    # Place slippery voxel
-                    if 0 <= i < n_grid and 0 <= bowl_y < n_grid and 0 <= k < n_grid:
-                        voxel_type[i, bowl_y, k] = SLIPPERY
-
-@ti.kernel
-def clear_goal_pit_floor():
-    """
-    Remove arena floor voxels inside the goal pit area (ball mode only).
-    The circular arena floor can leave stray voxels at the pit opening.
-    """
-    center_z = 64
-    floor_y_offset = 33
-    goal_pit_half_width = 12
-    # ROUNDED CORNERS (corner_r 5 at the mouth, matching the renderer's
-    # floor-mesh SDF and the ball's in_goal_pit logic): the old SHARP
-    # rectangle cleared the voxels UNDER the visible corner bevels, so the
-    # floor probe found nothing there and the ball sank through the mesh
-
-    for i in range(0, 33):  # Blue pit: grid x 0..32 (corner at i=32)
-        for k in range(center_z - goal_pit_half_width, center_z + goal_pit_half_width):
-            if voxel_type[i, floor_y_offset, k] == CONCRETE:
-                dx_c = 32 - i
-                dz_c = goal_pit_half_width - abs(k - center_z)
-                if dx_c < 5 and dz_c < 5 and (dx_c * dx_c + dz_c * dz_c) < 25:
-                    continue  # inside the bevel bulge - keep the floor
-                voxel_type[i, floor_y_offset, k] = EMPTY
-    for i in range(96, 128):  # Red pit: grid x 96..127 (corner at i=96)
-        for k in range(center_z - goal_pit_half_width, center_z + goal_pit_half_width):
-            if voxel_type[i, floor_y_offset, k] == CONCRETE:
-                dx_c = i - 96
-                dz_c = goal_pit_half_width - abs(k - center_z)
-                if dx_c < 5 and dz_c < 5 and (dx_c * dx_c + dz_c * dz_c) < 25:
-                    continue  # inside the bevel bulge - keep the floor
-                voxel_type[i, floor_y_offset, k] = EMPTY
-
-@ti.kernel
-def clear_bowl_perimeter():
-    center_x = 64
-    center_z = 64
-    arena_radius = 32
-    bowl_width = 12
-    floor_y_offset = 33
-    bowl_slope = 0.15
-    max_bowl_height = int(bowl_width * bowl_slope) + 2
-
-    # Clear the bowl ring area
-    for i in range(center_x - arena_radius - bowl_width - 1, center_x + arena_radius + bowl_width + 2):
-        for k in range(center_z - arena_radius - bowl_width - 1, center_z + arena_radius + bowl_width + 2):
-            dx = float(i - center_x)
-            dz = float(k - center_z)
-            dist = ti.sqrt(dx * dx + dz * dz)
-
-            # Only clear voxels in the bowl ring area
-            if dist > arena_radius and dist <= arena_radius + bowl_width + 1:
-                for j in range(floor_y_offset, floor_y_offset + max_bowl_height + 1):
-                    if 0 <= i < n_grid and 0 <= j < n_grid and 0 <= k < n_grid:
-                        if voxel_type[i, j, k] == SLIPPERY:
-                            voxel_type[i, j, k] = EMPTY
 
 # Ice overlay field — marks which floor cells are iced (renderer checks this)
 # Avoids modifying voxel_type so beetle rendering can't destroy floor
