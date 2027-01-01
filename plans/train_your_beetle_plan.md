@@ -72,10 +72,6 @@ Every fight gets points while it runs, only the best are kept (all of them would
 6. WATCHING MUST BE FUN: show what it learned (before / after fight, "holds the edge 40% better"), not only a win rate.
 7. Needs all beetles, sizes and later weapons in the training world, and the brain storage of ml_fighter_plan.md (old brains take new inputs, labels, own list per beetle).
 
-## FIRST TEST: DOES SPECIALISING WORK AT ALL? (about an hour of laptop time, no game code)
-Same start brain, same budget (10 min each): A trains only against heavy beetles, B only against light ones, C a mix of both. Then all three against heavy and against light, 280 fights each.
-Pass: A clearly better than B against heavy (more than about 8 points) and B better than A against light. If not: more budget, a stronger difference, or this idea needs another kind of depth.
-
 ## THEN, small steps
 1. The test above. 2. Brain storage + all horned beetles, different sizes. 3. A plain training screen offline: pick partners, spend the budget, before / after fight. 4. Friends swap beetles, auto-battle on the host.
 5. Breeding body + trained mind together. 6. Ladder, only if people like 3 and 4.

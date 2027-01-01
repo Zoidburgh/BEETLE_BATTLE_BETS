@@ -58,7 +58,7 @@ Now 71 numbers: itself, the other one, both beetles' stats, the edge in 16 direc
 Today the training picks 28 of the 142 pieces of the game loop by their text (`BLOCKS` in ml/world.py) and runs them. New pieces were not noticed.
 - [x] ALARM 2027-01-01: a piece in neither `BLOCKS` nor `LEFT_OUT` stops the loading and names its line. Tried with a new loop, switch and call: all caught. It only sees whole pieces of the loop:
   a change inside a left-out piece, or something outside the loop that moves beetles, is only found by the parity check.
-- [x] PARITY CHECK again 2027-01-01 08:17: still fine with the ground rule for horns. All 4 cases without contact exactly the same; with contact fights drift apart slowly, 16 of 17 cases end with the same one falling or nobody
+- [x] PARITY CHECK again 2027-01-01 08:17: still fine with the ground rule for horns. 8 of 19 cases exactly the same, the others drift apart after a touch; 18 of 19 end with the same one falling, or nobody
   (random keys 4: the other one). Run it after every change of the physics, before training.
 - SPEED MEASURED 2027-01-01. Training fight (one process, no other training): 1.14 ms per step. Hits 48% (`beetle_hit`), standing and leaning near the edge ~14% (`_lean_on_flat`), horn against the ground ~6%. No single slow
   spot: thousands of small numpy calls. Game, 2 learned beetles, flat round board, 1 minute: 71 fps, frame 11.3 ms = drawing 5.7, windows 1.5, physics 1.3, beetles 1.2, present 1.1. With 2 beetles drawing decides, not physics. 4 beetles not measured.
