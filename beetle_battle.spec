@@ -36,6 +36,7 @@ a = Analysis(
         ('renderer.py', '.'),
         ('camera_rules.py', '.'),
         ('grid.py', '.'),
+        ('sculpted.py', '.'),
         ('simulation.py', '.'),
     ] + taichi_datas + steam_datas,
     hiddenimports=hiddenimports,

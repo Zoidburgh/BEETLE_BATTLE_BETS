@@ -54,6 +54,7 @@ signal.signal(signal.SIGABRT, _handle_abort)
 
 import taichi as ti
 from grid import *
+from sculpted import SCULPTED
 import subprocess
 import threading
 
@@ -1192,9 +1193,25 @@ ARENAS = {
     # king of the hill, twice as high: the ramps end at the board's edge (10 + 48 / 0.6857 = 80)
     'big_hill': dict(kind=7, r=80.0, terrain='koth', top_r=10.0, peak=48.0, side_slope=2.4, ramp_slope=48.0 / 70.0, ramp_half=6.0, apron_slope=0.375,
                      spawn=((-62.0, 0.0), (62.0, 0.0), (0.0, -62.0), (0.0, 62.0)), respawn=((-62.0, 0.0), (62.0, 0.0), (0.0, -62.0), (0.0, 62.0))),
+    # THE TITAN (user 2027-01-02): a giant beetle to fight on, its shape is in sculpted.py. 1 and 2 start on the wing cases, 3 and 4 on the front
+    # knees; back on a foot each, looking up the leg
+    'titan': dict(kind=11, r=91.0, terrain='sculpted',
+                  spawn=((-40.0, -17.0), (-40.0, 17.0), (33.0, -52.0), (33.0, 52.0)), respawn=((-6.0, -78.0), (-6.0, 78.0), (52.0, -77.0), (52.0, 77.0))),
+    # TEN STAGES (user 2027-01-02, plans/ten_stages_plan.md), shapes in sculpted.py. A third number at a place = where it looks (degrees), else
+    # 1 and 2 look at each other, 3 and 4 at the middle
+    'leaf': dict(kind=11, r=90.0, terrain='sculpted', spawn=((-43.0, 8.0), (10.0, 9.0), (58.0, 9.0), (-15.0, 23.0))),
+    'lotus': dict(kind=11, r=90.0, terrain='sculpted', spawn=((-37.0, -12.0), (37.0, -12.0), (24.0, 33.0), (-24.0, 33.0))),
+    'hand': dict(kind=11, r=90.0, terrain='sculpted', spawn=((-22.0, 26.0), (18.0, 16.0), (-3.0, 66.0), (5.0, -8.0))),
+    'shell': dict(kind=11, r=90.0, terrain='sculpted', spawn=((-36.0, 11.0), (36.0, 11.0), (22.0, -27.0), (-22.0, -27.0))),
+    'serpent': dict(kind=11, r=90.0, terrain='sculpted', spawn=((22.0, 17.0), (22.0, -15.0), (-30.0, 16.0, -90.0), (-30.0, -14.0, 90.0))),
+    'hive': dict(kind=11, r=85.0, terrain='sculpted', spawn=((-21.0, 0.0), (0.0, 36.0), (42.0, -36.0), (-42.0, -36.0))),
+    'ring': dict(kind=11, r=80.0, terrain='sculpted', spawn=((-27.0, 47.0), (27.0, 47.0), (27.0, -47.0), (-27.0, -47.0))),
+    'day_night': dict(kind=11, r=74.0, terrain='sculpted', spawn=((14.0, -40.0), (-14.0, 40.0), (52.0, 20.0), (-52.0, -20.0))),
+    'caldera': dict(kind=11, r=78.0, terrain='sculpted', spawn=((-46.0, 34.0), (46.0, 34.0), (58.0, -20.0), (-58.0, -20.0))),
+    'terraces': dict(kind=11, r=82.0, terrain='sculpted', spawn=((-23.0, 9.0), (24.0, 10.0), (38.0, -28.0), (-42.0, -36.0))),
 }
 
-TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe', 'ballbowl', 'lip_circle', 'lip_yinyang', 'big_hill')
+TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe', 'ballbowl', 'lip_circle', 'lip_yinyang', 'big_hill') + tuple(SCULPTED)
 SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test', 'big_flat') + TERRAIN_PROTOTYPES
 TERRAIN_MIN_H = -2.0     # the ground's lowest and highest (builders clear rows 30..40, clear_terrain_high_rows the rest above
 TERRAIN_MAX_H = 48.0     # on every arena switch)
@@ -1379,6 +1396,8 @@ def terrain_height_grid(name=None, extended=False):
         # unmasked map gives the rim the real steep wall, not a flat 0)
         tt = _np.minimum((_np.hypot(X, Z) - a['hole_r']) / (a['r'] - a['hole_r']), 1.0)
         h = a['rim'] * (1.0 - (1.0 - tt) ** a['bend'])
+    elif a['terrain'] == 'sculpted':
+        h = SCULPTED[name](X, Z)[1]
     elif a['terrain'] == 'lip':
         # (past the edge the curve goes on: the rim gets its real slope)
         h = a['up'] - 0.5 * a['lip_slope'] / a['lip'] * _np.maximum(0.0, a['lip'] - _edge_dist(name)) ** 2
@@ -1418,6 +1437,8 @@ def terrain_height_grid(name=None, extended=False):
         Xb, Zb = X, Z                      # builder samples cell (i, k) at (i - 64, k - 64) = X, Z now
         if k == 10:
             foot = _outline_np(name, Xb, Zb) <= 0.0
+        elif k == 11:
+            foot = SCULPTED[name](Xb, Zb)[0] <= 0.0
         elif k == 8:
             rr = _np.hypot(Xb, Zb)
             foot = _np.maximum(rr - a0, a1 - rr) <= 0.0
@@ -1457,6 +1478,15 @@ def _apply_terrain_voxels(hgrid: ti.types.ndarray(dtype=ti.i32, ndim=2), dry: ti
             voxel_type[i, 33, k] = EMPTY
             voxel_type[i, 33 + h, k] = CONCRETE
             voxel_type[i, 34 + h, k] = EMPTY
+outline_map = ti.field(ti.f32, shape=(2 * GRID_W + 1, 2 * GRID_W + 1))   # distance to a SCULPTED arena's outline, every half voxel (shape kind 11)
+
+
+def upload_outline(name):
+    import numpy as _np
+    g = _np.arange(2 * GRID_W + 1) * 0.5 - MID
+    outline_map.from_numpy(SCULPTED[name](*_np.meshgrid(g, g, indexing='ij'))[0].astype(_np.float32))
+
+
 LILY_MAX_PADS = 8
 lily_pads = ti.field(ti.f32, shape=(LILY_MAX_PADS, 3))   # world (x, z, r) of each pad (shape kind 5)
 lily_bridges = ti.field(ti.f32, shape=(LILY_MAX_PADS * 2, 5))   # (ax, az, bx, bz, half_width) per bridge
@@ -1534,6 +1564,8 @@ def shape_params(name):
         return (9, a['r'], a['goal_x0'], a['goal_x1'], a['goal_z'], a['goal_corner'], 0.0, 0.0)   # BOWL: circle minus 2 goal holes
     if a['kind'] == 10:
         return (10, a['r'], a['inner'], a['bridge'], a['curve_r'], a['round'], 0.0, 0.0)   # YIN-YANG: ring + S bridge
+    if a['kind'] == 11:
+        return (11, a['r'], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)               # SCULPTED: the outline is in outline_map
     if a['kind'] == 7:
         # MOUNTAIN footprint: the mesa's base circle + 2 diagonal bars (4 ramp
         # arms), all from the hill's own numbers
@@ -2203,7 +2235,8 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     7 MOUNTAIN footprint (a0 core circle r, arms: half-width a1 - a4*along, reach a2, angle a3),
     8 RING footprint (a0 outer radius, a1 hole radius),
     9 BALL BOWL footprint (a0 outer radius, goal holes: a1..a2 along x, half-width a3, corners a4),
-    10 YIN-YANG (a0 outer radius, a1 inner radius, a2 bridge half-width, a3 radius of its arcs, a4 how round the holes' tips are).
+    10 YIN-YANG (a0 outer radius, a1 inner radius, a2 bridge half-width, a3 radius of its arcs, a4 how round the holes' tips are),
+    11 SCULPTED (any shape: from outline_map, asked for at whole and half voxels only).
     Shared by the builder (voxels) and the renderer (smooth border snap)."""
     d = 999.0
     if kind == 1:
@@ -2290,6 +2323,8 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
         s10 = ti.abs(ti.sqrt(x * x + z10 * z10) - a3) - a2
         h10 = ti.max(a4 - ti.abs(a1 - r10 - s10), 0.0) / ti.max(a4, 1e-6)
         d = ti.max(r10 - a0, ti.min(a1 - r10, s10) - h10 * h10 * a4 * 0.25)
+    elif kind == 11:
+        d = outline_map[ti.cast(ti.round((x + MID) * 2.0), ti.i32), ti.cast(ti.round((z + MID) * 2.0), ti.i32)]
     elif kind == 7:
         c7 = ti.cos(a3)
         s7 = ti.sin(a3)
@@ -2326,6 +2361,8 @@ def init_shape_arena(name):
     clear_terrain_high_rows()       # a previous terrain build's tall columns
     if name == 'lily':
         upload_lily_pads()
+    if name in SCULPTED:
+        upload_outline(name)
     _k, _a0, _a1, _a2, _a3, _a4, _a5, _a6 = shape_params(name)
     _build_shape_arena(int(_k), float(_a0), float(_a1), float(_a2), float(_a3), float(_a4), float(_a5),
                        float(_a6), 0)

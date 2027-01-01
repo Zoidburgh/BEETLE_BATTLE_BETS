@@ -5485,7 +5485,8 @@ STAR_VARIANT = 'star'   # 'star' (5 points) or 'tristar' (3 prongs) while star_m
 STAR_FAMILY = {'star': 1, 'tristar': 2, 'clover': 3, 'hexagon': 4, 'gear': 5, 'bubbles': 6, 'lily': 7,
                'slope_test': 8,
                'crater': 9, 'koth': 10, 'tilt': 11, 'dunes': 12, 'ridge': 13,   # terrain prototypes (protocol v17)
-               'big_flat': 20, 'big_hill': 21,                                  # (protocol v23)
+               'big_flat': 20, 'big_hill': 21, 'titan': 22,                     # (protocol v23)
+               'leaf': 23, 'lotus': 24, 'hand': 25, 'shell': 26, 'serpent': 27, 'hive': 28, 'ring': 29, 'day_night': 30, 'caldera': 31, 'terraces': 32,
                'lip_circle': 18, 'lip_yinyang': 19,                             # (protocol v20)
                'ballbowl': 17,                                                  # (protocol v19; + ball on)
                'saddle': 14, 'funnel': 15, 'halfpipe': 16}                      # (protocol v18)
@@ -5577,9 +5578,11 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         _sx, _sz = _bc[0] if slot == 2 else _bc[-1]
         return (_sx, _sz, math.atan2(-_sz, -_sx))
 
-    _places = simulation.ARENAS.get(STAR_VARIANT, {}).get('spawn' if is_initial else 'respawn', ()) if star_mode else ()
+    _board = simulation.ARENAS.get(STAR_VARIANT, {}) if star_mode else {}
+    _places = _board.get('spawn' if is_initial or 'respawn' not in _board else 'respawn', ())
     if slot >= 2 and len(_places) > slot:      # (a board with a place for each)
-        return (*_places[slot], math.atan2(-_places[slot][1], -_places[slot][0]))
+        _p = _places[slot]
+        return (_p[0], _p[1], math.radians(_p[2]) if len(_p) > 2 else math.atan2(-_p[1], -_p[0]))
 
     if slot >= 2:
         # Players 3/4: ring spawn facing center. Slot 0 is west and slot 1
@@ -25082,7 +25085,7 @@ FONT_5X7 = {
 import numpy as np
 from taichi.ui.utils import get_field_info as _ggui_field_info
 
-OVERLAY_MAX_VERTS = 24000  # Generous for both panels
+OVERLAY_MAX_VERTS = 60000  # Generous for both panels (what does not fit is left out)
 OVERLAY_STEP_VERTS = 1500  # upload size grows in steps (a new size = a new GPU buffer)
 _overlay_pos_np = np.full((OVERLAY_MAX_VERTS, 2), -10.0, dtype=np.float32)
 _overlay_used = 0          # vertices the current menu needs
@@ -25253,27 +25256,61 @@ ARENA_MODES = [
     ('BUBBLES', 'bubbles'),
     ('LILY PADS', 'lily'),
     ('SLOPE TEST', 'slope_test'),
-    ('T: CRATER', 'crater'),
-    ('T: KING OF HILL', 'koth'),
-    ('T: TILTED', 'tilt'),
-    ('T: DUNES', 'dunes'),
-    ('T: RIDGE', 'ridge'),
-    ('T: SADDLE', 'saddle'),
-    ('T: FUNNEL', 'funnel'),
-    ('T: HALFPIPE', 'halfpipe'),
-    ('T: LIP CIRCLE', 'lip_circle'),
-    ('T: LIP YIN-YANG', 'lip_yinyang'),
-    ('T: BIG FLAT', 'big_flat'),
-    ('T: BIG HILL', 'big_hill'),
+    ('CRATER', 'crater'),
+    ('KING OF HILL', 'koth'),
+    ('TILTED', 'tilt'),
+    ('DUNES', 'dunes'),
+    ('RIDGE', 'ridge'),
+    ('SADDLE', 'saddle'),
+    ('FUNNEL', 'funnel'),
+    ('HALFPIPE', 'halfpipe'),
+    ('LIP CIRCLE', 'lip_circle'),
+    ('LIP YIN-YANG', 'lip_yinyang'),
+    ('BIG FLAT', 'big_flat'),
+    ('BIG HILL', 'big_hill'),
+    ('THE TITAN', 'titan'),
+    ('LEAF', 'leaf'),
+    ('LOTUS', 'lotus'),
+    ('GIANT HAND', 'hand'),
+    ('SCALLOP', 'shell'),
+    ('SERPENT', 'serpent'),
+    ('HONEYCOMB', 'hive'),
+    ('TWISTED RING', 'ring'),
+    ('DAY AND NIGHT', 'day_night'),
+    ('CALDERA', 'caldera'),
+    ('TERRACES', 'terraces'),
 ]
 
 
-def _arena_grid_pitch():
-    """(btn_h, gap) for the arena tab's 2-column grid: rows shrink to fit the
-    content area (25 arenas = 13 rows; 10 rows filled it at the old size)."""
-    _rows = (len(ARENA_MODES) + 1) // 2
-    _pitch = min(0.043, (OVR_TAB_Y0 - 0.04 - OVR_CONTENT_Y0 - 0.005) / max(1, _rows))
-    return _pitch * 0.81, _pitch * 0.19
+OVR_ARENA_Y0 = 0.05      # bottom of the ARENA tab: it goes nearly all the way down, all the stages have to fit
+
+
+def _ovr_bottom():
+    """Bottom of the right panel: the ARENA tab is taller than the others."""
+    return OVR_ARENA_Y0 if overlay_active_tab == 'arena' else OVR_CONTENT_Y0
+
+
+def _arena_layout():
+    """The ARENA tab: (headings [(text, x, y)], buttons [(label, id, x0, y0, x1, y1)]), two columns under each heading. One place for drawing
+    and clicking; the rows get as high as fits."""
+    flat = [m for m in ARENA_MODES if m[1] not in simulation.TERRAIN_PROTOTYPES and m[1] != 'slope_test']
+    figures = [m for m in ARENA_MODES if m[1] in simulation.SCULPTED]
+    groups = (('FLAT', flat), ('SLOPED', [m for m in ARENA_MODES if m not in flat and m not in figures]), ('FIGURES', figures))
+    rows = sum((len(g) + 1) // 2 for _, g in groups)
+    pitch = min(0.043, (OVR_TAB_Y0 - 0.008 - OVR_ARENA_Y0 - 0.006) / (rows + 0.85 * len(groups)))
+    middle = (OVR_X0 + OVR_X1) / 2.0
+    columns = ((OVR_X0 + 0.02, middle - 0.01), (middle + 0.01, OVR_X1 - 0.02))
+    heads, buttons, y = [], [], OVR_TAB_Y0 - 0.008
+    for name, group in groups:
+        heads.append((name, middle, y - 0.45 * pitch))
+        y -= 0.85 * pitch
+        for n, (label, mode_id) in enumerate(group):
+            x0, x1 = columns[n % 2]
+            top = y - (n // 2) * pitch
+            buttons.append((label, mode_id, x0, top - 0.83 * pitch, x1, top))
+        y -= ((len(group) + 1) // 2) * pitch
+    return heads, buttons
+
 
 # Background theme definitions
 BG_BIOMES = [
@@ -25393,12 +25430,13 @@ def _overlay_rebuild_all(state):
     # --- Content area (only if a tab is active) ---
     if active is not None:
         # Panel background + border
-        aq(OVR_X0, OVR_CONTENT_Y0, OVR_X1, OVR_TAB_Y0, *CLR_PANEL_BG)
+        _bot = _ovr_bottom()
+        aq(OVR_X0, _bot, OVR_X1, OVR_TAB_Y0, *CLR_PANEL_BG)
         bw = OVR_BW
         aq(OVR_X0, OVR_TAB_Y0 - bw, OVR_X1, OVR_TAB_Y0, *CLR_BORDER)
-        aq(OVR_X0, OVR_CONTENT_Y0, OVR_X1, OVR_CONTENT_Y0 + bw, *CLR_BORDER)
-        aq(OVR_X0, OVR_CONTENT_Y0, OVR_X0 + bw, OVR_TAB_Y0, *CLR_BORDER)
-        aq(OVR_X1 - bw, OVR_CONTENT_Y0, OVR_X1, OVR_TAB_Y0, *CLR_BORDER)
+        aq(OVR_X0, _bot, OVR_X1, _bot + bw, *CLR_BORDER)
+        aq(OVR_X0, _bot, OVR_X0 + bw, OVR_TAB_Y0, *CLR_BORDER)
+        aq(OVR_X1 - bw, _bot, OVR_X1, OVR_TAB_Y0, *CLR_BORDER)
 
     if active == 'beetles':
         subtab = state.get('beetle_subtab', 1)
@@ -25500,29 +25538,17 @@ def _overlay_rebuild_all(state):
 
     elif active == 'arena':
         active_arena = state.get('active_arena', 'circle')
-        # 2-column grid of arena buttons
-        col_left_x0 = OVR_X0 + 0.02
-        col_left_x1 = cx - 0.01
-        col_right_x0 = cx + 0.01
-        col_right_x1 = OVR_X1 - 0.02
-        btn_h, gap = _arena_grid_pitch()
-        start_y = OVR_TAB_Y0 - 0.04
-
-        for idx, (label, mode_id) in enumerate(ARENA_MODES):
-            row = idx // 2
-            is_left = (idx % 2 == 0)
-            bx0 = col_left_x0 if is_left else col_right_x0
-            bx1 = col_left_x1 if is_left else col_right_x1
-            by1 = start_y - row * (btn_h + gap)
-            by0 = by1 - btn_h
-
+        heads, buttons = _arena_layout()
+        for name, x, y in heads:
+            at(name, x, y, px*0.5, *CLR_BORDER)
+        for label, mode_id, bx0, by0, bx1, by1 in buttons:
             is_active = (mode_id == active_arena)
             if is_active:
                 aq_btn_pulse(bx0, by0, bx1, by1, *CLR_BTN_ON)
-                at(label, (bx0+bx1)/2, (by0+by1)/2, px*0.7, *CLR_BTN_ON_TXT)
+                at(label, (bx0+bx1)/2, (by0+by1)/2, px*0.7*min(1.0, 9.8/len(label)), *CLR_BTN_ON_TXT)
             else:
                 aq_btn(bx0, by0, bx1, by1, *CLR_BTN)
-                at(label, (bx0+bx1)/2, (by0+by1)/2, px*0.7, *CLR_BTN_TXT)
+                at(label, (bx0+bx1)/2, (by0+by1)/2, px*0.7*min(1.0, 9.8/len(label)), *CLR_BTN_TXT)
 
     elif active == 'world':
         hazard_states = state.get('hazard_states', {})
@@ -25931,13 +25957,14 @@ def overlay_draw(canvas):
     if right_sliding or left_sliding:
         pos_np = _overlay_pos_np
         if right_sliding and overlay_active_tab is not None:
+            _bot = _ovr_bottom()
             # Right panel: squeeze every vertex in content area (bg, borders, buttons, text)
             mask = (pos_np[:, 0] > OVR_X0 - 0.005) & (pos_np[:, 0] < OVR_X1 + 0.005) & \
-                   (pos_np[:, 1] > OVR_CONTENT_Y0 - 0.01) & (pos_np[:, 1] < OVR_TAB_Y0 - 0.001)
+                   (pos_np[:, 1] > _bot - 0.01) & (pos_np[:, 1] < OVR_TAB_Y0 - 0.001)
             if np.any(mask):
-                lerped_bottom = OVR_TAB_Y0 - _right_slide_t * (OVR_TAB_Y0 - OVR_CONTENT_Y0)
+                lerped_bottom = OVR_TAB_Y0 - _right_slide_t * (OVR_TAB_Y0 - _bot)
                 orig = pos_np[mask, 1]
-                t = (orig - OVR_CONTENT_Y0) / (OVR_TAB_Y0 - OVR_CONTENT_Y0)
+                t = (orig - _bot) / (OVR_TAB_Y0 - _bot)
                 pos_np[mask, 1] = lerped_bottom + t * (OVR_TAB_Y0 - lerped_bottom)
         if left_sliding and overlay_left_active_tab is not None:
             mask = (pos_np[:, 0] > OVL_X0 - 0.005) & (pos_np[:, 0] < OVL_X1 + 0.005) & \
@@ -25959,11 +25986,12 @@ def overlay_draw(canvas):
         # Right panel wipe
         if _wipe_active:
             progress = _wipe_frame / _wipe_total_frames
-            cutoff = OVR_TAB_Y0 - progress * (OVR_TAB_Y0 - OVR_CONTENT_Y0)
+            _bot = _ovr_bottom()
+            cutoff = OVR_TAB_Y0 - progress * (OVR_TAB_Y0 - _bot)
             for vs, ve in all_ranges:
                 avg_y = np.mean(pos_np[vs:ve, 1])
                 avg_x = np.mean(pos_np[vs:ve, 0])
-                if OVR_X0 < avg_x < OVR_X1 and OVR_CONTENT_Y0 < avg_y < OVR_TAB_Y0 and avg_y > cutoff:
+                if OVR_X0 < avg_x < OVR_X1 and _bot < avg_y < OVR_TAB_Y0 and avg_y > cutoff:
                     _overlay_colors_np[vs:ve] = 0.0
         # Left panel wipe
         if _lwipe_active:
@@ -34255,23 +34283,9 @@ try:
                                         send_local_beetle_config(network_manager, is_host=False)
                                 print(f"{'Blue' if is_blue else 'Red'} beetle RANDOMIZED")
 
-            elif overlay_active_tab == 'arena' and OVR_CONTENT_Y0 <= my <= OVR_TAB_Y0 and OVR_X0 <= mx <= OVR_X1 and is_host_or_local:
+            elif overlay_active_tab == 'arena' and OVR_ARENA_Y0 <= my <= OVR_TAB_Y0 and OVR_X0 <= mx <= OVR_X1 and is_host_or_local:
                 # Arena button grid click detection
-                col_left_x0 = OVR_X0 + 0.02
-                col_left_x1 = (OVR_X0 + OVR_X1) / 2.0 - 0.01
-                col_right_x0 = (OVR_X0 + OVR_X1) / 2.0 + 0.01
-                col_right_x1 = OVR_X1 - 0.02
-                btn_h, gap = _arena_grid_pitch()
-                start_y = OVR_TAB_Y0 - 0.04
-
-                for idx, (label, mode_id) in enumerate(ARENA_MODES):
-                    row = idx // 2
-                    is_left = (idx % 2 == 0)
-                    bx0 = col_left_x0 if is_left else col_right_x0
-                    bx1 = col_left_x1 if is_left else col_right_x1
-                    by1 = start_y - row * (btn_h + gap)
-                    by0 = by1 - btn_h
-
+                for label, mode_id, bx0, by0, bx1, by1 in _arena_layout()[1]:
                     if bx0 <= mx <= bx1 and by0 <= my <= by1:
                         # Clicked this arena mode - switch to it
                         # First disable all modes
