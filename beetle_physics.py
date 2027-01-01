@@ -23999,6 +23999,44 @@ def _offsets_near(far, level):
     return k
 
 
+_WAY_EDGE = np.full(3, 9.0)
+
+
+def _taken(there, k, b):
+    """For each offset k: does any of the voxels b, moved by it, meet one in the table? Most offsets do, so a few voxels settle those first."""
+    if len(b) < 40:
+        return there.take(np.add.outer(k, b)).any(1)
+    hit = there.take(np.add.outer(k, b[::7])).any(1)
+    rest = (~hit).nonzero()[0]
+    if len(rest):
+        hit[rest] = there.take(np.add.outer(k[rest], b)).any(1)
+    return hit
+
+
+def _free_after(d, along):
+    """How far along each way until nothing is in it any more. d: the blocking offsets (axis; offset), along: the ways (axis; way). Each offset
+    blocks a stretch of a way: where it is less than 1 along all the axes at once."""
+    level = abs(along) < 1e-9                # (a way that does not go along this axis at all)
+    start, end = -1e9, 1e9
+    for q, a, flat, some in zip(d, np.where(level, 1.0, along), level, level.any(1).tolist()):       # (tables: way; offset)
+        e1, e2 = np.divide.outer(-1.0 - q, a).T, np.divide.outer(1.0 - q, a).T
+        first, last = np.minimum(e1, e2), np.maximum(e1, e2)
+        if some:
+            free = abs(q) < 1.0 - 1e-6
+            first[flat], last[flat] = np.where(free, -1e9, 1e9), np.where(free, 1e9, -1e9)
+        start, end = np.maximum(start, first), np.minimum(end, last)
+    start = np.where(end > start, start, 1e9)
+    t = np.zeros((along.shape[1], 1))
+    if not d.shape[1]:
+        return t[:, 0]
+    for _ in range(24):                      # jump from end to end, all ways at once
+        block = (start < t + 1e-6) & (end > t + 1e-6)
+        if not block.any():
+            break
+        t = np.maximum(t, np.where(block, end, 0.0).max(1, keepdims=True))
+    return t[:, 0]
+
+
 def _way_out(b1, b2, ang, on=0, m=None):
     """The shortest way to move two beetles apart until no drawn voxels share space: (direction for b1, distance) or
     None. m = ground frame: 'flat' is along the slope there. Voxels are full cubes: 1 apart along some axis. (All beetles are drawn into one grid. With round ones, 0.9 apart, two
@@ -24010,13 +24048,6 @@ def _way_out(b1, b2, ang, on=0, m=None):
     lo, hi = np.maximum(lo1 + p1, lo2 + p2), np.minimum(hi1 + p1, hi2 + p2)
     if (lo > hi + 1.0).any():
         return None
-    t16 = ang + np.arange(16) * (math.pi / 8.0)
-    ways = np.zeros((18, 3))
-    ways[:16, 0], ways[:16, 2], ways[16, 1], ways[17, 1] = np.cos(t16), np.sin(t16), 1.0, -1.0
-    if m is not None:
-        ways = ways @ np.array(m[:3])
-    along = ways.T[:, None, :]
-    level = abs(along) < 1e-9
     # Drawn voxels sit on whole places, so all that counts is WHICH offsets between a voxel of b1 and one of b2 exist: look
     # those up. (Going through all voxel pairs took 20 - 30 ms when they were deep in each other: the frame drops)
     off = np.array((b1.x - b2.x, b1.y - b2.y, b1.z - b2.z))
@@ -24027,13 +24058,25 @@ def _way_out(b1, b2, ang, on=0, m=None):
     there = np.zeros(sx * sy * sz, dtype=bool)
     there[((r1[0] - low[0]) * (sy * sz) + (r1[1] - low[1]) * sz + (r1[2] - low[2])).astype(np.int64)] = True
     c = np.rint(-off).astype(np.int64)       # about this offset puts them on the same spot
-    kb = r2 + (c - low)[:, None]
-    pb = r2 + p2[:, None]
-    some = _in_box(kb, np.full(3, 9.0), size - 10.0)   # (the edge of the table is empty: 10 wide, looked up at most 8 away)
-    kb = kb.take(some, 1)
-    pb, kb = pb.take(some, 1), (kb[0] * (sy * sz) + kb[1] * sz + kb[2]).astype(np.int64)
+    pb, k0 = r2 + p2[:, None], c - low
+
+    def close(far):                          # the voxels of b2 this near to where they overlap, as places in the table
+        q = r2.take(_in_box(pb, lo - far, hi + far), 1) + k0[:, None]
+        q = q.take(_in_box(q, _WAY_EDGE, size - 10.0), 1)            # (the edge of the table is empty: 10 wide, looked up at most 8 away)
+        return (q[0] * (sy * sz) + q[1] * sz + q[2]).astype(np.int64)
+
+    b = close(2.0)
+    x, y, z = ([n for n in (-1, 0, 1) if abs(n + q) < 1.0 - 1e-6] for q in (c + off).tolist())
+    if not there.take(np.add.outer([(i * sy + j) * sz + k for i in x for j in y for k in z], b)).any():      # (most of the time: they touch, but share no space)
+        return None
+    t16 = ang + np.arange(16) * (math.pi / 8.0)
+    ways = np.zeros((18, 3))
+    ways[:16, 0], ways[:16, 2], ways[16, 1], ways[17, 1] = np.cos(t16), np.sin(t16), 1.0, -1.0
+    if m is not None:
+        ways = ways @ np.array(m[:3])
     for reach in (1.0, 2.0, 7.0):            # a way this long is only blocked by voxels this near: most are short, look further only then
-        b = kb[_in_box(pb, lo - reach - 1.0, hi + reach + 1.0)]
+        if reach > 1.0:
+            b = close(reach + 1.0)
         far = int(reach + 1.9)
         k = _offsets_near(far, m is None)
         if m is None:
@@ -24045,26 +24088,12 @@ def _way_out(b1, b2, ang, on=0, m=None):
             up = d @ np.array(m[1])
             near = (abs(d) < reach + 1.0).all(1) & ((abs(up) < sum(abs(q) for q in m[1])) | ((d * d).sum(1) - up * up < 3.0))
         k, d = k[near], d[near]
-        d = d[there.take(np.add.outer(k @ step, b)).any(1)]
-        if not (abs(d) < 1.0 - 1e-6).all(1).any():
-            return None
-        # each offset blocks a stretch of a way: where it is less than 1 along all three axes at once
-        d = d.T[:, :, None]                  # (x, y, z; offset; way)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            e1, e2 = (-1.0 - d) / along, (1.0 - d) / along
-        first, last = np.minimum(e1, e2), np.maximum(e1, e2)
-        for q in range(3):
-            if level[q].any():               # (a way that does not go along this axis at all)
-                free = abs(d[q]) < 1.0 - 1e-6
-                first[q], last[q] = np.where(level[q], np.where(free, -1e9, 1e9), first[q]), np.where(level[q], np.where(free, 1e9, -1e9), last[q])
-        start, end = np.maximum(np.maximum(first[0], first[1]), first[2]), np.minimum(np.minimum(last[0], last[1]), last[2])
-        start = np.where(end > start, start, 1e9)
-        t = np.zeros(18)
-        for _ in range(24):                  # jump from end to end, all ways at once
-            block = (start < t + 1e-6) & (end > t + 1e-6)
-            if not block.any():
-                break
-            t = np.maximum(t, np.where(block, end, 0.0).max(0))
+        d = d[_taken(there, k @ step, b)].T  # (x, y, z; offset)
+        if m is None:                        # flat ways are blocked only by what is at their height, up / down only by what is above / below
+            x, y, z = abs(d) < 1.0 - 1e-6
+            t = np.concatenate((_free_after(d[::2, y], ways[:16, ::2].T), _free_after(d[1:2, x & z], ways[16:, 1:2].T)))
+        else:
+            t = _free_after(d, ways.T)
         cost = np.where(t > 0.0, t, 1e9)
         cost[16:] *= 2.0
         up = 16 if on > 0 else 17
