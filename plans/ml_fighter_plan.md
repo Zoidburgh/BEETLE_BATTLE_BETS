@@ -58,9 +58,16 @@ Now 71 numbers: itself, the other one, both beetles' stats, the edge in 16 direc
 Today the training picks 28 of the 142 pieces of the game loop by their text (`BLOCKS` in ml/world.py) and runs them. New pieces were not noticed.
 - [x] ALARM 2027-01-01: a piece in neither `BLOCKS` nor `LEFT_OUT` stops the loading and names its line. Tried with a new loop, switch and call: all caught. It only sees whole pieces of the loop:
   a change inside a left-out piece, or something outside the loop that moves beetles, is only found by the parity check.
-- [ ] PARITY CHECK again (last run 2026-12-31 00:29, before the ground rule for horns), after s1_stag_scratch, about a minute with the game open. Then after every change of the physics, before training.
+- [x] PARITY CHECK again 2027-01-01 08:17: still fine with the ground rule for horns. All 4 cases without contact exactly the same; with contact fights drift apart slowly, 16 of 17 cases end with the same one falling or nobody
+  (random keys 4: the other one). Run it after every change of the physics, before training.
+- SPEED MEASURED 2027-01-01. Training fight (one process, no other training): 1.14 ms per step. Hits 48% (`beetle_hit`), standing and leaning near the edge ~14% (`_lean_on_flat`), horn against the ground ~6%. No single slow
+  spot: thousands of small numpy calls. Game, 2 learned beetles, flat round board, 1 minute: 71 fps, frame 11.3 ms = drawing 5.7, windows 1.5, physics 1.3, beetles 1.2, present 1.1. With 2 beetles drawing decides, not physics. 4 beetles not measured.
 - [ ] THE REAL FIX: the fight physics move out of the main loop into functions of their own file, called by the game and by the training. Hazards, ball, weapons, online stay separate calls around them.
   1. Record hits and fights (existing check tools) before. 2. Move, change nothing. 3. Same numbers after, bit for bit, in the game and in the training. 4. BLOCKS and LEFT_OUT go away.
   5. Only then speed up, each step checked the same way; measure fights per minute in the training as well as fps.
 - Stays double even then: WHERE beetles touch and their lowest points, measured by the graphics card in the game and done again on the processor in the training. Compare those two directly, on the same poses.
 - OLD RUNS: load them from inside their own folder (../ml_runs/RUN/game has its own ml/), not with today's ml/world.py: m2_rhino and m3_rhino need the old one.
+
+## s1_stag_scratch (2027-01-01): a stag from nothing, 3.2 M decisions, 104 min, only against stags
+- Against today's stag (m4_both, 5.5 M in all, came from the rhino): 280 fights, 53% won = level within luck. Against today's rhino 46% (today's stag 39%, maybe luck). Against the first rhino with the same practice (m3, 3.2 M): 49% won, 32% lost, 19% both.
+- So the detour over the rhino brought no lasting gain for the stag. Won 43% of the exam after 3 min, 73% after 12, 85% after 30, ~90% at the end: most of it comes early.

@@ -55,6 +55,14 @@ Every fight gets points while it runs, only the best are kept (all of them would
 - Dumb: fell off alone, ran past, both slid off. For dreams these are as good as the great ones. Mix: one great, one dumb, one new (a move it did not do before the sleep).
 - Missing: a player in the game that shows recorded poses (camera free, slow motion). Poses keep looking the same after physics changes.
 
+## TEST 1: DOES TEACHING MAKE DIFFERENT BEETLES? (plan 2027-01-01, explain to the user first, then run on their go)
+- Same start for all: one stag brain of middle strength (s1 after ~7 min, 68% in the exam): a finished one has little left to learn, and a player starts with a beginner.
+- Three teachings, same amount (~400 000 decisions, ~10 min): A only heavy slow rhinos, B only light fast ones, C half and half. Opponent brain: today's rhino, always the same. (Stats are per type, so learner = stag, opponent = rhino.)
+- Each teaching TWICE with other luck: how far do A and A2 differ? That is the noise, only more than that counts.
+- Exam: all six and the untaught start against heavy and against light, 280 fights each (luck ~ +-6 points). Plus style: seconds to win, attacks from the side, distance to the edge.
+- Yes if: A beats heavy at least 10 points more often than B does, B beats light 10 more than A, both pairs agree. Also look at: did A get WORSE against light than the start (forgetting)? Is C nearly as good at both (then specialists are pointless)?
+- Needs: the trainer with fixed opponent stats and a fixed opponent brain (small). About an hour of laptop time.
+
 ## HARD PARTS
 1. TIME: 5 minutes on this laptop = about 190 000 decisions. Is that enough to feel a change? Unknown. Runs while the player is in menus, or slower beside the game.
 2. SHIPPING THE TRAINER: PyTorch is big. The learning itself is small, plain numpy may do. The training world reads the game's source file: a release build has to carry that in some form.
