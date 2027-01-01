@@ -2273,7 +2273,7 @@ _BOT_BESIDE = (np.arange(16) + 15) % 16, (np.arange(16) + 1) % 16            # (
 def _bot_floor_solid(xs, zs):
     """Vectorized: is there standable floor at world (xs, zs)?"""
     i, k = np.floor(xs + MID).astype(np.int64), np.floor(zs + MID).astype(np.int64)
-    solid = (i | k).view(np.uint64) < GRID_W                            # (both from 0 to 127)
+    solid = np.maximum(i.view(np.uint64), k.view(np.uint64)) < GRID_W     # (both in the grid: below 0 is a huge number here)
     solid &= floor_height_np.ravel().take(i * GRID_W + k, mode='clip') > -100.0
     if shrink_radius is not None or board_break_active:
         i, k = np.clip(i, 0, GRID_LAST), np.clip(k, 0, GRID_LAST)
@@ -8624,14 +8624,14 @@ def _clear_score_digits():
     """
     # Clear blue digit area (x=96, y=53, z=64) - extended Y for bounce animation
     ti.loop_config(serialize=True)
-    for i, j, k in ti.ndrange((88, 104), (43, 85), (56, 72)):
+    for i, j, k in ti.ndrange((GRID_MID + 24, GRID_MID + 40), (43, 85), (GRID_MID - 8, GRID_MID + 8)):
         if simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_BLUE or \
            simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_RED:
             simulation.voxel_type[i, j, k] = simulation.EMPTY
 
     # Clear red digit area (x=32, y=53, z=64) - extended Y for bounce animation
     ti.loop_config(serialize=True)
-    for i, j, k in ti.ndrange((24, 40), (43, 85), (56, 72)):
+    for i, j, k in ti.ndrange((GRID_MID - 40, GRID_MID - 24), (43, 85), (GRID_MID - 8, GRID_MID + 8)):
         if simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_BLUE or \
            simulation.voxel_type[i, j, k] == simulation.SCORE_DIGIT_RED:
             simulation.voxel_type[i, j, k] = simulation.EMPTY
@@ -8998,7 +8998,7 @@ def setup_title_screen():
 def clear_title_screen():
     """Clear all title screen voxels from the grid."""
     # Title area spans roughly x=20-108, y=35-90, z=98-105
-    for i, j, k in ti.ndrange((15, 113), (30, 95), (97, 106)):
+    for i, j, k in ti.ndrange((GRID_MID - 49, GRID_MID + 49), (30, 95), (TITLE_TEXT_Z - 3, TITLE_TEXT_Z + 6)):
         vt = simulation.voxel_type[i, j, k]
         if vt == simulation.TITLE_BLUE or vt == simulation.TITLE_RED or \
            vt == simulation.TITLE_GOLD or vt == simulation.TITLE_WHITE or \
@@ -14969,7 +14969,7 @@ def _contact_surface(o1, o2, x0, x1, y0, y1, z0, z1, rad):
     hx = dirv[0] / ti.max(hl, 1e-6)
     hz = dirv[2] / ti.max(hl, 1e-6)
     for i in range(ti.max(1, x0), ti.min(lim, x1)):
-        for j in range(ti.max(1, y0), ti.min(lim, y1)):
+        for j in range(ti.max(1, y0), ti.min(GRID_H - 1, y1)):
             for k in range(ti.max(1, z0), ti.min(lim, z1)):
                 if hl > 0.05 and simulation.beetle_owner(simulation.voxel_type[i, j, k]) == o1:
                     p1 = _drawn_voxel_at(i, j, k, m1, t1)
@@ -22406,7 +22406,7 @@ def _floor_there(x, z, immune=False):
     """Is there board under each of these spots (arrays, world)? The same edges as _cog_floor_height: rim, pits, shrink
     ring, moving hole, board break. No weight allowance: this is about one foot."""
     i, k = np.floor(x + MID).astype(np.int64), np.floor(z + MID).astype(np.int64)
-    ok = (i | k).view(np.uint64) < GRID_W                               # (both from 0 to 127)
+    ok = np.maximum(i.view(np.uint64), k.view(np.uint64)) < GRID_W        # (both in the grid: below 0 is a huge number here)
     ok &= floor_height_np.ravel().take(i * GRID_W + k, mode='clip') > -100.0
     if shrink_radius is not None or board_break_active:
         i, k = np.clip(i, 0, GRID_LAST), np.clip(k, 0, GRID_LAST)
@@ -22684,7 +22684,7 @@ def _board_share(x, z, immune=False):
     i, k = np.floor(x - 1.0), np.floor(z - 1.0)
     if not (shrink_radius is not None or hole_mode or board_break_active or _on_ball_bowl()):      # (only the board itself: a quick look)
         c, e = (i + MID).astype(np.int64), (k + MID).astype(np.int64)
-        if ((c | e | (c + 2) | (e + 2)).view(np.uint64) < GRID_W).all():
+        if (np.maximum(c.view(np.uint64), e.view(np.uint64)) < GRID_W - 2).all():      # (all 3 x 3 cells in the grid)
             on = floor_height_np.ravel().take(np.add.outer(_FOOT_STEPS, c * GRID_W + e)) > -100.0
             if on.all():
                 return np.ones(len(x))
@@ -26756,7 +26756,7 @@ show_imgui_loading("Compiling renderer...", 0.05)
 
 # Place temporary voxels to warm up explode_loading_screen with actual work
 _t0 = time.perf_counter()
-for x in range(50, 78):
+for x in range(GRID_MID - 14, GRID_MID + 14):
     for y in range(LOADING_BAR_Y, LOADING_TEXT_Y + 8):
         for z in range(LOADING_TEXT_Z, LOADING_TEXT_Z + 2):
             simulation.voxel_type[x, y, z] = simulation.TITLE_BLUE

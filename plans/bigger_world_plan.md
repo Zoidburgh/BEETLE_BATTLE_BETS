@@ -1,7 +1,7 @@
 # Bigger world: wider, taller, and cameras that fit (plan, 2027-01-01)
 
 User: "lets get bigger world plan. if we can increase vertical space that is good too, we also need to adapt camera to bigger/smaller
-boards, and 3rd person needs to scale with height". Status: steps 1 and 2 DONE 2027-01-01 (`camera_rules.py`), (user: "everything seems fine"), step 3 dropped, step 4 DONE, next = step 5 (one long rebuild: warn the user first).
+boards, and 3rd person needs to scale with height". Status: steps 1 and 2 DONE 2027-01-01 (`camera_rules.py`), (user: "everything seems fine"), step 3 dropped, steps 4 and 5 DONE (192 wide), next = step 6 (taller).
 
 ## What it is today (looked up in the code)
 
@@ -65,7 +65,13 @@ flat 19, slopes 14, 40 training fights, bot fights all exactly the same.
 - Also: `i * 128 + k` look-ups, the edge map (257 = 2 x 128 + 1), floor glitter, the bots' 32 x 32 map (4 x 4 voxel fields), the training world.
 - CHECK, strict: all fights must be exactly the same (flat 19, slopes 14, 40 training fights, bot fights) and the picture too.
 
-### Step 5: 192 wide
+### Step 5: 192 wide (DONE 2027-01-01)
+- First start: 3.5 minutes with the rebuild. FPS: no difference (flat 9.8 - 10.2 ms a frame, was 10.4 - 11.2; funnel 11.6 - 12.7, was 11.9).
+- Fights: flat 19, 40 training fights, bot fights exactly the same; slopes 12 of 14 the same or a last digit off; the two funnel fights drift apart, and
+  they do that in the old world too when the start is moved by 0.00001.
+- Found on the way: `(i | k) < 128` as "both in the grid" is only right for 128, 256 ... (three places, feet thought there was no board); the score
+  digits' and the title's wiping had fixed corners (old digits stayed: solid blocks).
+- Not tested: online, a release build. Both players need the same version.
 - One number changes. Boards of today stay as they are, in the middle.
 - ONE full rebuild at the first start (last one: 104 s, this one may take longer). Needs a seed in the release build.
 - Fights: should come out the same; a last digit can differ now and then (positions are counted from another corner). Then I look at each.
