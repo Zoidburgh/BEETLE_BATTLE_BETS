@@ -45,6 +45,16 @@ Watch it spar, press GOOD or BAD on the spot (known as learning from human feedb
   Training against itself does not give this by itself: both sides change and drift away from you, so the ghost has to stay frozen in the mix. Fits TEST 1: a person is a partner with another way of fighting.
   Live fights alone are few (~400 an hour at most, what the trainer does in 1-2 minutes). Risk: it finds the holes of the ghost, not of you. Cure: play again now and then, renew the ghost, keep other partners in.
 
+### RESULT OF THE GHOST TEST, PART 1 (2027-01-01): YES, our bot's style can be copied, 5 minutes are enough for it
+Code `ml/ghost.py`, scripts and recordings `../ml_runs/ghost/` (test1, rec, learn, exam, check). Our bot as a stag against rhinos (bot, level 3, 4, 5), 42 min recorded; every fighter 140 fights, the same ones. A few seconds of computing per ghost.
+- A judge sees only the movement (16 numbers a fight: distance, speed, backing off, horn height ...), it knows our bot and 4 learned stags. It calls our bot "our bot" in 94% of fights, its ghosts 81% (2 min of play), 91% (5), 93% (10), 86% (20).
+  Careful: it calls a beetle that presses random keys "our bot" in 52%, so this alone proves less than it looks.
+- Harder judge, trained only to tell our bot from ONE other: other fights of our bot 48% (= cannot tell), ghosts 75-83%, our bot itself when it may only change keys 10 times a second with 0.1 s delay 85%, a learned stag 97-99%.
+  So a ghost is not perfect, but about as near as our bot is to itself with slow fingers.
+- It fights WORSE than the one it copies: won 13-20% (2 min of play: 6-9%), our bot 26%, with slow fingers 24%. More play helps slowly.
+- Seeing its own last keys: presses the right key more often (horn 84% instead of 68% at 10 min), style and strength about the same. Starting from a brain that can fight instead of from nothing: no difference here.
+- Not shown: a person. People plan, react later and change their mind; our bot mostly follows rules. Also open: does a beetle that practises against a ghost beat the REAL one more often?
+
 ## THE SLEEP = practice in fast forward (what ml/train.py does today)
 Copies of the beetle fight without pictures, several fights at once. After every ~65 fights the brain is nudged a little: more of what was pressed in fights that went well, less of the rest. Then again.
 - Measured with 7 processes: ~370 fights a minute, about 45 times faster than watching. Our stag, from the rhino's brain: 46% -> 82% against our bot in 8 minutes.
