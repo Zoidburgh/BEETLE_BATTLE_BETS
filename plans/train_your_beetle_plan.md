@@ -69,6 +69,16 @@ Every fight gets points while it runs, only the best are kept (all of them would
 - Yes if: A beats heavy at least 10 points more often than B does, B beats light 10 more than A, both pairs agree. Also look at: did A get WORSE against light than the start (forgetting)? Is C nearly as good at both (then specialists are pointless)?
 - Needs: the trainer with fixed opponent stats and a fixed opponent brain (small). About an hour of laptop time.
 
+### RESULT OF TEST 1 (2027-01-01): NO, they got better but hardly specialised
+- 12 600 fights, every brain got the same fights (`../ml_runs/teach_exam.py`, `teach_read.py`, `t1_exam.jsonl`). Won against heavy / light, two stags together, 560 fights each:
+  start 24 / 40%, heavy-taught 39 / 56%, light-taught 37 / 61%, both 38 / 64%.
+- Advantage of the right specialist at the end: +2.1 (+-4.8) against heavy, +4.8 (+-4.9) against light. Wanted: 10 each. Both together +3.5 (+-3.4, luck of the fights only, not of the training): tiny if real.
+- Along the way (30, 60, 120, 210, 300 thousand decisions), mean advantage -0.9, -2.7, +2.3, -0.4, +3.5 (+-5): no clear growth. Nobody forgot: heavy-taught rose 40 -> 56% against light.
+- "Both" is as good as the specialists at their own job: with these opponents choosing a practice partner means nothing.
+- Level 6, never met, won against heavy / light (280 fights): start 11 / 29%, heavy-taught 21 / 36, light-taught 16 / 35, both 22 / 35. So part of it is real fighting skill, not only these partners by heart.
+- Likely why (not proven): heavy and light ask for the same skills, the same brains steer both, and these stags still had the basics to learn (28-31% against level 5). 300 000 decisions = better beetle, not another beetle.
+- Next test, when the user wants: partners that need different ANSWERS (other type or other fighting style, not only other numbers), or learning turned up (next section).
+
 ## HOW STRONGLY A BEETLE REACTS TO ITS TRAINING (user's idea 2027-01-01: overfitting as a tuner; proposal, untested)
 - The player has to SEE that an evening of training did something. Our own bot should learn slow and steady; a player's beetle may learn strong and one-sided.
 - Knobs, most direct first: practice partners (`--mix`, `--kinds`: fewer different ones = more one-sided), step size (`LR` 3e-4), how often each batch of fights is gone over (`EPOCHS` 4), brain width (128; indirect: wider can also learn slower, so it is not a clean knob).

@@ -3,7 +3,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 
 ## 0. ROUGH ORDER (agreed with user 2026-12-26; a guide, can change any time)
 **NEXT STEPS (agreed with user 2027-01-01):** (1) s1 stag done, fights today's stag. (2) Parity check training <-> real game, and only MEASURE speed: what takes the time inside a training fight, fresh fps baseline of the game.
-(3) Test "does teaching make different beetles": explain the plan to the user first, they want to learn the machine learning behind it. (4) Old edge code out. (5) The 8 on/off switches out. (6) Old BALL arena out, ask right before.
+(3) Test "does teaching make different beetles": explain the plan to the user first, they want to learn the machine learning behind it. DONE 2027-01-01: they get better but hardly specialise (train_your_beetle_plan.md, RESULT OF TEST 1). (4) Old edge code out. (5) The 8 on/off switches out. (6) Old BALL arena out, ask right before.
 (7) One fight step, then stats per beetle. (8) Speed.
 
 1. **Finish beetle physics:** butt / side lifts weak (start here), jitter when walking + turning into someone, small jumps on another's back,
