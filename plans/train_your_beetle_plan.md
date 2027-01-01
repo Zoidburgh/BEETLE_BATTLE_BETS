@@ -19,7 +19,7 @@ Breed (body), train (mind), battle, and BETTING on the battles (user 2027-01-01)
 
 ## MEASURED (this laptop, 7 processes, 2026-12-31)
 - 1 hour = 2.3 million decisions, roughly 22 000 fights. Most of the gain of that hour came in the first 8 minutes (from a brain that already knew a lot).
-- Nobody has measured yet whether a short training makes a beetle DIFFERENT, only that it makes it better.
+- A short training makes it better, hardly different (TEST 1, 2027-01-01).
 
 ## WHAT THE BUDGET BUYS (proposal)
 - Budget = number of FIGHTS, never minutes: a fast PC must not make a better beetle.
@@ -41,7 +41,7 @@ Watch it spar, press GOOD or BAD on the spot (known as learning from human feedb
 - Copying alone breaks down in situations you never showed. So afterwards it practises for winning WITH a penalty for moving away from your style. That penalty is a knob for the player: "like me" <-> "win at any price".
 - It sees 0.2 s late and you do too in your own way: line the examples up with what you had seen, or it learns to react before the reason.
 - Test: our hand-written bot has a clear style, copy IT from 10 minutes of fights, then practise. Pass: another brain can tell whose child it is, and it wins more than the plain copy. Then the same with the user playing.
-- YOU AS THE PRACTICE PARTNER (user's idea 2027-01-01): the copy of you (your GHOST) is made once and used twice: as the start of a beetle that fights LIKE you, or frozen as the partner of one that learns to BEAT you.
+- YOU AS THE PRACTICE PARTNER (user's idea 2027-01-01, the heart of THE COMPLETE LOOP at the top of `game_vision.md`): the copy of you (your GHOST) is made once and used twice: as the start of a beetle that fights LIKE you, or frozen as the partner of one that learns to BEAT you.
   Training against itself does not give this by itself: both sides change and drift away from you, so the ghost has to stay frozen in the mix. Fits TEST 1: a person is a partner with another way of fighting.
   Live fights alone are few (~400 an hour at most, what the trainer does in 1-2 minutes). Risk: it finds the holes of the ghost, not of you. Cure: play again now and then, renew the ghost, keep other partners in.
 

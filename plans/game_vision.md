@@ -6,6 +6,24 @@ How it would be built, the hard parts and the first tests: `train_your_beetle_pl
 Breed a beetle. Teach it to fight. Bet on it against your friends.
 The feeling: YOU RAISED IT, AND NOW YOU CAN ONLY WATCH. It wins with what you taught it, or slides off the edge because you never practised that.
 
+## >>> THE COMPLETE LOOP: FIGHT IT, LET IT SLEEP, IT COMES BACK STRONGER (user 2027-01-01: "good potential, fulfilling, complete idea". The strongest candidate so far) <<<
+1. YOU FIGHT YOUR BEETLE, about ten minutes. The game makes a GHOST of you from it: a frozen copy of how you play.
+2. IT SLEEPS: thousands of fights in fast forward against your ghost (and others, so it does not only know you).
+3. IT COMES BACK STRONGER and you feel it in your own hands. Your old trick fails, you have to find a new one. So BOTH learn: it from you, you from it. Then again from 1.
+4. YOU SEND IT OUT:
+   - to a TOURNAMENT against other trained beetles,
+   - to a FRIEND'S GHOST, any time, the friend need not be online (also as practice before you meet),
+   - to the FRIEND IN PERSON: your beetle against their hands.
+5. What happened out there tells you what to teach next.
+
+Why it is complete (Claude): playing, training and friends all feed each other, nothing is a side mode. Playing well yourself makes the better teacher. Losing always has a next step. A handful of friends is enough, nobody
+has to be online at the same time. And it needs few menus: the training IS a fight.
+The real choice: WHO does it practise against tonight? Me, my friend's ghost, or what will turn up in the tournament. That only means something if it makes different beetles (TEST 1 with heavy / light: it did not. People as
+partners are untested).
+What works today: training in fast forward, beetle against beetle, person against learned beetle on one PC. Missing: recording what a player sees and presses, making the ghost, a screen for it, sending brains to friends, online fights with them.
+Could break it: ten minutes may be too few for a ghost that feels like you (test 3 below, the first thing to find out). It may find the holes of the ghost instead of beating YOU. Too strong too soon is no fun: size of the sleep = the knob.
+Ask the player before their ghost is given to anybody.
+
 ## ONE EVENING (Claude)
 Friends meet in a lobby. Everybody brings a beetle. Look at the others, place bets, watch fights of a few seconds each. Somebody's champion gets launched by a tiny stag. Everybody goes home
 knowing why they lost, praises and scolds a bit, lets it sleep, and is back for the rematch.
@@ -66,13 +84,13 @@ Everybody trains with the same number of sleep fights, then the tournament plays
 The Steam page says Q1 2027. That fits size 1, not size 2: a free test with friends first and moving the date is the user's decision.
 
 ## WHAT DECIDES IT, cheapest first
-1. Does training make DIFFERENT fighters, not only better ones? (about an hour of laptop time)
+1. Does training make DIFFERENT fighters, not only better ones? FIRST TRY 2027-01-01: no. Heavy or light practice rhinos: all better, hardly different. Again with partners that FIGHT differently.
 2. Does a beetle visibly change after ~50 clicks of praise and scolding? (same)
-3. Can it copy a STYLE from about 10 minutes of play? First our hand-written bot's, then the user's. (Claude: start with this one, the user can feel it.)
+3. Can it copy a STYLE from about 10 minutes of play? First our hand-written bot's, then the user's. (Claude: start with this one, the user can feel it, and THE COMPLETE LOOP hangs on it.)
 4. Then, with a small version: do friends say "again" after losing with a beetle they trained? (one type, a few sizes, one training choice, one fight)
 If 1 to 3 all fail, the idea needs another shape. One that works is enough to go on. If 4 fails, stay at size 1.
 
 ## QUESTIONS FOR THE USER
-- Main game or a mode? Play your own beetle too, or only raise it? Budget earned or the same for all?
+- Main game or a mode? Play your own beetle too, or only raise it (THE COMPLETE LOOP says: you fight AGAINST it)? Budget earned or the same for all?
 - How long should one "sleep" take: seconds, minutes, over night?
 - Cute, funny or serious? It decides names, sounds, look and the trailer.
