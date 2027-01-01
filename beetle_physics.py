@@ -1578,8 +1578,6 @@ def save_perf_log():
         w("  NOTE: physics-own = angular momentum after release (same offline). net-correction big"
           " = host disagreement still steering us; on screen >> physics = visual glide")
     w("")
-    if TIP_TRACE:
-        _tip_trace_flush()  # --tiptrace: leftover rows land with every perf-log save
     if CLIP_TRACE:
         _clip_trace_flush()   # TEMPORARY clip trace: rows land with every perf-log save
     w("--- Arena Watch (render floor vanished while physics floor exists) ---")
@@ -3576,11 +3574,6 @@ def cleanup_network():
 # Register cleanup to run on exit (prevents orphaned Steam sockets)
 atexit.register(cleanup_network)
 
-# Edge tipping constants
-EDGE_TIPPING_STRENGTH = 0.51  # Force multiplier per over-edge voxel (0.45 -> 0.65 -> 0.51, user 2026-12-19)
-ARENA_CENTER_X = 64.0  # Arena center X coordinate
-ARENA_CENTER_Z = 64.0  # Arena center Z coordinate
-ARENA_EDGE_RADIUS = 30.0  # Arena edge radius (voxels beyond this trigger tipping)
 
 # Fixed timestep physics constants
 PHYSICS_TIMESTEP = 1.0 / 60.0  # 60 Hz physics update rate (16.67ms per step)
@@ -4268,7 +4261,7 @@ class Beetle:
         # OVER AN EDGE only the feet that still hold on brake it, like they alone drive it (_edge_fall). It had the full brakes of six feet as
         # long as any part touched the rim: walking speed and spin were gone in a moment (user 2026-12-29)
         _holds = 1.0
-        if self.horn_type != "ball" and getattr(self, 'no_floor_below', False) and _new_edges():
+        if self.horn_type != "ball" and getattr(self, 'no_floor_below', False):
             _holds = 0.0 if self.is_falling else getattr(self, '_feet_hold', 1.0)
 
         # === HORIZONTAL PHYSICS (existing) ===
@@ -4369,7 +4362,7 @@ class Beetle:
             # (new hit rule: on the way UP nothing brakes it, the brake below stopped every lift at ~10 deg)
             # (tipping over an edge: no spring there, so no brake either)
             if (getattr(self, 'hit_rock', False) and not _on_a_back(self)
-                    and not (self._falls_tipped() and _new_edges())
+                    and not self._falls_tipped()
                     and not (self.vy - getattr(self, 'ground_vy', 0.0) > 0.0)):
                 # The leveling spring below needs its matching brake: just enough that a hit
                 # rocks the beetle ONCE and it comes back level without swinging past it
@@ -4591,17 +4584,14 @@ class Beetle:
             if slot is not None:         # (the drawn tilt follows at a limited speed: from the same pose too)
                 shown = vis_tilt_last[slot]
                 shown[0], shown[1] = math.pi - shown[0], shown[1] + math.pi
-            made = getattr(self, '_edge_push', None)
-            if made is not None:
-                self._edge_push = (made[0], -made[1], made[2])
             dr += math.pi
         self.pitch, self.prev_pitch = self.pitch + dp, self.prev_pitch + dp
         self.roll, self.prev_roll = self.roll + dr, self.prev_roll + dr
 
     def _falls_tipped(self):
-        """Going down over the void: it keeps its tilt, nothing levels it (EDGE_FALL_KEEP_TILT). Not while moving air carries it
+        """Going down over the void: it keeps its tilt, nothing levels it. Not while moving air carries it
         (tornado over a hole or past the edge): it hung in there upside down for the whole ride (user 2026-12-29)."""
-        return EDGE_FALL_KEEP_TILT and getattr(self, 'no_floor_below', False) and not self._carried_by_air()
+        return getattr(self, 'no_floor_below', False) and not self._carried_by_air()
 
     def _carried_by_air(self):
         """Off the floor and moving air has hold of it (_air_push): it is not tipping over an edge, whatever is under it."""
@@ -5568,20 +5558,13 @@ ARENA_SWITCH_DELAY = 0.05  # seconds - delay before actual arena geometry change
 DONUT_INNER_RADIUS = simulation.ARENAS['donut']['inner']  # from the arena table (13)
 DONUT_OUTER_RADIUS = simulation.ARENAS['donut']['r']  # (32)
 
-# X stage arena constants
-X_STAGE_ARM_HALF_WIDTH = float(simulation.ARENAS['x_stage']['arm'])  # (12.0)
-
 # Barbell arena constants (must match simulation.py)
 BARBELL_LEFT_CENTER_X = -float(simulation.ARENAS['barbell']['center_off'])  # (-22)
 BARBELL_RIGHT_CENTER_X = float(simulation.ARENAS['barbell']['center_off'])  # (+22)
-BARBELL_CIRCLE_RADIUS = float(simulation.ARENAS['barbell']['circle_r'])  # (20.0)
-BARBELL_BRIDGE_HALF_WIDTH = float(simulation.ARENAS['barbell']['bridge'])  # (6.0)
 
 # Figure 8 arena constants (must match simulation.py)
-FIGURE8_LEFT_CENTER_X = -float(simulation.ARENAS['figure8']['center_off'])  # (-18.0)
 FIGURE8_RIGHT_CENTER_X = float(simulation.ARENAS['figure8']['center_off'])  # (18.0)
 FIGURE8_CIRCLE_RADIUS = float(simulation.ARENAS['figure8']['circle_r'])  # (18.0)
-FIGURE8_PATH_HALF_WIDTH = float(simulation.ARENAS['figure8']['half_width'])  # (6.0)
 FIGURE8_ANGLE = math.radians(float(simulation.ARENAS['figure8'].get('angle', 0.0)))  # loop axis from +X (45 deg = diagonal)
 
 
@@ -5597,20 +5580,9 @@ def figure8_spawn(for_blue):
 # Yin-Yang arena constants (must match simulation.py)
 YINYANG_OUTER_RADIUS = float(simulation.ARENAS['yinyang']['outer'])  # (38.0)
 YINYANG_INNER_RADIUS = float(simulation.ARENAS['yinyang']['inner'])  # (26.0)
-YINYANG_BRIDGE_HALF_WIDTH = float(simulation.ARENAS['yinyang']['bridge'])  # (5.0)
-YINYANG_CURVE_RADIUS = YINYANG_INNER_RADIUS * simulation.ARENAS['yinyang']['curve_factor']  # 20.8 - wider, gentler arcs
-
-# Square Bridge arena constants (must match simulation.py)
-SQUARE_BRIDGE_OUTER_X = float(simulation.ARENAS['square_bridge']['outer_x'])  # (38.0) outer half-length (x)
-SQUARE_BRIDGE_OUTER_Z = float(simulation.ARENAS['square_bridge']['outer_z'])  # (25.0) outer half-width (z)
-SQUARE_BRIDGE_INNER_X = float(simulation.ARENAS['square_bridge']['inner_x'])  # (28.0) hole half-length
-SQUARE_BRIDGE_INNER_Z = float(simulation.ARENAS['square_bridge']['inner_z'])  # (15.0) hole half-width
-SQUARE_BRIDGE_BRIDGE_HALF = float(simulation.ARENAS['square_bridge']['bridge'])  # (5.0) bridge half-width
 
 # Squiggle arena constants (must match simulation.py)
-SQUIGGLE_HALF_WIDTH = float(simulation.ARENAS['squiggle']['half_width'])  # (5.0) path half-width
 SQUIGGLE_SEG_SPACING = float(simulation.ARENAS['squiggle']['spacing'])  # (21.0) segment center spacing
-SQUIGGLE_SEG_HALF_LEN = float(simulation.ARENAS['squiggle']['seg_half_len'])  # (20.0) segment half-length
 SQUIGGLE_NUM_SEGS = 5  # Number of vertical segments
 SQUIGGLE_SPAWN_X = 2.0 * SQUIGGLE_SEG_SPACING  # (42.0) spawn on the outermost segments
 
@@ -7469,7 +7441,6 @@ def geyser_water(gi, gx, gz, foot, top, strength, dt, params):
         if t.horn_type != "ball" and t.vy > 0.0 and t.y < foot:      # on its way back up: the fall is over (book-keeping, see GEYSER_SAVE_GRACE)
             s = _slot_of(t)
             geyser_save_t[s] = GEYSER_SAVE_GRACE
-            edge_lip_time[s] = 0.0
             if t.is_falling:
                 t.is_falling = False
                 geyser_diag['saves'] += 1
@@ -8099,22 +8070,11 @@ hole_z = 0.0
 shrink_mode = False
 shrink_time = 0.0              # seconds since the (re)start of the current cycle
 shrink_radius = None           # current removal radius (None = full arena)
-# EDGE SUPPORT (2026-12-19): who decides "you've lost the floor" near ANY
-# edge (arena rim, pits, holes in the floor table, shrinking ring).
-#   WEIGHT (default): the beetle's real voxel CENTER OF MASS (horns/neck
-#     included) must be over floor, with ~1 voxel of allowance (3x3).
-#     Same rule forward/backward/sideways, every beetle type.
-#   PIVOT (old, --pivotedge or the EDGE SUPPORT button): any floor within
-#     3 voxels of the pivot point (7x7 window) = fully supported. The pivot
-#     sits just behind the front legs, so backing off an edge let all six
-#     legs + some neck hang over before falling (user report).
-# Only decides WHEN support is lost; the tip/fall itself is unchanged.
-EDGE_SUPPORT_WEIGHT = '--pivotedge' not in sys.argv
 # TERRAIN LOOK (2026-12-23): draw slopes SMOOTH (matches the physics ground; no
-# step edges for horns to sink into) or as STAIRS (old look). EDGE TUNING button
+# step edges for horns to sink into) or as STAIRS (old look)
 TERRAIN_SMOOTH_DRAW = '--terrainstairs' not in sys.argv
-EDGE_NEAR_WINDOW = 15          # pivot within this many cells of any void = run the COG check
-cog_floor_y = [None] * 4       # per slot: floor height under the COG (-1000 = void); None = not near an edge
+EDGE_NEAR_WINDOW = 15          # this many cells from any void: look what rests on the board (_edge_floor)
+cog_floor_y = [None] * 4       # per slot: the floor that holds it (-1000 = none); None = not near an edge
 
 
 def _edge_near(x, z):
@@ -8138,100 +8098,10 @@ def _edge_near(x, z):
     return shrink_radius is not None and bool(shrink_mask_np[i0:i1, k0:k1].any())
 
 
-# EDGE LIP HINGE (step 2 of the tipping rework; edge_death_retrospective.md):
-# while tipping, the lowest point still above SOLID floor (lip_point_kernels)
-# may not move down into that floor. Its downward speed is cancelled as a
-# contact at the edge lip: EDGE_LIP_ROT_SHARE of the correction becomes
-# rotation (lip end lifts, overhang swings down = hinge), the rest linear.
-# Lets go after EDGE_LIP_MAX_TIME, past EDGE_LIP_RELEASE_TILT, or when under
-# EDGE_LIP_MIN_VOXELS remain over floor — the reverted 'lip fulcrum' made
-# hole falls slow-motion by catching on every rim. Off for the moving hole +
-# board break (rims all around). EDGE_LIP_HOLD 0 = old behavior.
-EDGE_LIP_HOLD = 0.0 if '--nolip' in sys.argv else 0.85
-EDGE_LIP_ROT_SHARE = 0.85      # 0.7 -> 0.85: less of the drop removed outright, more becomes tipping
-EDGE_LIP_MAX_TIME = 0.35       # 0.6 -> 0.35: a bad case can't hang long
-EDGE_LIP_RELEASE_TILT = 70.0   # degrees of total tilt
-EDGE_LIP_MIN_VOXELS = 4
-EDGE_STRADDLE_SOFT = 0.75     # tip push fades by this x straddle score (0 = old: gaps tip like edges)
-# RE-SUPPORT LATCH (2026-12-19, user: 'spazzes out falling, hung ~45 deg for
-# ~2s'). tip_trace showed 4 falls back to back: while tipped and already SUNK
-# 2-4 voxels, the weight check briefly found the COG back over the floor (the
-# tilt swings it toward the rim), the beetle counted as standing and the floor
-# clamp shoved it UP through the floor (+4..+6 voxels in a few frames), then
-# it tipped again. Once tipping, support only comes back if the beetle could
-# really be standing: not sunk below EDGE_RESUPPORT_MIN_Y and tilted under
-# EDGE_RESUPPORT_MAX_TILT. Shallow sags (gaps, side of a hole) still recover.
-EDGE_RESUPPORT_MIN_Y = 0.5      # rest height ~1.0-1.5; below this = sunk, no re-support
-# HORN CLIP FIXES (2026-12-19, user: 'horn still clips the board when falling'):
-# 1 EDGE_REAL_HORN — the hinge also checks the voxels AS DRAWN (grid), so a
-#   pitched-down horn is seen (lip_point_kernels use the RESTING shape).
-# 2 EDGE_NO_ENTER — after the hinge lets go (time / tilt / few voxels), a part
-#   over the board still may not sink into it: capped position push-out (no
-#   rotation, no launch) + a slide toward the void so it passes the edge.
-# 3 EDGE_FALL_SLIDE — during the final fall (past the point of no return),
-#   any voxel inside the floor slab nudges the beetle sideways off the board.
-EDGE_REAL_HORN = True
-# BRIDGE SUPPORT (2026-12-19, user: walked into the inner corner of the X and
-# sank INTO the board). tip_trace: all 6 legs on the floor around the COG
-# (straddle 0.67-1.0) but the COG itself over the corner's void wedge -> the
-# weight rule said 'no support', the hinge held 0.35s, then it sank through.
-# Legs touching on all sides of the COG = bridging = supported.
-EDGE_BRIDGE_SUPPORT = True
-# HARD FLOOR WHILE TIPPING (2026-12-19, user: a beetle fell THROUGH the board
-# on tri-pad). tip_trace: support lost at the edge with 3 legs on the board,
-# the body sank at full fall speed (vy -28) and those legs went 1.5 into the
-# floor (the hinge only turns part of a drop into rotation + 0.15/step push),
-# then it sat ~5 deep, then the hinge timed out and it sank through with 6
-# legs on the floor. Now: any part above solid floor may not go more than
-# EDGE_HARD_FLOOR_PEN below its surface (position fix, <= 1 voxel/step, no
-# launch), downward speed stopped — the beetle can only ROTATE off the edge.
-# Past EDGE_HARD_FLOOR_TILT the floor lets go (commit) so nothing hangs.
-EDGE_HARD_FLOOR = True
-EDGE_HARD_FLOOR_PEN = 0.3
-EDGE_HARD_FLOOR_TILT = 50.0     # 40 -> 50 (sq-bridge bot match: most clipping happened just after it let go)
-# CALM (2026-12-19, user: 'a little bouncy on the edge sometimes'). tip_trace:
-# the lowest point is measured on WHOLE-voxel heights (drawn voxels), so when
-# the beetle's y crosses an integer it seems to drop a full voxel at once ->
-# phantom 1.5 'penetration' -> the hard floor lifted 1.0 and zeroed the fall
-# -> it repeated 11x (+8.8 voxels) before the beetle fell. Now: small steps,
-# a total budget per fall, and the fall is slowed rather than stopped.
-EDGE_HARD_FLOOR_STEP = 0.25      # max lift per substep (a rounding blip can only nudge)
-# RIM LANDING (2026-12-19, figure-8 trace: knocked up, came down on the rim at
-# 28-40/s already tipped; the slow-tip fixes couldn't catch it — 6 deep in the
-# board). A FAST drop onto the rim with part of the beetle landing on solid
-# floor from ABOVE = a landing: stop the fall and lift it out at once (any
-# tilt), then it tips off normally. Deeper than EDGE_RIM_LAND_MAX_PEN = that
-# part already went under the edge (the rim slide handles that).
-EDGE_RIM_LANDING = True
-EDGE_RIM_LAND_SPEED = 8.0        # downward speed (voxels/s) that counts as a fast drop
-EDGE_RIM_LAND_MAX_PEN = 1.5
-EDGE_HARD_FLOOR_BUDGET = 2.0     # max total lift per fall (1 -> 2 now that blips are debounced)
-edge_hardfloor_total = [0.0] * 4
-edge_hardfloor_prev = [False] * 4  # DEBOUNCE: penetration seen last substep too (rounding blips last 1 step)
-EDGE_BRIDGE_SCORE = 0.6         # straddle score (legs around the COG) needed to count as bridging
-EDGE_BRIDGE_LEGS = 4            # ...and at least this many legs touching the floor
-edge_bridged = [False] * 4      # per slot: last COG check found the beetle BRIDGING (exempt from the re-support latch)
-EDGE_FALL_KEEP_TILT = True      # over the void: no leveling springs / ground spin damping (falls keep their tip)
-EDGE_NO_ENTER = True
-EDGE_FALL_SLIDE = True
-EDGE_SLIDE_SPEED = 6.0          # voxels/s outward while a part is caught on / in the board
-EDGE_NOENTER_MAX_PEN = 0.8      # no-enter only nudges a part JUST entering the floor (shallower than this)
-EDGE_NOENTER_MAX_TOTAL = 1.0    # ...and at most this much total lift per fall (it was climbing to y 15)
-edge_noenter_total = [0.0] * 4  # per slot: lift given this fall (reset when supported)
-EDGE_RESUPPORT_MAX_TILT = 40.0  # deg; tipped further = committed to the fall
+EDGE_RESUPPORT_MIN_Y = 0.5      # rest height ~1.0-1.5; below this = sunk below the rim
+EDGE_RESUPPORT_MAX_TILT = 40.0  # deg; tipped further over a goal hole = going down (_down_a_goal)
 EDGE_COG_ALLOW = 3.0           # weight allowance: floor within this DISTANCE of the COG still supports it
                                # (was 1 cell = 3x3 ~ 1-1.4; 2.5 = ~5% more overhang; 3.5 -> 4.0 -> 3.0 per user 2026-12-19)
-# SLOPE OVERHANG (2026-12-24, user: climbs too far past the top of a ramp before
-# falling): the allowance was measured flat, from above. On a halfpipe wall (59 deg
-# at the lip) 3 voxels across = 5.8 along the body. 1 = measured ALONG the ground
-# (same overhang on every slope), 0 = old. Flat arenas: no difference.
-EDGE_SLOPE_ALLOW = 1.0
-# REAL GROUND PAST A SLOPE'S LIP (2026-12-24): with the center over the void the
-# floor was ONE height (the lip's) for every part, on the board or not. Past the top
-# of a wall the inner legs hang over LOWER ground, so that invisible floor lifted the
-# whole beetle (tip_trace: held with its lowest part 4.6 above the ground, no leg on)
-# = it kept climbing past the ramp. True: only ground that exists holds a part up.
-EDGE_REAL_GROUND = True
 # NO POGO (2026-12-20, geyser trace): a flipped beetle whose LOWEST voxel is
 # a long horn / neck / tail pointing down was held up by that tip at the rim
 # (COG inside the weight allowance) -> stuck hopping 20 voxels up. Past
@@ -8251,64 +8121,7 @@ def _is_pole_support(b, lowest_y):
 
 
 EDGE_NO_RETURN_Y = -5.0        # point of no return: below this y the fall is final (controls lock)
-EDGE_SCRAMBLE_GRIP = 1.0       # driving grip while tipping, at full leg contact (0 = none)
-EDGE_SCRAMBLE_FULL_LEGS = 4    # legs still touching floor for FULL scramble grip (fewer = less, 0 = none)
-edge_scramble_mult = [1.0] * 4 # per slot, set each tipping substep; 1.0 when supported
-edge_live = [None] * 4         # per slot (state, legs_on, straddle, grip, physics_frame) for the EDGE TUNING readout
-# EDGE TUNING window: every knob above + the axis/support toggles, saved to
-# edge_tuning.json next to the game (loaded at boot, like beetle_tuning.json)
-EDGE_TUNING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "edge_tuning.json")
-EDGE_TUNING_KEYS = ('EDGE_LIP_HOLD', 'EDGE_LIP_ROT_SHARE', 'EDGE_LIP_MAX_TIME', 'EDGE_LIP_RELEASE_TILT',
-                    'EDGE_STRADDLE_SOFT', 'EDGE_COG_ALLOW', 'EDGE_SLOPE_ALLOW', 'EDGE_NO_RETURN_Y', 'EDGE_SCRAMBLE_GRIP',
-                    'EDGE_SCRAMBLE_FULL_LEGS', 'EDGE_SUPPORT_WEIGHT',
-                    'EDGE_RESUPPORT_MIN_Y', 'EDGE_RESUPPORT_MAX_TILT',
-                    'EDGE_REAL_HORN', 'EDGE_REAL_GROUND', 'EDGE_NO_ENTER', 'EDGE_FALL_SLIDE', 'EDGE_SLIDE_SPEED',
-                    'EDGE_BRIDGE_SUPPORT', 'EDGE_BRIDGE_SCORE', 'EDGE_BRIDGE_LEGS',
-                    'EDGE_HARD_FLOOR', 'EDGE_HARD_FLOOR_TILT', 'EDGE_RIM_LANDING', 'EDGE_RIM_LAND_SPEED',
-                    'EDGE_FALL_KEEP_TILT')
-EDGE_TUNING_DEFAULTS = {k: globals()[k] for k in EDGE_TUNING_KEYS}
-EDGE_TUNING_DEFAULTS['tip_strength'] = 0.51
-EDGE_TUNING_DEFAULTS['tip_axis_fix'] = 1
-
-
-def edge_tuning_snapshot():
-    d = {k: globals()[k] for k in EDGE_TUNING_KEYS}
-    d['tip_strength'] = float(edge_tip_strength[None])
-    d['tip_axis_fix'] = int(edge_tip_axis_fix[None])
-    return d
-
-
-def edge_tuning_apply(d):
-    for k in EDGE_TUNING_KEYS:
-        if k in d:
-            globals()[k] = type(EDGE_TUNING_DEFAULTS[k])(d[k])
-    if 'tip_strength' in d:
-        edge_tip_strength[None] = float(d['tip_strength'])
-    if 'tip_axis_fix' in d:
-        edge_tip_axis_fix[None] = int(d['tip_axis_fix'])
-
-
-def edge_tuning_save():
-    try:
-        with open(EDGE_TUNING_FILE, "w", encoding="utf-8") as fh:
-            json.dump(edge_tuning_snapshot(), fh, indent=2)
-        print(f"[EdgeTuning] saved -> {EDGE_TUNING_FILE}")
-        return True
-    except OSError as e:
-        print(f"[EdgeTuning] save failed: {e}")
-        return False
-
-
-def edge_tuning_load():
-    try:
-        if os.path.exists(EDGE_TUNING_FILE):
-            with open(EDGE_TUNING_FILE, "r", encoding="utf-8") as fh:
-                edge_tuning_apply(json.load(fh))
-            print(f"[EdgeTuning] loaded {EDGE_TUNING_FILE}")
-    except (OSError, ValueError) as e:
-        print(f"[EdgeTuning] load failed: {e}")
-edge_lip_time = [0.0] * 4      # per slot: seconds tipping (hinge window)
-TIP_TRACE = '--notiptrace' not in sys.argv  # ON while the lip hinge is being tuned (rows only while tipping)
+edge_scramble_mult = [1.0] * 4 # per slot: drive force left by the feet that still hold (_edge_fall); 1.0 when supported
 # CLIP TRACE - TEMPORARY (2026-12-24, user: body/horn clipping inside the funnel).
 # Rows only on terrain, only when a voxel center is INSIDE the ground (body /
 # legs / tips: clear < 0; horn zone: hclear < 0). Off since 2026-12-25 (it wrote a
@@ -8353,42 +8166,6 @@ def _clip_trace_flush():
     except OSError:
         pass
     _clip_trace_rows.clear()
-_tip_trace_rows = []
-_tip_trace_header_done = False
-
-
-def _tip_trace_flush():
-    """--tiptrace: append buffered rows to tip_trace.csv in the logs folder."""
-    global _tip_trace_header_done
-    if not _tip_trace_rows:
-        return
-    try:
-        with open(log_path("tip_trace.csv"), "a" if _tip_trace_header_done else "w", encoding="utf-8") as fh:  # fresh file per session
-            if not _tip_trace_header_done:
-                fh.write("frame,slot,rot_deg,pitch_deg,roll_deg,y,vy,pitch_v,roll_v,lip_n,pen,lip_d,v_lip,dv,lip_t,straddle,legs_on,grip,state\n")
-                _tip_trace_header_done = True
-            for r in _tip_trace_rows:
-                fh.write(",".join(str(v) for v in r) + "\n")
-    except OSError:
-        pass
-    _tip_trace_rows.clear()
-
-
-def _straddle_score(out):
-    """0 = all floor-borne legs on one side of the COG (a plain edge) ..
-    1 = legs on floor surround it (bridging a gap). From the 16 direction
-    bins: the largest empty arc >= 180 deg -> 0, <= 112.5 deg -> 1."""
-    bins = out[5:21] > 0.5
-    if not bins.any():
-        return 0.0
-    run = best = 0
-    for v in np.concatenate([bins, bins]):  # circular: scan twice
-        run = 0 if v else run + 1
-        best = max(best, run)
-    gap = min(best, 16) * 22.5
-    return max(0.0, min(1.0, (180.0 - gap) / 67.5))
-
-
 def _hangs_below(b, immune=False):
     """How much lower the parts with NO board under them reach than the parts above the board; None = nothing above it.
     An end that hangs down beside the board is not standing on it: the floor lifted the whole beetle onto that end
@@ -8400,169 +8177,6 @@ def _hangs_below(b, immune=False):
     return float(v[over, 1].min() - v[:, 1].min())
 
 
-def _made_up_speed(b):
-    """(down / up speed, nose turn, side turn) of b that the edge's tipping push made, not falling or a hit. It pulls 5 x
-    harder than gravity and whips the far end round at 200+ a second: looks good, but it is no swing. Hits leave it out,
-    or a beetle going over the edge throws the one next to it (user 2026-12-26: 'whiplash')."""
-    q = getattr(b, '_edge_push', None)
-    if q is None:
-        return 0.0, 0.0, 0.0
-    return tuple(max(0.0, min(m, s)) if m > 0.0 else min(0.0, max(m, s))
-                 for m, s in zip(q, (b.vy, b.pitch_velocity, b.roll_velocity)))
-
-
-def _edge_lip_hinge(slot, b, tip_vy, tip_pv, tip_rv):
-    """One tipping substep, and what it made is remembered (see _made_up_speed)."""
-    made, was = _made_up_speed(b), (b.vy, b.pitch_velocity, b.roll_velocity)
-    _edge_tip_step(slot, b, tip_vy, tip_pv, tip_rv)
-    b._edge_push = tuple(m + now - old for m, now, old in zip(made, (b.vy, b.pitch_velocity, b.roll_velocity), was))
-
-
-def _edge_tip_step(slot, b, tip_vy, tip_pv, tip_rv):
-    """One tipping substep (floor support lost): applies the tipping push —
-    softened when straddling a gap — then the lip hinge."""
-    state = 'off'
-    out = None
-    _lg = None
-    edge_lip_time[slot] += PHYSICS_TIMESTEP
-    _tilt = math.degrees(math.hypot(b.pitch, b.roll))
-    if hovering[slot] or (board_break_active and spawn_immunity[slot] > 0):
-        state = 'skip_bb_hover'
-    else:  # always measure: hinge, straddle AND scramble grip all read it
-        _cg = edge_tip_cog_py[slot]  # this beetle's COG (tipping kernel just ran)
-        _cgx, _cgz = _weight_over_feet(b, float(_cg[0]), float(_cg[1]))
-        _cdx = _cgx - float(b.x) if float(_cg[2]) > 0.5 else 0.0
-        _cdz = _cgz - float(b.z) if float(_cg[2]) > 0.5 else 0.0
-        out = np.empty(30, dtype=np.float32)
-        lip_point_kernels[slot](float(b.x), float(b.y), float(b.z),
-                                float(b.rotation), float(b.pitch), float(b.roll), _cdx, _cdz, out)
-        state = 'release_small' if out[4] < EDGE_LIP_MIN_VOXELS else 'apart'
-        if EDGE_REAL_HORN:
-            # the voxels AS DRAWN (horn in its real pose) — use them if lower
-            _lg = lip_grid_read(b, slot)
-            if _lg is not None and _lg[0] < float(out[0]):
-                out[0], out[1], out[2], out[3] = _lg[0], _lg[1], _lg[2], _lg[3]
-                out[4] = max(float(out[4]), float(_lg[4]))
-                state = 'release_small' if out[4] < EDGE_LIP_MIN_VOXELS else 'apart'
-    # SCRAMBLE GRIP: legs still touching floor -> how well you can drive back
-    legs_on = int((out[22:30] > 0.5).sum()) if out is not None else -1
-    if out is None:
-        edge_scramble_mult[slot] = 1.0  # hole / board break / hover: unchanged (old behavior)
-    else:
-        edge_scramble_mult[slot] = EDGE_SCRAMBLE_GRIP * min(1.0, legs_on / max(1, int(EDGE_SCRAMBLE_FULL_LEGS)))
-    # STRADDLE SOFTENING: across a gap (legs on floor around the COG) the
-    # tip push fades -> a natural sag you can run/scramble out of, not a fall
-    score = _straddle_score(out) if (out is not None and out[4] >= EDGE_LIP_MIN_VOXELS) else 0.0
-    keep = 1.0 - EDGE_STRADDLE_SOFT * score
-    b.vy += tip_vy * keep
-    b.pitch_velocity += tip_pv * keep
-    b.roll_velocity += tip_rv * keep
-    pen = d = v_lip = dv = 0.0
-    if state == 'apart':
-        if EDGE_LIP_HOLD <= 0.0:
-            state = 'hinge_off'
-        elif edge_lip_time[slot] > EDGE_LIP_MAX_TIME:
-            state = 'release_time'
-        elif _tilt > EDGE_LIP_RELEASE_TILT:
-            state = 'release_tilt'
-        else:
-            pen = float(out[3]) + 0.5 - float(out[0])     # >0 = lip point below the floor surface
-            d = math.hypot(float(out[1]), float(out[2]))
-            if pen >= 0.0 and d > 0.5:  # REAL contact only (was pen > -0.3: on curves something was always 'near' -> braked most falls)
-                state = 'contact'
-                ux, uz = float(out[1]) / d, float(out[2]) / d
-                # world-frame tilts: dy(x, z) = x*dpitch - z*droll (placement math)
-                v_rot = d * (ux * b.pitch_velocity - uz * b.roll_velocity)  # lip point's vy from ROTATION
-                v_lip = b.vy + v_rot
-                # Two causes, two answers (2026-12-19 corner 'butt pop' fix —
-                # trace: at corners the ROTATION drove the lip down at up to
-                # -178/s; cancelling it with 30% LINEAR lift stacked every
-                # substep -> vy +50, climbed ~7 voxels in 0.25s):
-                if b.vy < 0.0:
-                    # (a) the BODY is sinking: hinge — turn the (small) drop
-                    # into rotation about the lip; straddling = no lift
-                    dv = -b.vy * EDGE_LIP_HOLD
-                    share = EDGE_LIP_ROT_SHARE * (1.0 - score)
-                    b.vy += dv * (1.0 - share)
-                    w = dv * share / d
-                    b.pitch_velocity += ux * w       # raises the lip point,
-                    b.roll_velocity -= uz * w        # swings the overhang down
-                if v_rot < 0.0 and pen > 0.05:  # only while actually IN the floor (else it cancelled the tip itself on curves)
-                    # (b) the body is ROTATING the lip into the floor: cancel
-                    # with counter-rotation only — never upward speed
-                    w2 = -v_rot * EDGE_LIP_HOLD / d
-                    b.pitch_velocity += ux * w2
-                    b.roll_velocity -= uz * w2
-                    dv += -v_rot * EDGE_LIP_HOLD
-                if pen > 0.0 and b.vy <= 0.5:
-                    b.y += min(pen, 0.15) * EDGE_LIP_HOLD  # gentle push-out (was 0.5/substep: stair-stepped up)
-    # RIM LANDING: a fast drop onto the rim lands (stop the fall, lift out)
-    if (EDGE_RIM_LANDING and out is not None and b.vy < -EDGE_RIM_LAND_SPEED
-            and state not in ('skip_bb_hover',)):
-        _penl = float(out[3]) + 0.5 - float(out[0])
-        if 0.0 < _penl <= EDGE_RIM_LAND_MAX_PEN and not _is_pole_support(b, float(out[0])) and not _down_a_goal(b):
-            b.y += min(_penl, 1.0)
-            b.vy = 0.0
-            state = state + '+rimland'
-    # HARD FLOOR (before the no-enter / slide rules): while not yet committed
-    # (tilt under EDGE_HARD_FLOOR_TILT), nothing above solid floor sinks in
-    if (EDGE_HARD_FLOOR and out is not None and _tilt < EDGE_HARD_FLOOR_TILT
-            and edge_lip_time[slot] < 1.0  # never hang: lets go after 1s regardless
-            and state not in ('skip_bb_hover', 'skip_hole')):
-        _penh = float(out[3]) + 0.5 - float(out[0])
-        _hroom = EDGE_HARD_FLOOR_BUDGET - edge_hardfloor_total[slot]
-        _hseen = _penh > EDGE_HARD_FLOOR_PEN
-        _hprev = edge_hardfloor_prev[slot]
-        edge_hardfloor_prev[slot] = _hseen
-        if _hseen and _hprev and _hroom > 0.0:   # 2 steps in a row = real, not a rounding blip
-            _hlift = min(_penh - EDGE_HARD_FLOOR_PEN, EDGE_HARD_FLOOR_STEP, _hroom)
-            edge_hardfloor_total[slot] += _hlift
-            b.y += _hlift
-            if b.vy < 0.0:
-                b.vy *= 0.5   # slow the sink, don't stop it dead (stop-start = bounce)
-            state = state + '+hardfloor'
-    # RIM SLIDE while tipping (2026-12-19 sq-bridge match: parts swung THROUGH
-    # the floor's edge after the hard floor let go): voxels caught INSIDE the
-    # slab push the beetle sideways off the board (same slide as the final fall)
-    if (EDGE_FALL_SLIDE and out is not None and _tilt >= EDGE_HARD_FLOOR_TILT
-            and state not in ('skip_bb_hover',)):
-        _rg = _lg   # same drawn voxels as the scan above
-        if not EDGE_REAL_HORN:
-            _rg = lip_grid_read(b, slot)
-        if _rg is not None and _rg[5] > 0:
-            _edge_slide_off(b, _rg[6], _rg[7], float(b.x), float(b.z), PHYSICS_TIMESTEP)
-            state = state + '+rimslide'
-    # NO-ENTER after the hinge let go: a part over the board still may not sink
-    # into it — capped position push-out (no rotation, no launch) + slide toward
-    # the void (the COG side) so the beetle passes the edge instead of resting
-    # on its horn or cutting through
-    if (EDGE_NO_ENTER and out is not None and state in ('release_time', 'release_tilt', 'release_small', 'hinge_off')):
-        _pen2 = float(out[3]) + 0.5 - float(out[0])
-        _room = EDGE_NOENTER_MAX_TOTAL - edge_noenter_total[slot]
-        if 0.0 < _pen2 < EDGE_NOENTER_MAX_PEN and _room > 0.0:
-            _lift = min(_pen2, 0.3, _room)
-            edge_noenter_total[slot] += _lift
-            b.y += _lift
-            if b.vy < 0.0:
-                b.vy *= 0.5
-            _cg2 = edge_tip_cog_py[slot]
-            _lx, _lz = float(b.x) + float(out[1]), float(b.z) + float(out[2])
-            _c2x, _c2z = _weight_over_feet(b, float(_cg2[0]), float(_cg2[1]))
-            _edge_slide_off(b, _lx, _lz, _c2x, _c2z, PHYSICS_TIMESTEP)
-            state = state + '+noenter'
-    edge_live[slot] = (state, legs_on, score, edge_scramble_mult[slot], physics_frame)
-    if TIP_TRACE:
-        _tip_trace_rows.append((physics_frame, slot, round(math.degrees(b.rotation) % 360.0, 1),
-                                round(math.degrees(b.pitch), 2), round(math.degrees(b.roll), 2),
-                                round(b.y, 3), round(b.vy, 3), round(b.pitch_velocity, 3),
-                                round(b.roll_velocity, 3), int(out[4]) if out is not None else -1,
-                                round(pen, 3), round(d, 2), round(v_lip, 3), round(dv, 3),
-                                round(edge_lip_time[slot], 3), round(score, 2), legs_on,
-                                round(edge_scramble_mult[slot], 2), state))
-        if len(_tip_trace_rows) >= 400:
-            _tip_trace_flush()
-
-
 # Weight (mean voxel) height above the feet per horn_type_id, level default pose, measured offline
 WEIGHT_ABOVE_FEET = {0: 2.2, 1: 1.8, 2: 4.2, 3: 5.3, 4: 3.6, 5: 4.6, 6: 2.5, 7: 5.8}
 
@@ -8571,10 +8185,10 @@ def _weight_over_feet(b, cog_x, cog_z):
     """TERRAIN: the weight's spot ON the slope under the beetle (straight down
     through the body) instead of straight down the map. On a steep wall the body
     leans back over the board, so its weight still 'had floor' with 9 voxels of
-    body past the lip (4 on a flat edge). Scaled by EDGE_SLOPE_ALLOW (0 = old)."""
-    if not TERRAIN_ON or EDGE_SLOPE_ALLOW <= 0.0:
+    body past the lip (4 on a flat edge)."""
+    if not TERRAIN_ON:
         return cog_x, cog_z
-    h = WEIGHT_ABOVE_FEET.get(getattr(b, 'horn_type_id', 0), 3.0) * EDGE_SLOPE_ALLOW
+    h = WEIGHT_ABOVE_FEET.get(getattr(b, 'horn_type_id', 0), 3.0)
     sp = math.atan(getattr(b, 'slope_gx', 0.0))      # the ground's tilt, without horn rear-up / hit tilt
     sr = -math.atan(getattr(b, 'slope_gz', 0.0))
     return cog_x + h * math.sin(sp), cog_z - h * math.cos(sp) * math.sin(sr)
@@ -8592,7 +8206,7 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
     gk = int(cog_z + 64.0)
     if not (0 <= gi < 128 and 0 <= gk < 128):
         return -1000.0
-    _ar = max(0.0, float(EDGE_COG_ALLOW))  # EDGE TUNING: Weight Allowance (voxels)
+    _ar = EDGE_COG_ALLOW
     a = int(math.ceil(_ar))
     i0, i1, k0, k1 = max(0, gi - a), min(128, gi + a + 1), max(0, gk - a), min(128, gk + a + 1)
     h = floor_height_np[i0:i1, k0:k1]
@@ -8611,7 +8225,7 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
     if board_break_active and not beetle_ball.active and not bb_immune:
         h = np.where(bb_mask_np[i0:i1, k0:k1] > 0, -1000.0, h)
     top = float(h.max())
-    if TERRAIN_ON and EDGE_SLOPE_ALLOW > 0.0 and top > -500.0 and h[gi - i0, gk - k0] < -500.0:
+    if TERRAIN_ON and top > -500.0 and h[gi - i0, gk - k0] < -500.0:
         # weight past the edge: how far, ALONG the slope climbed to get there. The
         # wall's own slope, 2 voxels in from the lip (the ground continued past the
         # edge goes flat on some arenas). Only climbing OUT over a lip; can only
@@ -8629,7 +8243,7 @@ def _cog_floor_height(cog_x, cog_z, bb_immune=False):
             lx, lz = i0 + ni - 63.5, k0 + nk - 63.5
             inner = terrain_sample(lx + 2.0 * vx / vl, lz + 2.0 * vz / vl)
             climb = (terrain_sample(lx, lz) - inner) / 2.0 if inner > -500.0 else 0.0
-            if climb > 0.0 and d * math.sqrt(1.0 + EDGE_SLOPE_ALLOW * climb * climb) > _ar:
+            if climb > 0.0 and d * math.sqrt(1.0 + climb * climb) > _ar:
                 return -1000.0
     return top
 shrink_r0 = 0.0                # measured outer reach of the current arena
@@ -9835,7 +9449,7 @@ def _tip_over(b, gx, gz, dt):
 def _off_its_feet(b):
     """The ground's slope right under b (gx, gz) if it does not stand on its legs now, None if it does. Falling: the last one it had.
     Its body is not turned along with the ground then (it took over the whole difference at once, up to 178 deg in a step)."""
-    if not _new_edges() or physics_params.get("STAND_ON_WEIGHT", 1.0) < 0.5:
+    if physics_params.get("STAND_ON_WEIGHT", 1.0) < 0.5:
         return None
     if getattr(b, 'no_floor_below', False):
         b._slope_follow_src = 0
@@ -9863,9 +9477,7 @@ def terrain_support(b, dt=0.0):
     Returns (center_h, gx, gz, contact_y) or None."""
     hc = terrain_sample(b.x, b.z)
     if hc < -500.0 or _floor_gone(b.x, b.z, spawn_immunity[_slot_of(b)] > 0):
-        b._ts_ok = False
-        if not _new_edges():                             # (_edge_lean goes on from it)
-            b._lean_now = None
+        b._ts_ok = False                                 # (_edge_lean goes on from its _lean_now)
         return None
     # NOT ON ITS FEET (tumbling, on its back, falling off an edge): its legs do not hold it, it goes by the ground right under it. Its stance
     # was still asked: at an edge a beetle on its back was told to lean 89 deg and hung in the air (lip arenas, user 2026-12-29)
@@ -9890,8 +9502,8 @@ def terrain_support(b, dt=0.0):
     # THE LEAN: a foot past the edge holds nothing up, but the beetle leans as if the ground went on there (its weight decides
     # if it falls). From the feet still on the ground alone, each foot crossing the edge snapped the lean, up to 62 deg in a step
     # (slope test corner, user 2026-12-29); riding past a goal of the ball bowl did the same
-    # (NEW EDGES: past the edge nothing pushes, the body starts to tip there like over the edge of a slope, no snap: it falls into its lean)
-    past = _edge_ground if _new_edges() and physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5 else terrain_past_edge
+    # (past the edge nothing pushes, the body starts to tip there like over the edge of a slope, no snap: it falls into its lean)
+    past = _edge_ground if physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5 else terrain_past_edge
     ground = [h if r else past(b.x + ox, b.z + oz) for (ox, oz), h, r in zip(offs, hs, real)]
     if physics_params.get("STAND_ON_WEIGHT", 1.0) >= 0.5:
         cr, sr = math.cos(b.rotation), math.sin(b.rotation)
@@ -9933,23 +9545,6 @@ def terrain_support(b, dt=0.0):
     b._ts_ok = True
     b._ts_lift_src, b._ts_low_foot, b._ts_real = src, low, sum(real)
     return c, gx, gz, contact
-
-
-def terrain_feet_tilt(b):
-    """TERRAIN: the ground's tilt from the REAL FEET alone - the same best-fit
-    plane terrain_support uses, without needing floor under the center. For
-    the edge-owned state (center over the void): the slope target there was 0
-    = LEVEL, so the settle spring pulled a beetle hanging nose-first over the
-    funnel hole flat while its feet stood on the steep wall (2026-12-24 trace:
-    pitch exactly 0 at the hole). Returns (gx, gz) or None (< 3 feet on ground, or all in a line)."""
-    pts = []
-    for sg in _leg_strut_capsules(b):
-        ox, oz = sg[3] - b.x, sg[5] - b.z
-        h = _foot_ground_now(b, b.x + ox, b.z + oz)
-        if h > -500.0:
-            pts.append((ox, oz, h))
-    fit = _fit_feet_plane(pts)
-    return None if fit is None else (fit[1], fit[2])
 
 
 def _nose_room(p, r, dp, dr):
@@ -12833,118 +12428,10 @@ collision_has_non_leg = ti.field(ti.i32, shape=())  # 1 if any pair-owned NON-le
 collision_pack = ti.field(ti.f32, shape=(9,))
 collision_has_hook_interiors = ti.field(ti.i32, shape=())  # 1 if stag hook interior voxels involved, 0 otherwise
 
-# OPTIMIZATION: Spatial hash for O(N+M) collision point calculation instead of O(N×M)
-# Hash grid covers the arena (128x128 should be sufficient for 256-grid world)
-collision_spatial_hash = ti.field(dtype=ti.i32, shape=(128, 128))
-
-# Edge tipping calculation fields
-bb_tip_immune = ti.field(ti.i32, shape=())  # 1 = skip board break tipping for current beetle
-edge_tip_axis_fix = ti.field(ti.i32, shape=())  # 1 = correct tipping axes (EDGE TIP AXES button; 0 = old)
-edge_tip_strength = ti.field(ti.f32, shape=())  # tip push per over-edge voxel (EDGE TUNING: Tip Strength)
-edge_tip_strength[None] = EDGE_TIPPING_STRENGTH
-edge_tip_axis_fix[None] = 0 if '--oldtipaxes' in sys.argv else 1
-edge_tip_pack = ti.field(ti.f32, shape=6)  # tipping scan, one readback: vy, pitch, roll push, then the voxel weight point (world x, z, found 0/1)
-edge_col_n = ti.field(ti.i32, shape=(128, 128))  # tipping scan: this beetle's voxels per column
-edge_tip_cog_py = [(0.0, 0.0, 0.0)] * 4  # per slot: weight point of its last tipping scan
-
-# Donut mode state for GPU kernels (inner edge tipping)
-donut_mode_active = ti.field(ti.i32, shape=())  # 1 if donut mode, 0 otherwise
-DONUT_INNER_EDGE_RADIUS = float(simulation.ARENAS['donut']['inner'])  # (13.0) inner pit radius for tipping
-# Outer tipping edge = radius - 2 (same inset as the circle's 32 -> ARENA_EDGE_RADIUS 30)
-DONUT_OUTER_EDGE_GPU = float(simulation.ARENAS['donut']['r']) - 2.0
-X_STAGE_OUTER_EDGE_GPU = float(simulation.ARENAS['x_stage']['r']) - 2.0
-
-# X stage mode state for GPU kernels (corner tipping)
-x_stage_mode_active = ti.field(ti.i32, shape=())  # 1 if x stage mode, 0 otherwise
-X_STAGE_ARM_HALF_WIDTH_GPU = X_STAGE_ARM_HALF_WIDTH  # (12.0) arm half-width for edge detection
-
-# Barbell mode state for GPU kernels
-barbell_mode_active = ti.field(ti.i32, shape=())  # 1 if barbell mode, 0 otherwise
-BARBELL_LEFT_CENTER_X_GPU = BARBELL_LEFT_CENTER_X  # (-22)
-BARBELL_RIGHT_CENTER_X_GPU = BARBELL_RIGHT_CENTER_X  # (+22)
-BARBELL_CIRCLE_RADIUS_GPU = BARBELL_CIRCLE_RADIUS  # (20.0)
-BARBELL_BRIDGE_HALF_WIDTH_GPU = BARBELL_BRIDGE_HALF_WIDTH  # (6.0)
-
-# Figure 8 mode state for GPU kernels
-figure8_mode_active = ti.field(ti.i32, shape=())  # 1 if figure 8 mode, 0 otherwise
-FIGURE8_LEFT_CENTER_X_GPU = FIGURE8_LEFT_CENTER_X  # (-18.0)
-FIGURE8_RIGHT_CENTER_X_GPU = FIGURE8_RIGHT_CENTER_X  # (18.0)
-FIGURE8_CIRCLE_RADIUS_GPU = FIGURE8_CIRCLE_RADIUS  # (18.0)
-FIGURE8_PATH_HALF_WIDTH_GPU = FIGURE8_PATH_HALF_WIDTH  # (6.0)
-FIGURE8_COS_GPU = math.cos(FIGURE8_ANGLE)
-FIGURE8_SIN_GPU = math.sin(FIGURE8_ANGLE)
-
-# Yin-Yang mode state for GPU kernels
-yinyang_mode_active = ti.field(ti.i32, shape=())  # 1 if yin-yang mode, 0 otherwise
-YINYANG_OUTER_RADIUS_GPU = YINYANG_OUTER_RADIUS  # (38.0)
-YINYANG_INNER_RADIUS_GPU = YINYANG_INNER_RADIUS  # (26.0)
-YINYANG_BRIDGE_HALF_WIDTH_GPU = YINYANG_BRIDGE_HALF_WIDTH  # (5.0)
-YINYANG_CURVE_RADIUS_GPU = YINYANG_CURVE_RADIUS  # (20.8)
-
-# Hourglass mode state for GPU kernels
-hourglass_mode_active = ti.field(ti.i32, shape=())  # 1 if hourglass mode, 0 otherwise
-HOURGLASS_LENGTH_GPU = float(simulation.ARENAS['hourglass']['half_len'])  # (32.0) half-length center to tip
-HOURGLASS_WAIST_GPU = float(simulation.ARENAS['hourglass']['waist'])  # (6.0) half-width at the waist
-
-# Square Bridge mode state for GPU kernels
-square_bridge_mode_active = ti.field(ti.i32, shape=())  # 1 if square bridge mode, 0 otherwise
-SQUARE_BRIDGE_OUTER_X_GPU = SQUARE_BRIDGE_OUTER_X  # (38.0)
-SQUARE_BRIDGE_OUTER_Z_GPU = SQUARE_BRIDGE_OUTER_Z  # (25.0)
-SQUARE_BRIDGE_INNER_X_GPU = SQUARE_BRIDGE_INNER_X  # (28.0)
-SQUARE_BRIDGE_INNER_Z_GPU = SQUARE_BRIDGE_INNER_Z  # (15.0)
-SQUARE_BRIDGE_BRIDGE_HALF_GPU = SQUARE_BRIDGE_BRIDGE_HALF  # (5.0)
-
-# Square mode state for GPU kernels
-square_mode_active = ti.field(ti.i32, shape=())  # 1 if square mode, 0 otherwise
-SQUARE_HALF_SIZE_GPU = float(simulation.ARENAS['square']['half'])  # (32.0) half-size of the square
-
-# Cut Square mode state for GPU kernels
-cut_square_mode_active = ti.field(ti.i32, shape=())  # 1 if cut square mode, 0 otherwise
-CUT_SQUARE_HALF_SIZE_GPU = float(simulation.ARENAS['cut_square']['half'])  # (32.0) outer half-size
-CUT_SQUARE_INNER_HALF_GPU = float(simulation.ARENAS['cut_square']['inner'])  # (22.0) hole half-size
-CUT_SQUARE_BRIDGE_HALF_GPU = float(simulation.ARENAS['cut_square']['bridge'])  # (5.0) diagonal bridge half-width
-
-# Squiggle mode state for GPU kernels
-squiggle_mode_active = ti.field(ti.i32, shape=())  # 1 if squiggle mode, 0 otherwise
-SQUIGGLE_HALF_WIDTH_GPU = SQUIGGLE_HALF_WIDTH  # (5.0)
-SQUIGGLE_SEG_SPACING_GPU = SQUIGGLE_SEG_SPACING  # (21.0)
-SQUIGGLE_SEG_HALF_LEN_GPU = SQUIGGLE_SEG_HALF_LEN  # (20.0)
-
-# Star mode state for GPU kernels
-star_mode_active = ti.field(ti.i32, shape=())  # 1 if star mode, 0 otherwise
-
-# Tri-Pad mode state for GPU kernels (edge tipping) — from the arena table
-tripad_mode_active = ti.field(ti.i32, shape=())  # 1 if tri-pad mode, 0 otherwise
-TRIPAD_PAD_R_GPU = float(simulation.ARENAS['tripad']['pad_r'])
-TRIPAD_BRIDGE_GPU = float(simulation.ARENAS['tripad']['bridge'])
-_tp_c = simulation.tripad_pad_centers()
-TRIPAD_C0X_GPU, TRIPAD_C0Z_GPU = float(_tp_c[0][0]), float(_tp_c[0][1])
-TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU = float(_tp_c[1][0]), float(_tp_c[1][1])
-TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU = float(_tp_c[2][0]), float(_tp_c[2][1])
-# star / tri-star edge params (runtime field: the variant switches in-match)
-# [outer, inner, bevel, num_points, tip_rad]
-star_params = ti.field(ti.f32, shape=8)  # + [5] circle_r (tri-star disc; 0 = plain star), [6] 1 = GRID edge (shape arenas)
-
-
-def set_star_params(name):
-    if name in simulation.SHAPE_ARENAS:
-        # clover / hexagon / gear: edge = the real floor grid (any shape, exact)
-        star_params.from_numpy(np.array([0, 0, 0, 0, 0, 0, 1, 0], dtype=np.float32))
-        return
-    _a = simulation.ARENAS[name]
-    star_params.from_numpy(np.array([_a['outer'], _a['inner'], _a['bevel'], _a['points'],
-                                     math.radians(_a['tip_deg']), _a.get('circle_r', 0.0), 0, 0], dtype=np.float32))
-
-
-set_star_params('star')
-
 # Moving hole hazard GPU fields
 hole_hazard_active = ti.field(ti.i32, shape=())  # 1 if hole active this frame, 0 otherwise
 hole_center_x = ti.field(ti.f32, shape=())       # current hole center X (world space)
 hole_center_z = ti.field(ti.f32, shape=())       # current hole center Z (world space)
-
-HOURGLASS_TIP_GPU = float(simulation.ARENAS['hourglass']['tip'])  # (24.0) half-width at the wide ends
-HOURGLASS_SLOPE_GPU = (HOURGLASS_TIP_GPU - HOURGLASS_WAIST_GPU) / HOURGLASS_LENGTH_GPU
 
 # Dirty voxel tracking for efficient clearing
 # Instead of scanning 250K voxels, track only the ~600 voxels we actually place
@@ -14542,112 +14029,6 @@ def make_lowest_point_kernel(slot):
 lowest_point_kernels = [make_lowest_point_kernel(_s) for _s in range(4)]
 # Legacy alias (historically blue geometry for everyone)
 calculate_beetle_lowest_point = lowest_point_kernels[0]
-
-# EDGE LIP HINGE (2026-12-19, edge_death_retrospective.md step 2): while a
-# beetle TIPS off an edge, the part of it still above SOLID floor must not
-# sink into that floor (backing off: the horn/head clipped through). This
-# finds the lowest point of body + legs + leg tips whose world column has
-# floor (shrink / board-break removed cells count as void), in the CURRENT
-# pose — same rotation math as make_lowest_point_kernel. Out:
-# lip_out = (lowest y, its x offset, its z offset, floor height there, count)
-lip_out = ti.field(dtype=ti.f32, shape=30)  # + [5:21] = 16 straddle direction bins, [22:30] = leg touching floor (8 legs)
-
-
-def make_lip_point_kernel(slot):
-    geo = beetle_geo[slot]
-    body_cache_size = geo['body_cache_size']
-    body_cache_x = geo['body_cache_x']
-    body_cache_y = geo['body_cache_y']
-    body_cache_z = geo['body_cache_z']
-    leg_cache_x = geo['leg_cache_x']
-    leg_cache_y = geo['leg_cache_y']
-    leg_cache_z = geo['leg_cache_z']
-    leg_start_idx = geo['leg_start_idx']
-    leg_end_idx = geo['leg_end_idx']
-    leg_tip_cache_x = geo['leg_tip_cache_x']
-    leg_tip_cache_y = geo['leg_tip_cache_y']
-    leg_tip_cache_z = geo['leg_tip_cache_z']
-    leg_tip_start_idx = geo['leg_tip_start_idx']
-    leg_tip_end_idx = geo['leg_tip_end_idx']
-
-    @ti.func
-    def _lip_consider(lx: ti.f32, ly: ti.f32, lz: ti.f32, bx: ti.f32, bz: ti.f32, base_y: ti.f32,
-                      cy: ti.f32, sy: ti.f32, cp: ti.f32, sp: ti.f32, cr: ti.f32, sr: ti.f32,
-                      leg_idx: ti.i32, cog_dx: ti.f32, cog_dz: ti.f32):
-        tx = lx * cy - lz * sy
-        tz = lx * sy + lz * cy
-        t2x = tx * cp - ly * sp
-        t2y = tx * sp + ly * cp
-        fy = t2y * cr - tz * sr
-        fz = t2y * sr + tz * cr
-        gi = int(bx + t2x + 64.0)
-        gk = int(bz + fz + 64.0)
-        if 0 <= gi < 128 and 0 <= gk < 128:
-            fh = floor_height_cache[gi, gk]
-            solid = fh > -100.0
-            if solid and renderer.board_break_mask_active[None] == 1:
-                if renderer.board_break_mask[gi, gk] != 0:
-                    solid = False
-            if solid and hole_hazard_active[None] == 1:   # the moving hole is void too
-                _hx = (bx + t2x) - hole_center_x[None]
-                _hz = (bz + fz) - hole_center_z[None]
-                if _hx * _hx + _hz * _hz < HOLE_RADIUS * HOLE_RADIUS:
-                    solid = False
-            if solid:
-                wy = base_y + fy
-                lip_out[4] += 1.0
-                if leg_idx >= 0 and wy <= fh + 2.0:
-                    lip_out[22 + leg_idx] = 1.0  # SCRAMBLE GRIP: this leg still touches floor
-                if leg_idx >= 0:
-                    # STRADDLE: which direction (from the COG) this floor-borne
-                    # leg supports from — 16 bins of 22.5 deg
-                    ang = ti.atan2(fz - cog_dz, t2x - cog_dx)
-                    bn = int((ang + 3.14159265) / 6.2831853 * 16.0) % 16
-                    lip_out[5 + bn] = 1.0
-                if wy < lip_out[0]:
-                    lip_out[0] = wy
-                    lip_out[1] = t2x
-                    lip_out[2] = fz
-                    lip_out[3] = fh
-
-    @ti.kernel
-    def lip_point(world_x: ti.f32, world_y: ti.f32, world_z: ti.f32,
-                  rotation: ti.f32, pitch: ti.f32, roll: ti.f32, cog_dx: ti.f32, cog_dz: ti.f32,
-                  out: ti.types.ndarray(dtype=ti.f32, ndim=1)):
-        lip_out[0] = 9999.0
-        lip_out[1] = 0.0
-        lip_out[2] = 0.0
-        lip_out[3] = -1000.0
-        lip_out[4] = 0.0
-        for _bi in ti.static(range(25)):
-            lip_out[5 + _bi] = 0.0
-        base_y = float(int(world_y))  # same truncation as lowest_point
-        cy = ti.cos(rotation)
-        sy = ti.sin(rotation)
-        cp = ti.cos(pitch)
-        sp = ti.sin(pitch)
-        cr = ti.cos(roll)
-        sr = ti.sin(roll)
-        ti.loop_config(serialize=True)  # min + its position must come from the same voxel
-        for i in range(body_cache_size[None]):
-            _lip_consider(float(body_cache_x[i]), float(body_cache_y[i]), float(body_cache_z[i]),
-                          world_x, world_z, base_y, cy, sy, cp, sp, cr, sr, -1, cog_dx, cog_dz)
-        ti.loop_config(serialize=True)
-        for leg_id in range(8):
-            for i in range(leg_start_idx[leg_id], leg_end_idx[leg_id]):
-                _lip_consider(float(leg_cache_x[i]), float(leg_cache_y[i]), float(leg_cache_z[i]),
-                              world_x, world_z, base_y, cy, sy, cp, sp, cr, sr, leg_id, cog_dx, cog_dz)
-            for i in range(leg_tip_start_idx[leg_id], leg_tip_end_idx[leg_id]):
-                _lip_consider(float(leg_tip_cache_x[i]), float(leg_tip_cache_y[i]), float(leg_tip_cache_z[i]),
-                              world_x, world_z, base_y, cy, sy, cp, sp, cr, sr, leg_id, cog_dx, cog_dz)
-        for q in ti.static(range(30)):
-            out[q] = lip_out[q]
-
-    return lip_point
-
-
-lip_point_kernels = [make_lip_point_kernel(_s) for _s in range(4)]
-
 
 # Batched lowest-point (perf_plan.md candidate #3, 2026-07-24): ONE launch +
 # ONE readback replaces up to 4 scalar-return launches per substep (each call
@@ -18026,532 +17407,6 @@ def check_stag_inner_edge_collision(stag_beetle, target_beetle, pitch, yaw):
 # Stag squeeze damping constant (70% reduction when squeezing - closes at 30% speed)
 STAG_SQUEEZE_DAMPING = 0.70
 
-@ti.func
-def _edge_is_part(vtype, own):
-    """Any of player `own`'s parts, plus the shared stinger tip."""
-    hit = 0
-    if vtype != 0:
-        if vtype == simulation.STINGER_TIP_BLACK or (own >= 0 and simulation.beetle_owner(vtype) == own):
-            hit = 1
-    return hit
-
-
-@ti.func
-def _edge_scan_box(world_x, world_z, beetle_color):
-    # Scan beetle voxels to calculate COG (reduced scan area for performance)
-    center_x = int(world_x + simulation.n_grid / 2.0)
-    center_z = int(world_z + simulation.n_grid / 2.0)
-    y_base = int(RENDER_Y_OFFSET)
-
-    # +-25: covers the farthest voxel of every type at any facing (giraffe 22,
-    # scorpion back legs 20, rhino horn 19.6; +-15 missed them -> clipping)
-    x_min = ti.max(0, center_x - 25)
-    x_max = ti.min(simulation.n_grid, center_x + 25)
-    z_min = ti.max(0, center_z - 25)
-    z_max = ti.min(simulation.n_grid, center_z + 25)
-    y_min = ti.max(0, y_base - 3)
-    y_max = ti.min(simulation.n_grid, y_base + 20)
-    # EXACT per-beetle box (2026-12-19): the placement kernel records every
-    # stamped voxel's AABB each draw. A fixed box missed max-slider horns /
-    # tails (hercules 27.7, giraffe up to ~40, scorpion tail height 21+); the
-    # stamp box covers every horn, tail and pose at any setting, and is
-    # usually SMALLER. The fixed box above is only the before-first-draw fallback.
-    _own = simulation.beetle_owner(beetle_color)
-    if 0 <= _own < 4:
-        if beetle_stamp_bounds[_own, 0] <= beetle_stamp_bounds[_own, 3]:
-            x_min = ti.max(0, beetle_stamp_bounds[_own, 0])
-            x_max = ti.min(simulation.n_grid, beetle_stamp_bounds[_own, 3] + 1)
-            y_min = ti.max(0, beetle_stamp_bounds[_own, 1])
-            y_max = ti.min(simulation.n_grid, beetle_stamp_bounds[_own, 4] + 1)
-            z_min = ti.max(0, beetle_stamp_bounds[_own, 2])
-            z_max = ti.min(simulation.n_grid, beetle_stamp_bounds[_own, 5] + 1)
-    return x_min, x_max, y_min, y_max, z_min, z_max
-
-
-@ti.func
-def _beetle_weight(world_x, world_z, beetle_color):
-    """Only the weight point of the tipping scan (world x, z, found 0/1): all a beetle NEAR an edge needs."""
-    x_min, x_max, y_min, y_max, z_min, z_max = _edge_scan_box(world_x, world_z, beetle_color)
-    own = simulation.beetle_owner(beetle_color)
-    sum_x = 0.0
-    sum_z = 0.0
-    count = 0
-    for i in range(x_min, x_max):
-        for k in range(z_min, z_max):
-            n = 0
-            for j in range(y_min, y_max):
-                n += _edge_is_part(simulation.voxel_type[i, j, k], own)
-            sum_x += float(n) * (float(i) - simulation.n_grid / 2.0)
-            sum_z += float(n) * (float(k) - simulation.n_grid / 2.0)
-            count += n
-    d = ti.max(1.0, float(count))
-    return ti.math.vec3(sum_x / d, sum_z / d, float(ti.min(count, 1)))
-
-
-@ti.kernel
-def beetle_weights_kernel(a: ti.types.ndarray(dtype=ti.f32, ndim=2)):
-    """Weight points of all beetles near an edge in one launch. Row = slot: wanted 0/1, x, z, color -> 4-6 result."""
-    ti.loop_config(serialize=True)
-    for s in range(4):
-        if a[s, 0] > 0.5:
-            w = _beetle_weight(a[s, 1], a[s, 2], int(a[s, 3]))
-            a[s, 4], a[s, 5], a[s, 6] = w[0], w[1], w[2]
-
-
-@ti.kernel
-def calculate_edge_tipping_kernel(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32, dt: ti.f32, pitch_inertia: ti.f32, roll_inertia: ti.f32,
-                                  out: ti.types.ndarray(dtype=ti.f32, ndim=1)):
-    """GPU-accelerated edge tipping calculation - OPTIMIZED: 2 passes instead of 3"""
-    # Reset outputs
-    for q in ti.static(range(6)):
-        edge_tip_pack[q] = 0.0  # found=0 unless voxels are in the scan
-
-    x_min, x_max, y_min, y_max, z_min, z_max = _edge_scan_box(world_x, world_z, beetle_color)
-
-    arena_center_x = ARENA_CENTER_X - simulation.n_grid / 2.0
-    arena_center_z = ARENA_CENTER_Z - simulation.n_grid / 2.0
-
-    # First pass: calculate center of gravity AND count over-edge voxels AND find max lever distance
-    sum_x = 0.0
-    sum_z = 0.0
-    voxel_count = 0
-    over_edge_count = 0
-    max_lever_dist = 0.0
-
-    # Track top 3 farthest over-edge voxels (lever_x, lever_z, lever_dist)
-    top3_lever_x = ti.Vector([0.0, 0.0, 0.0])
-    top3_lever_z = ti.Vector([0.0, 0.0, 0.0])
-    top3_lever_dist = ti.Vector([0.0, 0.0, 0.0])
-
-    own = simulation.beetle_owner(beetle_color)
-    ti.loop_config(serialize=True)  # small scan: starting the threads cost more than the work
-    for i in range(x_min, x_max):
-        for k in range(z_min, z_max):
-            n = 0
-            for j in range(y_min, y_max):
-                if _edge_is_part(simulation.voxel_type[i, j, k], own) == 1:
-                    n += 1
-            edge_col_n[i, k] = n
-            sum_x += float(n) * (float(i) - simulation.n_grid / 2.0)
-            sum_z += float(n) * (float(k) - simulation.n_grid / 2.0)
-            voxel_count += n
-
-    # Only continue if voxels were found
-    if voxel_count > 0:
-        cog_x = sum_x / float(voxel_count)
-        cog_z = sum_z / float(voxel_count)
-        edge_tip_pack[3], edge_tip_pack[4], edge_tip_pack[5] = cog_x, cog_z, 1.0
-
-        # Second pass: find over-edge voxels and track top 3 farthest (merged pass 2+3)
-        for i in range(x_min, x_max):
-            for k in range(z_min, z_max):
-                # over the edge or not, and the lever, depend on the column only
-                n = edge_col_n[i, k]
-                if n > 0:
-                    world_x_v = float(i) - simulation.n_grid / 2.0
-                    world_z_v = float(k) - simulation.n_grid / 2.0
-
-                    dist_from_center = ti.sqrt((world_x_v - arena_center_x)**2 + (world_z_v - arena_center_z)**2)
-
-                    # Check outer edge OR inner edge (donut pit) OR corner (X stage)
-                    # Outer edge radius per arena (2-voxel inset, as the
-                    # circle's 32 -> 30): donut / X stage were resized
-                    # 2026-12-18 and used to share the circle's 30
-                    _edge_r = ARENA_EDGE_RADIUS
-                    if donut_mode_active[None] == 1:
-                        _edge_r = DONUT_OUTER_EDGE_GPU
-                    elif x_stage_mode_active[None] == 1:
-                        _edge_r = X_STAGE_OUTER_EDGE_GPU
-                    is_over_edge = dist_from_center > _edge_r
-                    if donut_mode_active[None] == 1 and dist_from_center < DONUT_INNER_EDGE_RADIUS:
-                        is_over_edge = 1
-                    # X stage: check if in corner (not in N/S or E/W arm)
-                    if x_stage_mode_active[None] == 1:
-                        rel_x = world_x_v - arena_center_x
-                        rel_z = world_z_v - arena_center_z
-                        in_ns_arm = ti.abs(rel_x) <= X_STAGE_ARM_HALF_WIDTH_GPU
-                        in_ew_arm = ti.abs(rel_z) <= X_STAGE_ARM_HALF_WIDTH_GPU
-                        # In corner if within arena radius but NOT in either arm
-                        if dist_from_center <= _edge_r and not in_ns_arm and not in_ew_arm:
-                            is_over_edge = 1
-                    # Barbell: check if in left circle, right circle, or bridge
-                    if barbell_mode_active[None] == 1:
-                        # Distance from left and right circle centers
-                        dist_left = ti.sqrt((world_x_v - BARBELL_LEFT_CENTER_X_GPU)**2 + (world_z_v - arena_center_z)**2)
-                        dist_right = ti.sqrt((world_x_v - BARBELL_RIGHT_CENTER_X_GPU)**2 + (world_z_v - arena_center_z)**2)
-                        in_left = dist_left <= BARBELL_CIRCLE_RADIUS_GPU
-                        in_right = dist_right <= BARBELL_CIRCLE_RADIUS_GPU
-                        # Bridge: between the two circle centers, narrow strip
-                        in_bridge = (world_x_v >= BARBELL_LEFT_CENTER_X_GPU and
-                                    world_x_v <= BARBELL_RIGHT_CENTER_X_GPU and
-                                    ti.abs(world_z_v - arena_center_z) <= BARBELL_BRIDGE_HALF_WIDTH_GPU)
-                        # Over edge if NOT in any valid region
-                        if not in_left and not in_right and not in_bridge:
-                            is_over_edge = 1
-                        else:
-                            is_over_edge = 0  # Override normal arena check for barbell
-                    # Figure 8: two overlapping circle paths (infinity symbol)
-                    if figure8_mode_active[None] == 1:
-                        # into the figure-8's own frame (its loop axis may be diagonal)
-                        _f8x = world_x_v - arena_center_x
-                        _f8z = world_z_v - arena_center_z
-                        _f8lx = _f8x * FIGURE8_COS_GPU + _f8z * FIGURE8_SIN_GPU
-                        _f8lz = -_f8x * FIGURE8_SIN_GPU + _f8z * FIGURE8_COS_GPU
-                        dist_left = ti.sqrt((_f8lx - FIGURE8_LEFT_CENTER_X_GPU)**2 + _f8lz**2)
-                        dist_right = ti.sqrt((_f8lx - FIGURE8_RIGHT_CENTER_X_GPU)**2 + _f8lz**2)
-                        d = ti.min(ti.abs(dist_left - FIGURE8_CIRCLE_RADIUS_GPU), ti.abs(dist_right - FIGURE8_CIRCLE_RADIUS_GPU))
-                        if d > FIGURE8_PATH_HALF_WIDTH_GPU:
-                            is_over_edge = 1
-                        else:
-                            is_over_edge = 0
-                    # Yin-Yang: hollow ring with S-curved bridge through middle
-                    if yinyang_mode_active[None] == 1:
-                        rel_x = world_x_v - arena_center_x
-                        rel_z = world_z_v - arena_center_z
-                        # Check if in the hollow ring
-                        in_ring = dist_from_center <= YINYANG_OUTER_RADIUS_GPU and dist_from_center >= YINYANG_INNER_RADIUS_GPU
-                        # Check if on the S-curved bridge (only inside the hole)
-                        in_bridge_yy = 0
-                        if dist_from_center <= YINYANG_INNER_RADIUS_GPU:
-                            # Upper arc - extend past center for smooth blend
-                            if rel_z >= -YINYANG_BRIDGE_HALF_WIDTH_GPU:
-                                arc_center_z = YINYANG_CURVE_RADIUS_GPU
-                                arc_dx = rel_x
-                                arc_dz = rel_z - arc_center_z
-                                arc_dist = ti.sqrt(arc_dx * arc_dx + arc_dz * arc_dz)
-                                if ti.abs(arc_dist - YINYANG_CURVE_RADIUS_GPU) <= YINYANG_BRIDGE_HALF_WIDTH_GPU and rel_x >= -YINYANG_BRIDGE_HALF_WIDTH_GPU:
-                                    in_bridge_yy = 1
-                            # Lower arc - extend past center for smooth blend
-                            if rel_z <= YINYANG_BRIDGE_HALF_WIDTH_GPU:
-                                arc_center_z = -YINYANG_CURVE_RADIUS_GPU
-                                arc_dx = rel_x
-                                arc_dz = rel_z - arc_center_z
-                                arc_dist = ti.sqrt(arc_dx * arc_dx + arc_dz * arc_dz)
-                                if ti.abs(arc_dist - YINYANG_CURVE_RADIUS_GPU) <= YINYANG_BRIDGE_HALF_WIDTH_GPU and rel_x <= YINYANG_BRIDGE_HALF_WIDTH_GPU:
-                                    in_bridge_yy = 1
-                        # Over edge if NOT in ring and NOT on bridge
-                        if not in_ring and in_bridge_yy == 0:
-                            is_over_edge = 1
-                        else:
-                            is_over_edge = 0  # Override normal arena check for yin-yang
-
-                    # Hourglass: two triangles meeting at narrow waist
-                    if hourglass_mode_active[None] == 1:
-                        rel_x = world_x_v - arena_center_x
-                        rel_z = world_z_v - arena_center_z
-                        dist_x = ti.abs(rel_x)
-                        # Check if within arena length
-                        if dist_x <= HOURGLASS_LENGTH_GPU:
-                            # Calculate allowed width at this x position
-                            allowed_width = HOURGLASS_WAIST_GPU + HOURGLASS_SLOPE_GPU * dist_x
-                            if ti.abs(rel_z) <= allowed_width:
-                                is_over_edge = 0  # Inside hourglass
-                            else:
-                                is_over_edge = 1  # Outside hourglass width
-                        else:
-                            is_over_edge = 1  # Beyond hourglass length
-
-                    # Square Bridge: rectangular ring with long bridge through middle
-                    if square_bridge_mode_active[None] == 1:
-                        rel_x = world_x_v - arena_center_x
-                        rel_z = world_z_v - arena_center_z
-                        # Check if within outer rectangle
-                        in_outer = ti.abs(rel_x) <= SQUARE_BRIDGE_OUTER_X_GPU and ti.abs(rel_z) <= SQUARE_BRIDGE_OUTER_Z_GPU
-                        # Check if in inner hole
-                        in_hole = ti.abs(rel_x) <= SQUARE_BRIDGE_INNER_X_GPU and ti.abs(rel_z) <= SQUARE_BRIDGE_INNER_Z_GPU
-                        # Check if on bridge (runs long way along x-axis)
-                        on_bridge = ti.abs(rel_x) <= SQUARE_BRIDGE_INNER_X_GPU and ti.abs(rel_z) <= SQUARE_BRIDGE_BRIDGE_HALF_GPU
-                        # On solid ground if: in outer AND (NOT in hole OR on bridge)
-                        if in_outer and (not in_hole or on_bridge):
-                            is_over_edge = 0  # On solid ground
-                        else:
-                            is_over_edge = 1  # Over edge or in hole
-
-                    # Square: solid 64x64 flat platform
-                    if square_mode_active[None] == 1:
-                        rel_x = world_x_v - arena_center_x
-                        rel_z = world_z_v - arena_center_z
-                        if ti.abs(rel_x) <= SQUARE_HALF_SIZE_GPU and ti.abs(rel_z) <= SQUARE_HALF_SIZE_GPU:
-                            is_over_edge = 0  # On solid ground
-                        else:
-                            is_over_edge = 1  # Over edge
-
-                    # Cut Square: ring with hole and diagonal bridge
-                    if cut_square_mode_active[None] == 1:
-                        rel_x = world_x_v - arena_center_x
-                        rel_z = world_z_v - arena_center_z
-                        # Check if within outer square
-                        in_outer = ti.abs(rel_x) <= CUT_SQUARE_HALF_SIZE_GPU and ti.abs(rel_z) <= CUT_SQUARE_HALF_SIZE_GPU
-                        # Check if in inner hole
-                        in_hole = ti.abs(rel_x) <= CUT_SQUARE_INNER_HALF_GPU and ti.abs(rel_z) <= CUT_SQUARE_INNER_HALF_GPU
-                        # Check if on diagonal bridge (line dx=dz, distance = |dx-dz|/sqrt(2))
-                        on_bridge = ti.abs(rel_x - rel_z) / 1.4142 <= CUT_SQUARE_BRIDGE_HALF_GPU and in_hole
-                        # On solid ground if: in outer AND (NOT in hole OR on bridge)
-                        if in_outer and (not in_hole or on_bridge):
-                            is_over_edge = 0  # On solid ground
-                        else:
-                            is_over_edge = 1  # Over edge or in hole
-
-                    # Squiggle: serpentine with 5 vertical segments + 4 horizontal connectors
-                    if squiggle_mode_active[None] == 1:
-                        rel_x = world_x_v - arena_center_x
-                        rel_z = world_z_v - arena_center_z
-                        min_dist = ti.cast(999.0, ti.f32)
-                        # 5 vertical segments
-                        for seg_i in ti.static(range(5)):
-                            sx = -42.0 + seg_i * SQUIGGLE_SEG_SPACING_GPU
-                            dx_s = rel_x - sx
-                            cz_s = ti.max(0.0, ti.max(-SQUIGGLE_SEG_HALF_LEN_GPU - rel_z, rel_z - SQUIGGLE_SEG_HALF_LEN_GPU))
-                            seg_d = ti.sqrt(dx_s * dx_s + cz_s * cz_s)
-                            min_dist = ti.min(min_dist, seg_d)
-                        # 4 horizontal connectors
-                        for conn_i in ti.static(range(4)):
-                            cx_l = -44.0 + conn_i * SQUIGGLE_SEG_SPACING_GPU
-                            cx_r = cx_l + SQUIGGLE_SEG_SPACING_GPU
-                            conn_z = SQUIGGLE_SEG_HALF_LEN_GPU if conn_i % 2 == 0 else -SQUIGGLE_SEG_HALF_LEN_GPU
-                            dz_c = rel_z - conn_z
-                            cx_c = ti.max(0.0, ti.max(cx_l - rel_x, rel_x - cx_r))
-                            conn_d = ti.sqrt(cx_c * cx_c + dz_c * dz_c)
-                            min_dist = ti.min(min_dist, conn_d)
-                        if min_dist <= SQUIGGLE_HALF_WIDTH_GPU:
-                            is_over_edge = 0
-                        else:
-                            is_over_edge = 1
-
-                    # Star: 5-pointed star with straight edges
-                    if star_mode_active[None] == 1 and star_params[6] > 0.5:
-                        # SHAPE arenas (clover / hexagon / gear): over the edge
-                        # = no floor under this voxel's column (real grid)
-                        if floor_height_cache[i, k] <= -100.0:
-                            is_over_edge = 1
-                        else:
-                            is_over_edge = 0
-                    elif star_mode_active[None] == 1:
-                        rel_x = world_x_v - arena_center_x
-                        rel_z = world_z_v - arena_center_z
-                        dist = ti.sqrt(rel_x * rel_x + rel_z * rel_z)
-                        angle = ti.atan2(rel_z, rel_x)
-                        _so = star_params[0]
-                        _si = star_params[1]
-                        _snp2 = ti.cast(star_params[3], ti.i32) * 2
-                        shifted = angle - star_params[4]   # tip angle (star: -pi/2)
-                        shifted = shifted - ti.floor(shifted / 6.2831853) * 6.2831853
-                        sector_angle = 6.2831853 / ti.cast(_snp2, ti.f32)
-                        sin_sa = ti.sin(sector_angle)
-                        sector_pos = shifted - ti.floor(shifted / sector_angle) * sector_angle
-                        sector_idx = ti.cast(ti.floor(shifted / sector_angle), ti.i32) % _snp2
-                        r1 = _so
-                        r2 = _si
-                        if sector_idx % 2 == 0:
-                            r1 = _so
-                            r2 = _si
-                        else:
-                            r1 = _si
-                            r2 = _so
-                        sin_alpha = ti.sin(sector_pos)
-                        sin_rem = ti.sin(sector_angle - sector_pos)
-                        denom = r2 * sin_alpha + r1 * sin_rem
-                        r_boundary = _so
-                        if denom > 0.001:
-                            r_boundary = r1 * r2 * sin_sa / denom
-                        else:
-                            r_boundary = r1
-                        sdf = dist - r_boundary
-                        if star_params[5] > 0.0:
-                            sdf = ti.min(sdf, dist - star_params[5])  # tri-star: disc UNION star
-                        if sdf <= star_params[2]:
-                            is_over_edge = 0
-                        else:
-                            is_over_edge = 1
-
-                    # Tri-Pad: three pads + three bridges (from the arena table)
-                    if tripad_mode_active[None] == 1:
-                        rel_x = world_x_v - arena_center_x
-                        rel_z = world_z_v - arena_center_z
-                        on_tp = 0
-                        if ((rel_x - TRIPAD_C0X_GPU) ** 2 + (rel_z - TRIPAD_C0Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2 or
-                                (rel_x - TRIPAD_C1X_GPU) ** 2 + (rel_z - TRIPAD_C1Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2 or
-                                (rel_x - TRIPAD_C2X_GPU) ** 2 + (rel_z - TRIPAD_C2Z_GPU) ** 2 <= TRIPAD_PAD_R_GPU ** 2):
-                            on_tp = 1
-                        elif (simulation._seg_dist(rel_x, rel_z, TRIPAD_C0X_GPU, TRIPAD_C0Z_GPU, TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU) <= TRIPAD_BRIDGE_GPU or
-                              simulation._seg_dist(rel_x, rel_z, TRIPAD_C1X_GPU, TRIPAD_C1Z_GPU, TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU) <= TRIPAD_BRIDGE_GPU or
-                              simulation._seg_dist(rel_x, rel_z, TRIPAD_C2X_GPU, TRIPAD_C2Z_GPU, TRIPAD_C0X_GPU, TRIPAD_C0Z_GPU) <= TRIPAD_BRIDGE_GPU):
-                            on_tp = 1
-                        if on_tp == 1:
-                            is_over_edge = 0
-                        else:
-                            is_over_edge = 1
-
-                    # Moving hole hazard: voxels inside hole circle are "over edge"
-                    if hole_hazard_active[None] == 1 and is_over_edge == 0:
-                        h_dx = world_x_v - hole_center_x[None]
-                        h_dz = world_z_v - hole_center_z[None]
-                        if h_dx * h_dx + h_dz * h_dz < HOLE_RADIUS * HOLE_RADIUS:
-                            is_over_edge = 1
-
-                    # Board break: beetle voxel over a broken cell → over edge
-                    # Removed floor: 1 = board break (spawn immunity applies),
-                    # 2 = shrinking edge (normal physics, no immunity)
-                    if renderer.board_break_mask_active[None] == 1 and is_over_edge == 0:
-                        if 0 <= i < 128 and 0 <= k < 128:
-                            _rm = renderer.board_break_mask[i, k]
-                            if _rm == 2 or (_rm == 1 and bb_tip_immune[None] == 0):
-                                is_over_edge = 1
-
-                    if is_over_edge:
-                        over_edge_count += n
-                        lever_x = world_x_v - cog_x
-                        lever_z = world_z_v - cog_z
-                        lever_dist = ti.sqrt(lever_x * lever_x + lever_z * lever_z)
-
-                        if lever_dist > max_lever_dist:
-                            max_lever_dist = lever_dist
-
-                        # Track top 3 farthest voxels (insertion sort style)
-                        for _same in range(ti.min(n, 3)):  # every voxel of the column has this lever
-                            if lever_dist > top3_lever_dist[2]:
-                                if lever_dist > top3_lever_dist[1]:
-                                    if lever_dist > top3_lever_dist[0]:
-                                        # New #1, shift others down
-                                        top3_lever_dist[2] = top3_lever_dist[1]
-                                        top3_lever_x[2] = top3_lever_x[1]
-                                        top3_lever_z[2] = top3_lever_z[1]
-                                        top3_lever_dist[1] = top3_lever_dist[0]
-                                        top3_lever_x[1] = top3_lever_x[0]
-                                        top3_lever_z[1] = top3_lever_z[0]
-                                        top3_lever_dist[0] = lever_dist
-                                        top3_lever_x[0] = lever_x
-                                        top3_lever_z[0] = lever_z
-                                    else:
-                                        # New #2, shift #3 down
-                                        top3_lever_dist[2] = top3_lever_dist[1]
-                                        top3_lever_x[2] = top3_lever_x[1]
-                                        top3_lever_z[2] = top3_lever_z[1]
-                                        top3_lever_dist[1] = lever_dist
-                                        top3_lever_x[1] = lever_x
-                                        top3_lever_z[1] = lever_z
-                                else:
-                                    # New #3
-                                    top3_lever_dist[2] = lever_dist
-                                    top3_lever_x[2] = lever_x
-                                    top3_lever_z[2] = lever_z
-
-        # Only continue if voxels are over edge
-        if over_edge_count > 0:
-            tipping_force = float(over_edge_count) * edge_tip_strength[None]  # EDGE TUNING slider (was the EDGE_TIPPING_STRENGTH constant)
-
-            # Apply torque from top 3 farthest voxels (those within 90% of max distance)
-            total_vy = 0.0
-            total_pitch = 0.0
-            total_roll = 0.0
-            threshold = max_lever_dist * 0.9
-
-            for idx in ti.static(range(3)):
-                lever_dist = top3_lever_dist[idx]
-                if lever_dist > threshold and lever_dist > 0.0:
-                    lever_x = top3_lever_x[idx]
-                    lever_z = top3_lever_z[idx]
-
-                    lever_x_norm = lever_x / lever_dist
-                    lever_z_norm = lever_z / lever_dist
-
-                    total_vy -= tipping_force * dt
-                    if edge_tip_axis_fix[None] == 1:
-                        # CORRECT AXES (2026-12-19). This game's pitch/roll are
-                        # WORLD-axis tilts (placement: yaw, then pitch about
-                        # world Z = lifts world +X, then roll about world X =
-                        # lowers world +Z). To drop the over-edge point at
-                        # (x, z): pitch -x, roll +z. The old mapping (pitch +z,
-                        # roll +x) spun the beetle about an axis POINTING AT
-                        # the void: zero drop of the overhang at every facing
-                        # (sideways tilt; the body sank flat and the horn over
-                        # the floor clipped through it when backing off).
-                        total_pitch += (-lever_x_norm * tipping_force * lever_dist / pitch_inertia) * dt
-                        total_roll += (lever_z_norm * tipping_force * lever_dist / roll_inertia) * dt
-                    else:
-                        total_pitch += (lever_z_norm * tipping_force * lever_dist / pitch_inertia) * dt
-                        total_roll += (lever_x_norm * tipping_force * lever_dist / roll_inertia) * dt
-
-            edge_tip_pack[0], edge_tip_pack[1], edge_tip_pack[2] = total_vy, total_pitch, total_roll
-    for q in ti.static(range(6)):
-        out[q] = edge_tip_pack[q]
-
-# Lowest DRAWN voxel of one beetle above solid floor (horn in its real pose)
-# + the voxels stuck INSIDE the floor slab. Lowest = min of a packed
-# key (j, i, k); sums for the in-slab centroid.
-# lip_grid = [min key, count over floor, count in slab, sum i (slab), sum k (slab)]
-lip_grid = ti.field(dtype=ti.i32, shape=5)
-
-
-@ti.kernel
-def lip_grid_scan(world_x: ti.f32, world_z: ti.f32, beetle_color: ti.i32, out: ti.types.ndarray(dtype=ti.i32, ndim=1)):
-    lip_grid[0] = 2147483647
-    lip_grid[1] = 0
-    lip_grid[2] = 0
-    lip_grid[3] = 0
-    lip_grid[4] = 0
-    gx0, gx1, gy0, gy1, gz0, gz1 = _edge_scan_box(world_x, world_z, beetle_color)
-    own = simulation.beetle_owner(beetle_color)
-    ti.loop_config(serialize=True)  # small scan: starting the threads cost more than the work
-    for i in range(gx0, ti.min(gx1, 128)):
-        for k in range(gz0, ti.min(gz1, 128)):
-            fh = floor_height_cache[i, k]
-            solid = fh > -100.0
-            if solid and renderer.board_break_mask_active[None] == 1:
-                if renderer.board_break_mask[i, k] != 0:
-                    solid = False
-            if solid and hole_hazard_active[None] == 1:   # the moving hole is void too
-                _hx = (float(i) - 64.0) - hole_center_x[None]
-                _hz = (float(k) - 64.0) - hole_center_z[None]
-                if _hx * _hx + _hz * _hz < HOLE_RADIUS * HOLE_RADIUS:
-                    solid = False
-            if solid:
-                for j in range(gy0, gy1):
-                    if _edge_is_part(simulation.voxel_type[i, j, k], own) == 1:
-                        lip_grid[1] += 1
-                        lip_grid[0] = ti.min(lip_grid[0], j * 100000 + i * 128 + k)
-                        wy = float(j) - RENDER_Y_OFFSET
-                        if wy < fh + 0.5 and wy > fh - 1.5:      # center inside the slab
-                            lip_grid[2] += 1
-                            lip_grid[3] += i
-                            lip_grid[4] += k
-    for q in ti.static(range(5)):
-        out[q] = lip_grid[q]
-
-
-def lip_grid_read(b, slot):
-    """-> (lowest y, dx, dz, floor h, n over floor, n in slab, slab cx, slab cz) or None."""
-    g = np.empty(5, dtype=np.int32)
-    lip_grid_scan(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0], g)
-    if g[1] <= 0:
-        return None
-    key = int(g[0])
-    j, rem = key // 100000, key % 100000
-    i, k = rem // 128, rem % 128
-    wy = float(j) - RENDER_Y_OFFSET
-    sx = sz = 0.0
-    if g[2] > 0:
-        sx = float(g[3]) / float(g[2]) - 64.0
-        sz = float(g[4]) / float(g[2]) - 64.0
-    return (wy, (float(i) - 64.0) - float(b.x), (float(k) - 64.0) - float(b.z),
-            float(floor_height_np[i, k]), int(g[1]), int(g[2]), sx, sz)
-
-
-def _edge_slide_off(b, from_x, from_z, toward_x, toward_z, dt):
-    """Move the beetle horizontally from (from) toward (toward) at
-    EDGE_SLIDE_SPEED — off the board's edge instead of through it."""
-    dx, dz = toward_x - from_x, toward_z - from_z
-    d = math.hypot(dx, dz)
-    if d < 0.01:
-        return
-    dx, dz = dx / d, dz / d
-    vproj = b.vx * dx + b.vz * dz
-    if vproj < EDGE_SLIDE_SPEED:
-        b.vx += dx * (EDGE_SLIDE_SPEED - vproj)
-        b.vz += dz * (EDGE_SLIDE_SPEED - vproj)
-    b.x += dx * EDGE_SLIDE_SPEED * dt * 0.5   # immediate half-step so it clears this substep
-
-
 @ti.kernel
 def update_debris_particles(dt: ti.f32, vortex_x: ti.f32, vortex_z: ti.f32,
                             buoy_dx: ti.f32, buoy_dz: ti.f32):
@@ -19691,11 +18546,9 @@ def update_pending_arena_switch(dt):
             simulation.init_squiggle_arena()
             renderer.set_arena_snap(10)
         elif mode_name in simulation.SHAPE_ARENAS:
-            set_star_params(mode_name)
             simulation.init_shape_arena(mode_name)
             renderer.set_arena_snap(14)
         elif mode_name in ('star', 'tristar'):
-            set_star_params(mode_name)
             simulation.init_star_arena(mode_name)
             renderer.set_arena_snap(12)
         elif mode_name == 'tripad':
@@ -19737,11 +18590,9 @@ def update_pending_arena_switch(dt):
                 simulation.init_squiggle_arena()
                 renderer.set_arena_snap(10)
             elif star_mode and STAR_VARIANT in simulation.SHAPE_ARENAS:
-                set_star_params(STAR_VARIANT)
                 simulation.init_shape_arena(STAR_VARIANT)
                 renderer.set_arena_snap(14)
             elif star_mode:
-                set_star_params(STAR_VARIANT)
                 simulation.init_star_arena(STAR_VARIANT)
                 renderer.set_arena_snap(12)
             elif tripad_mode:
@@ -24918,11 +23769,10 @@ def _surface_speed(b, x, y, z, calm=False):
     Walking / sliding + the player's turn + spin + tilting + the horn, claw, tail or aim it belongs to. No speed limits here:
     every rate is already limited where it is set. The turn comes from the input code (turn_input_rate), not from
     comparing rotations: a respawn or a network correction is not a swing. calm: without what _lift_extra says."""
-    fall, nose, side = _made_up_speed(b)
     e = _lift_extra(b) if calm else None
     ke, ku, ks, kn, kr = (1.0,) * 5 if e is None else (1.0 - q for q in e)
     body = (('y', b.rotation, getattr(b, 'turn_input_rate', 0.0) + b.angular_velocity),
-            ('z', b.pitch, (b.pitch_velocity - nose) * kn), ('x', b.roll, (b.roll_velocity - side) * kr))
+            ('z', b.pitch, b.pitch_velocity * kn), ('x', b.roll, b.roll_velocity * kr))
     dx, dy, dz = x - b.x, y - b.y, z - b.z
     u, v, w, lx, ly, lz = _joint_speed(body, dx, dy, dz)
     name, best, pu, pv, pw = 'body', 1e9, 0.0, 0.0, 0.0
@@ -24942,9 +23792,9 @@ def _surface_speed(b, x, y, z, calm=False):
         for axis, angle, _r in body:
             pu, pv, pw = _turn_about(axis, angle, pu, pv, pw)
             nu, nv, nw = _turn_about(axis, angle, nu, nv, nw)
-        return b.vx * ke + u + pu, (b.vy - fall) * ku + v + pv, b.vz * ks + w + pw, name, pv - nv, pu - nu, pw - nw
+        return b.vx * ke + u + pu, b.vy * ku + v + pv, b.vz * ks + w + pw, name, pv - nv, pu - nu, pw - nw
     # (its real speed, climbing included: two beetles meeting on a slope close in along the slope)
-    return b.vx * ke + u + pu, (b.vy - fall) * ku + v + pv, b.vz * ks + w + pw, name, pv, pu, pw   # pu, pv, pw = the horn / tail / aim alone
+    return b.vx * ke + u + pu, b.vy * ku + v + pv, b.vz * ks + w + pw, name, pv, pu, pw   # pu, pv, pw = the horn / tail / aim alone
 
 
 def _speed_in(m, b, x, y, z, calm=False):
@@ -25050,7 +23900,7 @@ def _floor_there(x, z, immune=False):
     return ok
 
 
-# NEW EDGES (user 2026-12-29: the old edge system is long overdue; falling off the cliff of slope_test feels natural, this should too).
+# EDGES (user 2026-12-29: falling off the cliff of slope_test feels natural, this should too).
 # One look at the drawn body says what rests on the board and how far the weight is past that. Held: it stands. Past it: gravity turns it
 # about the spot it still rests on. Before that it leans, by the same rule and as fast as over the edge of a slope (one number for both:
 # TIP_FALL). Nothing touches: it falls with the turn it has. No pull on the parts over the edge, no rules for gaps,
@@ -25059,10 +23909,6 @@ EDGE_THICK = 3.0          # how deep below its top the board pushes parts out
 EDGE_TOUCH = 0.6          # this close to the board counts as resting on it
 EDGE_SLIP = 0.8           # friction of the belly on the board's edge: steeper than this it slides off
 _EDGE_WAYS = np.array([(math.cos(q * math.pi / 24.0), math.sin(q * math.pi / 24.0)) for q in range(48)])
-
-
-def _new_edges():
-    return physics_params.get("EDGE_SYSTEM", 1.0) >= 0.5
 
 
 def _ground_heights(x, z):
@@ -25433,12 +24279,12 @@ def _lean_on_flat(b, dt):
     holds the horn out of it by the same rule (horn_terrain_contact, user 2026-12-31).
     _leans: its height is measured exactly (_lean_low), all the time it stands near an edge, and from when its horn meets the board or a
     hit tips it over until it is level again."""
-    if _new_edges() and getattr(b, 'no_floor_below', False):
+    if getattr(b, 'no_floor_below', False):
         b._rear_off = b._nose_v = (0.0, 0.0)
         return                                                       # (_edge_fall turns it)
     lean, exact, b._leans = None, getattr(b, '_leans', False), False
     was = getattr(b, '_slope_follow_prev', None) or (0.0, 0.0)
-    if (b.on_ground and not b.airborne_h and _new_edges() and _edge_near(b.x, b.z)
+    if (b.on_ground and not b.airborne_h and _edge_near(b.x, b.z)
             and math.hypot(b.pitch - was[0], b.roll - was[1]) <= HORN_TERRAIN_MAX_TILT):    # (standing on its feet, like on slopes)
         if getattr(b, '_lean_now', None) is None:
             up_p, up_r = getattr(b, '_rear_off', (0.0, 0.0))
@@ -26727,10 +25573,6 @@ def _move_apart(b1, b2, way, f1, f2, params, ang=0.0, on=0, m=None, moved=None):
         w1, w2 = (1.0 - f1) * _hit_weight(b2), (1.0 - f2) * _hit_weight(b1)
         a1, a2 = depth * w1 / (w1 + w2), depth * w2 / (w1 + w2)
         # Being pushed out of each other is no hit: it must not carry anyone off the board. Then the other one makes the room
-        # One that tips over the edge is thrown about by the edge, not by itself: it makes the room, the one next to it stays
-        t1, t2 = getattr(b1, '_edge_push', None) is not None, getattr(b2, '_edge_push', None) is not None
-        if t1 != t2:
-            a1, a2 = (depth, 0.0) if t1 else (0.0, depth)
         off1, off2 = _shift_drops(b1, dx * a1, dz * a1), _shift_drops(b2, -dx * a2, -dz * a2)
         if off1 and not off2 and not _shift_drops(b2, -dx * depth, -dz * depth):
             a1, a2 = 0.0, depth
@@ -28736,8 +27578,6 @@ show_advanced_settings = False
 show_settings_panel = False  # Hide settings panel until game starts
 show_beetle_tuning = True  # Standalone BEETLE TUNING window (horn ranges + combat feel)
 show_type_identity = True  # (open for the user's tuning pass, off before release) Standalone TYPE IDENTITY window (per-type movement/weight/horn-speed sliders)
-show_edge_tuning = False  # Standalone EDGE TUNING window (edge support / tipping / hinge / recovery)
-edge_tuning_msg = ''      # last SAVE/LOAD/RESET result shown in the window
 type_identity_note = ""     # Last save/load/reset feedback line in the identity window
 show_all_types = False      # Identity window: append compact all-types comparison rows
 hide_settings_panel = False  # perf_plan.md #5: collapsed settings panel saves ~1ms/frame of ImGui draw
@@ -28836,7 +27676,6 @@ physics_params = {
     "SLOPE_PULL": 1.0,   # TERRAIN arenas: downhill pull of the real shape (_slope_pull), 1 = real strength. 0 = the old one (SLOPE_GRAVITY)
     "GROUND_HITS": 1.0,  # TERRAIN arenas: falling or thrown into the ground it pushes square to its surface (_meets_ground). 0 = it only stops the fall
     "WALL_PUSH": 1.0,    # TERRAIN arenas: turning a part into a steep wall shoves the body away and holds the turn back (_wall_push). 0 = it only lifts
-    "EDGE_SYSTEM": 1.0,  # NEW EDGES (_edge_look): gravity alone tips a beetle over the board's edge. 0 = the old edge tipping (EDGE TUNING window)
     "STAND_ON_WEIGHT": 1.0,  # TERRAIN arenas: the body lies on the feet that carry its weight and tips over an edge. 0 = the average lean of all feet
     "LEGS_BEND": 1.0,  # TERRAIN arenas: each leg bends down until its foot is on the ground (_bend_legs). 0 = straight legs
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
@@ -29427,17 +28266,6 @@ renderer.emit_static_index(simulation.voxel_type, simulation.n_grid, -1)
 renderer.emit_dynamic_windows(simulation.voxel_type, simulation.n_grid, 0, 0, -1)
 renderer.num_voxels[None] = 0  # discard the warmup emits
 boot_mark("  P2e dirty-region extract kernels")
-# FIRST-DEATH spike = fl_tipping 141ms: the edge-tipping kernel was warm, but
-# Python-scope field access compiles a small accessor kernel PER FIELD on
-# first touch — these four are only touched when a beetle hangs off an edge
-bb_tip_immune[None] = bb_tip_immune[None]
-beetle_weights_kernel(np.ones((4, 7), dtype=np.float32))  # weight check near an edge: compile at boot
-edge_tip_axis_fix[None] = edge_tip_axis_fix[None]  # EDGE TIP AXES button: accessor compile at boot
-edge_tip_strength[None] = edge_tip_strength[None]  # EDGE TUNING slider: accessor compile at boot
-edge_tuning_load()  # edge_tuning.json (EDGE TUNING window SAVE) overrides the code defaults
-for _lps in range(4):  # lip hinge: per-slot kernels + readback, compiled at boot
-    lip_point_kernels[_lps](0.0, -100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, np.empty(30, dtype=np.float32))
-lip_grid_scan(0.0, 0.0, simulation.BEETLE_BLUE, np.empty(5, dtype=np.int32))  # horn-clip grid scan: compile at boot
 for _rs in (comet_batch_hit, beetle_stamp_bounds, collision_pack):
     read_small(_rs)   # one small copy kernel per field: compile at boot
 # FIRST-BOMB spike (2-PC test 2026-12-17: hz_bomb ~130ms + ball_render ~340ms
@@ -29580,9 +28408,7 @@ simulation.num_debris[None] = 0  # Clear debris after warmup render
 update_loading(3)
 
 boot_mark("warmup P3: debris")
-# PHASE 4: Edge tipping, beetle placement, and beetle clear kernels
-calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_BLUE, 0.016, 1.0, 1.0, np.empty(6, dtype=np.float32))
-calculate_edge_tipping_kernel(0.0, 0.0, simulation.BEETLE_RED, 0.016, 1.0, 1.0, np.empty(6, dtype=np.float32))
+# PHASE 4: Beetle placement, and beetle clear kernels
 # Warm up beetle placement kernels for all player slots (540 lines each,
 # compile on first game frame otherwise)
 for _wslot in range(4):
@@ -31319,7 +30145,7 @@ try:
             p_inputs = frame_inputs[slot]
             beetle._walks = None
             beetle.turn_input_rate = 0.0   # turn from the controls this step, rad/s (new hit rule)
-            if beetle.active and beetle.is_falling and not hovering[slot] and _new_edges():
+            if beetle.active and beetle.is_falling and not hovering[slot]:
                 # Falling to its death it can still turn, like thrown in the air (it stopped dead at the no-return line, user 2026-12-29)
                 beetle.turn_input_rate = getattr(beetle, '_turn_rate', 0.0) * _windup(
                     beetle, 'turn', bool(p_inputs & INPUT_RIGHT) - bool(p_inputs & INPUT_LEFT), physics_params.get("TURN_WINDUP", 0.08), PHYSICS_TIMESTEP)
@@ -31427,9 +30253,7 @@ try:
                     if _hsm is not None:
                         speed_mult[slot] = _hsm
                 if beetle.no_floor_below:
-                    # SCRAMBLE GRIP (EDGE TUNING): while tipping, drive force +
-                    # speed cap scale with legs still touching floor. Was full
-                    # grip by accident (air_gap goes stale once support is lost)
+                    # over an edge: drive force + speed cap go with the feet that still hold (_edge_fall)
                     speed_mult[slot] *= edge_scramble_mult[slot]
                 beetle.silk_speed_mult = speed_mult[slot]  # Set on beetle for max speed cap
 
@@ -32305,7 +31129,7 @@ try:
         _physics_timing['all_particles_total'] = _physics_timing.get('all_particles_total', 0) + (_t_particles_end - _t_ball_end) * 1000
 
         # Fall death detection - two-stage system
-        POINT_OF_NO_RETURN = EDGE_NO_RETURN_Y  # EDGE TUNING slider (was fixed -5: 5 voxels below floor)
+        POINT_OF_NO_RETURN = EDGE_NO_RETURN_Y
         FALL_DEATH_Y = -25.0  # Fully removed at this point (25 voxels below floor)
 
         # Stage 1: Point of no return - disable controls but keep rendering
@@ -32313,18 +31137,12 @@ try:
         # FALL SLIDE: past the point of no return there is no floor contact at
         # all, so a horn still over the board sliced down through its edge.
         # Any voxel inside the slab -> nudge the beetle away from it, off the board
-        if EDGE_FALL_SLIDE:
-            for slot in range(active_player_count):
-                _fb = beetles[slot]
-                _fr = getattr(_fb, 'fall_ref', 0.0)
-                if _fb.active and _fb.is_falling and -20.0 + _fr < _fb.y < 3.0 + _fr:
-                    if _new_edges():
-                        _turn_about_weight(_fb, _edge_look(_fb), PHYSICS_TIMESTEP)
-                        _edge_clear(_fb, _edge_look(_fb))
-                        continue
-                    _lg = lip_grid_read(_fb, slot)
-                    if _lg is not None and _lg[5] > 0:
-                        _edge_slide_off(_fb, _lg[6], _lg[7], float(_fb.x), float(_fb.z), PHYSICS_TIMESTEP)
+        for slot in range(active_player_count):
+            _fb = beetles[slot]
+            _fr = getattr(_fb, 'fall_ref', 0.0)
+            if _fb.active and _fb.is_falling and -20.0 + _fr < _fb.y < 3.0 + _fr:
+                _turn_about_weight(_fb, _edge_look(_fb), PHYSICS_TIMESTEP)
+                _edge_clear(_fb, _edge_look(_fb))
         for slot in range(active_player_count):
             if geyser_save_t[slot] > 0.0:
                 geyser_save_t[slot] -= PHYSICS_TIMESTEP
@@ -32340,7 +31158,6 @@ try:
                     # off a cliff onto board floor read as '5 below the ledge' = death)
                     and (not TERRAIN_ON or getattr(beetles[slot], 'no_floor_below', False))):
                 beetles[slot].is_falling = True
-                edge_lip_time[slot] = 0.0  # respawn starts with no 'was tipping' latch
                 print(f"BEETLE {slot} IS FALLING!")
 
         # Stage 1.5: Death explosion - gradual particle burst over 0.7 seconds
@@ -32485,7 +31302,6 @@ try:
                 # Apply donut mode state
                 if opts.get('donut_mode', False) != donut_mode:
                     donut_mode = opts.get('donut_mode', False)
-                    donut_mode_active[None] = 1 if donut_mode else 0
                     if donut_mode:
                         queue_arena_switch('donut')
                         print("DONUT ARENA ENABLED (from host)")
@@ -32498,7 +31314,6 @@ try:
                 # Apply x_stage mode state
                 if opts.get('x_stage_mode', False) != x_stage_mode:
                     x_stage_mode = opts.get('x_stage_mode', False)
-                    x_stage_mode_active[None] = 1 if x_stage_mode else 0
                     if x_stage_mode:
                         queue_arena_switch('x_stage')
                         print("X STAGE ARENA ENABLED (from host)")
@@ -32511,7 +31326,6 @@ try:
                 # Apply barbell mode state
                 if opts.get('barbell_mode', False) != barbell_mode:
                     barbell_mode = opts.get('barbell_mode', False)
-                    barbell_mode_active[None] = 1 if barbell_mode else 0
                     if barbell_mode:
                         queue_arena_switch('barbell')
                         print("BARBELL ARENA ENABLED (from host)")
@@ -32524,7 +31338,6 @@ try:
                 # Apply figure8 mode state
                 if opts.get('figure8_mode', False) != figure8_mode:
                     figure8_mode = opts.get('figure8_mode', False)
-                    figure8_mode_active[None] = 1 if figure8_mode else 0
                     if figure8_mode:
                         queue_arena_switch('figure8')
                         print("FIGURE 8 ARENA ENABLED (from host)")
@@ -32537,7 +31350,6 @@ try:
                 # Apply yinyang mode state
                 if opts.get('yinyang_mode', False) != yinyang_mode:
                     yinyang_mode = opts.get('yinyang_mode', False)
-                    yinyang_mode_active[None] = 1 if yinyang_mode else 0
                     if yinyang_mode:
                         queue_arena_switch('yinyang')
                         print("YIN-YANG ARENA ENABLED (from host)")
@@ -32550,7 +31362,6 @@ try:
                 # Apply hourglass mode state
                 if opts.get('hourglass_mode', False) != hourglass_mode:
                     hourglass_mode = opts.get('hourglass_mode', False)
-                    hourglass_mode_active[None] = 1 if hourglass_mode else 0
                     if hourglass_mode:
                         queue_arena_switch('hourglass')
                         print("HOURGLASS ARENA ENABLED (from host)")
@@ -32563,7 +31374,6 @@ try:
                 # Apply squiggle mode state
                 if opts.get('squiggle_mode', False) != squiggle_mode:
                     squiggle_mode = opts.get('squiggle_mode', False)
-                    squiggle_mode_active[None] = 1 if squiggle_mode else 0
                     if squiggle_mode:
                         queue_arena_switch('squiggle')
                         print("SQUIGGLE ARENA ENABLED (from host)")
@@ -32576,7 +31386,6 @@ try:
                 # Apply square mode state
                 if opts.get('square_mode', False) != square_mode:
                     square_mode = opts.get('square_mode', False)
-                    square_mode_active[None] = 1 if square_mode else 0
                     if square_mode:
                         queue_arena_switch('square')
                         print("SQUARE ARENA ENABLED (from host)")
@@ -32589,7 +31398,6 @@ try:
                 # Apply cut square mode state
                 if opts.get('cut_square_mode', False) != cut_square_mode:
                     cut_square_mode = opts.get('cut_square_mode', False)
-                    cut_square_mode_active[None] = 1 if cut_square_mode else 0
                     if cut_square_mode:
                         queue_arena_switch('cut_square')
                         print("CUT SQUARE ARENA ENABLED (from host)")
@@ -32603,7 +31411,6 @@ try:
                 if (opts.get('star_mode', False) != star_mode
                         or (star_mode and opts.get('star_variant', 'star') != STAR_VARIANT)):
                     star_mode = opts.get('star_mode', False)
-                    star_mode_active[None] = 1 if star_mode else 0
                     STAR_VARIANT = opts.get('star_variant', 'star')
                     if star_mode:
                         queue_arena_switch(STAR_VARIANT)
@@ -32615,7 +31422,6 @@ try:
                             print("Normal arena restored (from host)")
                 if opts.get('tripad_mode', False) != tripad_mode:
                     tripad_mode = opts.get('tripad_mode', False)
-                    tripad_mode_active[None] = 1 if tripad_mode else 0
                     if tripad_mode:
                         queue_arena_switch('tripad')
                         print("TRI-PAD ARENA ENABLED (from host)")
@@ -34673,17 +33479,15 @@ try:
                         _tb.floor_h = _ch
                         floor_y_by_slot[slot] = _cy
                     else:
-                        # near a void: the old edge probe owns it (tuned edge feel).
+                        # no floor under the center: the edge owns it.
                         # Tilt target = the ground under the feet that ARE on it (was
                         # 0 = level: hanging over the funnel hole it snapped flat).
                         # Feet can't tell (< 3 on the ground): KEEP the last target -
                         # no information = no change (was: level)
                         _tgx = getattr(_tb, 'slope_gx', 0.0)
                         _tgz = getattr(_tb, 'slope_gz', 0.0)
-                        if not _new_edges():
-                            _fti = terrain_feet_tilt(_tb)
-                        else:                                 # (held: leans on; falling: _edge_fall turns it)
-                            _fti = _off_its_feet(_tb) or _edge_lean(_tb, PHYSICS_TIMESTEP)
+                        # (held: leans on; falling: _edge_fall turns it)
+                        _fti = _off_its_feet(_tb) or _edge_lean(_tb, PHYSICS_TIMESTEP)
                         if _fti is not None:
                             _tgx, _tgz = _fti
                         _tb.floor_h = _th if _th > -100.0 else 0.0
@@ -34756,21 +33560,14 @@ try:
                     else:
                         floor_y_by_slot[slot] = probe_floor_height(beetles[slot].x, beetles[slot].z)
                         floor_cache[slot] = (beetles[slot].x, beetles[slot].z, floor_y_by_slot[slot])
-                # EDGE SUPPORT = WEIGHT: near any edge, the COG decides — both
-                # ways (pivot over the void but weight over floor = supported)
-                if (EDGE_SUPPORT_WEIGHT or _new_edges()) and cog_floor_y[slot] is not None:
+                # near any edge: what the body rests on decides (_edge_floor below, last step)
+                if cog_floor_y[slot] is not None:
                     if not (TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False) and cog_floor_y[slot] > -100.0):
                         floor_y_by_slot[slot] = cog_floor_y[slot]
-                # Moving hole override: only drop floor when beetle center is well inside hole
-                if hole_mode and not beetle_ball.active and not _new_edges():
-                    hdx = beetles[slot].x - hole_x
-                    hdz = beetles[slot].z - hole_z
-                    if hdx * hdx + hdz * hdz < HOLE_FLOOR_DROP_RADIUS * HOLE_FLOOR_DROP_RADIUS:
-                        floor_y_by_slot[slot] = -1000.0
                 # Board break override: drop floor when beetle center is over a broken cell
                 if (board_break_active and not beetle_ball.active and spawn_immunity[slot] <= 0
                         and floor_y_by_slot[slot] > -100.0
-                        and not ((EDGE_SUPPORT_WEIGHT or _new_edges()) and cog_floor_y[slot] is not None)):
+                        and cog_floor_y[slot] is None):
                     bb_gi = int(beetles[slot].x + 64.0)
                     bb_gk = int(beetles[slot].z + 64.0)
                     if 0 <= bb_gi < 128 and 0 <= bb_gk < 128:
@@ -34779,31 +33576,13 @@ try:
                 # Shrinking edge: removed floor = NORMAL physics (no spawn
                 # immunity, unlike board break — user decision). numpy lookup,
                 # no Taichi field read.
-                # PIVOT mode (or the one substep before a beetle's first COG
-                # check): the old pivot-cell rule. In WEIGHT mode the COG
-                # lookup above already counts shrink-removed cells as void.
+                # (only the one step before a beetle's first look at the edge:
+                # _edge_floor counts removed cells as void)
                 if (shrink_radius is not None and floor_y_by_slot[slot] > -100.0
-                        and not ((EDGE_SUPPORT_WEIGHT or _new_edges()) and cog_floor_y[slot] is not None)):
+                        and cog_floor_y[slot] is None):
                     _sgi = int(beetles[slot].x + 64.0)
                     _sgk = int(beetles[slot].z + 64.0)
                     if 0 <= _sgi < 128 and 0 <= _sgk < 128 and shrink_mask_np[_sgi, _sgk]:
-                        floor_y_by_slot[slot] = -1000.0
-                # RE-SUPPORT LATCH: tipping last substep + sunk or steeply tilted
-                # -> the floor can't catch it mid-fall (no clamp yank back up)
-                # (bridging = legs planted all around the COG: a REAL catch,
-                # exempt — the trace showed it detected a few frames into the sink)
-                if (floor_y_by_slot[slot] > -100.0 and edge_lip_time[slot] > 0.0 and not edge_bridged[slot]
-                        and geyser_save_t[slot] <= 0.0):
-                    _rb = beetles[slot]
-                    _rtilt = math.degrees(math.acos(max(-1.0, min(1.0, math.cos(_rb.pitch) * math.cos(_rb.roll)))))
-                    # SUNK = only possible over the void. Steep tilt blocks
-                    # re-support only while ALSO below standing height — tilt
-                    # alone refused the floor to beetles tumbling ON the board
-                    # (2026-12-19 trace: 1.4-2.4s pops, climbing to y 15)
-                    _rfr = getattr(_rb, 'fall_ref', 0.0)   # sunk below the ground last stood on
-                    if (_rb.y < EDGE_RESUPPORT_MIN_Y + _rfr
-                            or (_rtilt > EDGE_RESUPPORT_MAX_TILT
-                                and (_rb.y < 1.0 + _rfr or (_hangs_below(_rb, spawn_immunity[slot] > 0) or 0.0) > 1.2))):
                         floor_y_by_slot[slot] = -1000.0
                 if floor_y_by_slot[slot] > -100.0 and _down_a_goal(beetles[slot]):
                     floor_y_by_slot[slot] = -1000.0
@@ -34895,17 +33674,15 @@ try:
                         beetles[slot]._clr_part = _lp_clear[slot][1]
                     elif TERRAIN_ON and slot in _lp_clear and floor_y_by_slot[slot] > -100.0 \
                             and not getattr(beetles[slot], '_ts_ok', False):
-                        # EDGE-OWNED (center over the void, the old edge system supplies
+                        # EDGE-OWNED (center over the void, the edge supplies
                         # ONE floor height - the rim's) - KEEP THE GROUND CHECK TOO: where
                         # the ground rises behind the lip (funnel hole wall) the legs on it
                         # sank 5-9 in, then climbed out 1.2/step once the center was back
                         # over floor (clip_trace 2026-12-24). Parts over the void are not
                         # counted; the edge support/tipping logic is unchanged
-                        _lpc = floor_y_by_slot[slot] + _lp_clear[slot][0]
-                        if _lpc < lowest_point or EDGE_REAL_GROUND:
-                            lowest_point = _lpc
-                            _pole_low = 'off'
-                            beetles[slot]._clr_part = _lp_clear[slot][1]
+                        lowest_point = floor_y_by_slot[slot] + _lp_clear[slot][0]
+                        _pole_low = 'off'
+                        beetles[slot]._clr_part = _lp_clear[slot][1]
                     elif TERRAIN_ON and getattr(beetles[slot], '_ts_ok', False):
                         # EXACT lowest point on terrain: the kernel starts from int(y), so
                         # the measured lowest point only moved in WHOLE voxels -> a resting
@@ -35415,9 +34192,6 @@ try:
         _t_fl2 = time.perf_counter()
         _physics_timing['fl_balls'] += (_t_fl2 - _t_fl) * 1000
 
-        # Apply edge tipping physics (GPU-accelerated)
-        _tip_scanned = set()   # slots whose voxels the tipping scan read this step
-        # Reuse cached floor_y values from penetration check above
         # Tick spawn immunity timers
         for _slot in range(active_player_count):
             if spawn_immunity[_slot] > 0:
@@ -35432,94 +34206,19 @@ try:
                 # little horizontally to trigger the amortized floor recheck)
                 b.no_floor_below = floor_y_by_slot[slot] <= -100.0
                 if floor_y_by_slot[slot] <= -100.0 and not b._carried_by_air():  # No floor support (use cached value)
-                    if _new_edges():
-                        edge_scramble_mult[slot] = _edge_fall(b, PHYSICS_TIMESTEP)
-                        b._edge_push = None            # (all of its speed is real now, see _made_up_speed)
-                        edge_lip_time[slot] = 0.0
-                        continue
-                    bb_tip_immune[None] = 1 if spawn_immunity[slot] > 0 else 0
-                    _tpo = np.empty(6, dtype=np.float32)
-                    calculate_edge_tipping_kernel(float(b.x), float(b.z), simulation.PLAYER_VOXEL_IDS[slot][0],
-                                                  PHYSICS_TIMESTEP, float(b.pitch_inertia), float(b.roll_inertia), _tpo)
-                    _tp = _tpo.tolist()
-                    edge_tip_cog_py[slot] = (_tp[3], _tp[4], _tp[5])
-                    _tip_scanned.add(slot)
-                    # tipping push (straddle-softened) + lip hinge, in one place
-                    _edge_lip_hinge(slot, b, _tp[0], _tp[1], _tp[2])
+                    edge_scramble_mult[slot] = _edge_fall(b, PHYSICS_TIMESTEP)
                 else:
-                    edge_lip_time[slot] = 0.0  # supported: next tip starts a fresh hinge window
-                    b._edge_push = None
                     edge_scramble_mult[slot] = 1.0
-                    edge_noenter_total[slot] = 0.0  # supported: next fall gets a fresh no-enter budget
-                    edge_hardfloor_total[slot] = 0.0
-                    edge_hardfloor_prev[slot] = False
 
-        # EDGE SUPPORT = WEIGHT: center-of-mass check for beetles near any
-        # edge (rim, pits, shrink ring), every 2nd substep: the tipping
-        # kernel's voxel COG pass (horns/neck included) -> floor height under
-        # the COG (3x3 allowance), used by the floor override next substep.
-        # NOT gated on floor_y: the result itself sets floor_y, and clearing
-        # it on that flickered the floor back under a sinking beetle -> rest
-        # clamp shoved it UP (user: 'weird pop up', shrink v1). It only
-        # changes when the COG really moves.
-        if _new_edges():
-            for slot in range(active_player_count):
-                b = beetles[slot]
-                if not b.active or b.is_falling or hovering[slot] or not _edge_near(b.x, b.z):
-                    cog_floor_y[slot] = None
-                    continue
-                cog_floor_y[slot] = _edge_floor(b)
-                if _edge_look(b).get('net') is not None and not getattr(b, 'no_floor_below', False):
-                    _net_clear(b, _edge_look(b), False)
-                edge_tip_cog_py[slot] = (*_edge_look(b)['weight'], 1.0)
-        elif EDGE_SUPPORT_WEIGHT and physics_frame % 2 == 0:
-            _near = []
-            _wa = None
-            for slot in range(active_player_count):
-                b = beetles[slot]
-                if not b.active or b.is_falling or hovering[slot] or not _edge_near(b.x, b.z):
-                    cog_floor_y[slot] = None
-                    continue
-                _near.append(slot)
-                if slot not in _tip_scanned:   # tipping: scanned just above, same voxels
-                    if _wa is None:
-                        _wa = np.zeros((4, 7), dtype=np.float32)
-                    _wa[slot, :4] = (1.0, b.x, b.z, simulation.PLAYER_VOXEL_IDS[slot][0])
-            if _wa is not None:
-                beetle_weights_kernel(_wa)
-                for slot in _near:
-                    if slot not in _tip_scanned:
-                        edge_tip_cog_py[slot] = tuple(_wa[slot, 4:].tolist())
-            for slot in _near:
-                b = beetles[slot]
-                _cg = edge_tip_cog_py[slot]
-                if float(_cg[2]) < 0.5:
-                    cog_floor_y[slot] = -1000.0  # sunk below the scan band: no support
-                else:
-                    _cgx, _cgz = float(_cg[0]), float(_cg[1])
-                    cog_floor_y[slot] = _cog_floor_height(_cgx, _cgz, bb_immune=spawn_immunity[slot] > 0)
-                    _wfx, _wfz = _weight_over_feet(b, _cgx, _cgz)
-                    if cog_floor_y[slot] > -100.0 and (_wfx != _cgx or _wfz != _cgz):
-                        # both must have floor: this can only end support earlier, never add it
-                        if _cog_floor_height(_wfx, _wfz, bb_immune=spawn_immunity[slot] > 0) <= -100.0:
-                            cog_floor_y[slot] = -1000.0
-                            _cgx, _cgz = _wfx, _wfz
-                    edge_bridged[slot] = False
-                    if cog_floor_y[slot] <= -100.0 and EDGE_BRIDGE_SUPPORT:
-                        # COG over the void — but BRIDGING? (legs touching the
-                        # floor all around the COG, e.g. an inner corner wedge)
-                        _bo = np.empty(30, dtype=np.float32)
-                        lip_point_kernels[slot](float(b.x), float(b.y), float(b.z),
-                                                float(b.rotation), float(b.pitch), float(b.roll),
-                                                _cgx - float(b.x), _cgz - float(b.z), _bo)
-                        if _bo[4] >= EDGE_LIP_MIN_VOXELS:
-                            _blegs = int((_bo[22:30] > 0.5).sum())
-                            if _blegs >= EDGE_BRIDGE_LEGS and _straddle_score(_bo) >= EDGE_BRIDGE_SCORE:
-                                _bpf = probe_floor_height(float(b.x), float(b.z))
-                                cog_floor_y[slot] = _bpf if _bpf > -100.0 else float(_bo[3])
-                                edge_bridged[slot] = True
-        elif not EDGE_SUPPORT_WEIGHT and any(v is not None for v in cog_floor_y):
-            cog_floor_y[:] = [None] * 4  # in place: no global needed
+        # NEAR AN EDGE (rim, pits, shrink ring, moving hole, board break): what rests on the board, for the floor of the next step
+        for slot in range(active_player_count):
+            b = beetles[slot]
+            if not b.active or b.is_falling or hovering[slot] or not _edge_near(b.x, b.z):
+                cog_floor_y[slot] = None
+                continue
+            cog_floor_y[slot] = _edge_floor(b)
+            if _edge_look(b).get('net') is not None and not getattr(b, 'no_floor_below', False):
+                _net_clear(b, _edge_look(b), False)
         # === FLOOR COLLISION TIMING END ===
         _t_floor_end = time.perf_counter()
         _physics_timing['fl_tipping'] += (_t_floor_end - _t_fl2) * 1000
@@ -37302,18 +36001,18 @@ try:
                             beetle_ball.active = False
                             scores[0] = 0
                             scores[1] = 0
-                        donut_mode = False; donut_mode_active[None] = 0
-                        x_stage_mode = False; x_stage_mode_active[None] = 0
-                        barbell_mode = False; barbell_mode_active[None] = 0
-                        figure8_mode = False; figure8_mode_active[None] = 0
-                        yinyang_mode = False; yinyang_mode_active[None] = 0
-                        hourglass_mode = False; hourglass_mode_active[None] = 0
-                        square_bridge_mode = False; square_bridge_mode_active[None] = 0
-                        square_mode = False; square_mode_active[None] = 0
-                        cut_square_mode = False; cut_square_mode_active[None] = 0
-                        squiggle_mode = False; squiggle_mode_active[None] = 0
-                        star_mode = False; star_mode_active[None] = 0
-                        tripad_mode = False; tripad_mode_active[None] = 0
+                        donut_mode = False
+                        x_stage_mode = False
+                        barbell_mode = False
+                        figure8_mode = False
+                        yinyang_mode = False
+                        hourglass_mode = False
+                        square_bridge_mode = False
+                        square_mode = False
+                        cut_square_mode = False
+                        squiggle_mode = False
+                        star_mode = False
+                        tripad_mode = False
 
                         # Enable selected mode
                         if mode_id == 'circle':
@@ -37356,45 +36055,45 @@ try:
                                 _xb.active = True
                                 _xb.save_previous_state()
                             if mode_id == 'ballbowl':
-                                star_mode = True; star_mode_active[None] = 1
+                                star_mode = True
                                 STAR_VARIANT = mode_id
                             queue_arena_switch(mode_id)
                         elif mode_id == 'donut':
-                            donut_mode = True; donut_mode_active[None] = 1
+                            donut_mode = True
                             queue_arena_switch('donut')
                         elif mode_id == 'x_stage':
-                            x_stage_mode = True; x_stage_mode_active[None] = 1
+                            x_stage_mode = True
                             queue_arena_switch('x_stage')
                         elif mode_id == 'barbell':
-                            barbell_mode = True; barbell_mode_active[None] = 1
+                            barbell_mode = True
                             queue_arena_switch('barbell')
                         elif mode_id == 'figure8':
-                            figure8_mode = True; figure8_mode_active[None] = 1
+                            figure8_mode = True
                             queue_arena_switch('figure8')
                         elif mode_id == 'yinyang':
-                            yinyang_mode = True; yinyang_mode_active[None] = 1
+                            yinyang_mode = True
                             queue_arena_switch('yinyang')
                         elif mode_id == 'hourglass':
-                            hourglass_mode = True; hourglass_mode_active[None] = 1
+                            hourglass_mode = True
                             queue_arena_switch('hourglass')
                         elif mode_id == 'square_bridge':
-                            square_bridge_mode = True; square_bridge_mode_active[None] = 1
+                            square_bridge_mode = True
                             queue_arena_switch('square_bridge')
                         elif mode_id == 'square':
-                            square_mode = True; square_mode_active[None] = 1
+                            square_mode = True
                             queue_arena_switch('square')
                         elif mode_id == 'cut_square':
-                            cut_square_mode = True; cut_square_mode_active[None] = 1
+                            cut_square_mode = True
                             queue_arena_switch('cut_square')
                         elif mode_id == 'squiggle':
-                            squiggle_mode = True; squiggle_mode_active[None] = 1
+                            squiggle_mode = True
                             queue_arena_switch('squiggle')
                         elif mode_id in STAR_FAMILY:
-                            star_mode = True; star_mode_active[None] = 1
+                            star_mode = True
                             STAR_VARIANT = mode_id
                             queue_arena_switch(mode_id)
                         elif mode_id == 'tripad':
-                            tripad_mode = True; tripad_mode_active[None] = 1
+                            tripad_mode = True
                             queue_arena_switch('tripad')
 
                         print(f"Arena -> {label}")
@@ -37873,10 +36572,6 @@ try:
         if window.GUI.button(bt_text):
             show_beetle_tuning = not show_beetle_tuning
 
-        # Standalone edge tuning window toggle (edge support/tipping/hinge/recovery)
-        et_text = "EDGE TUNING: ON" if show_edge_tuning else "EDGE TUNING: OFF"
-        if window.GUI.button(et_text):
-            show_edge_tuning = not show_edge_tuning
         # Standalone per-type identity window toggle (movement/weight/horn speed)
         ti_text = "TYPE IDENTITY: ON" if show_type_identity else "TYPE IDENTITY: OFF"
         if window.GUI.button(ti_text):
@@ -38270,40 +36965,28 @@ try:
                     scores[1] = 0
                 if donut_mode:
                     donut_mode = False
-                    donut_mode_active[None] = 0
                 if x_stage_mode:
                     x_stage_mode = False
-                    x_stage_mode_active[None] = 0
                 if barbell_mode:
                     barbell_mode = False
-                    barbell_mode_active[None] = 0
                 if figure8_mode:
                     figure8_mode = False
-                    figure8_mode_active[None] = 0
                 if yinyang_mode:
                     yinyang_mode = False
-                    yinyang_mode_active[None] = 0
                 if hourglass_mode:
                     hourglass_mode = False
-                    hourglass_mode_active[None] = 0
                 if square_bridge_mode:
                     square_bridge_mode = False
-                    square_bridge_mode_active[None] = 0
                 if square_mode:
                     square_mode = False
-                    square_mode_active[None] = 0
                 if cut_square_mode:
                     cut_square_mode = False
-                    cut_square_mode_active[None] = 0
                 if squiggle_mode:
                     squiggle_mode = False
-                    squiggle_mode_active[None] = 0
                 if star_mode:
                     star_mode = False
-                    star_mode_active[None] = 0
                 if tripad_mode:
                     tripad_mode = False
-                    tripad_mode_active[None] = 0
                 queue_arena_switch('normal')
                 print("CIRCLE ARENA - classic ring!")
                 # Sync to guest
@@ -38331,25 +37014,18 @@ try:
                     # Enabling ball - disable other arena modes first
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     # Initialize ball
                     if not ball_cache_initialized:
                         init_ball_cache(beetle_ball.radius)
@@ -38412,7 +37088,6 @@ try:
                 if donut_mode:
                     # Disabling donut
                     donut_mode = False
-                    donut_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -38431,36 +37106,25 @@ try:
                         scores[1] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     donut_mode = True
-                    donut_mode_active[None] = 1
                     queue_arena_switch('donut')
                     print("DONUT ARENA ENABLED - watch the center pit!")
                 # Sync to guest
@@ -38473,7 +37137,6 @@ try:
                 if x_stage_mode:
                     # Disabling x stage
                     x_stage_mode = False
-                    x_stage_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -38492,36 +37155,25 @@ try:
                         scores[1] = 0
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     x_stage_mode = True
-                    x_stage_mode_active[None] = 1
                     queue_arena_switch('x_stage')
                     print("X STAGE ARENA ENABLED - watch the corners!")
                 # Sync to guest
@@ -38534,7 +37186,6 @@ try:
                 if barbell_mode:
                     # Disabling barbell
                     barbell_mode = False
-                    barbell_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -38553,36 +37204,25 @@ try:
                         scores[1] = 0
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     barbell_mode = True
-                    barbell_mode_active[None] = 1
                     queue_arena_switch('barbell')
                     print("BARBELL ARENA ENABLED - watch the bridge!")
                 # Sync to guest
@@ -38595,7 +37235,6 @@ try:
                 if figure8_mode:
                     # Disabling figure 8
                     figure8_mode = False
-                    figure8_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -38614,36 +37253,25 @@ try:
                         scores[1] = 0
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     figure8_mode = True
-                    figure8_mode_active[None] = 1
                     queue_arena_switch('figure8')
                     print("FIGURE 8 ARENA ENABLED - infinity symbol!")
                 # Sync to guest
@@ -38656,7 +37284,6 @@ try:
                 if yinyang_mode:
                     # Disabling yin-yang
                     yinyang_mode = False
-                    yinyang_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -38675,36 +37302,25 @@ try:
                         scores[1] = 0
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     yinyang_mode = True
-                    yinyang_mode_active[None] = 1
                     queue_arena_switch('yinyang')
                     print("YIN-YANG ARENA ENABLED - mind the curves!")
                 # Sync to guest
@@ -38717,7 +37333,6 @@ try:
                 if hourglass_mode:
                     # Disabling hourglass
                     hourglass_mode = False
-                    hourglass_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -38736,36 +37351,25 @@ try:
                         scores[1] = 0
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     hourglass_mode = True
-                    hourglass_mode_active[None] = 1
                     queue_arena_switch('hourglass')
                     print("HOURGLASS ARENA ENABLED - fight at the waist!")
                 # Sync to guest
@@ -38778,7 +37382,6 @@ try:
                 if square_bridge_mode:
                     # Disabling square bridge
                     square_bridge_mode = False
-                    square_bridge_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -38795,39 +37398,27 @@ try:
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     square_bridge_mode = True
-                    square_bridge_mode_active[None] = 1
                     queue_arena_switch('square_bridge')
                     print("SQUARE BRIDGE ARENA ENABLED - fight for the bridge!")
                 # Sync to guest
@@ -38840,7 +37431,6 @@ try:
                 if square_mode:
                     # Disabling square
                     square_mode = False
-                    square_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -38857,39 +37447,27 @@ try:
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_bridge_mode:
                         square_bridge_mode = False
-                        square_bridge_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     square_mode = True
-                    square_mode_active[None] = 1
                     queue_arena_switch('square')
                     print("SQUARE ARENA ENABLED - flat platform!")
                 # Sync to guest
@@ -38902,7 +37480,6 @@ try:
                 if cut_square_mode:
                     # Disabling cut square
                     cut_square_mode = False
-                    cut_square_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -38919,42 +37496,29 @@ try:
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_bridge_mode:
                         square_bridge_mode = False
-                        square_bridge_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     cut_square_mode = True
-                    cut_square_mode_active[None] = 1
                     queue_arena_switch('cut_square')
                     print("CUT SQUARE ARENA ENABLED - ring with diagonal bridge!")
                 # Sync to guest
@@ -38967,7 +37531,6 @@ try:
                 if squiggle_mode:
                     # Disabling squiggle
                     squiggle_mode = False
-                    squiggle_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -38984,36 +37547,25 @@ try:
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_bridge_mode:
                         square_bridge_mode = False
-                        square_bridge_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     squiggle_mode = True
-                    squiggle_mode_active[None] = 1
                     queue_arena_switch('squiggle')
                     print("SQUIGGLE ARENA ENABLED - navigate the serpentine!")
                 # Sync to guest
@@ -39026,7 +37578,6 @@ try:
                 if star_mode:
                     # Disabling star
                     star_mode = False
-                    star_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -39043,39 +37594,27 @@ try:
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_bridge_mode:
                         square_bridge_mode = False
-                        square_bridge_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if tripad_mode:
                         tripad_mode = False
-                        tripad_mode_active[None] = 0
                     star_mode = True
-                    star_mode_active[None] = 1
                     STAR_VARIANT = 'star'  # legacy STAR button = the 5-point star
                     queue_arena_switch('star')
                     print("STAR ARENA ENABLED - 5-pointed star platform!")
@@ -39088,7 +37627,6 @@ try:
                 if tripad_mode:
                     # Disabling tri-pad
                     tripad_mode = False
-                    tripad_mode_active[None] = 0
                     queue_arena_switch('normal')
                     print("Normal arena restored")
                 else:
@@ -39105,39 +37643,27 @@ try:
                         beetle_ball.active = False
                     if donut_mode:
                         donut_mode = False
-                        donut_mode_active[None] = 0
                     if x_stage_mode:
                         x_stage_mode = False
-                        x_stage_mode_active[None] = 0
                     if barbell_mode:
                         barbell_mode = False
-                        barbell_mode_active[None] = 0
                     if figure8_mode:
                         figure8_mode = False
-                        figure8_mode_active[None] = 0
                     if yinyang_mode:
                         yinyang_mode = False
-                        yinyang_mode_active[None] = 0
                     if hourglass_mode:
                         hourglass_mode = False
-                        hourglass_mode_active[None] = 0
                     if square_bridge_mode:
                         square_bridge_mode = False
-                        square_bridge_mode_active[None] = 0
                     if square_mode:
                         square_mode = False
-                        square_mode_active[None] = 0
                     if cut_square_mode:
                         cut_square_mode = False
-                        cut_square_mode_active[None] = 0
                     if squiggle_mode:
                         squiggle_mode = False
-                        squiggle_mode_active[None] = 0
                     if star_mode:
                         star_mode = False
-                        star_mode_active[None] = 0
                     tripad_mode = True
-                    tripad_mode_active[None] = 1
                     queue_arena_switch('tripad')
                     print("TRI-PAD ARENA ENABLED - three pads + bridges!")
                 # Sync to guest
@@ -40060,7 +38586,6 @@ try:
             physics_params["SLOPE_PULL"] = window.GUI.slider_float("Slope Pull (1 real, 0 old)", physics_params.get("SLOPE_PULL", 0.0), 0.0, 1.5)
             physics_params["GROUND_HITS"] = float(window.GUI.slider_int("Ground Hits (1 new, 0 old)", int(physics_params.get("GROUND_HITS", 1.0)), 0, 1))
             physics_params["WALL_PUSH"] = float(window.GUI.slider_int("Wall Push (1 new, 0 old)", int(physics_params.get("WALL_PUSH", 1.0)), 0, 1))
-            physics_params["EDGE_SYSTEM"] = float(window.GUI.slider_int("Edge System (1 new, 0 old)", int(physics_params.get("EDGE_SYSTEM", 1.0)), 0, 1))
             physics_params["TIP_FALL"] = window.GUI.slider_float("Tip Speed, slopes + edges", physics_params.get("TIP_FALL", 14.0), 4.0, 50.0)
             physics_params["SLOPE_LEGS"] = window.GUI.slider_float("Slope Leg Strength (0 old)", physics_params.get("SLOPE_LEGS", 1.0), 0.0, 1.0)
             physics_params["SLOPE_GRAVITY"] = window.GUI.slider_float("Slope Gravity", physics_params.get("SLOPE_GRAVITY", 0.5), 0.0, 1.5)
@@ -40078,7 +38603,6 @@ try:
             physics_params["CAMERA_PITCH"] = window.GUI.slider_float("Camera Angle", physics_params["CAMERA_PITCH"], -90.0, -30.0)
             physics_params["CAMERA_BASE_HEIGHT"] = window.GUI.slider_float("Camera Height", physics_params["CAMERA_BASE_HEIGHT"], 20.0, 120.0)
             physics_params["CAMERA_DISTANCE"] = window.GUI.slider_float("Camera Distance", physics_params["CAMERA_DISTANCE"], 10.0, 80.0)
-            window.GUI.text("(edge tipping/support knobs: EDGE TUNING window)")
             if window.GUI.button(f"MOVING LIGHT: {'ON' if spotlight_enabled else 'OFF'}"):
                 spotlight_enabled = not spotlight_enabled
             spotlight_strength = window.GUI.slider_float("Spotlight Strength", spotlight_strength, 0.0, 1.5)
@@ -40125,113 +38649,6 @@ try:
     if network_manager is not None and game_state == GAME_STATE_ONLINE_PLAY:
         net_log_tick(actual_fps)
 
-    # === EDGE TUNING WINDOW (standalone, toggled from settings panel) ===
-    # Every edge knob in one place (edge_death_retrospective.md), saved to
-    # edge_tuning.json. Order follows a fall: WHEN support is lost -> HOW you
-    # tip -> how long you can RECOVER -> anti-clip hinge -> gaps.
-    if show_edge_tuning and not gui_skip_content:
-        window.GUI.begin("EDGE TUNING", 0.64, 0.01, 0.32, 0.97)
-        if window.GUI.button(f"Terrain look: {'SMOOTH' if TERRAIN_SMOOTH_DRAW else 'STAIRS (old)'}"):
-            TERRAIN_SMOOTH_DRAW = not TERRAIN_SMOOTH_DRAW
-            renderer.set_terrain_smooth(TERRAIN_SMOOTH_DRAW)
-            renderer.invalidate_floor_cache()
-        window.GUI.text("== 1. WHEN you lose the floor ==")
-        if window.GUI.button(f"Support rule: {'WEIGHT (center of mass)' if EDGE_SUPPORT_WEIGHT else 'PIVOT (old)'}"):
-            EDGE_SUPPORT_WEIGHT = not EDGE_SUPPORT_WEIGHT
-        EDGE_COG_ALLOW = window.GUI.slider_float("Weight Allowance", float(EDGE_COG_ALLOW), 0.0, 6.0)
-        EDGE_SLOPE_ALLOW = window.GUI.slider_float("Allowance Along Slope (0 old)", EDGE_SLOPE_ALLOW, 0.0, 1.0)
-        if window.GUI.button(f"Slope lip floor: {'REAL GROUND' if EDGE_REAL_GROUND else 'FLAT (old)'}"):
-            EDGE_REAL_GROUND = not EDGE_REAL_GROUND
-        window.GUI.text("  voxels of grace around your weight (3.0). higher =")
-        window.GUI.text("  lean further out before tipping starts")
-        window.GUI.text("")
-        window.GUI.text("== 2. HOW you tip ==")
-        if window.GUI.button(f"Tip axes: {'FIXED' if edge_tip_axis_fix[None] == 1 else 'OLD (sideways)'}"):
-            edge_tip_axis_fix[None] = 0 if edge_tip_axis_fix[None] == 1 else 1
-        _ts_old = float(edge_tip_strength[None])
-        _ts_new = window.GUI.slider_float("Tip Strength", _ts_old, 0.05, 1.5)
-        if _ts_new != _ts_old:
-            edge_tip_strength[None] = _ts_new
-        window.GUI.text("  push per overhanging voxel. lower = slower")
-        window.GUI.text("  tip = more time to react (default 0.51)")
-        window.GUI.text("")
-        window.GUI.text("== 3. RECOVERY window ==")
-        EDGE_SCRAMBLE_GRIP = window.GUI.slider_float("Scramble Grip", EDGE_SCRAMBLE_GRIP, 0.0, 1.5)
-        EDGE_SCRAMBLE_FULL_LEGS = window.GUI.slider_int("Legs For Full Grip", int(EDGE_SCRAMBLE_FULL_LEGS), 1, 6)
-        window.GUI.text("  drive grip while tipping = Scramble Grip x")
-        window.GUI.text("  (legs on floor / Legs For Full Grip). 0 legs")
-        window.GUI.text("  = no grip: you can't claw back from mid-air")
-        EDGE_NO_RETURN_Y = window.GUI.slider_float("Point Of No Return", EDGE_NO_RETURN_Y, -15.0, -1.0)
-        window.GUI.text("  how far below the floor you can sink and")
-        window.GUI.text("  still climb out (default -5)")
-        window.GUI.text("")
-        window.GUI.text("== 4. EDGE LIP HINGE (anti-clip) ==")
-        EDGE_LIP_HOLD = window.GUI.slider_float("Lip Hold (0=off)", EDGE_LIP_HOLD, 0.0, 1.0)
-        EDGE_LIP_ROT_SHARE = window.GUI.slider_float("Lip Rotate Share", EDGE_LIP_ROT_SHARE, 0.0, 1.0)
-        EDGE_LIP_MAX_TIME = window.GUI.slider_float("Lip Max Time", EDGE_LIP_MAX_TIME, 0.1, 1.5)
-        EDGE_LIP_RELEASE_TILT = window.GUI.slider_float("Lip Release Tilt", EDGE_LIP_RELEASE_TILT, 20.0, 120.0)
-        window.GUI.text("  keeps the part still over floor from sinking")
-        window.GUI.text("  in. longer/stronger = more hang at the edge")
-        window.GUI.text("")
-        window.GUI.text("== 5. GAPS ==")
-        EDGE_STRADDLE_SOFT = window.GUI.slider_float("Straddle Softening", EDGE_STRADDLE_SOFT, 0.0, 1.0)
-        if window.GUI.button(f"Rim landing: {'ON' if EDGE_RIM_LANDING else 'OFF'}"):
-            EDGE_RIM_LANDING = not EDGE_RIM_LANDING
-        EDGE_RIM_LAND_SPEED = window.GUI.slider_float("Rim Landing Speed", EDGE_RIM_LAND_SPEED, 2.0, 40.0)
-        if window.GUI.button(f"Hard floor while tipping: {'ON' if EDGE_HARD_FLOOR else 'OFF'}"):
-            EDGE_HARD_FLOOR = not EDGE_HARD_FLOOR
-        EDGE_HARD_FLOOR_TILT = window.GUI.slider_float("Hard Floor Lets Go At (deg)", EDGE_HARD_FLOOR_TILT, 10.0, 90.0)
-        if window.GUI.button(f"Bridge support: {'ON' if EDGE_BRIDGE_SUPPORT else 'OFF'}"):
-            EDGE_BRIDGE_SUPPORT = not EDGE_BRIDGE_SUPPORT
-        EDGE_BRIDGE_SCORE = window.GUI.slider_float("Bridge Score Needed", EDGE_BRIDGE_SCORE, 0.1, 1.0)
-        EDGE_BRIDGE_LEGS = window.GUI.slider_int("Bridge Legs Needed", int(EDGE_BRIDGE_LEGS), 2, 8)
-        window.GUI.text("  legs on the floor all around you (corner")
-        window.GUI.text("  wedge, narrow gap) hold you up")
-        window.GUI.text("== 6. HORN CLIPPING ==")
-        if window.GUI.button(f"Real horn check: {'ON' if EDGE_REAL_HORN else 'OFF'}"):
-            EDGE_REAL_HORN = not EDGE_REAL_HORN
-        if window.GUI.button(f"No-enter after release: {'ON' if EDGE_NO_ENTER else 'OFF'}"):
-            EDGE_NO_ENTER = not EDGE_NO_ENTER
-        if window.GUI.button(f"Slide off while falling: {'ON' if EDGE_FALL_SLIDE else 'OFF'}"):
-            EDGE_FALL_SLIDE = not EDGE_FALL_SLIDE
-        EDGE_SLIDE_SPEED = window.GUI.slider_float("Slide Off Speed", EDGE_SLIDE_SPEED, 0.0, 20.0)
-        window.GUI.text("  real horn = hinge sees the horn as drawn;")
-        window.GUI.text("  no-enter/slide = parts over the board slide")
-        window.GUI.text("  off its edge instead of cutting through")
-        window.GUI.text("")
-        if window.GUI.button(f"Fall keeps its tilt: {'ON' if EDGE_FALL_KEEP_TILT else 'OFF (levels out)'}"):
-            EDGE_FALL_KEEP_TILT = not EDGE_FALL_KEEP_TILT
-        window.GUI.text("  ON = no self-leveling while over the void")
-        window.GUI.text("")
-        window.GUI.text("== 7. NO CATCH MID-FALL ==")
-        EDGE_RESUPPORT_MAX_TILT = window.GUI.slider_float("Recover Max Tilt", EDGE_RESUPPORT_MAX_TILT, 10.0, 90.0)
-        EDGE_RESUPPORT_MIN_Y = window.GUI.slider_float("Recover Min Height", EDGE_RESUPPORT_MIN_Y, -2.0, 1.0)
-        window.GUI.text("  once tipping, the floor only catches you if")
-        window.GUI.text("  you're tilted less than this and not sunk")
-        window.GUI.text("  legs on both sides of a gap: tip push fades")
-        window.GUI.text("  by this. higher = gaps more forgiving")
-        window.GUI.text("")
-        window.GUI.text("== LIVE ==")
-        for _es in range(active_player_count):
-            _el = edge_live[_es]
-            if _el is not None and physics_frame - _el[4] < 30 and beetles[_es].active:
-                window.GUI.text(f"P{_es + 1}: {_el[0]}  legs {_el[1]}  grip {_el[3]:.2f}  gap {_el[2]:.2f}")
-            else:
-                window.GUI.text(f"P{_es + 1}: on floor")
-        window.GUI.text("")
-        if window.GUI.button("SAVE EDGE TUNING"):
-            edge_tuning_msg = "saved edge_tuning.json" if edge_tuning_save() else "SAVE FAILED (see console)"
-        if window.GUI.button("RELOAD SAVED"):
-            edge_tuning_load()
-            edge_tuning_msg = "reloaded edge_tuning.json"
-        if window.GUI.button("RESET TO DEFAULTS"):
-            edge_tuning_apply(EDGE_TUNING_DEFAULTS)
-            edge_tuning_msg = "defaults (not saved until SAVE)"
-        if window.GUI.button(f"TIP TRACE: {'ON' if TIP_TRACE else 'OFF'}"):
-            TIP_TRACE = not TIP_TRACE
-        if edge_tuning_msg:
-            window.GUI.text(edge_tuning_msg)
-        window.GUI.end()
     # === BEETLE TUNING WINDOW (standalone, toggled from settings panel) ===
     if show_beetle_tuning and not gui_skip_content:
         window.GUI.begin("BEETLE TUNING", 0.37, 0.01, 0.26, 0.62)

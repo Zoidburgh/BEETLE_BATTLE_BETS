@@ -12,11 +12,11 @@ BLOCKS = [
     ('for _slot in range(active_player_count):', 'save_previous_state()'), ('for _ais in range(4):', 'spray_aim'),
     ('_damp_cap =', ''), ('apply_weight_to_beetles()', ''), ('for _ob in beetles', '_own_v0'),
     ('for slot in range(active_player_count):', 'beetle._walks = None'), ('on_ice =', ''), ('balls_on_ice =', ''),
-    ('for _slot in range(active_player_count):', '_spin_about_weight('), ('POINT_OF_NO_RETURN =', ''), ('if EDGE_FALL_SLIDE:', ''),
+    ('for _slot in range(active_player_count):', '_spin_about_weight('), ('POINT_OF_NO_RETURN =', ''), ('for slot in range(active_player_count):', '_turn_about_weight('),
     ('for slot in range(active_player_count):', 'geyser_save_t[slot] <= 0.0'), ('floor_y_by_slot =', ''), ('_lp_slots =', ''),
     ('for slot in range(active_player_count):', 'terrain_support('), ('_lp_vals =', ''), ('_lp_clear =', ''), ('if len(_lp_slots) >= 2', 'lowest_point_batch('),
-    ('for slot in range(active_player_count):', 'MAX_FLOOR_CORRECTION'), ('_tip_scanned =', ''), ('for _slot in range(active_player_count):', 'spawn_immunity[_slot] -='),
-    ('for slot in range(active_player_count):', 'b.no_floor_below = floor_y_by_slot'), ('if _new_edges():', '_edge_floor('), ('_glide_before =', ''), ('for _hb in beetles', 'in_horn_collision'),
+    ('for slot in range(active_player_count):', 'MAX_FLOOR_CORRECTION'), ('for _slot in range(active_player_count):', 'spawn_immunity[_slot] -='),
+    ('for slot in range(active_player_count):', 'b.no_floor_below = floor_y_by_slot'), ('for slot in range(active_player_count):', 'cog_floor_y[slot] = _edge_floor('), ('_glide_before =', ''), ('for _hb in beetles', 'in_horn_collision'),
     ('if physics_frame > 30:', 'beetle_pairs_touch('), ('for _gs in range(active_player_count):', '_hit_glide_step('), ('physics_frame +=', '')]
 # ALARM: everything else in the loop, looked through by hand (2027-01-01): none of it moves a beetle in a fight without hazards, ball and weapons. A piece that is in neither list stops the
 # loading: decide whether it matters for a fight, then put it into BLOCKS (the training runs it) or in here (it does not).
@@ -202,10 +202,9 @@ class World:
     def start(self, beetles):
         g = self.g
         g['beetles'], g['active_player_count'] = beetles, len(beetles)
-        for k, v in dict(hovering=False, spawn_immunity=0.0, cog_floor_y=None, edge_scramble_mult=1.0, edge_lip_time=0.0, geyser_save_t=0.0, drop_anchor=None, spray_aim=0.0, spider_aim=0.0,
-                         edge_noenter_total=0.0, edge_hardfloor_total=0.0, edge_hardfloor_prev=False, silk_speed_net=1.0).items():
+        for k, v in dict(hovering=False, spawn_immunity=0.0, cog_floor_y=None, edge_scramble_mult=1.0, geyser_save_t=0.0, drop_anchor=None, spray_aim=0.0, spider_aim=0.0,
+                         silk_speed_net=1.0).items():
             g[k] = [v] * 4
-        g['edge_tip_cog_py'] = [(0.0, 0.0, 0.0)] * 4
         g['floor_cache'] = [(None, None, -1000.0)] * 4
         g['pair_collision_last'] = {}
         g['frame_inputs'] = [0] * 4

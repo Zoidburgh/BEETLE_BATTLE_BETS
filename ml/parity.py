@@ -58,7 +58,7 @@ class Player:
                 for k in [k for k in b.__dict__ if k not in new.__dict__]:
                     del b.__dict__[k]
                 b.save_previous_state()
-                for k in ('spawn_immunity', 'edge_lip_time', 'geyser_save_t'):
+                for k in ('spawn_immunity', 'geyser_save_t'):
                     g[k][i] = 0.0
         return keys(self.s)
 

@@ -3,16 +3,16 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 
 ## 0. ROUGH ORDER (agreed with user 2026-12-26; a guide, can change any time)
 **NEXT STEPS (agreed with user 2027-01-01):** (1) s1 stag done, fights today's stag. (2) Parity check training <-> real game, and only MEASURE speed: what takes the time inside a training fight, fresh fps baseline of the game.
-(3) Test "does teaching make different beetles": explain the plan to the user first, they want to learn the machine learning behind it. DONE 2027-01-01: they get better but hardly specialise (train_your_beetle_plan.md, RESULT OF TEST 1). (4) Old edge code out. (5) The 8 on/off switches out. (6) Old BALL arena out, ask right before.
+(3) GHOST (between the steps): copying our bot works (train_your_beetle_plan.md, RESULT OF THE GHOST TEST), recorder is in the game (window LEARNED FIGHTER, "Record how I play"). WAITS FOR THE USER: ~10 min as rhino against a rhino of level 3-5, then make the ghost, train that level against it (and one without the ghost), blind test. (3) Test "does teaching make different beetles": explain the plan to the user first, they want to learn the machine learning behind it. DONE 2027-01-01: they get better but hardly specialise (train_your_beetle_plan.md, RESULT OF TEST 1). (4) Old edge code out: DONE 2027-01-01. (5) The 8 on/off switches out. (6) Old BALL arena out, ask right before.
 (7) One fight step, then stats per beetle. (8) Speed.
 
 1. **Finish beetle physics:** butt / side lifts weak (start here), jitter when walking + turning into someone, small jumps on another's back,
    giraffe neck pinching the ball (seen only in the simulator), horn rear-up on steep slopes. (Details in 1, 2, 4.)
 2. **Skipped checks** (section 3): simulator first, user plays only where feel matters. Bomb onto the new ball physics (B6).
 3. **User's tuning pass** (section 5), mostly 1v1 so low fps doesn't blur the feel. Claude gives a short list of the few sliders that matter.
-4. ~~Remove the old hit rules~~ DONE 2026-12-31 (beetles, ball, hazards). The old edge code is still there, see the edge part below.
+4. ~~Remove the old hit rules~~ DONE 2026-12-31 (beetles, ball, hazards). The old edge code is gone too (2027-01-01).
 5. **Optimize**, old vs new must give the same hits. Start: beetle-on-beetle hits (`bc_response`: 3.1 ms average, 6-15 ms in most of the slowest frames),
-   **BEFORE IT: old ways out.** (1) OLD EDGE CODE: the user's OK is there (2027-01-01: "they feel good overall, but we might need more tuning at some point"). Tuning stays: Tip Speed, Grip (all + per type), lip steepness per arena.
+   **BEFORE IT: old ways out.** (1) OLD EDGE CODE: OUT 2027-01-01 (1 500 lines, 19 kernels and functions, window EDGE TUNING, slider Edge System; 40 training fights bit for bit the same, real game checked). The user's OK (2027-01-01: "they feel good overall, but we might need more tuning at some point"). Tuning stays: Tip Speed, Grip (all + per type), lip steepness per arena.
    (2) Pure on/off switches, old half goes: Exact Contact, Real Shapes, Slope Fixes, Tip Over Edges, Spin About Weight, Ground Hits, Wall Push, Horn Follows Tilt. (3) Old BALL arena: ask once more right before.
    STAY, these are strengths to tune even if 0 says "old": Slope Pull, Slope Momentum, Slope Speed, Slope Leg Strength, Allowance Along Slope, Charge From Running, venom / hazard tip, wind-up, running out, slides. Must play the same.
    **FIRST STEP, before any speeding up (user 2027-01-01): ONE FIGHT STEP for the game and the training**, plan in `ml_fighter_plan.md` "ONE FIGHT STEP". Then every speedup counts for both.
@@ -226,7 +226,7 @@ Best after 2 and 3, so it doesn't have to be done twice. Claude owes: short inst
 - STUCK UPSIDE DOWN / SUDDEN FLIPS at lips and sloped edges (user 2026-12-29, log 23:28): legs of a beetle on its back were still asked how it stands (lean 89 deg, 'ground' at height 55). Now `_off_its_feet` (legs hold only within 60 deg of the ground), no balance = no made-up lean (`_no_rest`, STEEPEST), a tumbling body is not turned along with the ground. Offline 120 shoves (`lip_stuck_check.py`): flips over 12 deg in a step 102 -> 20, pops 117 -> 58. LEFT: jammed across a narrow hole tail it rocks between carried / falling (~50-100 switches), 3 of 120 still not settled after 6 s.
 - LIP TEST ARENAS BUILT 2026-12-29 (`lip_circle`, `lip_yinyang`, terrain 'lip': last 5-6 voxels bend 0 -> 56 deg, any outline via `_outline_np` / `_edge_dist`), user tests. If liked: give every arena a lip, then the grip at sheer edges matters less (user wanted it a lot stronger there). Checked: `lip_save_check.py`. Protocol v20.
 - Idea (user): boards curve down at the rim so you can climb back. One test arena first (outside the flat part, 0 -> 55-60 deg over 5-6 voxels), after the tipping feels right.
-- If it stays: remove the old edge code and its 28 settings, add the 3 numbers as sliders if they need tuning.
+- It stayed: the old edge code and its 28 settings are out (2027-01-01). The numbers of today's edges are constants at `EDGE_THICK` in beetle_physics.py; sliders left: Tip Speed, Grip.
 
 ## OLD RULES LOOKED AT AGAIN (2026-12-30)
 - [x] Ledges no longer wipe the charge / leg grip / backward charge / turning bonus: only being THROWN up does (`thrown_vy`). charge_ledge_check.py.
