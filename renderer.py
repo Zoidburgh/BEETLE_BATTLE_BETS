@@ -398,14 +398,14 @@ def _write_dome_colors(cols: ti.types.ndarray()):
 # dominant across the low-to-mid sky and rolls it into the dark zenith only
 # near the top — a fuller, stronger, smoother gradient than a smoothstep
 # (whose flat shoulders dump most of the sky to zenith early and read weak).
-# update_bg_cache's fog target MUST use this SAME curve — change both.
+# simulation._show_background's fog target MUST use this SAME curve — change both.
 # Gradient placement in WORLD elevation sin(elev) (vertex.y / radius):
 # horizon(warm) at LEVEL-SPREAD/2, zenith(cool) at LEVEL+SPREAD/2, linear
 # between. LEVEL can be NEGATIVE to push the whole sunset below the world
 # horizon — REQUIRED for the gameplay camera, which pitches down ~31deg and
 # therefore sees the LOWER dome hemisphere; a gradient that starts at the
 # equator (the old "band" model) shows that camera only the flat warm base.
-# update_bg_cache's fog target uses the SAME level/spread — change both.
+# simulation._show_background's fog target uses the SAME level/spread — change both.
 SKY_GRADIENT_LEVEL = -0.15   # center of the warm->cool transition
 SKY_GRADIENT_SPREAD = 0.40   # width of the transition (bigger = softer)
 
@@ -414,7 +414,7 @@ def set_sky_dome(horizon, zenith, level=None, spread=None):
 
     Blend is linear in WORLD sin(elev): full horizon at level-spread/2, full
     zenith at level+spread/2 (level/spread default to the module constants;
-    the GUI passes live slider values). update_bg_cache uses the SAME
+    the GUI passes live slider values). simulation._show_background uses the SAME
     mapping for its fog target so fogged bg voxels melt into the dome.
     """
     global sky_dome_enabled, _dome_baked_b

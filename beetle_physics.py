@@ -26114,7 +26114,7 @@ def apply_biome_sky(theme_id):
         renderer.disable_sky_dome()
 
 def get_fog_sky_colors():
-    """(horizon, zenith) fog targets for update_bg_cache: the dome gradient
+    """(horizon, zenith) fog targets for background_frame: the dome gradient
     when the dome is up, else the flat clear color twice (old behavior,
     keeps the stars contract and the user's custom bg color working)."""
     if renderer.sky_dome_enabled:
@@ -27193,15 +27193,10 @@ simulation._bg_count = 38
 simulation.bg_flush()  # Warm up all 14 from_numpy() transfers
 simulation.bg_theme_active[None] = 1  # Enable so renderer PHASE 6 compiles
 simulation.star_ripple_time[None] = -999.0  # No ripple at startup
-simulation.animate_background(0.0)  # Now hits all animation branches
 _fog_hor, _fog_zen = get_fog_sky_colors()
-simulation.update_bg_cache(
-    float(camera.pos_x), float(camera.pos_y), float(camera.pos_z),
-    float(_fog_hor[0]), float(_fog_hor[1]), float(_fog_hor[2]),
-    float(_fog_zen[0]), float(_fog_zen[1]), float(_fog_zen[2]),
-    float(BG_FOG_START), float(BG_FOG_END), float(BG_FOG_MAX),
-    float(BG_SKY_LEVEL), float(BG_SKY_SPREAD),
-    float(BG_MUTE_STRENGTH), float(BG_CONTRAST_CEIL))  # Warm up cache kernel
+simulation.background_frame(np.array([                     # all animation branches, and the colors
+    0.0, camera.pos_x, camera.pos_y, camera.pos_z, *_fog_hor[:3], *_fog_zen[:3],
+    BG_FOG_START, BG_FOG_END, BG_FOG_MAX, BG_SKY_LEVEL, BG_SKY_SPREAD, BG_MUTE_STRENGTH, BG_CONTRAST_CEIL], dtype=np.float32))
 # Quick render pass to compile renderer's split kernels (PHASE 6 path)
 renderer.num_voxels[None] = 0
 _t_ev = time.perf_counter()
@@ -34125,15 +34120,10 @@ try:
                 ripple_age = background_time - float(simulation.star_ripple_time[None])
                 if ripple_age > 8.0 + (background_time * 7.3 % 7.0):  # Pseudo-random interval
                     simulation.trigger_star_ripple(background_time)
-            simulation.animate_background(background_time)
             _fog_hor, _fog_zen = get_fog_sky_colors()
-            simulation.update_bg_cache(
-                float(camera.pos_x), float(camera.pos_y), float(camera.pos_z),
-                float(_fog_hor[0]), float(_fog_hor[1]), float(_fog_hor[2]),
-                float(_fog_zen[0]), float(_fog_zen[1]), float(_fog_zen[2]),
-                float(BG_FOG_START), float(BG_FOG_END), float(BG_FOG_MAX),
-                float(BG_SKY_LEVEL), float(BG_SKY_SPREAD),
-                float(BG_MUTE_STRENGTH), float(BG_CONTRAST_CEIL))
+            simulation.background_frame(np.array([
+                background_time, camera.pos_x, camera.pos_y, camera.pos_z, *_fog_hor[:3], *_fog_zen[:3],
+                BG_FOG_START, BG_FOG_END, BG_FOG_MAX, BG_SKY_LEVEL, BG_SKY_SPREAD, BG_MUTE_STRENGTH, BG_CONTRAST_CEIL], dtype=np.float32))
         simulation.decay_stadium_excitement(frame_dt)
     perf_monitor.stop('background')
 

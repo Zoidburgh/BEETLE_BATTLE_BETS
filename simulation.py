@@ -447,7 +447,7 @@ bg_cache_positions = ti.Vector.field(3, dtype=ti.f32, shape=MAX_BACKGROUND_VOXEL
 bg_cache_colors = ti.Vector.field(3, dtype=ti.f32, shape=MAX_BACKGROUND_VOXELS)
 bg_cache_radii = ti.field(dtype=ti.f32, shape=MAX_BACKGROUND_VOXELS)
 num_visible_bg = ti.field(dtype=ti.i32, shape=())  # Count of visible voxels in cache
-bg_anim_time = ti.field(dtype=ti.f32, shape=())  # Cached time for use in update_bg_cache
+bg_anim_time = ti.field(dtype=ti.f32, shape=())  # Cached time for use in _show_background
 
 # Background theme state
 bg_theme_active = ti.field(dtype=ti.i32, shape=())  # 0=off, 1=stars, 2=grass, 3=fireflies, etc.
@@ -2499,13 +2499,14 @@ def init_squiggle_arena():
 # BACKGROUND VOXEL ANIMATION SYSTEM
 # ============================================================
 
-@ti.kernel
-def animate_background(time: ti.f32):
+@ti.func
+def _move_background(time):
     """
     Animate all background voxels based on their animation type.
     Called once per frame. Updates brightness and offset fields.
     """
     bg_anim_time[None] = time
+    ti.loop_config(serialize=True)   # one thread: waking all of them costs more than this
     for i in range(num_bg_voxels[None]):
         if bg_active[i] == 0:
             continue
@@ -5121,13 +5122,9 @@ def animate_background(time: ti.f32):
                 fade = 1.0 - ripple_age / 4.0
                 bg_brightness[i] += wave_strength * fade * 1.5
 
-@ti.kernel
-def update_bg_cache(cam_x: ti.f32, cam_y: ti.f32, cam_z: ti.f32,
-                    hor_r: ti.f32, hor_g: ti.f32, hor_b: ti.f32,
-                    zen_r: ti.f32, zen_g: ti.f32, zen_b: ti.f32,
-                    fog_start: ti.f32, fog_end: ti.f32, fog_max: ti.f32,
-                    sky_level: ti.f32, sky_spread: ti.f32,
-                    mute_strength: ti.f32, bg_ceil: ti.f32):
+@ti.func
+def _show_background(cam_x, cam_y, cam_z, hor_r, hor_g, hor_b, zen_r, zen_g, zen_b,
+                     fog_start, fog_end, fog_max, sky_level, sky_spread, mute_strength, bg_ceil):
     """Pre-compute renderer-ready bg data. Only call at animation frequency.
 
     Atmosphere pass (per-voxel, GGUI has no shaders so it's baked into
@@ -5142,6 +5139,7 @@ def update_bg_cache(cam_x: ti.f32, cam_y: ti.f32, cam_z: ti.f32,
     the same color for both when the dome is off (flat sky = the exact
     old single-color behavior)."""
     num_visible_bg[None] = 0
+    ti.loop_config(serialize=True)   # one thread: waking all of them costs more than this
     for idx in range(num_bg_voxels[None]):
         if bg_active[idx] == 0:
             continue
@@ -5242,6 +5240,15 @@ def update_bg_cache(cam_x: ti.f32, cam_y: ti.f32, cam_z: ti.f32,
                 bg_cache_positions[write_idx] = pos
                 bg_cache_colors[write_idx] = color
                 bg_cache_radii[write_idx] = out_radius
+
+
+@ti.kernel
+def background_frame(a: ti.types.ndarray()):
+    """The background's whole frame in ONE call: moved, then colored for the camera. a: time, camera (3), horizon color (3), zenith color (3),
+    fog start, end, most, sky level, spread, mute, contrast ceiling."""
+    _move_background(a[0])
+    _show_background(a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], a[16])
+
 
 def clear_background():
     """Clear all background voxels by zeroing numpy buffers and flushing to GPU."""
