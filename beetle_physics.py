@@ -13700,10 +13700,12 @@ def _rim_net_beetle(b, params):
     over = float((past - give).max())
     if over <= 0.0:
         return
-    # tight: the turn keys turn the body itself, not its angular_velocity. What they turned into the net in this step is taken back (as at a goal)
+    # tight, and the turn keys turn that part into it: the turn goes on, the body makes room for it. (Taken back as at a goal, nobody could turn away from
+    # the net: the nose in = the tail out into it; user 2027-01-02: 'something is turning me up')
     keys = ((b.rotation - b.prev_rotation + math.pi) % (2.0 * math.pi) - math.pi) - b.angular_velocity * PHYSICS_TIMESTEP
-    if abs(keys) > 0.002 and keys * (way[0] * (at - mid)[2] - way[2] * (at - mid)[0]) > 0.02:
-        b.rotation -= keys
+    if keys * (way[0] * (at - mid)[2] - way[2] * (at - mid)[0]) > 0.002:
+        b.x += float(way[0]) * min(over, 1.5)
+        b.z += float(way[2]) * min(over, 1.5)
         return
     more = min(over, 0.5) / own                                      # (eased out: this much a step)
     b.x += float(go[0]) * more
