@@ -622,81 +622,132 @@ def goal_net_cords():
 
 RIM_NET_AROUND = 60        # the net around the bowl: cords around it (squares of 6: three times fewer pieces than the goals' squares of 3 would be) ...
 RIM_NET_ROWS = 3
-RIM_NET_POST = 5           # ... a post at every fifth
+RIM_NET_POST = RIM_NET_AROUND // simulation.RIM_NET_POSTS       # ... a post at every fifth
 RIM_NET_CORD, RIM_NET_ROPE, RIM_NET_POLE = 0.34, 0.7, 1.1       # how thick: cord, rope along the top, post
 RIM_NET_POLE_COLOR = (0.34, 0.24, 0.16)
-
-
 # It fades (gets thinner, then is gone) where the camera looks through it from outside: from edge-on (0) to this much face-on (1 = straight through it);
 # thinner than RIM_NET_THIN of its thickness it would only flicker: gone. And nothing of it this close to the camera
 RIM_NET_FADE = 0.45
 RIM_NET_THIN = 0.15
 RIM_NET_CLEAR = (22.0, 45.0)
-_rim_net = None            # (ends of all cords (n, 2, 3), half their width (n, 1, 3), their way out (n, 2, 3), colors), made once
+# ... but where a ball or a beetle touches it, it shows (user 2027-01-02): this thick, this long after (s), only right at the camera not
+RIM_NET_SHOWN = 0.55
+RIM_NET_SHOWN_FOR = 0.8
+RIM_NET_SHOWN_CLEAR = (6.0, 16.0)
+_rim_net = None            # (ends of all cords (n, 2, 3), half their width (n, 1, 3), their way out (n, 2, 3), knot at each end, 1 = moves with it, colors), made once
 _rim_net_eye = None        # where the camera was when they got the thickness they have now
 _rim_first_quad = None     # where they start in the floor mesh (None = not in it)
+_rim_knots = None          # where the knots hang (rows, around, 3), their way out, which ones can move (not at the edge, not at a post)
+_rim_off = np.zeros((RIM_NET_ROWS + 1, RIM_NET_AROUND))          # how far out each is pushed, how fast that changes, how much of it shows (1 = touched now)
+_rim_speed, _rim_shown = np.zeros_like(_rim_off), np.zeros_like(_rim_off)
+_rim_touch = {}            # who touches it: [for how long this still counts, places, how far past the net each is]
+
+
+def _make_rim_net():
+    global _rim_net, _rim_knots
+    a = simulation.ARENAS['ballbowl']
+    n = RIM_NET_AROUND
+    w = np.arange(n) * 2.0 * math.pi / n
+    way = np.stack((np.cos(w), np.zeros(n), np.sin(w)), axis=1)
+    edge = simulation.rim_net_edge(n)
+
+    def at(j, up, more=0.0):
+        p = way[j] * (a['r'] + simulation.rim_net_out(up) + more)
+        p[1] = 33.0 + VOXEL_RADIUS + edge[j] + up
+        return p
+    ends, wide, out, knot, moves, cols = [], [], [], [], [], []
+
+    def cord(p, q, half, a0, a1, free, color):
+        ends.append((p, q))
+        wide.append((half,))
+        out.append((way[a0[1]], way[a1[1]]))
+        knot.append((a0[0] * n + a0[1], a1[0] * n + a1[1]))
+        moves.append(free)
+        cols.extend((color,) * 4)
+    step = a['rim_net'] / RIM_NET_ROWS
+    for j in range(n):
+        side = np.array((-way[j, 2], 0.0, way[j, 0]))
+        if j % RIM_NET_POST == 0:                                    # (outside the net, two crossed strips: as thick from every side)
+            for r in range(RIM_NET_ROWS * 2):
+                p, q = at(j, r * step * 0.5, 0.5), at(j, (r + 1) * step * 0.5, 0.5)
+                for flat in (side, way[j]):
+                    cord(p, q, flat * RIM_NET_POLE * 0.5, (r // 2, j), ((r + 1) // 2, j), 0.0, RIM_NET_POLE_COLOR)
+        for r in range(RIM_NET_ROWS):
+            p, q, j2 = at(j, r * step), at(j, (r + 1) * step), (j + 1) % n
+            if j % RIM_NET_POST:
+                cord(p, q, side * RIM_NET_CORD * 0.5, (r, j), (r + 1, j), 1.0, GOAL_NET_COLOR)
+            thick = RIM_NET_ROPE if r == RIM_NET_ROWS - 1 else RIM_NET_CORD
+            cord(q, at(j2, (r + 1) * step), (q - p) / np.linalg.norm(q - p) * thick * 0.5, (r + 1, j), (r + 1, j2), 1.0, GOAL_NET_COLOR)
+    _rim_net = np.array(ends), np.array(wide), np.array(out), np.array(knot), np.array(moves)[:, None], np.array(cols, dtype=np.float32)
+    free = np.ones((RIM_NET_ROWS + 1, n))
+    free[0] = free[:, ::RIM_NET_POST] = 0.0
+    _rim_knots = np.array([[at(j, r * step) for j in range(n)] for r in range(RIM_NET_ROWS + 1)]), way, free
 
 
 def rim_net_cords():
-    """BALL BOWL: the net around it as flat cords, (4 corners each, their colors). Shape: simulation.rim_net_out."""
-    global _rim_net
+    """BALL BOWL: the net around it as flat cords, (4 corners each, their colors), as it hangs now. Shape: simulation.rim_net_out."""
     if _rim_net is None:
-        a = simulation.ARENAS['ballbowl']
-        H = simulation.terrain_height_grid('ballbowl', extended=True)
-        n = RIM_NET_AROUND
-        w = np.arange(n) * 2.0 * math.pi / n
-        way = np.stack((np.cos(w), np.zeros(n), np.sin(w)), axis=1)
-        fx, fz = way[:, 0] * a['r'] + MID, way[:, 2] * a['r'] + MID  # (the drawing's frame: cell i is at i - MID)
-        i, k = fx.astype(int), fz.astype(int)
-        fx, fz = fx - i, fz - k
-        edge = (H[i, k] * (1 - fx) + H[i + 1, k] * fx) * (1 - fz) + (H[i, k + 1] * (1 - fx) + H[i + 1, k + 1] * fx) * fz
-
-        def at(j, up, more=0.0):
-            p = way[j] * (a['r'] + simulation.rim_net_out(up) + more)
-            p[1] = 33.0 + VOXEL_RADIUS + edge[j] + up
-            return p
-        ends, wide, out, cols = [], [], [], []
-
-        def cord(p, q, half, j, j2, color):
-            ends.append((p, q))
-            wide.append((half,))
-            out.append((way[j], way[j2]))
-            cols.extend((color,) * 4)
-        step = a['rim_net'] / RIM_NET_ROWS
-        for j in range(n):
-            side = np.array((-way[j, 2], 0.0, way[j, 0]))
-            if j % RIM_NET_POST == 0:                                # (outside the net, two crossed strips: as thick from every side)
-                for r in range(RIM_NET_ROWS * 2):
-                    p, q = at(j, r * step * 0.5, 0.5), at(j, (r + 1) * step * 0.5, 0.5)
-                    for flat in (side, way[j]):
-                        cord(p, q, flat * RIM_NET_POLE * 0.5, j, j, RIM_NET_POLE_COLOR)
-            for r in range(RIM_NET_ROWS):
-                p, q, j2 = at(j, r * step), at(j, (r + 1) * step), (j + 1) % n
-                if j % RIM_NET_POST:
-                    cord(p, q, side * RIM_NET_CORD * 0.5, j, j, GOAL_NET_COLOR)
-                thick = RIM_NET_ROPE if r == RIM_NET_ROWS - 1 else RIM_NET_CORD
-                cord(q, at(j2, (r + 1) * step), (q - p) / np.linalg.norm(q - p) * thick * 0.5, j, j2, GOAL_NET_COLOR)
-        _rim_net = np.array(ends), np.array(wide), np.array(out), np.array(cols, dtype=np.float32)
-    ends, wide, out, cols = _rim_net
+        _make_rim_net()
+    ends, wide, out, knot, moves, cols = _rim_net
+    ends = ends + out * (_rim_off.ravel()[knot] * moves)[:, :, None]
     if _rim_net_eye is not None:
         to = np.array(_rim_net_eye) - ends
         far = np.sqrt((to * to).sum(axis=2))
         through = np.clip((to * out).sum(axis=2) / np.maximum(far, 1e-3) / RIM_NET_FADE, 0.0, 1.0)      # 0 = seen from inside the bowl
-        clear = np.clip((far - RIM_NET_CLEAR[0]) / (RIM_NET_CLEAR[1] - RIM_NET_CLEAR[0]), 0.0, 1.0)
-        full = (1.0 - through) * clear
+        clear, near = (np.clip((far - c0) / (c1 - c0), 0.0, 1.0) for c0, c1 in (RIM_NET_CLEAR, RIM_NET_SHOWN_CLEAR))
+        full = np.maximum((1.0 - through) * clear, RIM_NET_SHOWN * _rim_shown.ravel()[knot] * near)
         wide = wide * np.where(full < RIM_NET_THIN, 0.0, full)[:, :, None]
     p, q = ends[:, 0], ends[:, 1]
     wp, wq = np.broadcast_to(wide, ends.shape)[:, 0], np.broadcast_to(wide, ends.shape)[:, 1]
     return np.stack((p - wp, q - wq, q + wq, p + wp), axis=1).reshape(-1, 3).astype(np.float32), cols
 
 
-def see_through_rim_net(x, y, z):
-    """The camera is here now: give the net around the bowl its thickness for it. Costs nothing while the camera stands still."""
+def rim_net_touched(who, v, past):
+    """These places (the physics') of a ball or a beetle lie in the net around the bowl, each this far past where it hangs at rest."""
+    q = np.argsort(-past)[::1 + len(past) // 24]
+    _rim_touch[who] = [0.04, v[q] + (0.0, 32.5 + VOXEL_RADIUS, 0.0), past[q]]      # (a bit longer than one step: there are frames without one)
+
+
+def step_rim_net(dt, x, y, z):
+    """The net around the bowl for this frame: it swings on for dt seconds, and has its thickness for a camera at (x, y, z). Costs nothing while it
+    hangs still and the camera stands still."""
     global _rim_net_eye
+    if _rim_first_quad is None:
+        _rim_touch.clear()
+        return
+    o, v, shown = _rim_off, _rim_speed, _rim_shown
+    moves = bool(_rim_touch) or o.any() or shown.any()
+    if moves:
+        at, way, free = _rim_knots
+        for _ in range(max(1, int(round(min(dt, 0.05) / NET_STEP)))):
+            pull = np.roll(o, 1, axis=1) + np.roll(o, -1, axis=1) - 4.0 * o
+            pull[1:] += o[:-1]
+            pull[:-1] += o[1:]
+            pull[-1] += o[-1]                                        # (nobody above the rope)
+            v += (NET_LINK ** 2 * pull - NET_HOME ** 2 * o) * NET_STEP
+            v *= free * math.exp(-NET_CALM * NET_STEP)
+            o += v * NET_STEP
+        seen = np.zeros_like(shown)
+        for who, touch in list(_rim_touch.items()):
+            d = at[:, :, None] - touch[1]                            # [row, around, place]
+            d -= (d * way[None, :, None]).sum(axis=3, keepdims=True) * way[None, :, None]
+            far = np.sqrt((d * d).sum(axis=3))
+            near = np.clip((13.0 - far) / 7.0, 0.0, 1.0)             # (the whole square around it goes along: a horn does not stick out through its middle)
+            need = (near * touch[2]).max(axis=2) * free
+            v[need > o] = 0.0
+            np.maximum(o, need, out=o)
+            np.maximum(seen, np.clip((16.0 - far.min(axis=2)) / 8.0, 0.0, 1.0), out=seen)
+            touch[0] -= dt
+            if touch[0] <= 0.0:
+                del _rim_touch[who]
+        shown[:] = np.maximum(np.minimum(seen, shown + dt / 0.08), shown - dt / RIM_NET_SHOWN_FOR)
+        np.maximum(shown, 0.0, out=shown)
+        if not _rim_touch and np.abs(o).max() < 0.03 and np.abs(v).max() < 0.3:
+            o[:] = v[:] = 0.0
     old_copy = {'SMALL': _small_copy_dirty, 'MED': _med_copy_dirty, 'LARGE': _large_copy_dirty}.get(floor_tier, False)
-    if _rim_first_quad is None or not floor_cache_valid or old_copy:
-        return                                                       # (not there, or its copy for drawing is still being made)
-    if _rim_net_eye is not None and abs(x - _rim_net_eye[0]) + abs(y - _rim_net_eye[1]) + abs(z - _rim_net_eye[2]) < 1.0:
+    if not floor_cache_valid or old_copy:
+        return                                                       # (its copy for drawing is still being made)
+    if not moves and _rim_net_eye is not None and abs(x - _rim_net_eye[0]) + abs(y - _rim_net_eye[1]) + abs(z - _rim_net_eye[2]) < 1.0:
         return
     _rim_net_eye = (x, y, z)
     _move_cords(rim_net_cords()[0], _rim_first_quad)

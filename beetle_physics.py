@@ -1502,7 +1502,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "COAST", "AIR_LEVEL", "THROW_SIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP_LIMIT", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "SLOPE_SPEED", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM")))
+        "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "RIM_NET_GIVE", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "COAST", "AIR_LEVEL", "THROW_SIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP_LIMIT", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "SLOPE_SPEED", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -13597,8 +13597,122 @@ def _over_the_lip(b):
     return max(feet - r - BOWL_LIP_FEET, weight - r - BOWL_LIP_WEIGHT)
 
 
+RIM_NET_SPRING = 67.5     # the net around the bowl pushes back this hard on a weight of 1, per voxel (a ball of 0.3 at 60 is stopped after 4)
+RIM_NET_RATE = 12.0       # nothing goes on faster than this much (per second) of the way the net still gives: it never gets past it
+RIM_NET_BACK = 0.35       # a beetle gets this much of its speed back (a ball: Rim Bounce)
+_RIM_AT = 720
+
+
+def _rim_net_past(x, y, z):
+    """BALL BOWL, arrays: how far each place is past the net around it (<= 0: not in it), the way out there (x, z), how far it gives way there
+    (1 = most), how high above the bowl's edge."""
+    around = np.arctan2(z, x)
+    edge = simulation.rim_net_edge(_RIM_AT)[np.round(around * (_RIM_AT / (2.0 * math.pi))).astype(int) % _RIM_AT] + 0.5
+    up, far = y - edge, np.hypot(x, z)
+    past = np.where(up > -8.0, far - simulation.ARENAS['ballbowl']['r'] - simulation.rim_net_out(up), -99.0)      # (right down past the edge: a horn went out under it)
+    return past, np.cos(around), np.sin(around), simulation.rim_net_give(up, around), up
+
+
+def _net_push(tight, closing, own, give, full, weight, back, hard=0.0):
+    """How much the net around the bowl slows what is in it, in this step. tight: 1 = it gives no further; closing: how fast it still goes in; own: what a push
+    of 1 does to that speed. It pushes back harder the tighter it is, on the way out with less (back = the share of the speed it gives back)."""
+    f = RIM_NET_SPRING / weight * full * min(tight, 1.5) * PHYSICS_TIMESTEP
+    out = min(1.0, max(0.0, 1.0 + closing / max(6.0, 2.0 * f)))      # 1 = going in or still, 0 = on its way out
+    f *= back * back + (1.0 - back * back) * out
+    most = max(0.0, 1.0 - tight) * give * RIM_NET_RATE - hard * back * max(0.0, closing)
+    return f + max(0.0, (closing - own * f - most) / own)
+
+
+def _rim_net_ball(ball, params):
+    """A ball in the net around the bowl: it goes in, is slowed down and thrown back softly."""
+    full, d = params.get("RIM_NET_GIVE", 4.0), math.hypot(ball.x, ball.z)
+    if d + ball.radius < 54.0:
+        return
+    ox, oz = ball.x / d, ball.z / d
+    up = np.array((-0.6, -0.3, 0.0, 0.3, 0.6)) * ball.radius         # (its outermost place at five heights)
+    far = d + np.sqrt(ball.radius ** 2 - up * up)
+    v = np.column_stack((ox * far, ball.y + up, oz * far))
+    past, _nx, _nz, give, high = _rim_net_past(v[:, 0], v[:, 1], v[:, 2])
+    if past.max() <= 0.0:
+        return
+    give = np.maximum(full * give, min(0.5, 0.05 + full))
+    tight = np.maximum(past, 0.0) / give
+    w = tight * tight / (tight @ tight)
+    lean = float(w @ (simulation.rim_net_out(high + 0.5) - simulation.rim_net_out(high - 0.5)))      # (it pushes square to itself: down where it leans in)
+    s = 1.0 / math.hypot(1.0, lean)
+    nx, ny, nz = -ox * s, lean * s, -oz * s
+    closing = -(ball.vx * nx + ball.vy * ny + ball.vz * nz)
+    q = int(tight.argmax())
+    push = _net_push(float(tight[q]), closing, 1.0, float(give[q]), full, _ball_facts(ball, params)[0], params.get("BALL_RIM_BOUNCE", 0.21), max(0.0, 1.0 - full))
+    ball.vx += nx * push
+    ball.vy += ny * push
+    ball.vz += nz * push
+    over = float((past - give).max())
+    if over > 0.0:
+        ball.x -= ox * over
+        ball.z -= oz * over
+    if params.get("NET_SWING", 1.0) > 0.0:
+        renderer.rim_net_touched(('ball', ball.index), v, np.minimum(past, give))
+
+
+def _rim_net_beetle(b, params):
+    """A beetle in the net around the bowl, with any part of it: the net gives way, pushes back at that place (the body turns with it), and holds when it
+    is tight. User 2027-01-02: first the net moves, then the body."""
+    if math.hypot(b.x, b.z) < 20.0 or b.y < -10.0 or not b.active or b.is_falling or hovering[_slot_of(b)]:
+        return
+    v = _placed_voxels(b, True)
+    v = v[v[:, 0] ** 2 + v[:, 2] ** 2 > 54.0 ** 2]
+    if not len(v):
+        return
+    past, ox, oz, give, _up = _rim_net_past(v[:, 0], v[:, 1], v[:, 2])
+    into = past > 0.0
+    if not into.any():
+        return
+    full = params.get("RIM_NET_GIVE", 4.0)
+    v, past, ox, oz, give = v[into], past[into], ox[into], oz[into], np.maximum(full * give[into], min(0.5, 0.05 + full))
+    if params.get("NET_SWING", 1.0) > 0.0:
+        renderer.rim_net_touched(_slot_of(b), v, np.minimum(past, give))
+    tight = past / give
+    w = tight * tight / (tight @ tight)                              # (all parts in it together, so the push does not jump from one to the next)
+    at, way = w @ v, np.array((-float(w @ ox), 0.0, -float(w @ oz)))
+    way /= max(1e-6, math.hypot(way[0], way[2]))
+    mid = np.array((b.x, b.y, b.z))
+    weight = mid + _weight_from_middle(b, b.rotation, b.pitch, b.roll)
+    _m, _w, k_turn, k_nose, k_side = _body_spread(b)
+    lies, c2 = math.cos(b.roll), math.cos(b.rotation) ** 2
+    t = np.cross(at - weight, way) / (k_side * c2 + k_nose * (1.0 - c2), k_turn, k_nose * c2 + k_side * (1.0 - c2)) * (1.0, 1.0, lies * lies)
+    if b.on_ground:
+        t[0] = t[2] = 0.0                                            # (on its feet the ground says how it leans)
+    go = way + np.cross(t, mid - weight)
+    own = max(1e-3, float(way @ (go + np.cross(t, at - mid))))
+    turns = np.array((b.roll_velocity, -b.angular_velocity, b.pitch_velocity * lies))
+    closing = -float((np.array((b.vx, b.vy, b.vz)) + np.cross(turns, at - mid)) @ way)
+    q = int(tight.argmax())
+    push = _net_push(float(tight[q]), closing, own, float(give[q]), full, _hit_weight(b), RIM_NET_BACK)
+    b.vx += float(go[0]) * push
+    b.vz += float(go[2]) * push
+    b.angular_velocity -= float(t[1]) * push
+    if not b.on_ground:
+        b.vy += float(go[1]) * push
+        b.roll_velocity += float(t[0]) * push
+        if abs(lies) > 0.05:
+            b.pitch_velocity += float(t[2]) * push / lies
+    over = float((past - give).max())
+    if over <= 0.0:
+        return
+    # tight: the turn keys turn the body itself, not its angular_velocity. What they turned into the net in this step is taken back (as at a goal)
+    keys = ((b.rotation - b.prev_rotation + math.pi) % (2.0 * math.pi) - math.pi) - b.angular_velocity * PHYSICS_TIMESTEP
+    if abs(keys) > 0.002 and keys * (way[0] * (at - mid)[2] - way[2] * (at - mid)[0]) > 0.02:
+        b.rotation -= keys
+        return
+    more = min(over, 0.5) / own                                      # (eased out: this much a step)
+    b.x += float(go[0]) * more
+    b.z += float(go[2]) * more
+    b.rotation -= float(t[1]) * more
+
+
 def _bowl_lip(entity, params):
-    """Beetles going down a goal, and the only thing in the bowl you can't see: the last stop straight above its top edge."""
+    """Beetles going down a goal, the net around the bowl, and behind it the only thing in the bowl you can't see: the last stop."""
     ball = entity.horn_type == "ball"
     d = math.hypot(entity.x, entity.z)
     was = _goal_edge(entity.prev_x, entity.prev_z)
@@ -13623,10 +13737,15 @@ def _bowl_lip(entity, params):
             if more > 0.0:
                 entity.vx += ix / o * more
                 entity.vz += iz / o * more
+    if ball:
+        _rim_net_ball(entity, params)
+    else:
+        _rim_net_beetle(entity, params)
+    d = math.hypot(entity.x, entity.z)
     if d < 30.0 or entity.y < 0.0 or getattr(entity, 'is_falling', False):
         return
     if ball:
-        top = simulation.ARENAS['ballbowl']['r'] - BOWL_LIP_BALL
+        top = simulation.ARENAS['ballbowl']['r'] - BOWL_LIP_BALL + params.get("RIM_NET_GIVE", 4.0) + 1.0
     else:
         over = _over_the_lip(entity)
         if over <= 0.0:
@@ -26550,6 +26669,7 @@ physics_params = {
     "BALL_HIT_BOUNCE": 0.824,  # new ball rule: how much of a hard hit bounces back, off anything (slow touches never do), 0..1
     "BALL_ROLL_DRAG": 0.19,  # new ball rule: rolling slows it by this share of gravity, 0 = never stops
     "BALL_SQUASH": 0.71,  # how strongly a hit squeezes the ball (looks only)
+    "RIM_NET_GIVE": 4.0,  # ball bowl: how far the net around it gives way (voxels), 0 = a wall
     "NET_SWING": 1.0,  # how far a hit swings a ball bowl goal's net (looks only), 0 = stiff as before
     "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
@@ -34205,7 +34325,7 @@ try:
     renderer.flush_frame_data()
     _gliding = _hit_glide_draw(alpha)
     renderer.step_goal_nets(frame_dt, balls)
-    renderer.see_through_rim_net(camera.pos_x, camera.pos_y, camera.pos_z)
+    renderer.step_rim_net(frame_dt, camera.pos_x, camera.pos_y, camera.pos_z)
     renderer.render(camera, canvas, scene, simulation.voxel_type, simulation.n_grid,
                     dynamic_lighting=dynamic_lighting_enabled,
                     spotlight_pos=render_spotlight_pos,
@@ -36808,7 +36928,7 @@ try:
                 window_gui.text(f"Ball Velocity: ({beetle_ball.vx:.1f}, {beetle_ball.vy:.1f}, {beetle_ball.vz:.1f})")
                 physics_params["BALL_GRAVITY_MULTIPLIER"] = window_gui.slider_float("Gravity Multiplier", physics_params["BALL_GRAVITY_MULTIPLIER"], 1.0, 5.0)
                 physics_params["SCOOP_FLICK_WINDOW"] = window_gui.slider_float("Flick Window", physics_params.get("SCOOP_FLICK_WINDOW", 0.05), 0.0, 0.5)
-                # How much a ball bounces off the last stop over the bowl's rim
+                # How hard the net around the bowl throws a ball back (0.21: about 0.4 of a slow one's speed, 0.2 of a fast one's)
                 physics_params["BALL_RIM_BOUNCE"] = window_gui.slider_float("Rim Bounce", physics_params.get("BALL_RIM_BOUNCE", 0.21), 0.0, 0.9)
                 new_ang_fric = window_gui.slider_float("Spin Retain", physics_params["BALL_ANGULAR_FRICTION"], 0.90, 0.995)
                 if new_ang_fric != physics_params["BALL_ANGULAR_FRICTION"]:
@@ -36966,6 +37086,7 @@ try:
         physics_params["BALL_SQUASH"] = window_gui.slider_float("Ball: Squish (looks only)", physics_params.get("BALL_SQUASH", 0.71), 0.0, 2.0)
         physics_params["BALL_ROLL_DRAG"] = window_gui.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.19), 0.0, 0.3)
         physics_params["NET_SWING"] = window_gui.slider_float("Net Swing (looks only, 0 stiff)", physics_params.get("NET_SWING", 1.0), 0.0, 3.0)
+        physics_params["RIM_NET_GIVE"] = window_gui.slider_float("Rim Net: Give (0 wall)", physics_params.get("RIM_NET_GIVE", 4.0), 0.0, 8.0)
         window_gui.text("--- HITS (beetle vs beetle, live) ---")
         physics_params["SPAWN_ANIM"] = window_gui.slider_int("Spawn Animation (0 off, for testing)", int(physics_params.get("SPAWN_ANIM", 1)), 0, 1)
         physics_params["CHARGE_RUN"] = window_gui.slider_float("New: Charge From Running (0 old)", physics_params.get("CHARGE_RUN", 1.0), 0.0, 1.0)

@@ -510,6 +510,7 @@ bg_angle = ti.field(dtype=ti.f32, shape=MAX_BACKGROUND_VOXELS)  # Angle around a
 
 # ---- Numpy staging buffers for background voxel batch writes ----
 # Theme builders write here (fast CPU array ops), then bg_flush() copies to GPU in bulk.
+import functools
 import numpy as np
 _bg_pos_np = np.zeros((MAX_BACKGROUND_VOXELS, 3), dtype=np.float32)
 _bg_col_np = np.zeros((MAX_BACKGROUND_VOXELS, 3), dtype=np.float32)
@@ -1305,10 +1306,32 @@ def goal_net_out(down, back):
     return wide * down * down / q, wide * 2.0 * down * a['net_bend'] ** 2 / (q * q)
 
 
+RIM_NET_POSTS = 12
+
+
 def rim_net_out(up):
-    """BALL BOWL: how far outside the bowl's top edge the net around it hangs `up` above that edge: a small belly, then it leans in over the bowl."""
-    t = up / ARENAS['ballbowl']['rim_net']
+    """BALL BOWL: how far outside the bowl's top edge the net around it hangs `up` above that edge: a small belly, then it leans in over the bowl.
+    Higher than the net: straight up from its top."""
+    t = np.clip(up / ARENAS['ballbowl']['rim_net'], 0.0, 1.0)
     return 8.0 * t - 11.0 * t * t
+
+
+def rim_net_give(up, around):
+    """How far it gives way there, 1 = as far as it can: it is tied to the bowl's edge, to the posts, and a bit by the rope on top. around = the angle."""
+    post = np.abs((around * RIM_NET_POSTS / (2.0 * np.pi) + 0.5) % 1.0 - 0.5) * 2.0 * np.pi / RIM_NET_POSTS * ARENAS['ballbowl']['r']      # (voxels to the next one)
+    top = 1.0 - 0.4 * np.clip((up - 12.0) / 6.0, 0.0, 1.0)
+    return np.clip(up / 6.0, 0.0, 1.0) * np.clip(post / 6.0, 0.0, 1.0) * top
+
+
+@functools.lru_cache(maxsize=None)
+def rim_net_edge(n):
+    """Height of the bowl's top edge (as terrain_height_grid) at n even angles."""
+    w = np.arange(n) * 2.0 * np.pi / n
+    H = terrain_height_grid('ballbowl', extended=True)
+    fx, fz = np.cos(w) * ARENAS['ballbowl']['r'] + MID, np.sin(w) * ARENAS['ballbowl']['r'] + MID      # (the drawing's frame: cell i is at i - MID)
+    i, k = fx.astype(int), fz.astype(int)
+    fx, fz = fx - i, fz - k
+    return (H[i, k] * (1 - fx) + H[i + 1, k] * fx) * (1 - fz) + (H[i, k + 1] * (1 - fx) + H[i + 1, k + 1] * fx) * fz
 
 
 def terrain_height_grid(name=None, extended=False):
