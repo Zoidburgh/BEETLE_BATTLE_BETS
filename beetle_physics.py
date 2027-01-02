@@ -9547,7 +9547,8 @@ def _horn_in_ground(b, pitch, roll, y, room=1.0):
     """Where the drawn horn is in the ground or less than room over it, the body tilted like that at height y: [(depth, x, y, z from the
     beetle's middle, ground height)], the deepest first. Half a voxel in is still touching, as for the feet."""
     v, neck = _horn_voxels(b)
-    if getattr(b, '_neck_gives', False):                             # (the board's side folds its neck up: until it is out, not its nose)
+    gives = getattr(b, '_neck_gives', False)
+    if gives:                                                        # (the board's side folds its neck up: until it is out, not its nose)
         v = v[~neck]
     if not len(v) or (not TERRAIN_ON and pitch == 0.0 and roll == 0.0 and y + b._horn_vox[2] >= 0.5 + room):
         return []
@@ -9566,12 +9567,12 @@ def _horn_in_ground(b, pitch, roll, y, room=1.0):
         on &= ~_under_goal(x, y + p[:, 1], z)
     # BESIDE THE BOARD: the way out is past its edge, not up through it (_edge_clear pushes it there, the weevil's neck gives)
     # (on slopes only the neck: a wall can run right up to the edge, there the ground's own direction pushes)
-    n = np.nonzero(on & (deep > 0.5))[0] if not TERRAIN_ON or b.horn_type == "giraffe" else ()
+    n = np.nonzero(on & (deep > 0.5))[0] if not TERRAIN_ON or (b.horn_type == "giraffe" and not gives) else ()
     if len(n) and _edge_near(b.x, b.z):
         inside = np.ones(len(n), dtype=bool)
         for ex, ez in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
             inside &= _floor_there(x[n] + ex * deep[n], z[n] + ez * deep[n], immune)
-        if not inside.all() and b.horn_type == "giraffe":
+        if not inside.all() and b.horn_type == "giraffe" and not gives:      # (once: with its neck out of it already it asked itself for ever, crash 2027-01-02)
             b._neck_gives = True
             return [] if not TERRAIN_ON else _horn_in_ground(b, pitch, roll, y, room)
         on[n] &= inside
