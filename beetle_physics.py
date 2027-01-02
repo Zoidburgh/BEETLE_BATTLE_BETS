@@ -13603,13 +13603,27 @@ RIM_NET_BACK = 0.35       # a beetle gets this much of its speed back (a ball: R
 _RIM_AT = 720
 
 
+_rim_on = [None, None, None]      # (the height grid they belong to, the wall's height just inside the rim, how steep it goes on from there: at _RIM_AT angles)
+
+
+def _rim_goes_on(x, z):
+    """BALL BOWL, arrays, for places near and past the rim: the wall as it goes on there (_foot_ground). That is where the net starts."""
+    top = _bowl_top()
+    if _rim_on[0] is not floor_height_np:
+        w = np.arange(_RIM_AT) * (2.0 * math.pi / _RIM_AT)
+        h1, h0 = (_ground_heights(np.cos(w) * d, np.sin(w) * d) for d in (top, top - 1.0))
+        _rim_on[:] = floor_height_np, h1, h1 - h0
+    k = np.round(np.arctan2(z, x) * (_RIM_AT / (2.0 * math.pi))).astype(int) % _RIM_AT
+    return _rim_on[1][k] + _rim_on[2][k] * (np.hypot(x, z) - top)
+
+
 def _rim_net_past(x, y, z):
     """BALL BOWL, arrays: how far each place is past the net around it (<= 0: not in it), the way out there (x, z), how far it gives way there
     (1 = most), how high above the bowl's edge."""
-    around = np.arctan2(z, x)
-    edge = simulation.rim_net_edge(_RIM_AT)[np.round(around * (_RIM_AT / (2.0 * math.pi))).astype(int) % _RIM_AT] + 0.5
-    up, far = y - edge, np.hypot(x, z)
-    past = np.where(up > -8.0, far - simulation.ARENAS['ballbowl']['r'] - simulation.rim_net_out(up), -99.0)      # (right down past the edge: a horn went out under it)
+    around, far, r = np.arctan2(z, x), np.hypot(x, z), simulation.ARENAS['ballbowl']['r']
+    # (the edge's height from the ground it stands on; the drawing's grid lies half a voxel beside that: up to 1.5 too high on one side of the bowl)
+    up = y - _rim_goes_on(np.cos(around) * r, np.sin(around) * r) - 0.5
+    past = np.where(up > -8.0, far - r - simulation.rim_net_out(up), -99.0)      # (right down past the edge: a horn went out under it)
     return past, np.cos(around), np.sin(around), simulation.rim_net_give(up, around), up
 
 
@@ -13664,7 +13678,7 @@ def _rim_net_beetle(b, params):
     v = v[v[:, 0] ** 2 + v[:, 2] ** 2 > 54.0 ** 2]
     if not len(v):
         return
-    past, ox, oz, give, _up = _rim_net_past(v[:, 0], v[:, 1], v[:, 2])
+    past, ox, oz, give, high = _rim_net_past(v[:, 0], v[:, 1], v[:, 2])
     into = past > 0.0
     if not into.any():
         return
@@ -13672,27 +13686,45 @@ def _rim_net_beetle(b, params):
     v, past, ox, oz, give = v[into], past[into], ox[into], oz[into], np.maximum(full * give[into], min(0.5, 0.05 + full))
     if params.get("NET_SWING", 1.0) > 0.0:
         renderer.rim_net_touched(_slot_of(b), v, np.minimum(past, give))
+    # WHAT STANDS ON THE WALL OR ON THE NET RIGHT ABOVE IT IS NOT PUSHED: a part is never deeper in the net than it is above the ground that goes on there
+    # (the feet stand on that, terrain_support). The outer feet ran into the net's tied edge like into a fence, standing on the rim (user 2027-01-02)
+    past = np.minimum(past, v[:, 1] - _rim_goes_on(v[:, 0], v[:, 2]))
+    if past.max() <= 0.0:
+        return
+    past = np.maximum(past, 0.0)
     tight = past / give
     w = tight * tight / (tight @ tight)                              # (all parts in it together, so the push does not jump from one to the next)
     at, way = w @ v, np.array((-float(w @ ox), 0.0, -float(w @ oz)))
     way /= max(1e-6, math.hypot(way[0], way[2]))
+    high = high[into]                                                # it pushes square to itself (as a ball): up where it hangs outward, down where it leans in
+    way[1] = float(w @ (simulation.rim_net_out(high + 0.5) - simulation.rim_net_out(high - 0.5)))
+    way /= math.sqrt(1.0 + way[1] * way[1])
     mid = np.array((b.x, b.y, b.z))
     weight = mid + _weight_from_middle(b, b.rotation, b.pitch, b.roll)
     _m, _w, k_turn, k_nose, k_side = _body_spread(b)
     lies, c2 = math.cos(b.roll), math.cos(b.rotation) ** 2
-    t = np.cross(at - weight, way) / (k_side * c2 + k_nose * (1.0 - c2), k_turn, k_nose * c2 + k_side * (1.0 - c2)) * (1.0, 1.0, lies * lies)
-    if b.on_ground:
-        t[0] = t[2] = 0.0                                            # (on its feet the ground says how it leans)
-    go = way + np.cross(t, mid - weight)
-    own = max(1e-3, float(way @ (go + np.cross(t, at - mid))))
-    turns = np.array((b.roll_velocity, -b.angular_velocity, b.pitch_velocity * lies))
-    closing = -float((np.array((b.vx, b.vy, b.vz)) + np.cross(turns, at - mid)) @ way)
+    stands = b.on_ground and not b.airborne_h                        # (on_ground alone stays on through a launch)
+    if stands:
+        # On its feet only the part of the push ALONG the ground moves and turns it, the rest goes into its legs. All of it pushed level at first: a side leg
+        # leaning on the net shoved the beetle down the wall with 70% of its weight (user 2027-01-02: 'it pushed me down')
+        gx, gz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+        up = np.array((-gx, 1.0, -gz)) / math.sqrt(1.0 + gx * gx + gz * gz)
+        go = way - float(way @ up) * up
+        t = up * (float(np.cross(at - weight, go) @ up) / k_turn)
+        go = go + np.cross(t, mid - weight)
+        speed, turns = np.array((b.vx, gx * b.vx + gz * b.vz, b.vz)), -b.angular_velocity * up
+    else:
+        t = np.cross(at - weight, way) / (k_side * c2 + k_nose * (1.0 - c2), k_turn, k_nose * c2 + k_side * (1.0 - c2)) * (1.0, 1.0, lies * lies)
+        go = way + np.cross(t, mid - weight)
+        speed, turns = np.array((b.vx, b.vy, b.vz)), np.array((b.roll_velocity, -b.angular_velocity, b.pitch_velocity * lies))
+    own = max(0.02, float(way @ (go + np.cross(t, at - mid))))
+    closing = -float((speed + np.cross(turns, at - mid)) @ way)
     q = int(tight.argmax())
     push = _net_push(float(tight[q]), closing, own, float(give[q]), full, _hit_weight(b), RIM_NET_BACK)
     b.vx += float(go[0]) * push
     b.vz += float(go[2]) * push
-    b.angular_velocity -= float(t[1]) * push
-    if not b.on_ground:
+    b.angular_velocity -= (math.copysign(math.sqrt(t @ t), t[1]) if stands else float(t[1])) * push
+    if not stands:
         b.vy += float(go[1]) * push
         b.roll_velocity += float(t[0]) * push
         if abs(lies) > 0.05:
@@ -13704,10 +13736,12 @@ def _rim_net_beetle(b, params):
     # the net: the nose in = the tail out into it; user 2027-01-02: 'something is turning me up')
     keys = ((b.rotation - b.prev_rotation + math.pi) % (2.0 * math.pi) - math.pi) - b.angular_velocity * PHYSICS_TIMESTEP
     if keys * (way[0] * (at - mid)[2] - way[2] * (at - mid)[0]) > 0.002:
-        b.x += float(way[0]) * min(over, 1.5)
-        b.z += float(way[2]) * min(over, 1.5)
+        go = way - float(way @ up) * up if stands else way
+        more = min(over / max(0.02, float(go @ way)), 1.5 / max(1e-3, math.hypot(go[0], go[2])))
+        b.x += float(go[0]) * more
+        b.z += float(go[2]) * more
         return
-    more = min(over, 0.5) / own                                      # (eased out: this much a step)
+    more = min(over / own, 0.5 / max(1e-3, math.hypot(go[0], go[2])))      # (eased out: this much a step)
     b.x += float(go[0]) * more
     b.z += float(go[2]) * more
     b.rotation -= float(t[1]) * more
