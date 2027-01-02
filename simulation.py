@@ -1096,12 +1096,6 @@ ARENAS = {
     'hexagon':       dict(kind=2, r=47.0, sides=6, rot_deg=0.0),  # r 50 -> 47 (user: a tiny bit smaller)
     # GEAR: circle r with `bays` round inlets (radius bay_r, centered on the rim)
     'gear':          dict(kind=3, r=47.0, bay_r=16.0, bays=5, rot_deg=90.0),
-    # BUBBLES (2026-12-21): `count` circles in a chain along x (left-right in
-    # the default camera), centers `spacing` apart on a gentle S (`wave`),
-    # radius r_mid in the middle -> r_end at the ends, joints SMOOTHED into
-    # rounded necks (smooth-min, `smooth` = fillet size). Necks >= 12 wide
-    'bubbles':       dict(kind=4, r_end=14.0, r_mid=14.0, count=5, spacing=22.0, wave=14.0, smooth=4.0,
-                          rot_deg=35.0),   # rotated so the chain runs DIAGONALLY in the fixed camera (user 2026-12-21)
     # LILY PADS (2026-12-21): separate round pads, NO bridges. pads = (angle_deg,
     # dist, r) around the arena center. launch = STAGE geysers (always on, part
     # of the arena — the GEYSERS hazard only adds extras): (pad_a, pad_b, phase)
@@ -1197,6 +1191,8 @@ ARENAS = {
     # knees; back on a foot each, looking up the leg
     'titan': dict(kind=11, r=91.0, terrain='sculpted',
                   spawn=((-40.0, -17.0), (-40.0, 17.0), (33.0, -52.0), (33.0, 52.0)), respawn=((-6.0, -78.0), (-6.0, 78.0), (52.0, -77.0), (52.0, 77.0))),
+    # (back at once: 1 and 2 on the mounds beside the middle one, 3 and 4 on the ends)
+    'bubbles': dict(kind=11, r=88.0, terrain='sculpted', spawn=((-45.3, 12.0), (45.3, -12.0), (63.9, 23.8), (-63.9, -23.8))),
     # TEN STAGES (user 2027-01-02, plans/ten_stages_plan.md), shapes in sculpted.py. A third number at a place = where it looks (degrees), else
     # 1 and 2 look at each other, 3 and 4 at the middle
     'leaf': dict(kind=11, r=90.0, terrain='sculpted', spawn=((-43.0, 8.0), (10.0, 9.0), (58.0, 9.0), (-15.0, 23.0))),
@@ -1212,7 +1208,7 @@ ARENAS = {
 }
 
 TERRAIN_PROTOTYPES = ('crater', 'koth', 'tilt', 'dunes', 'ridge', 'saddle', 'funnel', 'halfpipe', 'ballbowl', 'lip_circle', 'lip_yinyang', 'big_hill') + tuple(SCULPTED)
-SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'bubbles', 'lily', 'slope_test', 'big_flat') + TERRAIN_PROTOTYPES
+SHAPE_ARENAS = ('clover', 'hexagon', 'gear', 'lily', 'slope_test', 'big_flat') + TERRAIN_PROTOTYPES
 TERRAIN_MIN_H = -2.0     # the ground's lowest and highest (builders clear rows 30..40, clear_terrain_high_rows the rest above
 TERRAIN_MAX_H = 48.0     # on every arena switch)
 
@@ -1551,9 +1547,6 @@ def shape_params(name):
         return (1, a['lobe_r'], a['lobe_dist'], float(a['lobes']), _m.radians(a['rot_deg']), 0.0, 0.0, 0.0)
     if a['kind'] == 2:
         return (2, a['r'], float(a['sides']), _m.radians(a['rot_deg']), 0.0, 0.0, 0.0, 0.0)
-    if a['kind'] == 4:
-        return (4, a['r_end'], a['r_mid'], float(a['count']), a['spacing'], a['wave'], a['smooth'],
-                _m.radians(a.get('rot_deg', 0.0)))
     if a['kind'] == 5:
         return (5, float(len(a['pads'])), float(len(a.get('bridges', ()))), 0.0, 0.0, 0.0, 0.0, 0.0)   # pads/bridges live in fields
     if a['kind'] == 6:
@@ -1580,20 +1573,6 @@ def shape_params(name):
         return (7, core, bA, arm, _m.radians(45.0), bB, 0.0, 0.0)
     return (3, a['r'], a['bay_r'], float(a['bays']), _m.radians(a['rot_deg']), a['r'], 0.0, 0.0)
 
-
-def bubble_centers(a=None):
-    """World (x, z) of every BUBBLES circle center, in chain order (rotation applied)."""
-    import math as _m
-    a = a or ARENAS['bubbles']
-    n = int(a['count'])
-    tmax = (n - 1) / 2.0
-    c, s = _m.cos(_m.radians(a.get('rot_deg', 0.0))), _m.sin(_m.radians(a.get('rot_deg', 0.0)))
-    out = []
-    for i in range(n):
-        t = i - tmax
-        lx, lz = t * a['spacing'], a['wave'] * _m.sin(t * _m.pi / 2.0)
-        out.append((lx * c - lz * s, lx * s + lz * c))
-    return out
 
 TRIPAD_PAD_ANGLES = (90.0, 210.0, 330.0)  # degrees BEFORE the arena's rot_deg (180 now: one pad -z, two +z)
 
@@ -1633,8 +1612,6 @@ def _arena_extent(name, a):
         return float(a['lobe_dist'] + a['lobe_r'])
     if name in ('hexagon', 'gear'):
         return float(a['r'])
-    if name == 'bubbles':
-        return float((a['count'] - 1) / 2.0 * a['spacing'] + a['r_end'])
     if name == 'lily':
         return float(max(d + r for (_ang, d, r) in a['pads']))
     if name == 'slope_test' or 'terrain' in a:
@@ -1651,7 +1628,7 @@ ARENA_REF_EXTENT = {
     'circle': 32.0, 'donut': 32.0, 'x_stage': 32.0, 'barbell': 42.0, 'figure8': 42.0,
     'yinyang': 38.0, 'hourglass': 32.0, 'square_bridge': 38.0, 'square': 32.0,
     'cut_square': 32.0, 'star': 58.0, 'squiggle': 47.0, 'tristar': 54.0,
-    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'bubbles': 38.0, 'lily': 38.0, 'slope_test': 38.0,
+    'clover': 38.0, 'hexagon': 38.0, 'gear': 38.0, 'lily': 38.0, 'slope_test': 38.0,
     'crater': 38.0, 'koth': 38.0, 'tilt': 38.0, 'dunes': 38.0, 'ridge': 38.0,   # terrain prototypes (hazards scale with r/38)
     'saddle': 38.0, 'funnel': 38.0, 'halfpipe': 38.0, 'ballbowl': 38.0, 'lip_circle': 38.0, 'lip_yinyang': 38.0,   # new 2026-12-19 (extent 50 -> hazard scale ~1.3, like tri-pad)
     'tripad': 36.0,   # new arena (extent 48): ref 36 -> hazard scale 1.33 so UFO/tornado/comets/bomb roam out over the pads, not just the middle pit
@@ -2229,7 +2206,6 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
     the arena center. kind 1 CLOVER (a0 lobe_r, a1 lobe_dist, a2 lobes, a3 rot),
     2 HEXAGON/regular N-gon (a0 circumradius, a1 sides, a2 corner rot),
     3 GEAR (a0 r, a1 bay_r, a2 bays, a3 rot, a4 bay center radius),
-    4 BUBBLES (a0 r_end, a1 r_mid, a2 count, a3 spacing, a4 wave, a5 smooth, a6 rot),
     5 LILY PADS (a0 pad count, a1 bridge count; from the lily_pads / lily_bridges fields),
     6 TERRAIN footprint hexagon (a0 corner radius, a flat side toward +z),
     7 MOUNTAIN footprint (a0 core circle r, arms: half-width a1 - a4*along, reach a2, angle a3),
@@ -2267,28 +2243,6 @@ def shape_arena_sdf(x, z, kind, a0, a1, a2, a3, a4, a5, a6):
             bz = a4 * ti.sin(th)
             db = ti.min(db, ti.sqrt((x - bx) * (x - bx) + (z - bz) * (z - bz)))
         d = ti.max(dist - a0, a1 - db)
-    elif kind == 4:
-        # chain of circles, smooth-min union (polynomial fillet of size a5);
-        # the query point is rotated into the chain's frame (a6 = rotation)
-        _c6 = ti.cos(a6)
-        _s6 = ti.sin(a6)
-        _lx = x * _c6 + z * _s6
-        _lz = -x * _s6 + z * _c6
-        n = ti.cast(a2, ti.i32)
-        tmax = (a2 - 1.0) * 0.5
-        dm = 999.0
-        for kk in range(n):
-            t = ti.cast(kk, ti.f32) - tmax
-            cx = t * a3
-            cz = a4 * ti.sin(t * 1.5707963)
-            rr = a1 + (a0 - a1) * ti.abs(t) / ti.max(tmax, 1e-6)
-            di = ti.sqrt((_lx - cx) * (_lx - cx) + (_lz - cz) * (_lz - cz)) - rr
-            if kk == 0:
-                dm = di
-            else:
-                hh = ti.max(a5 - ti.abs(dm - di), 0.0) / ti.max(a5, 1e-6)
-                dm = ti.min(dm, di) - hh * hh * a5 * 0.25
-        d = dm
     elif kind == 5:
         n = ti.cast(a0, ti.i32)
         dm = 999.0
@@ -2355,7 +2309,7 @@ def _build_shape_arena(kind: ti.i32, a0: ti.f32, a1: ti.f32, a2: ti.f32, a3: ti.
 
 
 def init_shape_arena(name):
-    """CLOVER / HEXAGON / GEAR / BUBBLES / LILY PADS (see ARENAS)."""
+    """CLOVER / HEXAGON / GEAR / LILY PADS (see ARENAS)."""
     global CURRENT_ARENA
     CURRENT_ARENA = name
     clear_terrain_high_rows()       # a previous terrain build's tall columns

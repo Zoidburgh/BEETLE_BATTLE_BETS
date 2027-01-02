@@ -5571,13 +5571,6 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         _sx, _sz = _lp[1][:2] if slot == 2 else _lp[2][:2]
         return (_sx, _sz, math.atan2(-_sz, -_sx))
 
-    if slot >= 2 and star_mode and STAR_VARIANT == 'bubbles':
-        # BUBBLES: players 3/4 take the END bubbles (the ring search finds no
-        # floor above/below the thin chain), facing the middle
-        _bc = simulation.bubble_centers()
-        _sx, _sz = _bc[0] if slot == 2 else _bc[-1]
-        return (_sx, _sz, math.atan2(-_sz, -_sx))
-
     _board = simulation.ARENAS.get(STAR_VARIANT, {}) if star_mode else {}
     _places = _board.get('spawn' if is_initial or 'respawn' not in _board else 'respawn', ())
     if slot >= 2 and len(_places) > slot:      # (a board with a place for each)
@@ -5696,16 +5689,6 @@ def get_spawn_position(slot=0, is_initial=False, for_blue=None, player_count=Non
         _lp = simulation.lily_pad_list()
         _sx, _sz = _lp[3][:2] if for_blue else _lp[5][:2]
         return (_sx, _sz, math.atan2(-_sz, -_sx))
-    elif star_mode and STAR_VARIANT == 'bubbles':
-        # BUBBLES: the S-wave moves bubbles off the x axis (+-20,0 is a GAP).
-        # Start in the bubbles either side of the middle, facing each other;
-        # respawn in the middle bubble
-        _bc = simulation.bubble_centers()
-        if is_initial:
-            _n2 = len(_bc) // 2
-            _me, _them = (_bc[_n2 - 1], _bc[_n2 + 1]) if for_blue else (_bc[_n2 + 1], _bc[_n2 - 1])
-            return (_me[0], _me[1], math.atan2(_them[1] - _me[1], _them[0] - _me[0]))
-        return (0.0, 0.0, 0.0 if for_blue else math.pi)
     elif star_mode:
         # Spawn in center like default circle arena
         if is_initial:

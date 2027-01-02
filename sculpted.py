@@ -296,5 +296,21 @@ def terraces(X, Z):
     return d, h
 
 
-SCULPTED = {'titan': titan, 'leaf': leaf, 'lotus': lotus, 'hand': hand, 'shell': shell, 'serpent': serpent, 'hive': hive, 'ring': ring,
+# middle (x, z), radius, height of its dome; the chain runs from the back left to the front right
+BUBBLES = tuple((x * 0.906 - z * 0.423, x * 0.423 + z * 0.906, r, top) for x, z, r, top in (
+    (0.0, 0.0, 25.0, 15.0), (36.0, -30.0, 22.5, 11.5), (-36.0, 30.0, 22.5, 11.5), (68.0, -5.5, 19.0, 8.5), (-68.0, 5.5, 19.0, 8.5)))
+
+
+def bubbles(X, Z):
+    """BUBBLES (bigger and with mounds, user 2027-01-02): five round ones grown together to a chain, a round dome in each and a flat ring around it, so
+    nobody slides off right away; flat from one to the next."""
+    d, h = None, np.full(X.shape, 1.0)
+    for x, z, r, top in BUBBLES:
+        far = np.hypot(X - x, Z - z)
+        d = far - r if d is None else _join(d, far - r, 6.0)
+        h = _over(h, 1.0 + top * (1.0 - np.minimum(far / (0.8 * r), 1.6) ** 2), 4.0)
+    return d, h - 1.0
+
+
+SCULPTED = {'bubbles': bubbles, 'titan': titan, 'leaf': leaf, 'lotus': lotus, 'hand': hand, 'shell': shell, 'serpent': serpent, 'hive': hive, 'ring': ring,
             'day_night': day_night, 'caldera': caldera, 'terraces': terraces}
