@@ -22932,7 +22932,7 @@ def _net_clear(b, o):
         ux, uz = -float(w @ nx[side]), -float(w @ nz[side])
         far = math.hypot(ux, uz)
         ux, uz = ux / far, uz / far
-        step = min(0.5, float(past[q]))
+        step = min(0.5, float(past[q]) - 0.3)                        # (0.3 out = it lies against it: all the way in, it came out again and shook)
         mx, mz = mx + ux * step, mz + uz * step
         away = b.vx * ux + b.vz * uz                                 # (its lean is not the net's, it only gets no further)
         if away < 0.0:
@@ -22983,6 +22983,10 @@ def _edge_clear(b, o):
     step = np.where(some.any(axis=0), q[k], 99.0)
     flat = free[k, :, np.arange(n)].astype(float) @ ways
     flat /= np.maximum(1e-6, np.hypot(flat[:, 0], flat[:, 1]))[:, None]
+    if n:                                                            # (how far exactly: in half voxels a head pressed on the edge was pushed out 0.5 for
+        t = np.arange(-7, 1)[:, None] / 16.0 + step                  # every 0.05 it came in, and shook; user 2027-01-02)
+        ok = ~_floor_there((deep[:, 0] + t * flat[:, 0]).ravel(), (deep[:, 1] + t * flat[:, 1]).ravel(), immune).reshape(t.shape)
+        step = np.where((step < 90.0) & ok.any(axis=0), t[ok.argmax(axis=0), np.arange(n)], step)
     came, up, down = deep[:, 4], deep[:, 2], EDGE_THICK - deep[:, 2]
     rise = (came > 0.0) & (up <= step) | (came == 0.0) & (step > 90.0) & (up <= down)
     sink = ~rise & ((came < 0.0) & (down <= step) | (step > 90.0))
@@ -22994,7 +22998,7 @@ def _edge_clear(b, o):
         past, nx, nz, v = net                                        # after the other they pushed it into each other)
         q = np.argsort(-past)[:32]
         way = np.vstack((way, np.column_stack((-nx[q], np.zeros(len(q)), -nz[q]))))
-        need, at, n = np.append(need, past[q]), np.vstack((at, v[q])), n + len(q)
+        need, at, n = np.append(need, past[q] - 0.3), np.vstack((at, v[q])), n + len(q)
     mid, weight = np.array((b.x, b.y, b.z)), np.array((o['weight'][0], o['high'], o['weight'][1]))
     lies = math.cos(b.roll)
     _m, _w, k_turn, k_nose, k_side = _body_spread(b)
