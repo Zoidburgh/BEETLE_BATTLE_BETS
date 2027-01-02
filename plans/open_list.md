@@ -29,6 +29,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
    (about an hour of laptop time), and the brain storage: old brains take new inputs, each brain file says run + physics version, a list per beetle, best brains copied into the repo.
 
 ## 1. User is testing now
+- [ ] BALL BOUNCE DUST (2027-01-02, `spawn_ball_bounce_dust` / `_ball_dust`): a ring along the ground, floor or wall; slanted hits spray ahead; from hit speed 10 (2 bits) to 60 (16 bits, farther + faster); rolling dust unchanged, rests 6 steps after a puff; none from nets. Optional if big hits still need more: a thin fast ring on slams.
+- [ ] TURN WIND-UP 0.08 -> 0.2 (2027-01-02): how far you swing decides how hard you hit (ball and beetles). Too sluggish on scorpion / hercules: 0.14. Learned fighters trained with 0.08.
+- [ ] NET AROUND THE BOWL, fade in 3rd person (2027-01-02): fades by the way the net faces (RIM_NET_FADE 0.1, RIM_NET_CLEAR 8-20).
 - [ ] EDGE: coming back from a tip + no clipping through the board (2027-01-02). Claws that hold brake and walk it back; tipping starts slowly (Tip Speed 14 is its peak now); parts go out the way they came in, each pushed on its own, the body turns with it.
   Measured: flat hard edge, pressing back at once 68 of 192 fall (was 105). Edges that slope down (koth, terraces) 90 of 128 come back (was 19), voxels deeper than 1 in the board 90 (was 960).
   Hole of radius 13: 26 (was 1376). Ball bowl goals: 158 (was 684). Stuck across the hole for good 12 of 324 (was 9): fine for the user, funny, better than clipping. Butt first is harder to save (rhino, stag).

@@ -5401,8 +5401,7 @@ def deactivate_extra_balls():
 # pattern — old name keeps working while call sites migrate). All per-ball
 # lifecycle state (explosion, assembly, squash, last_render, net_vis_offset,
 # scored_this_fall) lives as ATTRIBUTES on the ball object — the satellite
-# globals + g{} entries were folded in this phase. ball_dust_cooldown stays
-# global on purpose (it rate-limits dust VISUALLY, shared across balls).
+# globals + g{} entries were folded in this phase.
 balls = [beetle_ball]
 ball_cache_initialized = False  # Will be initialized when ball is first activated
 
@@ -5443,7 +5442,6 @@ beetle_ball.explosion_timer = 0.0
 beetle_ball.explosion_pos_x = 0.0
 beetle_ball.explosion_pos_y = 0.0
 beetle_ball.explosion_pos_z = 0.0
-ball_dust_cooldown = 0.0  # Cooldown timer for bounce dust
 
 # Donut arena mode (hole in the middle)
 donut_mode = False
@@ -13612,7 +13610,9 @@ def _ball_on_bowl(ball, params):
     vn = ball.vx * nx + ball.vy * ny + ball.vz * nz
     if vn >= 0.0:
         return 0.0
-    return _ball_on_ground(ball, nx, ny, nz, params)
+    hit = _ball_on_ground(ball, nx, ny, nz, params)
+    _ball_dust(ball, hit)
+    return hit
 
 
 def _down_a_goal(b):
@@ -17018,64 +17018,58 @@ def spawn_sandstorm_dust(wind_dx: ti.f32, wind_dz: ti.f32, intensity: ti.f32, ti
             # Travel time to the arena + margin to cross it and blow out the far side
             simulation.debris_lifetime[idx] = spawn_dist / spd + 1.2 + ti.random() * 0.4
 
+BALL_DUST_FROM = 10.0     # a ball makes dust from this hit speed on (a drop of half a voxel) ...
+BALL_DUST_FULL = 60.0     # ... and all it ever makes from here on
+BALL_DUST_PAUSE = 6       # steps until the same ball makes the next puff (it does not roll up dust in between either)
+
+
 @ti.kernel
-def spawn_ball_bounce_dust(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
-                           impact_speed: ti.f32, ball_radius: ti.f32,
-                           min_impact: ti.f32):
-    """Spawn radial dust ring when ball bounces - more particles for harder impacts.
-    min_impact = the caller's bounce gate (2-voxel drop, gravity-derived) so
-    the scaling starts SUBTLE right at the gate and ramps with fall height —
-    the old hardcoded 7.0 anchor would spawn max volume at every bounce"""
-    scaled_speed = ti.max(0.0, impact_speed - min_impact)
-    num_particles = 3 + ti.cast(scaled_speed * 0.5, ti.i32)  # gate: 3 motes -> big slam ~20
-    num_particles = ti.min(num_particles, 22)  # Cap at 22
-
-    # Dust color (same brownish-gray as leg dust)
-    color_r = 0.45
-    color_g = 0.40
-    color_b = 0.35
-
-    # Impact intensity factor (0.0 at the gate, 1.0 at a huge slam) — same
-    # 35-unit ramp as the squash so dust and squish always agree on drama
-    intensity = ti.min(scaled_speed / 35.0, 1.0)
-    # Speed scales with impact (harder hit = faster dust) — 2x'd, motes read
-    # as kicked-up dust rather than drifting mist (user: travel fine, too slow)
-    base_speed = 2.0 + intensity * 20.0
-    upward_ratio = 0.3 + intensity * 0.4  # Low bounces stay flat, big bounces splash up
-
-    # Fixed loop with conditional (Taichi needs compile-time loop bounds)
-    for i in range(32):
-        if i < num_particles:
+def spawn_ball_bounce_dust(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32, n_x: ti.f32, n_y: ti.f32, n_z: ti.f32,
+                           go_x: ti.f32, go_y: ti.f32, go_z: ti.f32, hit: ti.f32, ball_radius: ti.f32):
+    """Dust of a bouncing ball (user 2027-01-02: calm, goes with the rolling dust, on walls too). pos = where it touches the ground, n = the way the ground
+    faces, go = the ball's speed along it, hit = the speed it hit with. A ring that spreads ALONG the ground, floor or wall; what the ball has along it
+    takes the dust with it: straight down = an even ring, at an angle most of it sprays ahead. Harder = farther and faster, only a little more of it."""
+    hard = ti.math.clamp((hit - BALL_DUST_FROM) / (BALL_DUST_FULL - BALL_DUST_FROM), 0.0, 1.0)
+    num = ti.cast(2.0 + 13.0 * hard + ti.random(), ti.i32)
+    n, go = ti.math.vec3(n_x, n_y, n_z), ti.math.vec3(go_x, go_y, go_z)
+    side = ti.math.vec3(1.0, 0.0, 0.0)
+    if ti.abs(n_x) > 0.7:
+        side = ti.math.vec3(0.0, 0.0, 1.0)
+    a = ti.math.normalize(side - n * ti.math.dot(side, n))
+    b = ti.math.cross(n, a)
+    turn = ti.random() * 6.28318
+    for i in range(16):
+        if i < num:
             idx = ti.atomic_add(simulation.num_debris[None], 1)
             if idx < simulation.MAX_DEBRIS:
-                simulation.debris_active[idx] = 1  # Mark slot as active (free list pattern)
-                ti.atomic_add(simulation.debris_active_count[None], 1)  # Track live count
-                # Loosely spaced angles — evenly distributed but with natural jitter
-                angle = (float(i) / float(num_particles)) * 2.0 * 3.14159 + (ti.random() - 0.5) * 0.5
+                simulation.debris_active[idx] = 1
+                ti.atomic_add(simulation.debris_active_count[None], 1)
+                angle = turn + (float(i) + (ti.random() - 0.5) * 0.8) / float(num) * 6.28318
+                out = a * ti.cos(angle) + b * ti.sin(angle)
+                simulation.debris_pos[idx] = (ti.math.vec3(pos_x, pos_y, pos_z) + n * 0.5
+                                              + out * ball_radius * (0.35 + ti.random() * 0.35))
+                fast = (3.0 + 22.0 * hard) * (0.7 + ti.random() * 0.6)
+                simulation.debris_vel[idx] = (out * fast + go * (0.35 + ti.random() * 0.4)
+                                              + n * (1.0 + fast * (0.15 + ti.random() * 0.3)))
+                color_var = 0.9 + ti.random() * 0.2          # (the color of the rolling dust)
+                simulation.debris_material[idx] = ti.math.vec3(0.45 * color_var, 0.40 * color_var, 0.35 * color_var)
+                simulation.debris_lifetime[idx] = 0.28 + ti.random() * 0.2
 
-                # Spawn at ball edge with slight radial scatter
-                spawn_radius = ball_radius * (0.7 + ti.random() * 0.3)
-                spawn_x = pos_x + ti.cos(angle) * spawn_radius
-                spawn_z = pos_z + ti.sin(angle) * spawn_radius
 
-                simulation.debris_pos[idx] = ti.math.vec3(spawn_x, pos_y + 0.5, spawn_z)
+def _ball_dust(ball, hit):
+    """Dust where the ball just hit the ground (floor_n) at this speed."""
+    if hit < BALL_DUST_FROM or _ball_dust_rests(ball):
+        return
+    ball.dust_step = physics_frame
+    n, r = [float(q) for q in getattr(ball, 'floor_n', (0.0, 1.0, 0.0))], ball.radius
+    into = ball.vx * n[0] + ball.vy * n[1] + ball.vz * n[2]
+    spawn_ball_bounce_dust(float(ball.x - n[0] * r), float(RENDER_Y_OFFSET + ball.y - n[1] * r), float(ball.z - n[2] * r), *n,
+                           float(ball.vx - n[0] * into), float(ball.vy - n[1] * into), float(ball.vz - n[2] * into), float(hit), float(r))
 
-                # Velocity points outward — moderate variation in speed
-                particle_speed = base_speed * (0.8 + ti.random() * 0.4)
-                vx = ti.cos(angle) * particle_speed
-                vz = ti.sin(angle) * particle_speed
-                vy = particle_speed * upward_ratio * (0.7 + ti.random() * 0.6)
 
-                simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
+def _ball_dust_rests(ball):
+    return 0 <= physics_frame - getattr(ball, 'dust_step', -100) < BALL_DUST_PAUSE
 
-                # Dust color with slight variation
-                color_var = 0.9 + ti.random() * 0.2
-                simulation.debris_material[idx] = ti.math.vec3(color_r * color_var, color_g * color_var, color_b * color_var)
-
-                # Lifetime INVERSE to impact: big bounces = fast violent burst
-                # that fades quick; gentle bounces = soft lingering wisp
-                # (was +intensity*0.5 — big-bounce dust hung around too long)
-                simulation.debris_lifetime[idx] = 0.5 - intensity * 0.15 + ti.random() * 0.12
 
 @ti.kernel
 def spawn_ball_roll_dust(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
@@ -25365,9 +25359,8 @@ def ball_hit(b, ball, params):
     kx, kz = ball.vx - was[0], ball.vz - was[1]
     knock = math.hypot(kx, kz)
     if knock > 10.0:
-        if ball.on_ground and globals().get('ball_dust_cooldown', 0.0) <= 0.0:
-            spawn_ball_bounce_dust(ball.x, RENDER_Y_OFFSET + ball.y - r, ball.z, knock, r, 10.0)
-            globals()['ball_dust_cooldown'] = 0.15
+        if ball.on_ground:                   # (knocked away along the ground: it is scraped, not hit)
+            _ball_dust(ball, 0.7 * knock)
     # OUT OF EACH OTHER, no speed: the ball moves; what it cannot (floor under it, other claw) the beetle does
     start = np.array((ball.x, ball.y, ball.z))
     for _ in range(12):
@@ -27298,7 +27291,7 @@ boot_mark("warmup P1: LUT + collision")
 # PHASE 2: Death/explosion kernels
 spawn_death_explosion_batch(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0, 1, 1)
 spawn_ball_explosion_batch(0.0, -100.0, 0.0, 0, 1, 1)
-spawn_ball_bounce_dust(0.0, -100.0, 0.0, 10.0, 4.0, 7.0)
+spawn_ball_bounce_dust(0.0, -100.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 10.0, 4.0)
 spawn_ball_roll_dust(0.0, -100.0, 0.0, 10.0, 0.0, 4.0)
 # Warm the ball stamp/clear kernels with ZERO voxels (combat mode never runs
 # them until the first bomb launch — they JIT-compiled mid-match = lag spike)
@@ -30142,11 +30135,6 @@ try:
 
         # Ball physics update (uses same beetle physics now)
         # Skip physics if ball has exploded (waiting for celebration to end)
-        # Bounce-dust cooldown ticks down here (it was set but NEVER
-        # decremented — one dust ring per session, then silence forever).
-        # NOTE: direct module global — `g` is NOT globals() at this point
-        if ball_dust_cooldown > 0.0:
-            ball_dust_cooldown -= PHYSICS_TIMESTEP
         # MB3 PERF (the FPS-15 fix): batch ALL (beetle, ball) voxel checks
         # into ONE kernel launch + ONE readback per substep. Unbatched, each
         # close pair ran its own standalone check kernel + sync — 3 balls x
@@ -30197,7 +30185,7 @@ try:
                 _mb_ball.floor_drag = 0.0
                 if silk_might_exist and silk_counts is not None and _mb_ball is not bomb_ball:   # (counted for the game ball only)
                     _mb_ball.floor_drag = min(0.60, 0.04 * silk_counts[8] + 0.02 * silk_counts[9])
-                if _mb_ball.on_ground and math.hypot(_mb_ball.vx, _mb_ball.vz) > 4.0:
+                if _mb_ball.on_ground and math.hypot(_mb_ball.vx, _mb_ball.vz) > 4.0 and not _ball_dust_rests(_mb_ball):
                     _rdn = getattr(_mb_ball, 'floor_n', (0.0, 1.0, 0.0))     # from where it touches the ground, on slopes too
                     spawn_ball_roll_dust(float(_mb_ball.x - _rdn[0] * _mb_ball.radius),
                                          float(RENDER_Y_OFFSET + _mb_ball.y - _rdn[1] * _mb_ball.radius),
@@ -32908,13 +32896,7 @@ try:
             if not _mb_ball.active:
                 continue
             if _on_ball_bowl():
-                _bw_hit = _ball_on_bowl(_mb_ball, physics_params)
-                _bw_min = math.sqrt(4.0 * _ball_gravity(_mb_ball, physics_params))   # a 2-voxel drop
-                if _bw_hit >= _bw_min:   # same dust + squash as on the flat floor
-                    if g['ball_dust_cooldown'] <= 0.0:
-                        spawn_ball_bounce_dust(_mb_ball.x, RENDER_Y_OFFSET + _bowl_ground(_mb_ball.x, _mb_ball.z)[0], _mb_ball.z,
-                                               _bw_hit, _mb_ball.radius, _bw_min)
-                        g['ball_dust_cooldown'] = 0.1
+                _ball_on_bowl(_mb_ball, physics_params)
                 continue
             # (every other arena: the bomb)
             # Check if we can reuse cached floor height
@@ -32981,18 +32963,8 @@ try:
                         # Capture impact speed before reversing velocity
                         impact_speed = abs(_mb_ball.vy)
 
-                        # Dust from the impact speed of a 2-voxel drop on
-                        _sq_min_impact = math.sqrt(4.0 * _ball_gravity(_mb_ball, physics_params))
-
-                        # Dust ring: subtle few motes at the gate, splashier
-                        # with fall height (kernel scales count/speed/height).
-                        _dust_y = RENDER_Y_OFFSET + floor_surface
-                        if impact_speed >= _sq_min_impact and g['ball_dust_cooldown'] <= 0.0:
-                            spawn_ball_bounce_dust(_mb_ball.x, _dust_y, _mb_ball.z,
-                                                   impact_speed, _mb_ball.radius, _sq_min_impact)
-                            g['ball_dust_cooldown'] = 0.1  # 0.1 second cooldown
-
                         _ball_on_ground(_mb_ball, 0.0, 1.0, 0.0, physics_params)
+                        _ball_dust(_mb_ball, impact_speed)
                         # If bounce is very small, stop bouncing and settle.
                         # Threshold SCALES WITH GRAVITY (2026-07-17): at
                         # rest the ball gains g*dt downward each step and
