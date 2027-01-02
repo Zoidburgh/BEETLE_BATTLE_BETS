@@ -17030,7 +17030,7 @@ def spawn_ball_bounce_dust(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32, n_x: ti.
     faces, go = the ball's speed along it, hit = the speed it hit with. A ring that spreads ALONG the ground, floor or wall; what the ball has along it
     takes the dust with it: straight down = an even ring, the flatter it comes in the narrower the fan ahead. Harder = farther, faster and more."""
     hard = ti.math.clamp((hit - BALL_DUST_FROM) / (BALL_DUST_FULL - BALL_DUST_FROM), 0.0, 1.0)
-    num = ti.cast(4.0 + 27.0 * hard + ti.random(), ti.i32)
+    num = ti.cast(6.0 + 41.0 * hard + ti.random(), ti.i32)
     n, go = ti.math.vec3(n_x, n_y, n_z), ti.math.vec3(go_x, go_y, go_z)
     side = ti.math.vec3(1.0, 0.0, 0.0)
     if ti.abs(n_x) > 0.7:
@@ -17042,18 +17042,18 @@ def spawn_ball_bounce_dust(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32, n_x: ti.
     b = ti.math.cross(n, a)
     flat = along / (along + 0.5 * hit + 1e-6)                    # 0 = straight down, towards 1 = skims along the ground
     turn = ti.random()
-    for i in range(32):
+    for i in range(48):
         if i < num:
             idx = ti.atomic_add(simulation.num_debris[None], 1)
             if idx < simulation.MAX_DEBRIS:
                 simulation.debris_active[idx] = 1
                 ti.atomic_add(simulation.debris_active_count[None], 1)
                 spot = turn + (float(i) + (ti.random() - 0.5) * 0.8) / float(num)
-                angle = (spot - ti.floor(spot) - 0.5) * 6.28318 * (1.0 - 0.7 * flat)      # from straight ahead
+                angle = (spot - ti.floor(spot) - 0.5) * 6.28318 * (1.0 - 0.85 * flat)      # from straight ahead
                 out = a * ti.cos(angle) + b * ti.sin(angle)
                 simulation.debris_pos[idx] = (ti.math.vec3(pos_x, pos_y, pos_z) + n * 0.5
                                               + out * ball_radius * (0.35 + ti.random() * 0.35))
-                fast = (3.0 + 22.0 * hard) * (0.7 + ti.random() * 0.6) * (1.0 + 0.6 * flat * ti.cos(angle))
+                fast = (3.0 + 22.0 * hard) * (0.7 + ti.random() * 0.6) * (1.0 + 1.3 * flat * ti.cos(angle))
                 simulation.debris_vel[idx] = (out * fast + go * (0.35 + ti.random() * 0.4)
                                               + n * (1.0 + fast * (0.15 + ti.random() * 0.3)))
                 color_var = 0.9 + ti.random() * 0.2          # (the color of the rolling dust)
