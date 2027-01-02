@@ -13541,6 +13541,10 @@ def _ball_on_bowl(ball, params):
     back down by its own weight. Returns the speed it hit with (0 = no hit)."""
     hit = _ball_in_net(ball, params)
     if hit is not None:
+        if hit > 2.0 and params.get("NET_SWING", 1.0) > 0.0:         # (the net swings, drawing only)
+            n = ball.floor_n
+            renderer.goal_net_hit(ball.x - n[0] * ball.radius, ball.y - n[1] * ball.radius, ball.z - n[2] * ball.radius,
+                                  (-n[0], -n[1], -n[2]), hit * params.get("NET_SWING", 1.0))
         return hit
     r = ball.radius
     ball.on_ground = False
@@ -26529,6 +26533,7 @@ physics_params = {
     "BALL_HIT_BOUNCE": 0.824,  # new ball rule: how much of a hard hit bounces back, off anything (slow touches never do), 0..1
     "BALL_ROLL_DRAG": 0.19,  # new ball rule: rolling slows it by this share of gravity, 0 = never stops
     "BALL_SQUASH": 0.71,  # how strongly a hit squeezes the ball (looks only)
+    "NET_SWING": 1.0,  # how far a hit swings a ball bowl goal's net (looks only), 0 = stiff as before
     "BALL_HIT_LIFT": 2.9,  # new ball rule: times the UP speed a beetle's horn / legs give the ball, 1 = pure physics
     "BALL_HIT_GRIP": 0.25,  # new ball rule: how much the shell grips the ball (spin, being dragged along), 0 = ice
     "HORN_WINDUP": 0.12,  # Seconds until horn / tail / aim move at full speed, x the type's weight (_windup). 0 = old: at once
@@ -27148,6 +27153,7 @@ renderer.mark_open_columns()                               # holes in sloped flo
 renderer.terrain_col_top.from_numpy(_tc)
 renderer.merge_terrain_rects(simulation.voxel_type, GRID_W)   # 2D merge warmup
 renderer.emit_goal_net(*renderer.goal_net_cords(), 0)       # goal nets warmup
+renderer.move_goal_net(renderer.floor_large_vertices, renderer.goal_net_cords()[0], 0, 0)      # ... and swinging
 simulation.update_ice_patches(0.0, 0.0, 0.0, 0.0, 16.0)  # Ice patches warmup
 simulation.clear_ice_patches()  # Ice patches cleanup warmup
 boot_mark("  P2j floor merge + ice")
@@ -34178,6 +34184,7 @@ try:
     # One upload for everything small staged this frame: owner transforms (beetles, balls, bomb, ladybug, UFO), shadow discs, boxes
     renderer.flush_frame_data()
     _gliding = _hit_glide_draw(alpha)
+    renderer.step_goal_nets(frame_dt, balls)
     renderer.render(camera, canvas, scene, simulation.voxel_type, simulation.n_grid,
                     dynamic_lighting=dynamic_lighting_enabled,
                     spotlight_pos=render_spotlight_pos,
@@ -36937,6 +36944,7 @@ try:
         physics_params["BALL_HIT_LIFT"] = window_gui.slider_float("Ball: Lift (1 real)", physics_params.get("BALL_HIT_LIFT", 1.0), 0.0, 5.0)
         physics_params["BALL_SQUASH"] = window_gui.slider_float("Ball: Squish (looks only)", physics_params.get("BALL_SQUASH", 0.71), 0.0, 2.0)
         physics_params["BALL_ROLL_DRAG"] = window_gui.slider_float("Ball: Roll Drag (0 rolls forever)", physics_params.get("BALL_ROLL_DRAG", 0.19), 0.0, 0.3)
+        physics_params["NET_SWING"] = window_gui.slider_float("Net Swing (looks only, 0 stiff)", physics_params.get("NET_SWING", 1.0), 0.0, 3.0)
         window_gui.text("--- HITS (beetle vs beetle, live) ---")
         physics_params["SPAWN_ANIM"] = window_gui.slider_int("Spawn Animation (0 off, for testing)", int(physics_params.get("SPAWN_ANIM", 1)), 0, 1)
         physics_params["CHARGE_RUN"] = window_gui.slider_float("New: Charge From Running (0 old)", physics_params.get("CHARGE_RUN", 1.0), 0.0, 1.0)

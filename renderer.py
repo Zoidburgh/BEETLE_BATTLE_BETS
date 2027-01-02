@@ -510,7 +510,19 @@ BOWL_SKIRT_DEPTH = 7.0    # height of the bowl's outside border
 GOAL_NET_GAP = 3.0        # the goals' nets: distance between two cords ...
 GOAL_NET_CORD = 0.42      # ... how thick they are ...
 GOAL_NET_COLOR = (0.80, 0.78, 0.72)
-_goal_net = None          # (corners, colors) of all cords, made once
+_goal_net = None          # (corners, colors) of all cords at rest, made once
+# THE NETS SWING (drawing only, user 2027-01-02: what ball and beetles hit stays simulation.goal_net_out). Every knot is a weight on springs: one back to
+# where it hangs, one to each knot next to it (so a hit runs through the net as a wave). The top row is tied to the goal's edge.
+NET_HOME = 7.0            # how hard it is pulled back to its shape (rad/s: 7 = swings about once a second)
+NET_LINK = 14.0           # how fast a wave runs through it (knots per second)
+NET_CALM = 2.5            # how fast it comes to rest (per second)
+NET_HIT = 1.0             # a knot right where the ball hits takes this share of the ball's speed ... (a shot of 50: the net bulges 3 voxels)
+NET_HIT_WIDE = 5.0        # ... and this far away (voxels) still 60% of that
+NET_STEP = 1.0 / 120.0
+_net_knots = None         # where the knots hang (2 goals, rows, around, 3), which one each corner of a cord belongs to
+_net_off = _net_speed = None      # how far each knot is from there, and how fast it moves
+_net_awake = False
+_net_first_quad = None    # where the cords start in the floor mesh (None = no nets in it)
 
 
 @ti.func
@@ -555,9 +567,9 @@ def tint_goal_floor():
 
 def goal_net_cords():
     """BALL BOWL: the goals' nets as flat cords, (4 corners each, their colors). Shape: simulation.goal_net_out."""
-    global _goal_net
+    global _goal_net, _net_knots, _net_off, _net_speed
     if _goal_net is not None:
-        return _goal_net
+        return _goal_net if not _net_awake else (_net_corners(), _goal_net[1])
     a = simulation.ARENAS['ballbowl']
     H = simulation.terrain_height_grid('ballbowl', extended=True)
     x0, x1, hz, c = a['goal_x0'], a['goal_x1'], a['goal_z'], a['goal_corner']
@@ -582,29 +594,95 @@ def goal_net_cords():
     out = simulation.goal_net_out(down, back[None])[0]
     P = np.stack((ring[:, 0] + ring[:, 2] * out, 33.0 + VOXEL_RADIUS + top - down, ring[:, 1] + ring[:, 3] * out), axis=2)
     shade = 1.0 - 0.45 * down / down.max()
-    quads, cols = [], []
+    quads, cols, knots = [], [], []
 
-    def cord(p, q, wide, sa, sb):
+    def cord(at, to, wide, sa, sb):
+        p, q = P[at], P[to]
+        knots.extend(r * n + j for r, j in (at, to, to, at))
         quads.extend((p - wide, q - wide, q + wide, p + wide))
         cols.extend((sa, sb, sb, sa))
     for j in range(n):
         side = np.array((-ring[j, 3], 0.0, ring[j, 2])) * GOAL_NET_CORD * 0.5
         for r in range(rows):
             j2 = (j + 1) % n
-            cord(P[r, j], P[r + 1, j], side, shade[r, j], shade[r + 1, j])
+            cord((r, j), (r + 1, j), side, shade[r, j], shade[r + 1, j])
             along = P[r + 1, j] - P[r, j]                            # (cords going around lie flat in the net)
-            cord(P[r + 1, j], P[r + 1, j2], along / np.linalg.norm(along) * GOAL_NET_CORD * 0.5, shade[r + 1, j], shade[r + 1, j2])
+            cord((r + 1, j), (r + 1, j2), along / np.linalg.norm(along) * GOAL_NET_CORD * 0.5, shade[r + 1, j], shade[r + 1, j2])
     quads = np.array(quads)
     both = np.concatenate((quads, quads * (-1.0, 1.0, 1.0)))
     cols = np.outer(np.array(cols + cols), GOAL_NET_COLOR)
     _goal_net = both.astype(np.float32), cols.astype(np.float32)
+    knots = np.array(knots)
+    _net_knots = np.stack((P, P * (-1.0, 1.0, 1.0))), np.concatenate((knots, knots + P.shape[0] * n))
+    _net_off, _net_speed = np.zeros_like(_net_knots[0]), np.zeros_like(_net_knots[0])
     return _goal_net
+
+
+def _net_corners():
+    return (_goal_net[0] + _net_off.reshape(-1, 3)[_net_knots[1]]).astype(np.float32)
+
+
+def goal_net_hit(x, y, z, way, speed):
+    """Something hit a goal's net at (x, y, z) (the physics' place), moving along way (length 1) into it that fast."""
+    global _net_awake
+    if _goal_net is None:
+        goal_net_cords()
+    g = 0 if x > 0.0 else 1
+    far2 = ((_net_knots[0][g] - (x, y + 32.5 + VOXEL_RADIUS, z)) ** 2).sum(axis=2)
+    _net_speed[g] += (np.exp(-0.5 * far2 / NET_HIT_WIDE ** 2) * NET_HIT * speed)[:, :, None] * np.array(way)
+    _net_awake = True
+
+
+def step_goal_nets(dt, balls=()):
+    """Let the nets swing on for dt seconds. Costs nothing while they hang still."""
+    global _net_awake
+    if not _net_awake:
+        return
+    o, v = _net_off, _net_speed
+    for _ in range(max(1, int(round(min(dt, 0.05) / NET_STEP)))):
+        pull = np.roll(o, 1, axis=2) + np.roll(o, -1, axis=2) - 4.0 * o
+        pull[:, 1:] += o[:, :-1]
+        pull[:, :-1] += o[:, 1:]
+        pull[:, -1] += o[:, -1]                                      # (the lowest row has nobody below it)
+        v += (NET_LINK ** 2 * pull - NET_HOME ** 2 * o) * NET_STEP
+        v *= math.exp(-NET_CALM * NET_STEP)
+        v[:, 0] = 0.0
+        o += v * NET_STEP
+    for ball in balls:                                               # (swinging back it does not go through the ball)
+        if ball.active and _down_the_net(ball):
+            g = 0 if ball.x > 0.0 else 1
+            d = _net_knots[0][g] + o[g] - (ball.x, ball.y + 32.5 + VOXEL_RADIUS, ball.z)
+            far = np.sqrt((d * d).sum(axis=2))
+            out = np.maximum(0.0, ball.radius - far) / np.maximum(far, 1e-3)
+            out[0] = 0.0
+            o[g] += d * out[:, :, None]
+    if max(-o.min(), o.max()) < 0.03 and max(-v.min(), v.max()) < 0.3:
+        o[:] = v[:] = 0.0
+        _net_awake = False
+    if _net_first_quad is not None and floor_cache_valid:            # (being built anew this frame it is drawn as it hangs now: goal_net_cords)
+        at = _net_corners()
+        to = {'SMALL': floor_small_vertices, 'MED': floor_med_vertices, 'LARGE': floor_large_vertices}.get(floor_tier, floor_vertices)      # (the one that is drawn)
+        move_goal_net(to, at, _net_first_quad, len(at) // 4)
+
+
+def _down_the_net(ball):
+    a = simulation.ARENAS['ballbowl']
+    return abs(ball.x) > a['goal_x0'] - 12.0 and abs(ball.z) < a['goal_z'] + 12.0
+
+
+@ti.kernel
+def move_goal_net(to: ti.template(), at: ti.types.ndarray(), first: ti.i32, n: ti.i32):
+    for q in range(n):
+        for v in ti.static(range(4)):
+            to[(first + q) * 4 + v] = ti.math.vec3(at[q * 4 + v, 0], at[q * 4 + v, 1], at[q * 4 + v, 2])
 
 
 @ti.kernel
 def emit_goal_net(at: ti.types.ndarray(), col: ti.types.ndarray(), n: ti.i32):
+    first = num_floor_quads[None]                                    # (in order: move_goal_net finds each cord again)
+    num_floor_quads[None] += n
     for q in range(n):
-        qi = ti.atomic_add(num_floor_quads[None], 1)
+        qi = first + q
         if qi < MAX_FLOOR_QUADS:
             for v in ti.static(range(4)):
                 floor_vertices[qi * 4 + v] = ti.math.vec3(at[q * 4 + v, 0], at[q * 4 + v, 1], at[q * 4 + v, 2])
@@ -3487,7 +3565,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     global floor_cache_valid, cached_floor_count
     global static_index_valid, static_index_overflow, _static_index_count
     global _audit_frame_no, _audit_mismatch_count
-    global floor_tier_small, _small_copy_dirty, floor_tier, _med_copy_dirty, _large_copy_dirty
+    global floor_tier_small, _small_copy_dirty, floor_tier, _med_copy_dirty, _large_copy_dirty, _net_first_quad
     num_voxels[None] = 0  # Reset counter
     use_mesh = 1 if mesh_floor_enabled else 0
     skip_floor = 0
@@ -3576,6 +3654,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     extract_particles()
     _t_merge0 = time.perf_counter()
     if use_mesh and not skip_floor:
+        _net_first_quad = None
         if terrain_smooth_py and _terrain_mode_py:
             mark_open_columns()
             fill_terrain_corners(voxel_field, n_grid)
@@ -3585,6 +3664,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
             if goal_tint_on[None] == 1:
                 tint_goal_floor()
                 net = goal_net_cords()
+                _net_first_quad = num_floor_quads[None]
                 emit_goal_net(net[0], net[1], len(net[0]) // 4)
         else:
             merge_interior_floor(voxel_field, n_grid, 33)
