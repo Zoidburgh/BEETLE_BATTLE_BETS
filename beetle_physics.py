@@ -9293,13 +9293,40 @@ def _stand_on(b):
 
 
 STEEPEST = 2.5    # the steepest ground there is (up per voxel, 68 deg)
+STEEPEST_LEAN = math.tan(math.atan(STEEPEST) + math.radians(6.0))     # a body on it leans that much +- what its feet are pressed in unevenly (1 voxel over its width)
+
+
+def _stance(b):
+    """_stand_on where its points REALLY are as it leans on a slope (terrain arenas; flat: as on level ground): (points: 1, ahead, across of the level map; what
+    they stand away from the body's plane there: ahead, across, up; stiffness; press; weight). On a 68 degree wall feet 8 to the side are only 3 to the side on
+    the map. Looked up 8 out, the lower ones stood on the floor in front of the wall, or past the board's edge holding nothing (user 2027-01-02)."""
+    a, stiff, press, weight = _stand_on(b)
+    gx, gz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+    key = (b.rotation, gx, gz, _drawn_shape_key(b), TERRAIN_ON)
+    have = getattr(b, '_stance_now', None)
+    if have is not None and have[0] == key:
+        return have[1]
+    off = np.zeros((len(a), 3))
+    under = _underside(b)
+    off[len(a) - len(under):, 2] = [q[2] for q in under]
+    if TERRAIN_ON and (gx != 0.0 or gz != 0.0):
+        e, u, w = _tilt_frame(gx, gz)[:3]
+        c, s = math.cos(b.rotation), math.sin(b.rotation)
+        # (ahead, across) on the body -> east, south on the map -> (ahead, across) there
+        m = np.array(((c, s), (-s, c))) @ np.array(((e[0], w[0]), (e[2], w[2]))) @ np.array(((c, -s), (s, c)))
+        flat = a[:, 1:] @ m.T
+        mid = m @ weight[1:]
+        off[:, 0], off[:, 1], off[:, 2] = off[:, 2] * (u[0] * c + u[2] * s), off[:, 2] * (u[2] * c - u[0] * s), off[:, 2] * u[1]
+        a, weight = np.column_stack((np.ones(len(a)), flat)), np.array((1.0, mid[0], mid[1]))
+    b._stance_now = key, (a, off, stiff, press, weight)
+    return b._stance_now[1]
 
 
 def _lean_at_rest(b, heights, share=None, points=None):
     """Height over the middle and lean (c, gx, gz) of a body at rest on these points: legs push, more the further they are pressed in, never pull; a foot that does not
     reach the ground hangs. The best fit through all feet let hanging feet hold it back: it leaned over an edge until the last foot
     was across (user 2026-12-29)."""
-    a, stiff, press, weight = _stand_on(b)
+    a, _off, stiff, press, weight = _stance(b)
     if points is not None:                               # (_edge_stance: feet put down at the board's edge)
         a = points
     if share is not None:                                # (only this much of each has board under it)
@@ -9326,14 +9353,18 @@ def _lean_at_rest(b, heights, share=None, points=None):
             go *= 0.5
         x, out, e = x + go * d, o2, e2
     b._stood = x if np.abs(out).max() < 0.05 else None
-    if x[1] * x[1] + x[2] * x[2] > STEEPEST * STEEPEST:
+    if x[1] * x[1] + x[2] * x[2] > STEEPEST_LEAN * STEEPEST_LEAN:
         b._stood = None                                  # (steeper than any ground: balanced on its last toes, it goes over)
     b._no_rest = b._stood is None                        # (its weight is past all it stands on: no lean holds it, it falls. See _edge_floor)
-    if b._no_rest and getattr(b, '_lean_now', None) is not None:     # (what comes out then is any lean at all, 80 deg sideways)
-        return float(np.max(heights)), math.tan(b._lean_now[0]), math.tan(b._lean_now[1])
-    if b._no_rest:                                                   # (tumbled here: nothing to go on from, the last ground's tilt then)
-        return float(np.max(heights)), getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
     c, s = math.cos(b.rotation), math.sin(b.rotation)
+    if b._no_rest:                                                   # (what comes out then is any lean at all, 80 deg sideways)
+        now = getattr(b, '_lean_now', None)
+        if now is not None:
+            gx, gz = math.tan(now[0]), math.tan(now[1])
+        else:                                                        # (tumbled here: nothing to go on from, the last ground's tilt then)
+            gx, gz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+        # (as high as the ground lets it down with THAT lean. The highest ground under any foot, as if it was level: 7 too high on a steep wall)
+        return float((np.array(heights) - a[:, 1:] @ (gx * c + gz * s, gz * c - gx * s)).max()), gx, gz
     return float(x[0]), float(x[1] * c - x[2] * s), float(x[1] * s + x[2] * c)
 
 
@@ -9377,13 +9408,19 @@ def _off_its_feet(b):
         if lean is not None:                                         # (as it lies, _edge_fall: with the last ground's tilt here it was
             return math.tan(lean[0]), math.tan(lean[1])              # turned by the difference, 15 deg in a step, once the board held it again)
         return getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
-    gx = (terrain_past_edge(b.x + 1.5, b.z) - terrain_past_edge(b.x - 1.5, b.z)) / 3.0
-    gz = (terrain_past_edge(b.x, b.z + 1.5) - terrain_past_edge(b.x, b.z - 1.5)) / 3.0
-    up = gx * math.sin(b.pitch) + math.cos(b.pitch) * (math.cos(b.roll) - gz * math.sin(b.roll))
-    if up >= 0.5 * math.sqrt(1.0 + gx * gx + gz * gz):   # (its legs hold it if they point at the ground, within 60 deg)
+    gx, gz, stands = _ground_under(b)
+    if stands:
         return None
     b._slope_follow_src = 0
     return gx, gz
+
+
+def _ground_under(b):
+    """(slope of the ground right under b: gx, gz, do its legs point at it, within 60 deg)."""
+    gx = (terrain_past_edge(b.x + 1.5, b.z) - terrain_past_edge(b.x - 1.5, b.z)) / 3.0
+    gz = (terrain_past_edge(b.x, b.z + 1.5) - terrain_past_edge(b.x, b.z - 1.5)) / 3.0
+    up = gx * math.sin(b.pitch) + math.cos(b.pitch) * (math.cos(b.roll) - gz * math.sin(b.roll))
+    return gx, gz, up >= 0.5 * math.sqrt(1.0 + gx * gx + gz * gz)
 
 
 def terrain_support(b, dt=0.0):
@@ -9410,9 +9447,11 @@ def terrain_support(b, dt=0.0):
         b._ts_lift_src, b._ts_low_foot, b._ts_real = -1, -1, 0
         return hc, gx, gz, hc
     struts = _leg_strut_capsules(b)
-    offs = [(sg[3] - b.x, sg[5] - b.z) for sg in struts]
-    belly = min(sg[1] for sg in struts) - b.y          # body underside above the feet
     sgx, sgz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+    a, off = _stance(b)[:2]
+    cr, sr = math.cos(b.rotation), math.sin(b.rotation)
+    offs = [(f * cr - k * sr, f * sr + k * cr) for _1, f, k in a[:len(struts)].tolist()]
+    belly = (min(sg[1] for sg in struts) - b.y) * math.sqrt(1.0 + sgx * sgx + sgz * sgz)      # body underside above the feet, straight up
     hs = [_foot_ground_now(b, b.x + ox, b.z + oz, b.y + sgx * ox + sgz * oz) for ox, oz in offs]
     real = [h > -500.0 for h in hs]
     if not any(real):
@@ -9424,8 +9463,8 @@ def terrain_support(b, dt=0.0):
     # (slope test corner, user 2026-12-29); riding past a goal of the ball bowl did the same
     # (past the edge nothing pushes, the body starts to tip there like over the edge of a slope, no snap: it falls into its lean)
     ground = [h if r else _edge_ground(b.x + ox, b.z + oz) for (ox, oz), h, r in zip(offs, hs, real)]
-    cr, sr = math.cos(b.rotation), math.sin(b.rotation)
-    for ahead, across, up in _underside(b):
+    for (_1, ahead, across), (da, dk, up) in zip(a[len(struts):].tolist(), off[len(struts):].tolist()):
+        ahead, across = ahead + da, across + dk
         ox, oz = ahead * cr - across * sr, ahead * sr + across * cr
         h = terrain_sample(b.x + ox, b.z + oz)
         ground.append((h if h > -500.0 else _edge_ground(b.x + ox, b.z + oz)) - up)
@@ -9451,7 +9490,8 @@ def terrain_support(b, dt=0.0):
     # how much of the stance touches the ground (_claw_grip): a foot holds as far down as its leg bends (_bend_legs), a bit further it lets go
     w = _stand_on(b)[1][:len(offs)] * LEGS_GIVE
     reach = FOOT_TOUCHES + (LEG_BEND_REACH if physics_params.get("LEGS_BEND", 1.0) >= 0.5 else 0.0)
-    b._feet_down = float(sum(w[i] * min(1.0, max(0.0, reach - (c + gx * ox + gz * oz - hs[i]))) for i, (ox, oz) in enumerate(offs) if real[i]))
+    flat = 1.0 / math.sqrt(1.0 + gx * gx + gz * gz)      # (a leg reaches square to the body, not straight down the map)
+    b._feet_down = float(sum(w[i] * min(1.0, max(0.0, reach - (c + gx * ox + gz * oz - hs[i]) * flat)) for i, (ox, oz) in enumerate(offs) if real[i]))
     # the LOWEST real foot of the raised plane is where the beetle's lowest point rests
     contact = 1e9
     low = -1
@@ -9600,7 +9640,8 @@ def horn_terrain_contact(b, rest_y, past_edge=False):
         b._nose_v = (0.0, 0.0)
         b._tr_rear = ('', 0.0, 0)
         return
-    feet = [(sg[3] - b.x, sg[5] - b.z) for sg in _leg_strut_capsules(b)]
+    cr, sr = math.cos(b.rotation), math.sin(b.rotation)
+    feet = [(f * cr - k * sr, f * sr + k * cr) for _1, f, k in _stance(b)[0][:len(_leg_strut_capsules(b))].tolist()]
     # OFF THE GROUND (dropping off a ledge): the body can also be pushed up, and it does not turn about its feet
     drop = 1.0 if past_edge or (b.air_gap > 0.5 and not _flying(b)) else 0.0
     lifts = 0.0 if past_edge else 1.0                     # (past the edge the upward share of the push is not ours to give)
@@ -22724,6 +22765,15 @@ def _edge_look(b):
         _net_feels(b, past, v[under])
     if not len(on):
         return o
+    if TERRAIN_ON:
+        # ON ITS FEET ON A SLOPE its claws hold it to the ground: its weight counts where it is square to the ground, as everywhere else on a slope (_stance).
+        # Straight down the map a giraffe standing on a steep wall near the edge was past the board and dropped, on the same wall further in it stood
+        # (user 2027-01-02: "why is outside the slope different than inside"). Level ground: the same spot
+        gx, gz, stands = _ground_under(b)
+        if stands and (gx != 0.0 or gz != 0.0):
+            n2 = 1.0 + gx * gx + gz * gz
+            high = (w[1] - 0.5 - terrain_past_edge(b.x, b.z) - gx * (w[0] - b.x) - gz * (w[2] - b.z)) / n2
+            w = np.array((w[0] + gx * high, w[1], w[2] + gz * high))
     over = o['over'] = bool(_floor_there(w[[0]], w[[2]], immune)[0])
     ground = _ground_heights(on[:, 0], on[:, 2])
     up = on[:, 1] - 0.5 - ground
@@ -22996,7 +23046,7 @@ def _edge_stance(b):
     weight, the ground's height under each less how high it is on the body, how much of each has board). Points None = every foot is on
     the board where it is. A foot past the edge counted as gone at first: a few feet over the side of a bridge and it fell over with
     its weight well on it (user 2026-12-29). The hits see the stance end at the edge too (_footing)."""
-    a, _stiff, _press, weight = _stand_on(b)
+    a, off, _stiff, _press, weight = _stance(b)
     c, s = math.cos(b.rotation), math.sin(b.rotation)
     immune = spawn_immunity[_slot_of(b)] > 0
     n = len(a)
@@ -23021,7 +23071,7 @@ def _edge_stance(b):
     share = board(b.x + ahead * c - across * s, b.z + ahead * s + across * c)
     moved = None
     if share.min() < 1.0:
-        far, wide = weight[1] + (ahead - weight[1]) * _STEP_IN[:, None], across * _STEP_IN[:, None]
+        far, wide = weight[1] + (ahead - weight[1]) * _STEP_IN[:, None], weight[2] + (across - weight[2]) * _STEP_IN[:, None]
         on = board((b.x + far * c - wide * s).ravel(), (b.z + far * s + wide * c).ravel()).reshape(-1, n)
         # A foot pushes up to its outer side: what stands at the board's edge ends AT the edge, where half of it is on the board (EDGE_HOLD 1).
         # 0 = where the whole foot is on, a voxel before it: everybody fell with the weight still on the board (user 2027-01-02)
@@ -23033,12 +23083,11 @@ def _edge_stance(b):
         t = np.where(k > 0, _STEP_IN[k] + part * (_STEP_IN[0] - _STEP_IN[1]), 1.0)
         some = full.any(axis=0)
         t, share = np.where(some, t, 0.0), np.where(some, 1.0, on[-1])
-        moved = np.column_stack((np.ones(n), weight[1] + (ahead - weight[1]) * t, across * t))
+        moved = np.column_stack((np.ones(n), weight[1] + (ahead - weight[1]) * t, weight[2] + (across - weight[2]) * t))
         ahead, across = moved[:, 1], moved[:, 2]
-    under = _underside(b)
-    up = np.zeros(n)
-    up[n - len(under):] = [-q[2] for q in under]
+    up = -off[:, 2]
     if TERRAIN_ON:
+        ahead, across = ahead + off[:, 0], across + off[:, 1]
         up += [_edge_ground(float(p), float(q)) for p, q in zip(b.x + ahead * c - across * s, b.z + ahead * s + across * c)]
     ledge = seen.get('ledge') if seen is not None else None
     if ledge is not None and moved is not None:
