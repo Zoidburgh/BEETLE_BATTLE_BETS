@@ -21998,6 +21998,24 @@ def _stamp_row(slot, y, yaw, pitch, roll, x, z):
     return row + 1 if lowest <= RENDER_Y_OFFSET else row
 
 
+# THROWN OFF PAST THE END OF THE GRID (user 2027-01-02: on the big stages it was cut off right away): built in an empty corner of the grid, high above every
+# board, and drawn from there where it really is (owner_frac_np carries the way). Each slot its own corner.
+_FAR_CELLS = [(GRID_MID + x * 66, 98, GRID_MID + z * 66) for x, z in ((-1, -1), (1, 1), (1, -1), (-1, 1))]
+
+
+def _past_the_grid(slot, x, row, z):
+    """How many cells (x, up, z) away from its real place a beetle is built this frame. (0, 0, 0) = right there: it has floor, or all of it is in the grid."""
+    b = beetles[slot]
+    if not (b.is_falling or getattr(b, 'no_floor_below', False)) or hovering[slot]:
+        return 0, 0, 0
+    v = _placed_voxels(b)
+    side, low = np.abs(v[:, [0, 2]]).max(), v[:, 1].min()
+    if side < MID - 3.0 and low > 3.0 - RENDER_Y_OFFSET and v[:, 1].max() < GRID_H - 3.0 - RENDER_Y_OFFSET:
+        return 0, 0, 0
+    i, j, k = _FAR_CELLS[slot]
+    return math.floor(x + MID) - i, row - j, math.floor(z + MID) - k
+
+
 def _hit_glide_draw(alpha):
     """Upload the beetles' draw offsets WITH the glide, for renderer.render() only.
     Returns True if anything glides: the caller must then restore the plain offsets
@@ -33576,10 +33594,13 @@ try:
         _pitch_q = round(render_pitch[slot] / 0.05) * 0.05
         _roll_q = round(render_roll[slot] / 0.05) * 0.05
         _row = _stamp_row(slot, render_y[slot], _rot_q, _pitch_q + b.body_pitch_offset, _roll_q, render_x[slot], render_z[slot])
+        _far_x, _far_y, _far_z = _past_the_grid(slot, render_x[slot], _row, render_z[slot])
+        _row -= _far_y
+        _in_x, _in_z = render_x[slot] - _far_x, render_z[slot] - _far_z
         renderer.owner_frac_np[slot] = (
-            render_x[slot] + MID - math.floor(render_x[slot] + MID),
+            render_x[slot] + MID - math.floor(render_x[slot] + MID) + _far_x,
             _by_f - _row,
-            render_z[slot] + MID - math.floor(render_z[slot] + MID))
+            render_z[slot] + MID - math.floor(render_z[slot] + MID) + _far_z)
         # Rotation-residual smoothing: stamp at quantized angles (~2.9 deg
         # steps), glide the remainder in the extract — slow turns/tilts move
         # as a rigid body instead of per-voxel lattice-snapping every frame.
@@ -33592,16 +33613,16 @@ try:
             render_pitch[slot] - _pitch_q,
             render_roll[slot] - _roll_q)
         renderer.owner_rot_pivot_np[slot] = (
-            float(int(render_x[slot] + MID)) - MID,
+            float(int(_in_x + MID)) - MID,
             float(_row),
-            float(int(render_z[slot] + MID)) - MID)
+            float(int(_in_z + MID)) - MID)
         _stamped_at[slot] = (_rot_q, _pitch_q + b.body_pitch_offset, _roll_q)   # (silk on it goes along)
         renderer.owner_stamp_yaw_np[slot] = _rot_q  # body frame for the shell sheen
         _bend = _leg_table(b, render_spray_aim[slot] * SPRAY_AIM_MAX)
         _rest = _leg_rest(b, render_spray_aim[slot] * SPRAY_AIM_MAX)
         renderer.set_leg_rest(slot, None if _rest is None else _turns(('y', _rot_q), ('z', _pitch_q), ('x', _roll_q)).astype(np.float32), _rest)
         _place_rows[slot] = [
-            render_x[slot], _row - RENDER_Y_OFFSET, render_z[slot],
+            _in_x, _row - RENDER_Y_OFFSET, _in_z,
             _rot_q, _pitch_q, _roll_q,
             render_horn_pitch[slot], render_horn_yaw[slot], render_tail_pitch[slot],
             b.horn_type_id, b.body_pitch_offset,
