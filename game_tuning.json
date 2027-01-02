@@ -7,7 +7,7 @@
   "NEW_LIFT_TIP": 10.173,
   "AIR_LEVEL": 0.524,
   "HORN_WINDUP": 0.12,
-  "TURN_WINDUP": 0.08,
+  "TURN_WINDUP": 0.2,
   "COAST": 0.14,
   "CLAW_GRIP": 1.32
 }
