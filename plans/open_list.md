@@ -18,7 +18,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
    **FIRST STEP, before any speeding up (user 2027-01-01): ONE FIGHT STEP for the game and the training**, DONE 2027-01-01 (`fight_step_plan.md`). Now every speedup counts for both.
    then drawing, then the slow full rebuild. Baseline: perf_20261226_213524_4p (BALL BOWL, 4 rhinos, 3 balls): 45 fps, ~24.5 ms a frame,
    physics 7.5, scene 7.1, present 3.0, beetles 2.5, gui 1.8. 60 fps = save ~8 ms. If fps gets in the way of tuning, do the hit speedup before 3.
-0. **ELEVEN FIGURE STAGES** (THE TITAN + ten, 2027-01-02) wait for the user's review: `ten_stages_plan.md`. Then: keep / change / drop, and which old boards get bigger.
+0. **TEN FIGURE STAGES: all ten KEPT** (user 2027-01-02: "great, i like them all"), `ten_stages_plan.md`. THE TITAN: no word yet. Still open: which old boards get bigger.
 6. **Bigger world** (128 -> 192 wide, ground up to +48, cameras that fit every board): `bigger_world_plan.md`. Cameras DONE 2027-01-01 (user: fine), names instead of numbers DONE (`grid.py`), 192 wide DONE, ground to +48 and two big test boards BUILT 2027-01-02 (T: BIG FLAT, T: BIG HILL), next = user plays them and decides which boards get bigger. Fixes the ladybug being cut off in BALL BOWL (only the middle 124 is drawn, the bowl uses ~116).
    Work: 128 and its middle 64 are written into several hundred places, each needs checking. Forces a full rebuild, so fix the slow one first.
 7. **One big test arena** with 4 players, check fps.
