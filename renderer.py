@@ -627,8 +627,10 @@ RIM_NET_CORD, RIM_NET_ROPE, RIM_NET_POLE = 0.34, 0.7, 1.1       # how thick: cor
 RIM_NET_POLE_COLOR = (0.34, 0.24, 0.16)
 
 
-# Seen from outside (between the camera and the fight) all of it is drawn this thin, and nothing of it this close to the camera
-RIM_NET_THIN = 0.22
+# It fades (gets thinner, then is gone) where the camera looks through it from outside: from edge-on (0) to this much face-on (1 = straight through it);
+# thinner than RIM_NET_THIN of its thickness it would only flicker: gone. And nothing of it this close to the camera
+RIM_NET_FADE = 0.45
+RIM_NET_THIN = 0.15
 RIM_NET_CLEAR = (22.0, 45.0)
 _rim_net = None            # (ends of all cords (n, 2, 3), half their width (n, 1, 3), their way out (n, 2, 3), colors), made once
 _rim_net_eye = None        # where the camera was when they got the thickness they have now
@@ -679,9 +681,10 @@ def rim_net_cords():
     if _rim_net_eye is not None:
         to = np.array(_rim_net_eye) - ends
         far = np.sqrt((to * to).sum(axis=2))
-        through = np.clip((to * out).sum(axis=2) / np.maximum(far, 1e-3) / 0.3, 0.0, 1.0)      # 0 = seen from inside the bowl
+        through = np.clip((to * out).sum(axis=2) / np.maximum(far, 1e-3) / RIM_NET_FADE, 0.0, 1.0)      # 0 = seen from inside the bowl
         clear = np.clip((far - RIM_NET_CLEAR[0]) / (RIM_NET_CLEAR[1] - RIM_NET_CLEAR[0]), 0.0, 1.0)
-        wide = wide * ((1.0 - (1.0 - RIM_NET_THIN) * through) * clear)[:, :, None]
+        full = (1.0 - through) * clear
+        wide = wide * np.where(full < RIM_NET_THIN, 0.0, full)[:, :, None]
     p, q = ends[:, 0], ends[:, 1]
     wp, wq = np.broadcast_to(wide, ends.shape)[:, 0], np.broadcast_to(wide, ends.shape)[:, 1]
     return np.stack((p - wp, q - wq, q + wq, p + wp), axis=1).reshape(-1, 3).astype(np.float32), cols
