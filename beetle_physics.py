@@ -23600,6 +23600,13 @@ def _put_at_spawn(slot, x, z, rotation, above):
     b.air_gap, b.airborne_h = 999.0, True        # in the air until the floor block measures again
     b.forward_hold_time = b.backward_hold_time = b.forward_bonus = b.backward_bonus = 0.0
     b.silk_speed_mult = 1.0
+    # Where it stood, hung or leaned before: taken from a goal's high edge to its spot (the fair start) it still had 'no floor under it' and that
+    # edge's height, and was falling to its death there for ever: no walking, no dying (giraffe, user 2027-01-02)
+    b.no_floor_below, b.fall_ref, b._no_rest, b._neck_gives = False, 0.0, False, False
+    b._lean_now = b._stood = b._edge_seen = b._slope_follow_prev = b._sides = None
+    b._slope_follow_src = 0
+    b._rear_off = b._nose_v = b.neck_rate = (0.0, 0.0)
+    cog_floor_y[slot] = None
     spawn_immunity[slot] = SPAWN_IMMUNITY_DURATION
     b.save_previous_state()                      # (no streak from the old place on the first picture)
 
@@ -28083,6 +28090,18 @@ def fight_move(on_ice):
             _spin_about_weight(beetles[_slot])
 
 
+_LOW_SPOTS = np.array([(r * math.cos(q * math.pi / 8.0), r * math.sin(q * math.pi / 8.0)) for r in (4.0, 8.0, 12.0, 16.0) for q in range(16)])
+
+
+def _lowest_edge(b):
+    """Height of the lowest board around b, no higher than where it last stood: only below THAT it cannot come down on the board any more. By where it last
+    stood alone, off a goal's high back edge it counted as fallen above the front one, landed there and lay 'falling' for ever (user 2027-01-02)."""
+    have = getattr(b, 'fall_ref', 0.0)
+    x, z = b.x + _LOW_SPOTS[:, 0], b.z + _LOW_SPOTS[:, 1]
+    on = _floor_there(x, z)
+    return min(have, float(_ground_heights(x[on], z[on]).min())) if on.any() else have
+
+
 def fight_falls():
     """Over the edge and too low to come back: from here on it falls."""
     # Fall death detection - two-stage system
@@ -28109,9 +28128,12 @@ def fight_falls():
         if (beetles[slot].active and not beetles[slot].is_falling
                 and beetles[slot].y < POINT_OF_NO_RETURN + getattr(beetles[slot], 'fall_ref', 0.0)
                 and geyser_save_t[slot] <= 0.0
+                and (not TERRAIN_ON or beetles[slot].y < POINT_OF_NO_RETURN + _lowest_edge(beetles[slot]))
                 # TERRAIN: a death fall only starts with NO floor under you (dropping
                 # off a cliff onto board floor read as '5 below the ledge' = death)
                 and (not TERRAIN_ON or getattr(beetles[slot], 'no_floor_below', False))):
+            if TERRAIN_ON:
+                beetles[slot].fall_ref = _lowest_edge(beetles[slot])
             beetles[slot].is_falling = True
             print(f"BEETLE {slot} IS FALLING!")
 
