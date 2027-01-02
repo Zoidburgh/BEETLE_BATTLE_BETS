@@ -29,6 +29,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
    (about an hour of laptop time), and the brain storage: old brains take new inputs, each brain file says run + physics version, a list per beetle, best brains copied into the repo.
 
 ## 1. User is testing now
+- [ ] EDGE: coming back from a tip + no clipping through the board (2027-01-02). Claws that hold brake and walk it back; tipping starts slowly (Tip Speed 14 is its peak now); parts go out the way they came in, each pushed on its own, the body turns with it.
+  Measured on a flat hard edge and a hole of radius 13 (simulator): pressing back at once 66 of 192 fall (was 105); voxels deeper than 1 in the board 394 (was 1376, 299 of them one giraffe jammed across the hole). Stuck for good: 9 and 9.
+  STILL TO DO: the same test on edges that slope DOWN (koth, terraces: script slopeedge.py, needs the real game, user was playing something else), parity flat + slopes, ball bowl goals. Butt first is harder to save (giraffe, hercules).
 - [ ] Weevil neck goes 20 deg further out (Pitch Up Max 15 -> 35, user 2026-12-30). Reach up to 28, so the distance beyond which a pair is skipped is one number now, `PAIR_REACH` 60 (was 52 and 45). User play-tests.
 - [ ] Weevil neck 2 voxels shorter at every shaft length, its end part stops 1 voxel above the floor by its real shape (`_pitch_limits`); default shape fully down: end 1 high straight ahead, 5 all the way to the side (was 3 and 7). User play-tests. The training world bent its neck at a made-up joint before 2026-12-30: older weevil numbers are wrong.
 - [ ] Spider standing on a webbed beetle gets the floor-silk boost from the strands under its own feet (`silk_under_feet_kernel`), user play-tests.

@@ -22521,8 +22521,9 @@ def _edge_look(b):
     into = (up < -0.3) & (up > -EDGE_THICK)
     if into.any() and _on_ball_bowl():                               # (below the floor but inside a goal's net: free)
         into &= _past_net(on[:, 0], on[:, 1], on[:, 2])[0] > 0.3
+    came = _came_from(b, v, there, up, into)
     if into.any():
-        o['deep'] = np.column_stack((on[into][:, [0, 2]], -up[into], on[into, 1]))
+        o['deep'] = np.column_stack((on[into][:, [0, 2]], -up[into], on[into, 1], came))
     near = up[up > -1.5]
     if not len(near) or near.min() > (EDGE_TOUCH if TERRAIN_ON else 1.1):   # (flat boards carry it by whole rows: up to a voxel higher)
         # in the air: it comes down on the board only if its weight is above it (hanging beside or under the board is no landing)
@@ -22543,12 +22544,67 @@ def _edge_look(b):
         if lies_on - float(_ground_heights(w[[0]], w[[2]])[0]) > EDGE_THICK:
             o['ledge'] = (*((side.mean(0) - (b.x, b.y, b.z)) @ m).tolist(), lies_on)
     feet = np.array([f for f in _leg_joints(b)[0] if f is not None]) @ m.T + (b.x, b.y, b.z)
+    o['claws'] = _claws_reach(feet, o, immune)
+    reach = min(1.0, float(o['claws'][0].sum()) / 2.0)
     feet = feet[_floor_there(feet[:, 0], feet[:, 2], immune)]
     if len(feet):
         o['feet'] = min(1.0, float((np.abs(feet[:, 1] - 0.5 - _ground_heights(feet[:, 0], feet[:, 2])) < low + EDGE_TOUCH).sum()) / 2.0)
-    if not over and o['feet'] > 0.0:                                 # (its claws hook over the edge)
-        o['out'] -= max(0.0, _edge_hold() - 1.0)
+    if _claws_pull(b, o) > 0.0:                                      # (claws that hold it also brake it and walk it back: only feet flat on the
+        o['feet'] = max(o['feet'], reach)                            # board did, it slid on outwards with the claws holding, user 2027-01-02)
+    if not over:                                                     # (they hook over the edge, as long as they reach it)
+        o['out'] -= max(0.0, _edge_hold() - 1.0) * reach
     return o
+
+
+def _came_from(b, v, there, up, into):
+    """For every part that is in the board now: 1 = it came from above, -1 = from below, 0 = from the side. By where it was while it was still out
+    of it (v = all parts, there = the ones with board under or over them, up = how high those are above its top)."""
+    key = _drawn_shape_key(b), len(v)
+    have = getattr(b, '_sides', None)
+    now = np.full(len(v), 9, dtype=np.int8)                          # 9 = in the board
+    high = v[:, 1] - 0.5 - b.y
+    spots = np.flatnonzero(there)
+    now[spots] = np.where(up >= -0.3, 1, np.where(up <= -EDGE_THICK, -1, 9))
+    free = np.flatnonzero(~there)
+    if len(free):                                                    # (beside the board: as high as the board next to it)
+        top = float(up.mean() - high[spots].mean())
+        beside = high[free] + top
+        now[free] = np.where(beside >= -0.3, 1, np.where(beside <= -EDGE_THICK, -1, 0))
+    inside = now == 9
+    if have is not None and have[0] == key and physics_frame - have[1] <= 2:
+        now[inside] = have[2][inside]
+    elif inside.any():                                               # (first look: the nearer way)
+        now[spots] = np.where(up > -0.5 * EDGE_THICK, 1, -1)
+    b._sides = key, physics_frame, now
+    return now[spots[into]]
+
+
+def _claws_reach(feet, o, immune):
+    """(how well each foot holds the board, 0 to 1, how far inside the spot it turns about that is). Each takes the nearest bit of board its
+    leg reaches (as far as it bends on a slope), on top or on its side."""
+    reach = FOOT_TOUCHES + LEG_BEND_REACH
+    ux, uz = o['way']
+    q = np.arange(0.0, reach + 0.5, 0.5)                             # (towards the board, half a voxel at a time)
+    x, z = feet[:, :1] - ux * q, feet[:, 2:] - uz * q
+    on = _floor_there(x.ravel(), z.ravel(), immune).reshape(x.shape)
+    k, some = on.argmax(axis=1), on.any(axis=1)
+    if not some.any():
+        return np.zeros(1), np.zeros(1)
+    every = np.flatnonzero(some)
+    x, z, k = x[every, k[every]], z[every, k[every]], k[every]
+    up = feet[every, 1] - 0.5 - _ground_heights(x, z)
+    off = np.where(k > 0, np.maximum(np.maximum(up, -EDGE_THICK - up), 0.0), np.abs(up))    # (beside the board: anywhere on its side)
+    hold, inside = np.zeros(len(feet)), np.zeros(len(feet))
+    hold[every] = np.clip(reach - np.hypot(q[k], off), 0.0, 1.0)
+    inside[every] = np.maximum(0.0, (o['rest'][0] - x) * ux + (o['rest'][2] - z) * uz)
+    return hold, inside
+
+
+def _claws_pull(b, o):
+    """How hard its claws could hold on (in gravities): only while it presses toward the board. No key = it lets go (user: no extra grip at the edge)."""
+    way = getattr(b, '_walks', None)
+    toward = 0.0 if way is None else -(way[0] * o['way'][0] + way[1] * o['way'][1])
+    return _claw_grip(b, 1.0) * toward if toward > 0.0 else 0.0
 
 
 def _edge_hold():
@@ -22565,34 +22621,13 @@ def _edge_floor(b):
 
 
 def _edge_claws(b, o):
-    """Over the edge, pressing toward the board: how hard its claws hold on (in gravities) and how far inside the spot it turns about, on
-    average. Each foot takes the nearest bit of board its leg reaches (as far as it bends on a slope), on top or on its side; at
-    the very edge it holds against sliding off, further in also against tipping over. No key pressed = it lets go (user: no extra
-    grip at the edge)."""
-    way = getattr(b, '_walks', None)
-    toward = 0.0 if way is None else -(way[0] * o['way'][0] + way[1] * o['way'][1])
-    grip = _claw_grip(b, 1.0) * toward if toward > 0.0 else 0.0
-    if grip <= 0.0:
+    """Over the edge: how hard its claws hold on (in gravities) and how far inside the spot it turns about, on average. At the very edge
+    they hold against sliding off, further in also against tipping over."""
+    grip = _claws_pull(b, o)
+    hold, inside = o['claws']
+    if grip <= 0.0 or hold.sum() <= 0.0:
         return 0.0, 0.0
-    m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
-    feet = np.array([f for f in _leg_joints(b)[0] if f is not None]) @ m.T + (b.x, b.y - 0.5, b.z)
-    reach = FOOT_TOUCHES + LEG_BEND_REACH
-    ux, uz = o['way']
-    q = np.arange(0.0, reach + 0.5, 0.5)                             # (towards the board, half a voxel at a time)
-    x, z = feet[:, :1] - ux * q, feet[:, 2:] - uz * q
-    on = _floor_there(x.ravel(), z.ravel(), spawn_immunity[_slot_of(b)] > 0).reshape(x.shape)
-    k, some = on.argmax(axis=1), on.any(axis=1)
-    if not some.any():
-        return 0.0, 0.0
-    every = np.flatnonzero(some)
-    x, z, k = x[every, k[every]], z[every, k[every]], k[every]
-    up = feet[every, 1] - _ground_heights(x, z)
-    off = np.where(k > 0, np.maximum(np.maximum(up, -EDGE_THICK - up), 0.0), np.abs(up))    # (beside the board: anywhere on its side)
-    hold = np.clip(reach - np.hypot(q[k], off), 0.0, 1.0)
-    if hold.sum() <= 0.0:
-        return 0.0, 0.0
-    inside = np.maximum(0.0, (o['rest'][0] - x) * ux + (o['rest'][2] - z) * uz)
-    return grip * float(hold.sum()) / len(feet), float((hold * inside).sum() / hold.sum())
+    return grip * float(hold.sum()) / len(hold), float((hold * inside).sum() / hold.sum())
 
 
 def _edge_fall(b, dt):
@@ -22621,7 +22656,12 @@ def _edge_fall(b, dt):
         lever = max(0.0, out) - pull * inside
         if lever < 0.0 and ux * b.pitch * math.cos(b.roll) - uz * b.roll >= 0.0:
             lever = 0.0                                              # (they pull it back up, not over to the other side)
-        turn = physics_params.get("TIP_FALL", 14.0) * lever / max(1e-6, math.hypot(max(out, -lever), hangs)) * dt
+        # A body turns about the edge as its weight pulls: hardly with the weight just past it, hardest with it as far out as the body is big
+        # (TIP_FALL there). It was the full TIP_FALL from the first hair on: no time to get back (user 2027-01-02)
+        _m, _w, _t, k_nose, k_side = _body_spread(b)
+        along = (ux * math.cos(b.rotation) + uz * math.sin(b.rotation)) ** 2
+        size2 = k_nose * along + k_side * (1.0 - along)
+        turn = physics_params.get("TIP_FALL", 14.0) * 2.0 * math.sqrt(size2) * lever / (size2 + out * out + hangs * hangs) * dt
         lies = math.cos(b.roll)                                      # (the nose axis turns over with the roll: upside down it is reversed)
         b.pitch_velocity -= ux * turn * lies                         # (dy = x * pitch * lies - z * roll)
         b.roll_velocity += uz * turn
@@ -22632,7 +22672,6 @@ def _edge_fall(b, dt):
             # of a hole: that push lifts the body and stops its turn, shared by how easily each gives way. All of it went into the lift: 0 -> 50 up
             # in a step, the turn went on (user 2026-12-30)
             rests = min(-sinks, physics_params["GRAVITY"] * dt + turn * abs(ux * rx * lies * lies + uz * rz))
-            _m, _w, _t, k_nose, k_side = _body_spread(b)
             c2 = math.cos(b.rotation) ** 2
             jp, jr = rx * lies / (k_nose * c2 + k_side * (1.0 - c2)), -rz / (k_side * c2 + k_nose * (1.0 - c2))
             lands = (-sinks - rests) / (1.0 + jp * rx * lies - jr * rz)
@@ -22947,39 +22986,75 @@ _HORN_PARTS = ('horn', 'right', 'middle', 'low', 'top', 'neck', 'left claw', 'ri
 
 
 def _edge_clear(b, o):
-    """No part goes through the board: out the shortest way, up or past its edge."""
+    """No part goes through the board. Every part in it has its own way out: where it came from (_came_from), or to the side if that is nearer.
+    Each stops going in and is pushed out there, and the body turns with it: one push for all of them together pulled a tail through the edge,
+    and wedged across a hole one side always lost (user 2027-01-02)."""
     if o.get('net') is not None:
         _net_clear(b, o)
     deep = o['deep']
     if deep is None:
         return
-    at = (deep[:, 2] / deep[:, 2].sum()) @ deep[:, [0, 3, 1]]        # (where it touches)
-    down = float(deep[:, 2].max())
+    if len(deep) > 48:
+        deep = deep[np.argsort(-np.minimum(deep[:, 2], EDGE_THICK - deep[:, 2]))[:48]]
+    n = len(deep)
     immune = spawn_immunity[_slot_of(b)] > 0
-    step = ux = uz = 0.0                                             # the shortest way to the side that gets all of it past the edge
     ways = _EDGE_WAYS[::4]
-    for q in range(1, 13):
-        x, z = deep[:, 0] + ways[:, :1] * q * 0.5, deep[:, 1] + ways[:, 1:] * q * 0.5
-        free = ~_floor_there(x.ravel(), z.ravel(), immune).reshape(x.shape).any(axis=1)
-        if free.any():
-            w = ways[free].sum(axis=0)
-            step, (ux, uz) = q * 0.5, (w / max(1e-6, math.hypot(w[0], w[1]))).tolist()
-            break
-    if o['high'] < o['floor'] + 0.5 or b.is_falling:                 # (it hangs below the board: down is out, never up through it)
-        under = EDGE_THICK - float(deep[:, 2].min())
-        if step == 0.0 or under <= step:
-            b.y -= min(under, 0.5)
-            _bump(b, o, at, (0.0, -1.0, 0.0))
-            return
-    elif step == 0.0 or down <= step:
-        b.y += min(down - 0.3, 0.5)
-        if o['out'] is None:                                         # (else it rests there: _edge_fall)
-            _bump(b, o, at, (0.0, 1.0, 0.0))
-        return
-    if step > 0.0:
-        b.x += ux * min(step, 0.5)
-        b.z += uz * min(step, 0.5)
-        _bump(b, o, at, (ux, 0.0, uz))
+    q = np.arange(1, 13) * 0.5                                       # the nearest way past the edge, for each part
+    x = deep[:, 0] + (q[:, None] * ways[:, 0])[:, :, None]
+    z = deep[:, 1] + (q[:, None] * ways[:, 1])[:, :, None]
+    free = ~_floor_there(x.ravel(), z.ravel(), immune).reshape(x.shape)
+    some = free.any(axis=1)
+    k = some.argmax(axis=0)
+    step = np.where(some.any(axis=0), q[k], 99.0)
+    flat = free[k, :, np.arange(n)].astype(float) @ ways
+    flat /= np.maximum(1e-6, np.hypot(flat[:, 0], flat[:, 1]))[:, None]
+    came, up, down = deep[:, 4], deep[:, 2], EDGE_THICK - deep[:, 2]
+    rise = (came > 0.0) & (up <= step) | (came == 0.0) & (step > 90.0) & (up <= down)
+    sink = ~rise & ((came < 0.0) & (down <= step) | (step > 90.0))
+    way = np.column_stack((flat[:, 0], np.zeros(n), flat[:, 1]))
+    way[rise], way[sink] = (0.0, 1.0, 0.0), (0.0, -1.0, 0.0)
+    need = np.where(rise, up - 0.3, np.where(sink, down, step))      # (0.3 deep = it lies on it)
+    at = deep[:, [0, 3, 1]]
+    mid, weight = np.array((b.x, b.y, b.z)), np.array((o['weight'][0], o['high'], o['weight'][1]))
+    lies = math.cos(b.roll)
+    _m, _w, k_turn, k_nose, k_side = _body_spread(b)
+    c2 = math.cos(b.rotation) ** 2
+    # what a push of 1 at each part does: it turns the body (t) and moves its middle (go), and so moves every other part (gives)
+    t = np.cross(at - weight, way) / (k_side * c2 + k_nose * (1.0 - c2), k_turn, k_nose * c2 + k_side * (1.0 - c2)) * (1.0, 1.0, lies * lies)
+    go = way + np.cross(t, mid - weight)
+    gives = np.einsum('pi,qpi->qp', way, go[:, None] + np.cross(t[:, None], (at - mid)[None]))      # [pushed, moved]
+    own = np.maximum(gives.diagonal(), 1e-3)
+    turns = np.array((b.roll_velocity, -b.angular_velocity, b.pitch_velocity * lies))
+    closing = -((np.array((b.vx, b.vy, b.vz)) + np.cross(turns, at - mid)) * way).sum(axis=1)
+    hit, out = np.zeros(n), np.zeros(n)
+    for left, push in ((closing, hit), (need, out)):                 # (the worst first, each only ever pushes)
+        for _ in range(24):
+            j = int(np.where((left > 0.0) | (push > 0.0), np.abs(left), 0.0).argmax())
+            more = max(-push[j], left[j] / own[j])
+            if abs(more) < 0.01:
+                break
+            push[j] += more
+            left -= more * gives[j]
+    dv, dt_ = hit @ go, hit @ t
+    b.vx, b.vy, b.vz = b.vx + float(dv[0]), b.vy + float(dv[1]), b.vz + float(dv[2])
+    b.roll_velocity += float(dt_[0])
+    b.angular_velocity -= float(dt_[1])
+    dx, turn = out @ go, out @ t
+    less = min(1.0, 0.5 / max(1e-6, float(np.abs(dx).max())), 0.06 / max(1e-6, float(np.abs(turn).max())))      # (eased out: this much a step)
+    dx, turn = dx * less, turn * less
+    b.x, b.y, b.z = b.x + float(dx[0]), b.y + float(dx[1]), b.z + float(dx[2])
+    b.rotation -= float(turn[1])
+    dr, dp = float(turn[0]), 0.0
+    if abs(lies) > 0.05:
+        b.pitch_velocity += float(dt_[2]) / lies
+        dp = float(turn[2]) / lies
+    b.roll += dr
+    b.pitch += dp
+    now, was = getattr(b, '_lean_now', None), getattr(b, '_slope_follow_prev', None)      # (held by the board again it leans on from here)
+    if now is not None:
+        b._lean_now = (now[0] + dp, now[1] - dr, now[2], now[3], now[4] + dp, now[5] - dr)
+    if was is not None:
+        b._slope_follow_prev = (was[0] + dp, was[1] + dr)
 
 
 def _footing(b):
