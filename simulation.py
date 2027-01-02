@@ -1171,6 +1171,7 @@ ARENAS = {
                      # room to tip in. net_wide = how much wider in the end, net_wide_back = the same behind the goal (steeper: shots
                      # bounce off it), net_bend = this far down it is half as wide, net_low = where it ends (height)
                      net_wide=8.0, net_wide_back=4.0, net_bend=6.0, net_low=-9.0,
+                     rim_net=18.0,      # the net around the bowl: this high above its edge (measured: ball up to 12, beetles up to 18)
                      ridge_r=47.0, ridge_in=8.0, ridge_up=4.5, ridge_slope=0.5, ridge_end=52.0, ridge_curve=0.11, ridge_z0=20.0, ridge_z1=32.0,
                      end_r=52.0, end_curve=0.11,   # the last 6 voxels all around bend up steep (user: looks like you can't get out)
                      spawn=((-18.0, 0.0), (18.0, 0.0)), respawn=((-15.0, 0.0), (15.0, 0.0))),
@@ -1302,6 +1303,12 @@ def goal_net_out(down, back):
     wide = a['net_wide'] + (a['net_wide_back'] - a['net_wide']) * back
     q = down * down + a['net_bend'] ** 2
     return wide * down * down / q, wide * 2.0 * down * a['net_bend'] ** 2 / (q * q)
+
+
+def rim_net_out(up):
+    """BALL BOWL: how far outside the bowl's top edge the net around it hangs `up` above that edge: a small belly, then it leans in over the bowl."""
+    t = up / ARENAS['ballbowl']['rim_net']
+    return 8.0 * t - 11.0 * t * t
 
 
 def terrain_height_grid(name=None, extended=False):

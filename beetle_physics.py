@@ -34205,6 +34205,7 @@ try:
     renderer.flush_frame_data()
     _gliding = _hit_glide_draw(alpha)
     renderer.step_goal_nets(frame_dt, balls)
+    renderer.see_through_rim_net(camera.pos_x, camera.pos_y, camera.pos_z)
     renderer.render(camera, canvas, scene, simulation.voxel_type, simulation.n_grid,
                     dynamic_lighting=dynamic_lighting_enabled,
                     spotlight_pos=render_spotlight_pos,

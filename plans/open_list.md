@@ -57,6 +57,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
       bridge cancel out), every limit was one number judged 60 times a second, and "go to them" and "edge" took turns with a hole in between. Now `_bot_way_out`, `_bot_way_round` (walks round a
       hole), `_bot_turn`, `_bot_fingers` (keys held a moment). Mock fights, narrow boards: worst second 45-60 key changes -> 9-16, falls 5 -> 8 in 40 min of bot time, twice as much contact.
       `bot_keys_check.py`. Not run in the real game. Not in this: watching everybody, not only the nearest (idea, ask first).
+- [ ] NET AROUND THE BALL BOWL (user 2027-01-02, in place of the invisible wall). Step 1, the look: BUILT (`rim_net_cords`, `simulation.rim_net_out`, 18 high, squares of 6, thin where you look through it). Step 2, when the user likes the look: the real thing instead of `_bowl_lip`'s stop: gives way and throws the ball back softly, holds every part of a beetle, swings (posts stand still), one slider for how stiff; the invisible stop stays only above it.
 - [ ] BALL BOWL: look, goals, camera (3rd person not checked), goal holes (beetles fall in: yes, user; made 50% bigger 2026-12-26), beetles near the top edge,
       Bowl Ball Roll. Never run in the real game by Claude, only simulator + offline pictures.
 - [ ] Edge, tipping (logs 2026-12-26 22:32 / 22:33), confirm in play: (1) SPAZZING = the floor lifted a tipped beetle onto its end hanging beside the board (y 1.8 -> 16 in 2 steps):

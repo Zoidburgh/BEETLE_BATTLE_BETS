@@ -620,6 +620,90 @@ def goal_net_cords():
     return _goal_net
 
 
+RIM_NET_AROUND = 60        # the net around the bowl: cords around it (squares of 6: three times fewer pieces than the goals' squares of 3 would be) ...
+RIM_NET_ROWS = 3
+RIM_NET_POST = 5           # ... a post at every fifth
+RIM_NET_CORD, RIM_NET_ROPE, RIM_NET_POLE = 0.34, 0.7, 1.1       # how thick: cord, rope along the top, post
+RIM_NET_POLE_COLOR = (0.34, 0.24, 0.16)
+
+
+# Seen from outside (between the camera and the fight) all of it is drawn this thin, and nothing of it this close to the camera
+RIM_NET_THIN = 0.22
+RIM_NET_CLEAR = (22.0, 45.0)
+_rim_net = None            # (ends of all cords (n, 2, 3), half their width (n, 1, 3), their way out (n, 2, 3), colors), made once
+_rim_net_eye = None        # where the camera was when they got the thickness they have now
+_rim_first_quad = None     # where they start in the floor mesh (None = not in it)
+
+
+def rim_net_cords():
+    """BALL BOWL: the net around it as flat cords, (4 corners each, their colors). Shape: simulation.rim_net_out."""
+    global _rim_net
+    if _rim_net is None:
+        a = simulation.ARENAS['ballbowl']
+        H = simulation.terrain_height_grid('ballbowl', extended=True)
+        n = RIM_NET_AROUND
+        w = np.arange(n) * 2.0 * math.pi / n
+        way = np.stack((np.cos(w), np.zeros(n), np.sin(w)), axis=1)
+        fx, fz = way[:, 0] * a['r'] + MID, way[:, 2] * a['r'] + MID  # (the drawing's frame: cell i is at i - MID)
+        i, k = fx.astype(int), fz.astype(int)
+        fx, fz = fx - i, fz - k
+        edge = (H[i, k] * (1 - fx) + H[i + 1, k] * fx) * (1 - fz) + (H[i, k + 1] * (1 - fx) + H[i + 1, k + 1] * fx) * fz
+
+        def at(j, up, more=0.0):
+            p = way[j] * (a['r'] + simulation.rim_net_out(up) + more)
+            p[1] = 33.0 + VOXEL_RADIUS + edge[j] + up
+            return p
+        ends, wide, out, cols = [], [], [], []
+
+        def cord(p, q, half, j, j2, color):
+            ends.append((p, q))
+            wide.append((half,))
+            out.append((way[j], way[j2]))
+            cols.extend((color,) * 4)
+        step = a['rim_net'] / RIM_NET_ROWS
+        for j in range(n):
+            side = np.array((-way[j, 2], 0.0, way[j, 0]))
+            if j % RIM_NET_POST == 0:                                # (outside the net, two crossed strips: as thick from every side)
+                for r in range(RIM_NET_ROWS * 2):
+                    p, q = at(j, r * step * 0.5, 0.5), at(j, (r + 1) * step * 0.5, 0.5)
+                    for flat in (side, way[j]):
+                        cord(p, q, flat * RIM_NET_POLE * 0.5, j, j, RIM_NET_POLE_COLOR)
+            for r in range(RIM_NET_ROWS):
+                p, q, j2 = at(j, r * step), at(j, (r + 1) * step), (j + 1) % n
+                if j % RIM_NET_POST:
+                    cord(p, q, side * RIM_NET_CORD * 0.5, j, j, GOAL_NET_COLOR)
+                thick = RIM_NET_ROPE if r == RIM_NET_ROWS - 1 else RIM_NET_CORD
+                cord(q, at(j2, (r + 1) * step), (q - p) / np.linalg.norm(q - p) * thick * 0.5, j, j2, GOAL_NET_COLOR)
+        _rim_net = np.array(ends), np.array(wide), np.array(out), np.array(cols, dtype=np.float32)
+    ends, wide, out, cols = _rim_net
+    if _rim_net_eye is not None:
+        to = np.array(_rim_net_eye) - ends
+        far = np.sqrt((to * to).sum(axis=2))
+        through = np.clip((to * out).sum(axis=2) / np.maximum(far, 1e-3) / 0.3, 0.0, 1.0)      # 0 = seen from inside the bowl
+        clear = np.clip((far - RIM_NET_CLEAR[0]) / (RIM_NET_CLEAR[1] - RIM_NET_CLEAR[0]), 0.0, 1.0)
+        wide = wide * ((1.0 - (1.0 - RIM_NET_THIN) * through) * clear)[:, :, None]
+    p, q = ends[:, 0], ends[:, 1]
+    wp, wq = np.broadcast_to(wide, ends.shape)[:, 0], np.broadcast_to(wide, ends.shape)[:, 1]
+    return np.stack((p - wp, q - wq, q + wq, p + wp), axis=1).reshape(-1, 3).astype(np.float32), cols
+
+
+def see_through_rim_net(x, y, z):
+    """The camera is here now: give the net around the bowl its thickness for it. Costs nothing while the camera stands still."""
+    global _rim_net_eye
+    old_copy = {'SMALL': _small_copy_dirty, 'MED': _med_copy_dirty, 'LARGE': _large_copy_dirty}.get(floor_tier, False)
+    if _rim_first_quad is None or not floor_cache_valid or old_copy:
+        return                                                       # (not there, or its copy for drawing is still being made)
+    if _rim_net_eye is not None and abs(x - _rim_net_eye[0]) + abs(y - _rim_net_eye[1]) + abs(z - _rim_net_eye[2]) < 1.0:
+        return
+    _rim_net_eye = (x, y, z)
+    _move_cords(rim_net_cords()[0], _rim_first_quad)
+
+
+def _move_cords(at, first):
+    to = {'SMALL': floor_small_vertices, 'MED': floor_med_vertices, 'LARGE': floor_large_vertices}.get(floor_tier, floor_vertices)      # (the one that is drawn)
+    move_goal_net(to, at, first, len(at) // 4)
+
+
 def _net_corners():
     return (_goal_net[0] + _net_off.reshape(-1, 3)[_net_knots[1]]).astype(np.float32)
 
@@ -685,9 +769,7 @@ def step_goal_nets(dt, balls=()):
         o[:] = v[:] = 0.0
         _net_awake = False
     if _net_first_quad is not None and floor_cache_valid:            # (being built anew this frame it is drawn as it hangs now: goal_net_cords)
-        at = _net_corners()
-        to = {'SMALL': floor_small_vertices, 'MED': floor_med_vertices, 'LARGE': floor_large_vertices}.get(floor_tier, floor_vertices)      # (the one that is drawn)
-        move_goal_net(to, at, _net_first_quad, len(at) // 4)
+        _move_cords(_net_corners(), _net_first_quad)
 
 
 def _down_the_net(ball):
@@ -3590,7 +3672,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     global floor_cache_valid, cached_floor_count
     global static_index_valid, static_index_overflow, _static_index_count
     global _audit_frame_no, _audit_mismatch_count
-    global floor_tier_small, _small_copy_dirty, floor_tier, _med_copy_dirty, _large_copy_dirty, _net_first_quad
+    global floor_tier_small, _small_copy_dirty, floor_tier, _med_copy_dirty, _large_copy_dirty, _net_first_quad, _rim_first_quad
     num_voxels[None] = 0  # Reset counter
     use_mesh = 1 if mesh_floor_enabled else 0
     skip_floor = 0
@@ -3679,7 +3761,7 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
     extract_particles()
     _t_merge0 = time.perf_counter()
     if use_mesh and not skip_floor:
-        _net_first_quad = None
+        _net_first_quad = _rim_first_quad = None
         if terrain_smooth_py and _terrain_mode_py:
             mark_open_columns()
             fill_terrain_corners(voxel_field, n_grid)
@@ -3690,6 +3772,9 @@ def render(camera, canvas, scene, voxel_field, n_grid, dynamic_lighting=True, sp
                 tint_goal_floor()
                 net = goal_net_cords()
                 _net_first_quad = num_floor_quads[None]
+                emit_goal_net(net[0], net[1], len(net[0]) // 4)
+                net = rim_net_cords()
+                _rim_first_quad = num_floor_quads[None]
                 emit_goal_net(net[0], net[1], len(net[0]) // 4)
         else:
             merge_interior_floor(voxel_field, n_grid, 33)
