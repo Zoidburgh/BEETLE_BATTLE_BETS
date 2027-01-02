@@ -16281,65 +16281,67 @@ def cleanup_dead_debris():
 
     simulation.num_debris[None] = write_idx
 
+# A beetle dies (user 2027-01-02: "initial explosion go less far so its less noisy, more voxels to the spout at the end")
+DEATH_BANG = (450, 0.3)           # bits in all directions, over this many seconds, most at once
+DEATH_SPOUT = (420, 0.1, 0.9)     # bits straight up, from this second to that one
+DEATH_TIME = 0.9
+
+
+def _death_bits(t):
+    """t seconds after it blew up: how many bits of the bang and of the spout are out by then, and how strong the spout is (it swells and sinks)."""
+    x = min(1.0, max(0.0, (t - DEATH_SPOUT[1]) / (DEATH_SPOUT[2] - DEATH_SPOUT[1])))
+    return (int(DEATH_BANG[0] * (1.0 - (1.0 - min(1.0, max(0.0, t) / DEATH_BANG[1])) ** 3)), int(DEATH_SPOUT[0] * x * x * (3.0 - 2.0 * x)),
+            0.6 + 0.4 * math.sin(math.pi * x))
+
+
 @ti.kernel
 def spawn_death_explosion_batch(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
                                   body_r: ti.f32, body_g: ti.f32, body_b: ti.f32,
                                   leg_r: ti.f32, leg_g: ti.f32, leg_b: ti.f32,
                                   stripe_r: ti.f32, stripe_g: ti.f32, stripe_b: ti.f32,
                                   tip_r: ti.f32, tip_g: ti.f32, tip_b: ti.f32,
-                                  batch_offset: ti.i32, batch_size: ti.i32, total_particles: ti.i32):
-    """Spawn a batch of death explosion particles with adaptive beetle colors - called multiple times for gradual effect"""
-    # Pre-compute golden angle constant
-    golden_angle = 3.14159 * (1.0 + ti.sqrt(5.0))
+                                  count: ti.i32, spout: ti.f32):
+    """Some bits of a dying beetle, in its colors. spout 0 = the bang: all ways at once, but close. Above 0 = the jet that
+    shoots straight up after it, this strong (_death_bits)."""
+    for _ in range(count):
+        turn = ti.random() * 6.28318
+        vx, vy, vz = 0.0, 0.0, 0.0
+        life = 0.0
+        if spout > 0.0:
+            up = (115.0 + ti.random() * 90.0) * spout
+            out = up * 0.17 * ti.sqrt(ti.random())
+            vx, vy, vz = ti.cos(turn) * out, up, ti.sin(turn) * out
+            life = 0.26 + ti.random() * 0.2
+        else:
+            speed = 54.0 + ti.random() * 54.0
+            tall = ti.random()                       # (0 = flat, 1 = straight up)
+            flat = ti.sqrt(1.0 - tall * tall)
+            vx, vy, vz = flat * ti.cos(turn) * speed, tall * speed * 1.5, flat * ti.sin(turn) * speed
+            life = 0.17 + ti.random() * 0.14
+        if ti.random() < 0.15:
+            life += 0.15
 
-    for batch_idx in range(batch_size):
-        i = batch_offset + batch_idx
-        if i < total_particles:
-            # Simplified spherical distribution
-            t = (i + 0.5) / total_particles
-            phi = ti.acos(1.0 - 2.0 * t)  # Vertical angle
-            theta = golden_angle * i  # Golden angle for horizontal
+        # Sample color from all beetle colors for maximum variety
+        # 55% body, 20% leg, 15% stripe, 10% tip
+        rand = ti.random()
+        particle_color = ti.math.vec3(body_r, body_g, body_b)  # Default to body
+        if rand >= 0.55 and rand < 0.75:
+            particle_color = ti.math.vec3(leg_r, leg_g, leg_b)
+        elif rand >= 0.75 and rand < 0.90:
+            particle_color = ti.math.vec3(stripe_r, stripe_g, stripe_b)
+        elif rand >= 0.90:
+            particle_color = ti.math.vec3(tip_r, tip_g, tip_b)
 
-            # Speed cut ~3x (2026-12-16 de-noise): 140-312 u/s crossed the
-            # whole 64-wide arena several times per particle — pure screen
-            # noise. 45-90 blooms a ~25-40 unit burst AT the death spot, and
-            # the upward bias + gravity finally read as a fountain that rains
-            # back down around the corpse instead of straight-line streaks
-            speed = 68.0 + ti.random() * 67.0  # 68-135 units/sec (+50% 2026-12-16: 45-90 played out too slow)
+        # Add particle to debris system (free list pattern: mark active)
+        idx = ti.atomic_add(simulation.num_debris[None], 1)
+        if idx < simulation.MAX_DEBRIS:
+            simulation.debris_active[idx] = 1  # Mark slot as active
+            ti.atomic_add(simulation.debris_active_count[None], 1)  # Track live count
+            simulation.debris_pos[idx] = ti.math.vec3(pos_x, pos_y, pos_z)
+            simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
+            simulation.debris_material[idx] = particle_color
+            simulation.debris_lifetime[idx] = life
 
-            # Convert spherical to Cartesian with upward bias
-            sin_phi = ti.sin(phi)
-            vx = sin_phi * ti.cos(theta) * speed
-            vy = ti.abs(ti.cos(phi)) * speed * 1.5  # Upward bias (1.5x vertical)
-            vz = sin_phi * ti.sin(theta) * speed
-
-            # Sample color from all beetle colors for maximum variety
-            # 55% body, 20% leg, 15% stripe, 10% tip
-            rand = ti.random()
-            particle_color = ti.math.vec3(body_r, body_g, body_b)  # Default to body
-            if rand >= 0.55 and rand < 0.75:
-                particle_color = ti.math.vec3(leg_r, leg_g, leg_b)
-            elif rand >= 0.75 and rand < 0.90:
-                particle_color = ti.math.vec3(stripe_r, stripe_g, stripe_b)
-            elif rand >= 0.90:
-                particle_color = ti.math.vec3(tip_r, tip_g, tip_b)
-
-            # Add particle to debris system (free list pattern: mark active)
-            idx = ti.atomic_add(simulation.num_debris[None], 1)
-            if idx < simulation.MAX_DEBRIS:
-                simulation.debris_active[idx] = 1  # Mark slot as active
-                ti.atomic_add(simulation.debris_active_count[None], 1)  # Track live count
-                simulation.debris_pos[idx] = ti.math.vec3(pos_x, pos_y, pos_z)
-                simulation.debris_vel[idx] = ti.math.vec3(vx, vy, vz)
-                simulation.debris_material[idx] = particle_color
-                # Lifetime shaped (2026-12-16, the July dust lesson), then cut
-                # again same day: speed is right (fast pop), RANGE was still
-                # too far — range = speed x life, so life is the range knob.
-                # Most die 0.22-0.4s, ~15% stragglers to ~0.6
-                _dl = 0.22 + ti.random() * 0.18
-                if ti.random() < 0.15:
-                    _dl += 0.2
-                simulation.debris_lifetime[idx] = _dl
 
 @ti.kernel
 def spawn_ball_explosion_batch(pos_x: ti.f32, pos_y: ti.f32, pos_z: ti.f32,
@@ -27294,7 +27296,7 @@ update_loading(1)
 
 boot_mark("warmup P1: LUT + collision")
 # PHASE 2: Death/explosion kernels
-spawn_death_explosion_batch(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0, 1, 1)
+spawn_death_explosion_batch(0.0, -100.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1, 0.0)
 spawn_ball_explosion_batch(0.0, -100.0, 0.0, 0, 1, 1)
 spawn_ball_bounce_dust(0.0, -100.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 10.0, 4.0)
 spawn_ball_roll_dust(0.0, -100.0, 0.0, 10.0, 0.0, 4.0)
@@ -30597,7 +30599,7 @@ try:
 
         fight_falls()
 
-        # Stage 1.5: Death explosion - gradual particle burst over 0.7 seconds
+        # Stage 1.5: Death explosion (beetles: _death_bits, balls: these numbers)
         EXPLOSION_TRIGGER_Y = -16.0  # Trigger explosion after falling 16 voxels
         EXPLOSION_DELAY = 0.1  # Delay before particles start spawning
         EXPLOSION_DURATION = 0.7  # Spawn particles over 0.7 seconds
@@ -30605,7 +30607,6 @@ try:
         # ~halved + short lifetimes concentrate the cloud at the death spot;
         # live-debris peak still well under the old 1012-with-1s-lifetimes
         TOTAL_PARTICLES = 675  # 450 +50% density (2026-12-16; still well under the old 1012, lifetimes are short)
-        PARTICLES_PER_FRAME = int(TOTAL_PARTICLES / (EXPLOSION_DURATION * 60))  # ~11 particles per frame at 60 FPS
 
         # Network mode: Check for score events from host (guest only)
         # This ensures both computers score at the same time
@@ -31098,7 +31099,7 @@ try:
                 b.explosion_pos_y = b.y + 30.0
                 b.explosion_pos_z = b.z
                 b.explosion_delay = EXPLOSION_DELAY  # Delay before particles
-                b.explosion_timer = EXPLOSION_DURATION
+                b.explosion_timer = DEATH_TIME
                 b.has_exploded = True
                 if active_player_count == 2:
                     respawn_timers[slot] = BEETLE_RESPAWN_DELAY
@@ -31149,7 +31150,7 @@ try:
                 b.explosion_pos_y = b.y + 30.0
                 b.explosion_pos_z = b.z
                 b.explosion_delay = EXPLOSION_DELAY
-                b.explosion_timer = EXPLOSION_DURATION
+                b.explosion_timer = DEATH_TIME
                 b.has_exploded = True
                 b.active = False  # Deactivate beetle (stops rendering)
                 b.guest_death_falling = False  # Clear the flag
@@ -31161,19 +31162,9 @@ try:
                     b.explosion_delay -= PHYSICS_TIMESTEP
                 elif b.explosion_timer > 0.0:
                     b.explosion_timer -= PHYSICS_TIMESTEP
-                    # Calculate which batch to spawn
-                    # FRONT-LOADED spawn curve (2026-12-16): cubic ease-out —
-                    # ~4x rate at the bang tapering to zero, so density peaks
-                    # AT the explosion instant and fades (constant rate + short
-                    # lifetimes used to peak the live count mid-explosion)
-                    progress = 1.0 - (b.explosion_timer / EXPLOSION_DURATION)
-                    _prev_prog = max(0.0, progress - PHYSICS_TIMESTEP / EXPLOSION_DURATION)
-                    _eased = 1.0 - (1.0 - min(1.0, progress)) ** 3
-                    _prev_eased = 1.0 - (1.0 - _prev_prog) ** 3
-                    batch_offset = int(_prev_eased * TOTAL_PARTICLES)
-                    batch_size = min(int(_eased * TOTAL_PARTICLES), TOTAL_PARTICLES) - batch_offset
-
-                    if batch_size > 0:
+                    _bang0, _jet0, _ = _death_bits(DEATH_TIME - b.explosion_timer - PHYSICS_TIMESTEP)
+                    _bang1, _jet1, _jet_up = _death_bits(DEATH_TIME - b.explosion_timer)
+                    if _bang1 > _bang0 or _jet1 > _jet0:
                         # Per-slot death explosion colors (slots 2/3: static green/yellow)
                         if slot == 0:
                             body_c, leg_c, stripe_c, tip_c = window.blue_body_color, window.blue_leg_color, window.blue_stripe_color, window.blue_leg_tip_color
@@ -31183,13 +31174,10 @@ try:
                             body_c, leg_c, stripe_c, tip_c = (0.2, 0.75, 0.3), (0.45, 0.95, 0.5), (0.7, 1.0, 0.6), (0.0, 0.25, 0.05)
                         else:
                             body_c, leg_c, stripe_c, tip_c = (0.95, 0.8, 0.15), (1.0, 0.9, 0.45), (1.0, 0.95, 0.7), (0.3, 0.22, 0.0)
-                        spawn_death_explosion_batch(b.explosion_pos_x, b.explosion_pos_y,
-                                                   b.explosion_pos_z,
-                                                   body_c[0], body_c[1], body_c[2],
-                                                   leg_c[0], leg_c[1], leg_c[2],
-                                                   stripe_c[0], stripe_c[1], stripe_c[2],
-                                                   tip_c[0], tip_c[1], tip_c[2],
-                                                   batch_offset, batch_size, TOTAL_PARTICLES)
+                        for _bits, _up in ((_bang1 - _bang0, 0.0), (_jet1 - _jet0, _jet_up)):
+                            if _bits > 0:
+                                spawn_death_explosion_batch(b.explosion_pos_x, b.explosion_pos_y, b.explosion_pos_z,
+                                                            *body_c[:3], *leg_c[:3], *stripe_c[:3], *tip_c[:3], _bits, _up)
 
         # Ball explosion - trigger when ball falls to same level as beetles
         # Host-authoritative: only host detects, then sends to guest
