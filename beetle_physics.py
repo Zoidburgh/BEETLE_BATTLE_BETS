@@ -1502,7 +1502,7 @@ def save_perf_log():
     w(f"  body_sep_pushes: {collision_stats.get('body_sep_pushes', 0)} (analytic body-overlap separations)")
     w(f"  back_landings: {collision_stats.get('back_landings', 0)} (beetle dropped onto a grounded beetle's back)")
     w("  combat sliders: " + ", ".join(f"{_k}={physics_params.get(_k)}" for _k in (
-        "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "RIM_NET_GIVE", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "COAST", "AIR_LEVEL", "THROW_SIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP_LIMIT", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "SLOPE_SPEED", "SLOPE_LEGS", "SLOPE_GRAVITY", "SLOPE_MOMENTUM")))
+        "BALL_WEIGHT", "BALL_HIT_BOUNCE", "BALL_HIT_LIFT", "RIM_NET_GIVE", "CHARGE_RUN", "HIT_SLIDE", "HORN_WINDUP", "TURN_WINDUP", "COAST", "AIR_LEVEL", "THROW_SIDE", "NEW_THROW_HEIGHT", "NEW_LIFT_TIP", "NEW_HOOK", "NEW_HIT_STRENGTH", "NEW_FOOTING", "NEW_SWING_SLOW", "NEW_HIT_SPIN", "NEW_TURN_SLIP", "NEW_HIT_TIP", "NECK_GIVE", "HIT_GLIDE", "KNOCK_SLIDE", "KNOCKBACK_GRACE", "HIT_POP_LIMIT", "WEAPON_SPLASH", "VENOM_TIP", "HAZARD_TIP", "AIR_GRIP", "LAND_FULLY", "SLOPE_SPEED", "SLOPE_LEGS", "SLOPE_WALK", "SLOPE_GRAVITY", "SLOPE_MOMENTUM")))
     w(f"  leg_cage_contacts: {collision_stats.get('leg_cage_contacts', 0)} (horn-vs-leg-strut spring responses)")
     w(f"  ball_ball_hits: {collision_stats.get('ball_ball_hits', 0)} (MB3 sphere-sphere contacts)")
     for _hk, _hv in sorted(collision_stats['horn_cross_by_type'].items(), key=lambda kv: -kv[1]):
@@ -21805,6 +21805,44 @@ def _meets_ground(b, x, z, deep):
     return deep * k
 
 
+def _walk_way(b):
+    """Which way its legs carry it, level (x, z), length 1: where its nose points on the ground it stands on, as it is drawn. On a map that is not quite its
+    rotation: a body is tilted nose first, then sideways, so on a 55 degree wall it walked up to 16 degrees beside its nose, at some compass directions toward
+    the net around the bowl, at others away from it (user 2027-01-02: 'works at some angles'). Level ground, in the air: its rotation.
+    SLOPE_WALK 1 = real, 0 = as it was."""
+    c, s = math.cos(b.rotation), math.sin(b.rotation)
+    gx, gz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+    if (gx == 0.0 and gz == 0.0) or not TERRAIN_ON or b.airborne_h:
+        return c, s
+    k = physics_params.get("SLOPE_WALK", 1.0)
+    p, q = math.atan(gx), -math.atan(gz)
+    x, z = c * math.cos(p), c * math.sin(p) * math.sin(q) + s * math.cos(q)
+    n = max(1e-6, math.hypot(x, z))
+    x, z = c + k * (x / n - c), s + k * (z / n - s)
+    n = math.hypot(x, z)
+    return (x / n, z / n) if n > 1e-3 else (c, s)
+
+
+def _turn_with_ground(b):
+    """Its legs follow the ground, so a beetle that walks straight on turns with a wall that bends around it: on its own ground it does not turn at all, seen
+    from above it does (at 60 degrees half as much as the wall). Its direction was kept as on a map: along the bowl's wall the nose ended up at the net
+    (user 2027-01-02). Level ground, in the air: nothing. SLOPE_WALK 1 = real, 0 = as it was."""
+    k = physics_params.get("SLOPE_WALK", 1.0)
+    now = None
+    if TERRAIN_ON and k > 0.0 and b.active and not (b.is_falling or b.airborne_h or getattr(b, 'feet_off', False) or _on_a_back(b)):
+        now = (getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0))
+    was, b._ground_was = getattr(b, '_ground_was', None), now
+    if now is None or was is None or now == was:
+        return
+    (e0, u0, w0), (e1, u1, w1) = _tilt_frame(*was)[:3], _tilt_frame(*now)[:3]
+    c, s = math.cos(b.rotation), math.sin(b.rotation)
+    f = [c * e0[q] + s * w0[q] for q in range(3)]                    # where its nose points, and that carried over to the new ground the shortest way
+    a = (f[0] * u1[0] + f[1] * u1[1] + f[2] * u1[2]) / (1.0 + u0[0] * u1[0] + u0[1] * u1[1] + u0[2] * u1[2])
+    f = [f[q] - a * (u0[q] + u1[q]) for q in range(3)]
+    new = math.atan2(f[0] * w1[0] + f[1] * w1[1] + f[2] * w1[2], f[0] * e1[0] + f[1] * e1[1] + f[2] * e1[2])
+    b.rotation += k * ((new - b.rotation + math.pi) % (2.0 * math.pi) - math.pi)
+
+
 def _legs_on_slope(b, dt):
     """The legs (drive, grip, turning, a horn stopped by the wall) push ALONG the
     slope: losing sideways speed while standing loses the climb that came with it.
@@ -21856,7 +21894,8 @@ def _slope_momentum_step(b, forward, on_board, dt):
     if on_board:
         want = 0.0
         if forward and getattr(b, '_ts_ok', False):
-            up = getattr(b, 'slope_gx', 0.0) * math.cos(b.rotation) + getattr(b, 'slope_gz', 0.0) * math.sin(b.rotation)
+            c, s = _walk_way(b)
+            up = getattr(b, 'slope_gx', 0.0) * c + getattr(b, 'slope_gz', 0.0) * s
             want = max(-0.7, -k * up / math.sqrt(1.0 + up * up))   # the steepest walls stay climbable
         # on a hill it builds fast (one half pipe wall is only ~1 s), on the flat it fades slowly
         m += (want - m) * min(1.0, (5.0 if abs(want) > 0.05 else 2.0) * dt)
@@ -21875,7 +21914,7 @@ def _coast(b, friction, dt):
     """RUNNING OUT (slider COAST = seconds until half the speed is gone, x the type's weight; 0 = old: every beetle braked alike). Without a walking key
     the legs let the beetle run out instead of planting themselves. Only for speed it RAN UP itself (_own_run, along the way it looks): being hit,
     shoved or pulled, sideways sliding and pressing the other way all keep the normal grip. Called right after the normal friction of this step."""
-    c, s = math.cos(b.rotation), math.sin(b.rotation)
+    c, s = _walk_way(b)
     along = b.vx * c + b.vz * s
     if getattr(b, '_walks', None) is not None:
         b._own_run = along if along * (b._walks[0] * c + b._walks[1] * s) > 0.0 else 0.0
@@ -21898,7 +21937,8 @@ def _charge_fades(b, hold, way, slow, dt):
     pace the rest drains. It was wiped at once, one slip of the finger, and the speed limit fell with it: from a full charge to a walk in ONE step."""
     if hold <= 0.0 or not _coast_on():
         return 0.0
-    c, s = way * math.cos(b.rotation), way * math.sin(b.rotation)
+    c, s = _walk_way(b)
+    c, s = way * c, way * s
     now = max(0.0, b.vx * c + b.vz * s)
     was = max(1e-6, getattr(b, '_ran', 0.0) * way)
     hold *= min(1.0, now / was)
@@ -21919,7 +21959,8 @@ def _charge_run(b, hold, way, slow, dt):
         return hold + dt
     st = BEETLE_TYPE_STATS[b.horn_type_id]
     walk = _walk_pace(b, way, slow, dt)
-    c, s = way * math.cos(b.rotation), way * math.sin(b.rotation)
+    c, s = _walk_way(b)
+    c, s = way * c, way * s
     going = min(1.0, max(0.0, (b.vx * c + b.vz * s) / walk))
     going = 1.0 - 2.0 * k * (1.0 - going)
     full = max(0.1, physics_params.get("SPEED_RAMP_TIME", 2.0) * st["ramp_time"])
@@ -21938,8 +21979,9 @@ def _walk_pace(b, way, slow, dt):
     st = BEETLE_TYPE_STATS[b.horn_type_id]
     top = physics_params["FORWARD_SPEED"] * st["fwd"] if way > 0 else physics_params["BACKWARD_SPEED"] * st["back"]
     push = (MOVE_FORCE if way > 0 else BACKWARD_MOVE_FORCE) * st["accel"] / max(0.05, st["weight"]) ** physics_params.get("ACCEL_MASS_LINK", 1.0)
-    c, s = way * math.cos(b.rotation), way * math.sin(b.rotation)
     if TERRAIN_ON:
+        c, s = _walk_way(b)
+        c, s = way * c, way * s
         gx, gz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
         push -= max(0.0, gx * c + gz * s) * _slope_pull(gx, gz) * physics_params["GRAVITY"] / max(0.05, slow)
         if way > 0:
@@ -22470,7 +22512,12 @@ def _ground_frame(*bs):
             gx, gz, n = gx + getattr(b, 'slope_gx', 0.0), gz + getattr(b, 'slope_gz', 0.0), n + 1
     if n == 0 or abs(gx) + abs(gz) < 0.01 * n:
         return None
-    p, q = math.atan(gx / n), -math.atan(gz / n)
+    return _tilt_frame(gx / n, gz / n)
+
+
+def _tilt_frame(gx, gz):
+    """The frame of ground that climbs gx east and gz south per voxel (_ground_frame)."""
+    p, q = math.atan(gx), -math.atan(gz)
     cp, sp, cr, sr = math.cos(p), math.sin(p), math.cos(q), math.sin(q)
     return (cp, sp * cr, sp * sr), (-sp, cp * cr, cp * sr), (0.0, -sr, cr), p, q
 
@@ -26645,6 +26692,7 @@ physics_params = {
     "CLAW_GRIP": 1.32,   # TERRAIN arenas: how hard a beetle of weight 1 holds on to a slope, in gravities (_claw_grip). 1 or more = stands still on any slope (user 2026-12-29: 0.8, 0.88, now 1.32 to try). 0 = off
     "SLOPE_PULL": 1.0,   # TERRAIN arenas: downhill pull of the real shape (_slope_pull), 1 = real strength. 0 = the old one (SLOPE_GRAVITY)
     "LEGS_BEND": 1.0,  # TERRAIN arenas: each leg bends down until its foot is on the ground (_bend_legs). 0 = straight legs
+    "SLOPE_WALK": 1.0,  # TERRAIN arenas: it walks where its nose points on the slope and turns along with a wall that bends (_walk_way, _turn_with_ground). 0 = old
     "SLOPE_LEGS": 1.0,  # TERRAIN arenas: full leg strength standing on a slope (only tilt from hits weakens it). 0 = old: the slope counted as being tipped
     "SLOPE_MOMENTUM": 1.0,  # TERRAIN arenas: downhill raises / uphill lowers the top speed, small gaps keep the charge (see _slope_momentum_step). 0 = old
     "SLOPE_GRAVITY": 0.5,       # TERRAIN arenas: downhill pull on grounded beetles (x gravity x slope; 0 = old flat feel)
@@ -26742,7 +26790,8 @@ GAME_KNOBS = [
                 ("Lift Tip (1 real)", "NEW_LIFT_TIP", 0.0, 30.0), ("Air Levelling (0 none)", "AIR_LEVEL", 0.0, 2.0)]),
     ("HANDLING", [("Horn Wind-Up, s (0 instant)", "HORN_WINDUP", 0.0, 0.4), ("Turn Wind-Up, s (0 instant)", "TURN_WINDUP", 0.0, 0.4),
                   ("Running Out, s (0 old)", "COAST", 0.0, 0.5)]),
-    ("GROUND", [("Grip, slopes + edges (0 off)", "CLAW_GRIP", 0.0, 3.0), ("Edge Hold (0 old, 1 to the edge)", "EDGE_HOLD", 0.0, 4.0)]),
+    ("GROUND", [("Grip, slopes + edges (0 off)", "CLAW_GRIP", 0.0, 3.0), ("Edge Hold (0 old, 1 to the edge)", "EDGE_HOLD", 0.0, 4.0),
+                ("Slope Walking (1 real, 0 old)", "SLOPE_WALK", 0.0, 1.0)]),
 ]
 GAME_TUNING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "game_tuning.json")
 
@@ -27749,6 +27798,7 @@ def fight_keys():
         beetle = beetles[slot]
         p_inputs = frame_inputs[slot]
         beetle._walks = None
+        _turn_with_ground(beetle)
         beetle.turn_input_rate = 0.0   # turn from the controls this step, rad/s (new hit rule)
         if beetle.active and beetle.is_falling and not hovering[slot]:
             # Falling to its death it can still turn, like thrown in the air (it stopped dead at the no-return line, user 2026-12-29)
@@ -27900,7 +27950,8 @@ def fight_keys():
                     beetle.backward_hold_time = _charge_run(beetle, beetle.backward_hold_time, -1, speed_mult[slot], PHYSICS_TIMESTEP)
                 else:
                     beetle.backward_hold_time = _charge_fades(beetle, beetle.backward_hold_time, -1, speed_mult[slot], PHYSICS_TIMESTEP)
-            beetle._ran = beetle.vx * math.cos(beetle.rotation) + beetle.vz * math.sin(beetle.rotation)    # (for the next step's _charge_fades)
+            _wx, _wz = _walk_way(beetle)
+            beetle._ran = beetle.vx * _wx + beetle.vz * _wz    # (for the next step's _charge_fades)
             # Hold-speed ramp: linear to the cap over SPEED_RAMP_TIME
             # seconds (3.0->2.0 user tune 2026-07-16 — the ramp resets
             # hard on release/pop-up, so 3s was rarely reachable in a
@@ -27952,11 +28003,10 @@ def fight_keys():
                 drive_mult *= 1.0 + (_td_floor - 1.0) * _td_t
 
             _go = bool(p_inputs & INPUT_FORWARD) - bool(p_inputs & INPUT_BACKWARD)      # (which way its legs work: _weight_on_slope)
-            beetle._walks = (_go * math.cos(beetle.rotation), _go * math.sin(beetle.rotation)) if _go else None
+            beetle._walks = (_go * _wx, _go * _wz) if _go else None
             if p_inputs & INPUT_FORWARD:
-                # Move forward in facing direction
-                move_x = math.cos(beetle.rotation)
-                move_z = math.sin(beetle.rotation)
+                # Move forward where its nose points
+                move_x, move_z = _wx, _wz
                 # Force scales with speed bonus to reach higher cap.
                 # PER-TYPE ACCEL (2026-12-10): scales the drive FORCE
                 # only — the fwd/back keys own the cap. Low accel =
@@ -27966,9 +28016,8 @@ def fight_keys():
                 forward_force_mult = speed_mult[slot] * (1.0 + beetle.forward_bonus) * drive_mult * _sm_drive * _idst["accel"] / _aml
                 beetle.apply_force(move_x * MOVE_FORCE * forward_force_mult, move_z * MOVE_FORCE * forward_force_mult, PHYSICS_TIMESTEP)
             if p_inputs & INPUT_BACKWARD:
-                # Move backward in facing direction
-                move_x = -math.cos(beetle.rotation)
-                move_z = -math.sin(beetle.rotation)
+                # Move backward, away from where its nose points
+                move_x, move_z = -_wx, -_wz
                 # Force scales with speed bonus to reach higher cap
                 backward_force_mult = speed_mult[slot] * (1.0 + beetle.backward_bonus) * drive_mult * _idst["accel"] / _aml
                 beetle.apply_force(move_x * BACKWARD_MOVE_FORCE * backward_force_mult, move_z * BACKWARD_MOVE_FORCE * backward_force_mult, PHYSICS_TIMESTEP)
