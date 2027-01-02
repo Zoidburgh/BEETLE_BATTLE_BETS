@@ -22501,7 +22501,9 @@ def _edge_look(b):
                             floor=-1000.0)
     if _on_ball_bowl() and _down_a_goal(b):                          # (nothing holds it any more, but the goal's net is around it)
         past, nx, nz = _past_net(v[:, 0], v[:, 1], v[:, 2])
-        out = (past > 0.3) & (v[:, 1] - 0.5 - _ground_heights(v[:, 0], v[:, 2]) < -0.3)
+        below = v[:, 1] - 0.5 - _ground_heights(v[:, 0], v[:, 2]) < -0.3
+        out = (past > 0.3) & below
+        _net_feels(b, past, v, below & ~there)
         # (what lies on top of the board around the hole stays on top: the net alone let a weevil's neck sink through the ledge)
         top = v[there, 1] - 0.5 - _ground_heights(v[there, 0], v[there, 2])
         tops = (past[there] > 0.3) & (top > -1.5) & (top < EDGE_TOUCH)
@@ -22516,6 +22518,7 @@ def _edge_look(b):
         out = past > 0.3
         if out.any():
             o['net'] = past[out], nx[out], nz[out], v[under][out]
+        _net_feels(b, past, v[under])
     if not len(on):
         return o
     over = o['over'] = bool(_floor_there(w[[0]], w[[2]], immune)[0])
@@ -22921,6 +22924,13 @@ def _lean_on_flat(b, dt):
     b._slope_follow_prev = (b.slope_pitch, b.slope_roll)
 
 
+def _net_feels(b, past, v, hangs=True):
+    """Drawing only: a goal's net bends around the parts of b that touch it (hangs: which ones are below the board)."""
+    near = (past > -0.5) & hangs
+    if near.any() and physics_params.get("NET_SWING", 1.0) > 0.0:
+        renderer.goal_net_leans(_slot_of(b), v[near], past[near])
+
+
 def _net_clear(b, o):
     """Standing at a goal (falling: _edge_clear): parts outside its net come back in. The deepest first, with all that is out on the same side; then the other side."""
     past, nx, nz, v = o['net']
@@ -22940,6 +22950,8 @@ def _net_clear(b, o):
         mx, mz = mx + ux * step, mz + uz * step
         away = b.vx * ux + b.vz * uz                                 # (its lean is not the net's, it only gets no further)
         if away < 0.0:
+            if physics_params.get("NET_SWING", 1.0) > 0.0:           # (the net swings, drawing only)
+                renderer.goal_net_hit(*v[q], (-ux, 0.0, -uz), -away * physics_params.get("NET_SWING", 1.0), True)
             b.vx -= ux * away
             b.vz -= uz * away
     b.x += mx
@@ -23019,6 +23031,10 @@ def _edge_clear(b, o):
         b.rotation -= keys
     turns = np.array((b.roll_velocity, -b.angular_velocity, b.pitch_velocity * lies))
     closing = -((np.array((b.vx, b.vy, b.vz)) + np.cross(turns, at - mid)) * way).sum(axis=1)
+    if net is not None and physics_params.get("NET_SWING", 1.0) > 0.0:       # (the net swings, drawing only)
+        j = len(deep) + int(closing[len(deep):].argmax())
+        if closing[j] > 0.0:
+            renderer.goal_net_hit(*at[j], tuple(-way[j]), float(closing[j]) * physics_params.get("NET_SWING", 1.0), True)
     hit, out = np.zeros(n), np.zeros(n)
     for left, push in ((closing, hit), (need, out)):                 # (the worst first, each only ever pushes)
         for _ in range(24):

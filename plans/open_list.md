@@ -36,9 +36,9 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
 - [ ] Giraffe at the ball bowl goals (user 2027-01-02): pressing its head on the far edge shakes the camera. Was: pushed out in half voxels (board) and 0.3 (net), now exactly as far as it
   is in: shaking per step 0.0115 -> 0.0084 (rhino 0.0139 -> 0.0091). The rest is open. Tried and taken out: the goal's smooth curve as the way out (no less shaking, scorpion clipped more).
   Also seen once: falling in, its head swung back and clipped the front of the goal. Not reproduced on its own; random keys still give short clips of 3-8 voxels.
-- [ ] THE GOALS' NETS SWING (user 2027-01-02, drawing only: ball and beetles still hit the fixed shape). DONE: knots on springs, ball hits (slider "Net Swing", 0 = stiff). A shot of 50
-  bulges it about 3 voxels, still again after about 3 s, 0.8 ms a frame while it swings, nothing while it hangs. WAITS for the user's look. Then: beetles that fall in or push on it, the ball's explosion
-  shakes it all. Later, only if missed: the ball sinks into the net (changes play).
+- [x] THE GOALS' NETS SWING (user 2027-01-02: "amazing"; drawing only, ball and beetles still hit the fixed shape). Knots on springs; the ball kicks it, beetles push it and it bends around
+  their parts. Slider "Net Swing", 0 = stiff. 0.6-0.8 ms a frame while it moves, nothing while it hangs. The explosion does not shake it (user). Later, only if missed: the ball sinks into the net
+  (changes play).
 - [ ] Weevil neck goes 20 deg further out (Pitch Up Max 15 -> 35, user 2026-12-30). Reach up to 28, so the distance beyond which a pair is skipped is one number now, `PAIR_REACH` 60 (was 52 and 45). User play-tests.
 - [ ] Weevil neck 2 voxels shorter at every shaft length, its end part stops 1 voxel above the floor by its real shape (`_pitch_limits`); default shape fully down: end 1 high straight ahead, 5 all the way to the side (was 3 and 7). User play-tests. The training world bent its neck at a made-up joint before 2026-12-30: older weevil numbers are wrong.
 - [ ] Spider standing on a webbed beetle gets the floor-silk boost from the strands under its own feet (`silk_under_feet_kernel`), user play-tests.

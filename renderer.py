@@ -522,6 +522,7 @@ NET_STEP = 1.0 / 120.0
 _net_knots = None         # where the knots hang (2 goals, rows, around, 3), which one each corner of a cord belongs to
 _net_off = _net_speed = None      # how far each knot is from there, and how fast it moves
 _net_awake = False
+_net_skin = []            # what of the beetles lies against the nets now: (slot, goal, [x, y, z, how far past the net])
 _net_first_quad = None    # where the cords start in the floor mesh (None = no nets in it)
 
 
@@ -613,7 +614,8 @@ def goal_net_cords():
     cols = np.outer(np.array(cols + cols), GOAL_NET_COLOR)
     _goal_net = both.astype(np.float32), cols.astype(np.float32)
     knots = np.array(knots)
-    _net_knots = np.stack((P, P * (-1.0, 1.0, 1.0))), np.concatenate((knots, knots + P.shape[0] * n))
+    way = np.column_stack((ring[:, 2], np.zeros(n), ring[:, 3]))
+    _net_knots = np.stack((P, P * (-1.0, 1.0, 1.0))), np.concatenate((knots, knots + P.shape[0] * n)), np.stack((way, way * (-1.0, 1.0, 1.0)))
     _net_off, _net_speed = np.zeros_like(_net_knots[0]), np.zeros_like(_net_knots[0])
     return _goal_net
 
@@ -622,14 +624,28 @@ def _net_corners():
     return (_goal_net[0] + _net_off.reshape(-1, 3)[_net_knots[1]]).astype(np.float32)
 
 
-def goal_net_hit(x, y, z, way, speed):
-    """Something hit a goal's net at (x, y, z) (the physics' place), moving along way (length 1) into it that fast."""
+def goal_net_hit(x, y, z, way, speed, heavy=False):
+    """Something hit a goal's net at (x, y, z) (the physics' place), moving along way (length 1) into it that fast. heavy: a beetle takes the net
+    along as fast as it moves itself, however long it pushes (a ball gives it one kick)."""
     global _net_awake
     if _goal_net is None:
         goal_net_cords()
     g = 0 if x > 0.0 else 1
     far2 = ((_net_knots[0][g] - (x, y + 32.5 + VOXEL_RADIUS, z)) ** 2).sum(axis=2)
-    _net_speed[g] += (np.exp(-0.5 * far2 / NET_HIT_WIDE ** 2) * NET_HIT * speed)[:, :, None] * np.array(way)
+    kick = np.exp(-0.5 * far2 / NET_HIT_WIDE ** 2) * NET_HIT * speed
+    if heavy:
+        kick = np.maximum(0.0, kick - np.maximum(0.0, _net_speed[g] @ np.array(way)))
+    _net_speed[g] += kick[:, :, None] * np.array(way)
+    _net_awake = True
+
+
+def goal_net_leans(slot, v, past):
+    """These parts of a beetle lie against a goal's net (v: the physics' places, past: how far outside of it at rest each is)."""
+    global _net_awake
+    if _goal_net is None:
+        goal_net_cords()
+    q = np.argsort(-past)[::1 + len(past) // 48]
+    _net_skin[:] = [s for s in _net_skin if s[0] != slot] + [(slot, 0 if v[0, 0] > 0.0 else 1, v[q] + (0.0, 32.5 + VOXEL_RADIUS, 0.0), past[q])]
     _net_awake = True
 
 
@@ -656,6 +672,15 @@ def step_goal_nets(dt, balls=()):
             out = np.maximum(0.0, ball.radius - far) / np.maximum(far, 1e-3)
             out[0] = 0.0
             o[g] += d * out[:, :, None]
+    for _slot, g, v_at, past in _net_skin:                           # (it lies around a beetle's parts, they do not stick out through it)
+        way = _net_knots[2][g]
+        d = _net_knots[0][g][:, :, None] - v_at                      # [row, around, part]
+        d -= (d @ way[None, :, :, None]) * way[None, :, None]
+        near = np.clip((4.0 - np.sqrt((d * d).sum(axis=3))) / 2.5, 0.0, 1.0)
+        more = np.maximum(0.0, ((past + 0.7) * near).max(axis=2) - (o[g] * way).sum(axis=2))
+        more[0] = 0.0
+        o[g] += more[:, :, None] * way
+    _net_skin.clear()
     if max(-o.min(), o.max()) < 0.03 and max(-v.min(), v.max()) < 0.3:
         o[:] = v[:] = 0.0
         _net_awake = False
