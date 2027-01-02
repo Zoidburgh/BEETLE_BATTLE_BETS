@@ -626,15 +626,17 @@ RIM_NET_POST = RIM_NET_AROUND // simulation.RIM_NET_POSTS       # ... a post at 
 RIM_NET_CORD, RIM_NET_ROPE, RIM_NET_POLE = 0.34, 0.7, 1.1       # how thick: cord, rope along the top, post
 RIM_NET_POLE_COLOR = (0.34, 0.24, 0.16)
 # It fades (gets thinner, then is gone) where the camera looks through it from outside: from edge-on (0) to this much face-on (1 = straight through it);
-# thinner than RIM_NET_THIN of its thickness it would only flicker: gone. And nothing of it this close to the camera
-RIM_NET_FADE = 0.45
+# thinner than RIM_NET_THIN of its thickness it would only flicker: gone. And nothing of it this close to the camera (22 to 45 at first: what hangs
+# beside your beetle and covers nothing went too, the 3rd person camera is about that far away, user 2027-01-02)
+RIM_NET_FADE = 0.1
 RIM_NET_THIN = 0.15
-RIM_NET_CLEAR = (22.0, 45.0)
+RIM_NET_CLEAR = (8.0, 20.0)
 # ... but where a ball or a beetle touches it, it shows (user 2027-01-02): this thick, this long after (s), only right at the camera not
 RIM_NET_SHOWN = 0.55
 RIM_NET_SHOWN_FOR = 0.8
 RIM_NET_SHOWN_CLEAR = (6.0, 16.0)
-_rim_net = None            # (ends of all cords (n, 2, 3), half their width (n, 1, 3), their way out (n, 2, 3), knot at each end, 1 = moves with it, colors), made once
+_rim_net = None            # (ends of all cords (n, 2, 3), half their width (n, 1, 3), their way out (n, 2, 3), knot at each end, 1 = moves with it, colors,
+#                            the way the net faces there (n, 2, 3)), made once
 _rim_net_eye = None        # where the camera was when they got the thickness they have now
 _rim_first_quad = None     # where they start in the floor mesh (None = not in it)
 _rim_knots = None          # where the knots hang (rows, around, 3), their way out, which ones can move (not at the edge, not at a post)
@@ -678,22 +680,29 @@ def _make_rim_net():
                 cord(p, q, side * RIM_NET_CORD * 0.5, (r, j), (r + 1, j), 1.0, GOAL_NET_COLOR)
             thick = RIM_NET_ROPE if r == RIM_NET_ROWS - 1 else RIM_NET_CORD
             cord(q, at(j2, (r + 1) * step), (q - p) / np.linalg.norm(q - p) * thick * 0.5, (r + 1, j), (r + 1, j2), 1.0, GOAL_NET_COLOR)
-    _rim_net = np.array(ends), np.array(wide), np.array(out), np.array(knot), np.array(moves)[:, None], np.array(cols, dtype=np.float32)
     free = np.ones((RIM_NET_ROWS + 1, n))
     free[0] = free[:, ::RIM_NET_POST] = 0.0
-    _rim_knots = np.array([[at(j, r * step) for j in range(n)] for r in range(RIM_NET_ROWS + 1)]), way, free
+    knots = np.array([[at(j, r * step) for j in range(n)] for r in range(RIM_NET_ROWS + 1)])
+    _rim_knots = knots, way, free
+    # (square to the net, which leans in over the bowl. Taken as standing straight up, a camera looking down through its top counted as inside: cords right
+    # across your beetle stayed, user 2027-01-02)
+    up = np.gradient(knots, axis=0)
+    face = way * up[:, :, 1:2] - np.array((0.0, 1.0, 0.0)) * (up * way).sum(axis=2, keepdims=True)
+    face = (face / np.linalg.norm(face, axis=2, keepdims=True)).reshape(-1, 3)
+    knot = np.array(knot)
+    _rim_net = np.array(ends), np.array(wide), np.array(out), knot, np.array(moves)[:, None], np.array(cols, dtype=np.float32), face[knot]
 
 
 def rim_net_cords():
     """BALL BOWL: the net around it as flat cords, (4 corners each, their colors), as it hangs now. Shape: simulation.rim_net_out."""
     if _rim_net is None:
         _make_rim_net()
-    ends, wide, out, knot, moves, cols = _rim_net
+    ends, wide, out, knot, moves, cols, face = _rim_net
     ends = ends + out * (_rim_off.ravel()[knot] * moves)[:, :, None]
     if _rim_net_eye is not None:
         to = np.array(_rim_net_eye) - ends
         far = np.sqrt((to * to).sum(axis=2))
-        through = np.clip((to * out).sum(axis=2) / np.maximum(far, 1e-3) / RIM_NET_FADE, 0.0, 1.0)      # 0 = seen from inside the bowl
+        through = np.clip((to * face).sum(axis=2) / np.maximum(far, 1e-3) / RIM_NET_FADE, 0.0, 1.0)      # 0 = seen from inside the bowl
         clear, near = (np.clip((far - c0) / (c1 - c0), 0.0, 1.0) for c0, c1 in (RIM_NET_CLEAR, RIM_NET_SHOWN_CLEAR))
         full = np.maximum((1.0 - through) * clear, RIM_NET_SHOWN * _rim_shown.ravel()[knot] * near)
         wide = wide * np.where(full < RIM_NET_THIN, 0.0, full)[:, :, None]
