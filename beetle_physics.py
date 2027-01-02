@@ -8136,6 +8136,18 @@ def _hangs_below(b, immune=False):
 WEIGHT_ABOVE_FEET = {0: 2.2, 1: 1.8, 2: 4.2, 3: 5.3, 4: 3.6, 5: 4.6, 6: 2.5, 7: 5.8}
 
 
+def _tilt_of(gx, gz):
+    """(nose tilt, side tilt) of a body that lies flat on ground climbing gx east and gz south per voxel. A body is tilted nose first, then sideways, and the
+    second turn steepens the first: taken one by one (atan of each) the climb along the nose counted 2.7 times too much on a 68 degree wall, it stood twisted
+    with its feet up to 12 voxels off the wall (user 2027-01-02: 'something seems off about the angle')."""
+    return math.atan(gx / math.sqrt(1.0 + gz * gz)), -math.atan(gz)
+
+
+def _slope_of(pitch, roll):
+    """The ground (gx, gz) a body tilted like this lies flat on: _tilt_of the other way round."""
+    return math.tan(pitch) / math.cos(roll), -math.tan(roll)
+
+
 def _weight_over_feet(b, cog_x, cog_z):
     """TERRAIN: the weight's spot ON the slope under the beetle (straight down
     through the body) instead of straight down the map. On a steep wall the body
@@ -8144,8 +8156,7 @@ def _weight_over_feet(b, cog_x, cog_z):
     if not TERRAIN_ON:
         return cog_x, cog_z
     h = WEIGHT_ABOVE_FEET.get(getattr(b, 'horn_type_id', 0), 3.0)
-    sp = math.atan(getattr(b, 'slope_gx', 0.0))      # the ground's tilt, without horn rear-up / hit tilt
-    sr = -math.atan(getattr(b, 'slope_gz', 0.0))
+    sp, sr = _tilt_of(getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0))      # the ground's tilt, without horn rear-up / hit tilt
     return cog_x + h * math.sin(sp), cog_z - h * math.cos(sp) * math.sin(sr)
 
 
@@ -9360,7 +9371,7 @@ def _lean_at_rest(b, heights, share=None, points=None):
     if b._no_rest:                                                   # (what comes out then is any lean at all, 80 deg sideways)
         now = getattr(b, '_lean_now', None)
         if now is not None:
-            gx, gz = math.tan(now[0]), math.tan(now[1])
+            gx, gz = _slope_of(now[0], -now[1])
         else:                                                        # (tumbled here: nothing to go on from, the last ground's tilt then)
             gx, gz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
         # (as high as the ground lets it down with THAT lean. The highest ground under any foot, as if it was level: 7 too high on a steep wall)
@@ -9371,7 +9382,8 @@ def _lean_at_rest(b, heights, share=None, points=None):
 def _tip_over(b, gx, gz, dt):
     """The body gets to its rest by FALLING there: slowly at first, then faster (TIP_FALL, the same at the board's edge: _edge_fall). Once there it goes along with the
     ground. In the air there is nothing to follow."""
-    tx, tz = math.atan(gx), math.atan(gz)
+    tx, tz = _tilt_of(gx, gz)                            # (_lean_now: nose tilt, side tilt the other way round, how fast, where the ground wants it)
+    tz = -tz
     now = getattr(b, '_lean_now', None)
     if now is None:                                      # (held again after it tumbled: the body is not turned along to there at once, 63 deg)
         b._slope_follow_src = 0
@@ -9388,7 +9400,7 @@ def _tip_over(b, gx, gz, dt):
     props = getattr(b, '_horn_props', None)
     if props is not None and ux * props[0] + uz * props[1] > 0.0:    # (its nose rests on the ground as far up as it goes: feet and horn carry it,
         b._lean_now = (ax, az, 0.0, 0.0, tx, tz)                     # it tips no further that way. It did, and levered itself up on the horn)
-        return math.tan(ax), math.tan(az)
+        return _slope_of(ax, -az)
     v = max(0.0, vx * ux + vz * uz) + physics_params.get("TIP_FALL", 14.0) * dt
     if v * dt >= far:
         keep = min(v, max(0.0, (tx - ox) * ux + (tz - oz) * uz) / dt)                # (as fast as the ground turns under it)
@@ -9396,7 +9408,7 @@ def _tip_over(b, gx, gz, dt):
     else:
         ax, az = ax + ux * v * dt, az + uz * v * dt
     b._lean_now = (ax, az, ux * v, uz * v, tx, tz)
-    return math.tan(ax), math.tan(az)
+    return _slope_of(ax, -az)
 
 
 def _off_its_feet(b):
@@ -9406,7 +9418,7 @@ def _off_its_feet(b):
         b._slope_follow_src = 0
         lean = getattr(b, '_lean_now', None)
         if lean is not None:                                         # (as it lies, _edge_fall: with the last ground's tilt here it was
-            return math.tan(lean[0]), math.tan(lean[1])              # turned by the difference, 15 deg in a step, once the board held it again)
+            return _slope_of(lean[0], -lean[1])                      # turned by the difference, 15 deg in a step, once the board held it again)
         return getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
     gx, gz, stands = _ground_under(b)
     if stands:
@@ -9443,7 +9455,8 @@ def terrain_support(b, dt=0.0):
         gx, gz = off
         b._feet_down, b._ts_ok, b._stood, b._no_rest = 0.0, True, None, False
         if not getattr(b, 'no_floor_below', False):      # (_edge_fall keeps its own)
-            b._lean_now = (math.atan(gx), math.atan(gz), 0.0, 0.0, math.atan(gx), math.atan(gz))
+            p, q = _tilt_of(gx, gz)
+            b._lean_now = (p, -q, 0.0, 0.0, p, -q)
         b._ts_lift_src, b._ts_low_foot, b._ts_real = -1, -1, 0
         return hc, gx, gz, hc
     struts = _leg_strut_capsules(b)
@@ -9477,7 +9490,7 @@ def terrain_support(b, dt=0.0):
     if dt > 0.0:
         gx, gz = _tip_over(b, gx, gz, dt)
     elif getattr(b, '_lean_now', None) is not None:      # (only asked where it stands: as it leans right now)
-        gx, gz = math.tan(b._lean_now[0]), math.tan(b._lean_now[1])
+        gx, gz = _slope_of(b._lean_now[0], -b._lean_now[1])
     # raise the plane so no real foot is under the ground, and the belly clears a bump
     lift = 0.0
     src = -1
@@ -9902,8 +9915,7 @@ def _seat_beetles_on_terrain():
         if b.y < y_rest:
             b.y = b.prev_y = y_rest
             b.vy = 0.0
-            b.pitch = b.prev_pitch = math.atan(gx)
-            b.roll = b.prev_roll = -math.atan(gz)
+            b.pitch, b.roll = b.prev_pitch, b.prev_roll = _tilt_of(gx, gz)
             b._slope_follow_prev = (b.pitch, b.roll)
 
 
@@ -13626,7 +13638,7 @@ def _over_the_lip(b):
     r = simulation.ARENAS['ballbowl']['r']
     # the GROUND's tilt, not the body's: rearing up on its horn pulled the feet in = allowed higher = horn free = body
     # back down = pushed back, every 5 steps (spider)
-    tp, tr = math.atan(getattr(b, 'slope_gx', 0.0)), -math.atan(getattr(b, 'slope_gz', 0.0))
+    tp, tr = _tilt_of(getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0))
     cp, sp, cr, sr = math.cos(tp), math.sin(tp), math.cos(tr), math.sin(tr)
     feet = 0.0
     for sg in _leg_strut_capsules(b):
@@ -21606,7 +21618,11 @@ def _bend_legs(b):
     m = _turns(('y', b.rotation), ('z', b.pitch), ('x', b.roll))
     up = m[:, 1].tolist()
     feet, reach, share, _give = _leg_joints(b)
-    stands = (physics_params.get("LEGS_BEND", 1.0) >= 0.5 and b.on_ground and up[1] > 0.5)
+    # (its legs point at the ground it is on, within 60 degrees. Of the map's level: standing on a 68 degree wall it counted as tumbling, its legs stuck
+    # straight out, user 2027-01-02)
+    gx, gz = getattr(b, 'slope_gx', 0.0), getattr(b, 'slope_gz', 0.0)
+    stands = (physics_params.get("LEGS_BEND", 1.0) >= 0.5 and b.on_ground
+              and up[1] - gx * up[0] - gz * up[2] > 0.5 * math.sqrt(1.0 + gx * gx + gz * gz))
     spots, least = [None] * 8, 1e9
     if stands:
         rows = m.tolist()
@@ -21890,7 +21906,7 @@ def _walk_way(b):
     if (gx == 0.0 and gz == 0.0) or not TERRAIN_ON or b.airborne_h:
         return c, s
     k = physics_params.get("SLOPE_WALK", 1.0)
-    p, q = math.atan(gx), -math.atan(gz)
+    p, q = _tilt_of(gx, gz)
     x, z = c * math.cos(p), c * math.sin(p) * math.sin(q) + s * math.cos(q)
     n = max(1e-6, math.hypot(x, z))
     x, z = c + k * (x / n - c), s + k * (z / n - s)
@@ -22592,7 +22608,7 @@ def _ground_frame(*bs):
 
 def _tilt_frame(gx, gz):
     """The frame of ground that climbs gx east and gz south per voxel (_ground_frame)."""
-    p, q = math.atan(gx), -math.atan(gz)
+    p, q = _tilt_of(gx, gz)
     cp, sp, cr, sr = math.cos(p), math.sin(p), math.cos(q), math.sin(q)
     return (cp, sp * cr, sp * sr), (-sp, cp * cr, cp * sr), (0.0, -sr, cr), p, q
 
@@ -23132,7 +23148,7 @@ def _horn_on_flat(b, lean, was, exact):
         b._rear_off = (0.0, 0.0)
         return lean if lean is not None or not exact or math.hypot(b.pitch, b.roll) < 0.01 else (0.0, 0.0), was
     b.slope_gx, b.slope_gz = lean if lean is not None else (0.0, 0.0)
-    b.slope_pitch, b.slope_roll = math.atan(b.slope_gx), -math.atan(b.slope_gz)
+    b.slope_pitch, b.slope_roll = _tilt_of(b.slope_gx, b.slope_gz)
     b._slope_follow_prev, b._slope_follow_src = was, 1
     low = _lean_low(b)
     horn_terrain_contact(b, b.y + (max(0.0, 0.5 - low) if low is not None else 0.0))
@@ -23170,7 +23186,8 @@ def _lean_on_flat(b, dt):
     b._leans = True
     b.slope_gx, b.slope_gz = lean                                    # (the ground's: a nose held up by its horn stands on no hill)
     up_p, up_r = b._rear_off
-    b.slope_pitch, b.slope_roll = math.atan(lean[0]) + up_p, -math.atan(lean[1]) + up_r
+    p, q = _tilt_of(*lean)
+    b.slope_pitch, b.slope_roll = p + up_p, q + up_r
     b.pitch += b.slope_pitch - was[0]                                # (the body goes along at once, see TILT FOLLOWS THE GROUND)
     b.roll += b.slope_roll - was[1]
     b._slope_follow_prev = (b.slope_pitch, b.slope_roll)
@@ -28451,8 +28468,7 @@ def fight_floor():
                     _tb.floor_h = _th if _th > -100.0 else 0.0
                     floor_y_by_slot[slot] = _th
                 _tb.slope_gx, _tb.slope_gz = _tgx, _tgz
-                _tb.slope_pitch = math.atan(_tgx)      # world-axis tilt: dy = x*pitch - z*roll
-                _tb.slope_roll = -math.atan(_tgz)
+                _tb.slope_pitch, _tb.slope_roll = _tilt_of(_tgx, _tgz)
                 # on_ground (clears only on real launches/falls), not air_gap: rearing up
                 # lifts the beetle a hair, and the old 'gap <= 1' gate then switched the
                 # horn check + tilt-follow OFF -> tilt dropped -> horn back in (loop)
