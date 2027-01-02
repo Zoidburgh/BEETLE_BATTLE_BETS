@@ -22916,31 +22916,8 @@ def _lean_on_flat(b, dt):
     b._slope_follow_prev = (b.slope_pitch, b.slope_roll)
 
 
-def _bump(b, o, at, way):
-    """What b runs into there (board's edge, goal net) pushes it that way: the spot stops going in, and as it is not at its weight the
-    body turns, shared by how easily it moves and how easily it turns. Only pushed aside before, horns and legs went on through
-    while the body kept its turn (user 2026-12-31)."""
-    at, way = np.asarray(at, dtype=float), np.asarray(way, dtype=float)
-    mid, weight = np.array((b.x, b.y, b.z)), np.array((o['weight'][0], o['high'], o['weight'][1]))
-    lies = math.cos(b.roll)
-    turns = np.array((b.roll_velocity, -b.angular_velocity, b.pitch_velocity * lies))
-    closing = -float((np.array((b.vx, b.vy, b.vz)) + _cross(turns, at - mid)) @ way)
-    if closing <= 0.0:
-        return
-    _m, _w, k_turn, k_nose, k_side = _body_spread(b)
-    c2 = math.cos(b.rotation) ** 2
-    t = _cross(at - weight, way) / (k_side * c2 + k_nose * (1.0 - c2), k_turn, k_nose * c2 + k_side * (1.0 - c2)) * (1.0, 1.0, lies * lies)
-    push = closing / (1.0 + float(way @ _cross(t, at - weight)))
-    dv = push * (way + _cross(t, mid - weight))                      # (it turns about its weight, its speed is its middle's)
-    b.vx, b.vy, b.vz = b.vx + float(dv[0]), b.vy + float(dv[1]), b.vz + float(dv[2])
-    b.roll_velocity += push * float(t[0])
-    b.angular_velocity -= push * float(t[1])
-    if abs(lies) > 0.05:
-        b.pitch_velocity += push * float(t[2]) / lies
-
-
-def _net_clear(b, o, falls=True):
-    """Parts outside a goal's net come back in. The deepest first, with all that is out on the same side; then the other side."""
+def _net_clear(b, o):
+    """Standing at a goal (falling: _edge_clear): parts outside its net come back in. The deepest first, with all that is out on the same side; then the other side."""
     past, nx, nz, v = o['net']
     left = np.ones(len(past), dtype=bool)
     mx = mz = 0.0
@@ -22956,13 +22933,10 @@ def _net_clear(b, o, falls=True):
         ux, uz = ux / far, uz / far
         step = min(0.5, float(past[q]))
         mx, mz = mx + ux * step, mz + uz * step
-        if falls:
-            _bump(b, o, w @ v[side], (ux, 0.0, uz))
-        else:                                                        # (standing: its lean is not the net's, it only gets no further)
-            away = b.vx * ux + b.vz * uz
-            if away < 0.0:
-                b.vx -= ux * away
-                b.vz -= uz * away
+        away = b.vx * ux + b.vz * uz                                 # (its lean is not the net's, it only gets no further)
+        if away < 0.0:
+            b.vx -= ux * away
+            b.vz -= uz * away
     b.x += mx
     b.z += mz
 
@@ -22989,11 +22963,11 @@ def _edge_clear(b, o):
     """No part goes through the board. Every part in it has its own way out: where it came from (_came_from), or to the side if that is nearer.
     Each stops going in and is pushed out there, and the body turns with it: one push for all of them together pulled a tail through the edge,
     and wedged across a hole one side always lost (user 2027-01-02)."""
-    if o.get('net') is not None:
-        _net_clear(b, o)
-    deep = o['deep']
-    if deep is None:
+    deep, net = o['deep'], o.get('net')
+    if deep is None and net is None:
         return
+    if deep is None:
+        deep = np.zeros((0, 5))
     if len(deep) > 48:
         deep = deep[np.argsort(-np.minimum(deep[:, 2], EDGE_THICK - deep[:, 2]))[:48]]
     n = len(deep)
@@ -23004,7 +22978,7 @@ def _edge_clear(b, o):
     z = deep[:, 1] + (q[:, None] * ways[:, 1])[:, :, None]
     free = ~_floor_there(x.ravel(), z.ravel(), immune).reshape(x.shape)
     some = free.any(axis=1)
-    k = some.argmax(axis=0)
+    k = some.argmax(axis=0) if n else np.zeros(0, dtype=int)
     step = np.where(some.any(axis=0), q[k], 99.0)
     flat = free[k, :, np.arange(n)].astype(float) @ ways
     flat /= np.maximum(1e-6, np.hypot(flat[:, 0], flat[:, 1]))[:, None]
@@ -23015,6 +22989,11 @@ def _edge_clear(b, o):
     way[rise], way[sink] = (0.0, 1.0, 0.0), (0.0, -1.0, 0.0)
     need = np.where(rise, up - 0.3, np.where(sink, down, step))      # (0.3 deep = it lies on it)
     at = deep[:, [0, 3, 1]]
+    if net is not None:                                              # (a goal's net: what is outside of it comes back in. In one go with the edge, one
+        past, nx, nz, v = net                                        # after the other they pushed it into each other)
+        q = np.argsort(-past)[:32]
+        way = np.vstack((way, np.column_stack((-nx[q], np.zeros(len(q)), -nz[q]))))
+        need, at, n = np.append(need, past[q]), np.vstack((at, v[q])), n + len(q)
     mid, weight = np.array((b.x, b.y, b.z)), np.array((o['weight'][0], o['high'], o['weight'][1]))
     lies = math.cos(b.roll)
     _m, _w, k_turn, k_nose, k_side = _body_spread(b)
@@ -23024,6 +23003,11 @@ def _edge_clear(b, o):
     go = way + np.cross(t, mid - weight)
     gives = np.einsum('pi,qpi->qp', way, go[:, None] + np.cross(t[:, None], (at - mid)[None]))      # [pushed, moved]
     own = np.maximum(gives.diagonal(), 1e-3)
+    # The turn keys turn the body itself, not its angular_velocity: what they turned INTO the board's side or a net in this step is taken back
+    # (a giraffe was turned through a goal's net by them, 10 voxels deep)
+    keys = ((b.rotation - b.prev_rotation + math.pi) % (2.0 * math.pi) - math.pi) - b.angular_velocity * PHYSICS_TIMESTEP
+    if abs(keys) > 0.002 and (keys * (way[:, 0] * (at - mid)[:, 2] - way[:, 2] * (at - mid)[:, 0])).max() > 0.02:
+        b.rotation -= keys
     turns = np.array((b.roll_velocity, -b.angular_velocity, b.pitch_velocity * lies))
     closing = -((np.array((b.vx, b.vy, b.vz)) + np.cross(turns, at - mid)) * way).sum(axis=1)
     hit, out = np.zeros(n), np.zeros(n)
@@ -28502,7 +28486,7 @@ def fight_edges(floor_y_by_slot):
             continue
         cog_floor_y[slot] = _edge_floor(b)
         if _edge_look(b).get('net') is not None and not getattr(b, 'no_floor_below', False):
-            _net_clear(b, _edge_look(b), False)
+            _net_clear(b, _edge_look(b))
 
 
 def fight_touch():
