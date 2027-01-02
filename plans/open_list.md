@@ -29,7 +29,7 @@ One place so nothing gets lost. Tick off or delete when done. Details: `hit_syst
    (about an hour of laptop time), and the brain storage: old brains take new inputs, each brain file says run + physics version, a list per beetle, best brains copied into the repo.
 
 ## 1. User is testing now
-- [ ] DEATH OF A BEETLE (2027-01-02): a smaller bang (450 bits, DEATH_BANG), then a jet straight up that swells and sinks (420 bits, 0.1-0.9 s, DEATH_SPOUT). The ball's explosion still has the old pattern (offered).
+- [ ] DEATH OF A BEETLE (2027-01-02): a smaller bang (450 bits, DEATH_BANG), then a jet straight up that swells and sinks (420 bits, 0.1-0.9 s, DEATH_SPOUT). The ball has the same one in its own colors (`_blow_up`). Boards with slopes: bits under the ground stay under it (debris_vortex 7), the jet leans to the opening it fell through (`_spout_way`).
 - [ ] BALL BOUNCE DUST (2027-01-02, `spawn_ball_bounce_dust` / `_ball_dust`): a ring along the ground, floor or wall; slanted hits fan out ahead, narrower the flatter the ball comes in; from hit speed 10 (6 bits) to 60 (47 bits, farther + faster; tripled for the user); rolling dust unchanged, rests 6 steps after a puff; none from nets. Optional if big hits still need more: a thin fast ring on slams.
 - [ ] TURN WIND-UP 0.08 -> 0.2 (2027-01-02): how far you swing decides how hard you hit (ball and beetles). Too sluggish on scorpion / hercules: 0.14. Learned fighters trained with 0.08.
 - [ ] NET AROUND THE BOWL, fade in 3rd person (2027-01-02): fades by the way the net faces (RIM_NET_FADE 0.1, RIM_NET_CLEAR 8-20).
